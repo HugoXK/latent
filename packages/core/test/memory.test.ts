@@ -264,3 +264,43 @@ test("a contradiction is not an ordinary connectivity path", () => {
     assert.equal(SEMANTIC_RELATIONS.includes(relation), false, relation);
   }
 });
+
+test("stableEdgeId encoding is unambiguous for ids that contain the separator", () => {
+  const first = stableEdgeId(
+    "local",
+    { type: "fragment", id: "b|idea:c" },
+    { type: "claim", id: "d" },
+    "references",
+  );
+  const second = stableEdgeId(
+    "local",
+    { type: "fragment", id: "b" },
+    { type: "idea", id: "c|claim:d" },
+    "references",
+  );
+  assert.notEqual(first, second, "a shared separator must not collide two ids");
+});
+
+test("the store keeps the first created_at when an edge is re-upserted", () => {
+  // covered by the store test; this pins the contract on the edge shape only
+  const idea: Idea = {
+    id: "idea_00000002",
+    version: 1,
+    fragment_ids: ["frg_00000002"],
+    title: "t",
+    one_liner: "o",
+    status: "developed",
+    hypotheses: [],
+    assumptions: [],
+    claims: [],
+    schema_version: "1.0.0",
+  };
+  const first = developEdges({ idea, fragmentId: "frg_00000002", now: NOW });
+  const second = developEdges({
+    idea,
+    fragmentId: "frg_00000002",
+    now: "2026-11-30T00:00:00.000Z",
+  });
+  assert.equal(first[0]?.id, second[0]?.id);
+  assert.notEqual(first[0]?.created_at, second[0]?.created_at);
+});

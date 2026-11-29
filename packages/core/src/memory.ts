@@ -77,7 +77,16 @@ export function stableEdgeId(
   to: MemoryNodeRef,
   relation: MemoryRelation,
 ): string {
-  const canonical = [ownerId, nodeKey(from), nodeKey(to), relation].join("|");
+  // JSON keeps the tuple unambiguous: node ids are only `minLength: 1`, so a
+  // joined string lets "b|idea:c" and "b" / "c|claim:d" encode the same bytes.
+  const canonical = JSON.stringify([
+    ownerId,
+    from.type,
+    from.id,
+    to.type,
+    to.id,
+    relation,
+  ]);
   const digest = createHash("sha256").update(canonical).digest("hex");
   return `edg_${digest.slice(0, 16)}`;
 }

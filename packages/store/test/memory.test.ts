@@ -269,3 +269,83 @@ test("searchMemory is owner scoped through the graph", () => {
     store.close();
   }
 });
+
+test("searchMemory scopes two owners in the same fixture", () => {
+  const store = new Store(":memory:");
+  try {
+    const bobFragment: Fragment = {
+      ...fragment,
+      id: "frg_memory0002",
+      content: "bob soil biosensor",
+    };
+    const bobIdea: Idea = {
+      ...idea,
+      id: "idea_memory0002",
+      fragment_ids: [bobFragment.id],
+    };
+    store.putFragment(fragment);
+    store.putIdea(idea);
+    store.putFragment(bobFragment);
+    store.putIdea(bobIdea);
+    store.putEdge(edge("edg_scope0001", fragment.id, idea.id, "local"));
+    store.putEdge(edge("edg_scope0002", bobFragment.id, bobIdea.id, "bob"));
+
+    assert.deepEqual(
+      store
+        .searchMemory("biosensor", { ownerId: "local" })
+        .map((hit) => `${hit.type}:${hit.id}`)
+        .sort(),
+      [`fragment:${fragment.id}`, `idea:${idea.id}`],
+    );
+    assert.deepEqual(
+      store
+        .searchMemory("biosensor", { ownerId: "bob" })
+        .map((hit) => `${hit.type}:${hit.id}`)
+        .sort(),
+      [`fragment:${bobFragment.id}`, `idea:${bobIdea.id}`],
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("putEdge refuses an id that already names a different edge", () => {
+  const store = new Store(":memory:");
+  try {
+    const original = edge("edg_taken001", "frg_a", "idea_a");
+    store.putEdge(original);
+
+    assert.throws(
+      () => store.putEdge({ ...original, to: { type: "idea", id: "idea_b" } }),
+      /EDGE_ID_CONFLICT/,
+      "a foreign id must not take over an existing row",
+    );
+
+    const stored = store.getEdge("edg_taken001");
+    assert.deepEqual(stored?.to, { type: "idea", id: "idea_a" });
+  } finally {
+    store.close();
+  }
+});
+
+test("a repeated develop keeps the edge's first created_at", () => {
+  const store = new Store(":memory:");
+  try {
+    store.putFragment(fragment);
+    store.putIdea(idea);
+
+    const first = developEdges({ idea, fragmentId: fragment.id, now: NOW });
+    const second = developEdges({
+      idea,
+      fragmentId: fragment.id,
+      now: "2026-11-30T00:00:00.000Z",
+    });
+    store.putEdge(first[0]!);
+    store.putEdge(second[0]!);
+
+    const stored = store.getEdge(first[0]!.id);
+    assert.equal(stored?.created_at, NOW, "the first created_at must survive");
+  } finally {
+    store.close();
+  }
+});

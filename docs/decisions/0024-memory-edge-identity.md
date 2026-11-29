@@ -19,22 +19,32 @@ it.
 
 1. **Stable identity.** An edge is identified by what it says, not by when it was
    built: `stableEdgeId(owner, from, to, relation)` = `edg_` + the first 16 hex of
-   sha256 over `owner|from.type:from.id|to.type:to.id|relation`. `developEdges()`
-   uses it, and the store's existing `ON CONFLICT(id) DO UPDATE` upsert keeps one
-   row per fact. Provenance now names the source: `develop:<fragment id>` for the
+   sha256 over a **JSON-encoded** tuple `[owner, from.type, from.id, to.type,
+   to.id, relation]`. JSON, not a `|`-joined string, because node ids are only
+   `minLength: 1` and may contain the separator; the reviewer's collision tuple
+   (`"b|idea:c"` vs `"b"` + `"c|claim:d"`) is a unit test. `developEdges()` uses
+   the id, and the store's `ON CONFLICT(id) DO UPDATE` upsert keeps one row per
+   fact. Provenance names the source: `develop:<fragment id>` for the
    `derived_from` edge, `develop:<claim id>` / `develop:<gate id>` for the
-   `references` edges.
+   `references` edges. A re-upsert keeps the first `created_at` (column and JSON
+   payload); `putEdge` refuses an id that already names a different edge
+   (`EDGE_ID_CONFLICT`) instead of rewriting that row, so a caller-supplied id
+   cannot take over another fact.
 2. **Connectivity is not semantics.** `CONNECTIVITY_RELATIONS` (`derived_from`,
    `references`, `supports`, `outcome_of`) may carry a path;
    `SEMANTIC_RELATIONS` (`contradicts`, `supersedes`, `duplicates`,
    `collided_with`) record a relationship about the nodes and never make one node
    a support path to another. `explainConnection()` traverses connectivity only;
    semantic edges stay visible through `listEdges()` and `exportMemory()`.
-3. **Owner scope for search.** `searchMemory(query, { ownerId })` returns only
-   nodes touched by that owner's live edges; with no `ownerId`, local mode keeps
-   its unscoped search. Limitation recorded: fragments and ideas carry no owner
-   column yet, so the graph is the scope — adding owner columns is a future schema
-   slice, not this one.
+3. **Owner scope for search, in SQL.** `searchMemory(query, { ownerId })` returns
+   only nodes touched by that owner's live edges, and the predicate runs in the
+   query (`EXISTS (SELECT 1 FROM edges …)`), not as a post-filter over rows read
+   from every owner; with no `ownerId`, local mode keeps its unscoped search. The
+   store's contract is that a hosted store scopes every query by owner
+   (`data/schemas/edge.schema.json`), and a post-filter would break that contract
+   even when the result set happens to be right. Limitation recorded: fragments
+   and ideas carry no owner column yet, so the graph is the scope — adding owner
+   columns is a future schema slice, not this one.
 
 ## Alternatives
 
@@ -60,7 +70,8 @@ approval beyond the ADR review is not required.
 ## Consequences
 
 - Two genuinely distinct edges with the same owner, endpoints and relation now
-  collapse by design — that is the deduplication.
+  collapse by design — that is the deduplication — and an id that names a
+  different fact is rejected rather than upserted over another row.
 - Consumers reading provenance must accept `develop:<id>`; the bare `develop`
   string is gone.
 - Connection explanations no longer cross semantic edges; a contradiction is
