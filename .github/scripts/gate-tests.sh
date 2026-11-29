@@ -17,6 +17,9 @@ bash "$DIR/test-integrity.sh" "$BASE" "$DIR"
 # Tests that read a repository file (release.yml, data/schemas/*) must not resolve
 # it relative to __file__: in base mode they run from a flat temp dir.
 export REPO_ROOT="$(pwd)"
+# The base ref is exported so a test that must compare base and head trees (the
+# release fold check) can `git show "$BASE_SHA:..."` without a network fetch.
+export BASE_SHA="$BASE"
 
 # The drift assertions read the workflow this PR ships. Anti-weakening lives in
 # the base copies of the tests and in test-integrity.sh, not in which ci.yml the
