@@ -48,8 +48,11 @@ broken pack fails CI.
    A skipped question is not dropped: the constraint state records it under
    `skipped_questions`, with the unmet conditions and whether the source
    variable was answered (`answered: false`) or answered differently
-   (`answered: true`). Write the dependency against a single-value answer; an
-   ANY/OR form does not exist yet.
+   (`answered: true`). A question merely waiting for its source answer is listed
+   there too (`answered: false`), so the field means "not currently applicable",
+   not "never asked": if the source answer later changes, a question can appear
+   as skipped while its own earlier answer is still stored. Write the dependency
+   against a single-value answer; an ANY/OR form does not exist yet.
 4. Write the gates: a criterion, a falsifier, a fallback. A gate without a
    falsifier is not a gate.
 5. Add a brief template and one illustrative replay case.

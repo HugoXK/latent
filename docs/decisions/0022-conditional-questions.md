@@ -35,7 +35,11 @@ answer-kind work), but the contract did not:
    the trace untouched; callers that mutate answers directly must re-derive it.
    `answered: false` with `actual: null` means the source variable was never
    answered; a different value means it was answered and does not match. A skip
-   reason that cannot tell those apart is not a reason.
+   reason that cannot tell those apart is not a reason. The trace records
+   **current inapplicability**, not history: if a dependency's source answer later
+   changes, a question can appear in `skipped_questions` while its own earlier
+   answer is still stored. That is accurate about applicability and is not sold as
+   a record of whether the question was ever asked.
 3. **The schemas stay the single source of truth.** `idea.schema.json` gains
    `$defs/question_dependency`; `constraint-state.schema.json` gains
    `$defs/skipped_question` and `$defs/unmet_dependency`. The generated types
@@ -50,6 +54,12 @@ answer-kind work), but the contract did not:
    question, `data/fixtures/constraint-state/valid.json` carries a skip trace
    with both an answered and an unanswered source, and schema tests pin that an
    array `equals` and an `answered`-less skip entry are rejected.
+
+### Tier
+
+T2 — a canonical schema under `data/schemas/`. It is not a frozen path (ledger,
+verifier, gate engine, promotion rule), so owner approval beyond the ADR review is
+not required.
 
 ## Alternatives
 

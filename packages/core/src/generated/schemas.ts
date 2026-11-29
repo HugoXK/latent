@@ -92,7 +92,7 @@ export interface ConstraintStateSkippedQuestion {
 }
 export interface ConstraintStateUnmetDependency {
   variable: string;
-  expected: unknown;
+  expected: string | number | boolean | null;
   actual?: unknown;
   answered: boolean;
 }
