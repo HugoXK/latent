@@ -128,6 +128,11 @@ of it. `docs/decisions/0007-replay-case.md` is the model for the first case;
 `0023`'s "Security concurrence recorded in #100" with no `Security:` comment in the
 issue is the failure this line exists to prevent.
 
+That sentence settles the FROZEN-PATH axis only. Other axes are independent and may still require more:
+tier (a T3 needs owner approval), security sign-off (citable by comment id), and merge permission
+(Owner via Chief). An ADR may truthfully say "no frozen path is touched" and still be parked pending
+owner approval — the parking comes from the tier, not from the path.
+
 ## 12. Definition of done
 
 A change is done when:
