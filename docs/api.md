@@ -275,6 +275,22 @@ Exit codes:
 | `4` | Auth error |
 | `5` | Provider or runtime error |
 
+### Biosafety refusals
+
+`latent develop` re-runs the biosafety screen before reconstruction. A refused
+direction exits `1` (the shipped contract; the code is not renumbered) and names
+the refusal machine-readably. With `--json`, stderr carries the same envelope the
+API returns in its `422` body:
+
+```console
+$ latent develop idea_01h... --json
+{"error":{"code":"BIOSAFETY_BLOCKED","message":"select agent or BSL-3/4 pathogen; a biosafety review is required","details":{"category":"select_agent","bsl":3}}}
+```
+
+Without `--json` the refusal is one line, `BIOSAFETY_BLOCKED: <category>`. In both
+forms the matched term and the fragment text stay off stderr, and the
+`biosafety.refused` event records only `category` and `bsl`.
+
 ## Jobs and callbacks
 
 Incubation and research run as jobs:
