@@ -13,6 +13,32 @@
     "problem.who"
   ],
   "blocking_unknowns": [],
+  "skipped_questions": [
+    {
+      "question_id": "q_flow_model",
+      "variable": "lab.flow_model",
+      "unmet": [
+        {
+          "variable": "lab.bsl",
+          "expected": 2,
+          "actual": 1,
+          "answered": true
+        }
+      ]
+    },
+    {
+      "question_id": "q_host",
+      "variable": "lab.host",
+      "unmet": [
+        {
+          "variable": "lab.cell_type",
+          "expected": "mammalian",
+          "actual": null,
+          "answered": false
+        }
+      ]
+    }
+  ],
   "updated_at": "2026-11-25T00:00:00Z",
   "schema_version": "1.0.0"
 }

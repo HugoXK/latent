@@ -84,3 +84,83 @@ test("an idea with no hypotheses is rejected", () => {
       error instanceof SchemaValidationError && error.schema === "idea",
   );
 });
+
+test("a question dependency accepts a scalar equals and rejects an array", () => {
+  const idea = {
+    id: "idea_fixture0001",
+    version: 1,
+    title: "A conditional question",
+    one_liner: "One liner.",
+    status: "developed",
+    hypotheses: [
+      {
+        id: "hyp_1",
+        variant: "conservative",
+        statement: "A conservative reading.",
+        confidence: 0.4,
+        confidence_basis: "C",
+      },
+    ],
+    assumptions: [],
+    claims: [],
+    open_questions: [
+      {
+        id: "q_flow",
+        question: "Which readout?",
+        expected_information_gain: 0.4,
+        dependsOn: [{ variable: "lab.readers", equals: "flow" }],
+      },
+    ],
+  };
+  assert.doesNotThrow(() => assertValid("idea", idea));
+  assert.throws(
+    () =>
+      assertValid("idea", {
+        ...idea,
+        open_questions: [
+          {
+            ...idea.open_questions[0],
+            dependsOn: [{ variable: "lab.readers", equals: ["flow", "plate"] }],
+          },
+        ],
+      }),
+    SchemaValidationError,
+    "equals is a scalar because the runtime compares with Object.is",
+  );
+});
+
+test("a skipped-question trace carries the unmet dependency and its answer state", () => {
+  const state = {
+    version: 1,
+    vertical: "igem",
+    variables: {},
+    unknowns: ["lab.bsl"],
+    blocking_unknowns: [],
+    skipped_questions: [
+      {
+        question_id: "q_flow",
+        variable: "lab.flow_model",
+        unmet: [
+          { variable: "lab.bsl", expected: 2, actual: null, answered: false },
+        ],
+      },
+    ],
+    schema_version: "1.0.0",
+  };
+  assert.doesNotThrow(() => assertValid("constraint", state));
+  assert.throws(
+    () =>
+      assertValid("constraint", {
+        ...state,
+        skipped_questions: [
+          {
+            question_id: "q_flow",
+            variable: "lab.flow_model",
+            unmet: [{ variable: "lab.bsl", expected: 2 }],
+          },
+        ],
+      }),
+    SchemaValidationError,
+    "a skip reason without answered would hide the unanswered case",
+  );
+});
