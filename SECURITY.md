@@ -47,3 +47,12 @@ The full threat model, data classification and controls are in
 [docs/security.md](docs/security.md). The short version: fragments are sensitive,
 local-first is the default, retrieved content is untrusted, and a hard gate is
 human-only.
+
+## Secret scanning
+
+Secret scans cover **live branches and tags** — the history the CI and release
+pipeline scan. Closed-pull-request heads (`refs/pull/*/head`) are out of scope:
+GitHub keeps them after branch deletion and no pipeline builds them.
+`868fbc399a0b` is a known, non-credential fixture hit — a synthetic replay request
+key in `data/model-replay/<64-hex>.json`, removed from the tree in #98, with no
+allowlist in `.gitleaks.toml` (#100, [ADR 0023](docs/decisions/0023-secret-scan-scope.md)).
