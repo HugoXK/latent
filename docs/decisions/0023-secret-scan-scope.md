@@ -1,11 +1,17 @@
 # 0023 — Secret scanning covers live branches and tags, not closed-PR heads
 
-- Status: accepted (T3; Security concurrence recorded in #100; Chief ruled the
-  surface T3 on 2026-11-29 — relayed by Fledge Lead — because the diff touches
-  `.github/workflows/security.yml`, `.github/scripts/secret-scan-selftest.sh`,
-  `SECURITY.md` and this ADR). The change strictly tightens detection — the
-  exemption is removed and a selftest case now fails if one is re-added — which is
-  why the strictness is accepted.
+- Status: proposed — **parked pending owner approval**. T3: the surface was ruled
+  T3 by Chief in #100 comment `7251672880` (2026-11-29T06:08:30Z, relayed by
+  Fledge Lead) because the diff touches `.github/workflows/security.yml`,
+  `.github/scripts/secret-scan-selftest.sh`, `SECURITY.md` and this ADR. The
+  narrowed acceptance is approved in #100 comment `7251548665`
+  (2026-11-29T05:56:22Z), which adopts Security's position in comment `7251544242`
+  (2026-11-29T05:55:55Z, "Security position on the narrowed acceptance — accept,
+  with three conditions"). The merge is parked by #100 comment `7251777120`
+  (2026-11-29T06:18:40Z — no merge, no signature), with the approval question with
+  the Owner through Chief. The change strictly tightens detection — the exemption is
+  removed and the selftest now fails if one is re-added — which is why Security
+  accepted it.
 - Date: 2026-11-29
 - Owner: HugoXK
 - Issue: #100
@@ -34,18 +40,46 @@ deletion can change.
 4. `.github/scripts/secret-scan-selftest.sh` is the anti-regression: after the
    removal it requires three planted credentials **and** a generic key on the old
    replay-fixture path to be found, so an exemption for that path fails the build.
+5. **No frozen path is touched.** The ledger, the verifiers, the gate engine and
+   the promotion rule are unchanged — the diff contains no `ledger.ts`,
+   `verifier.ts`, `gates.ts` or promotion file — so this is not a frozen-path
+   evolution candidate.
 
 ## Residual
 
+- **Snapshot and method** (reproducible): measured **2026-11-29T06:37Z** on a clone
+  of `main@7e4685ae1`. Fetch the four PR heads one at a time —
+  `git fetch origin '+refs/pull/63/head:refs/remotes/pr/63'` (same for 64, 97,
+  145). Then:
+  `git for-each-ref --contains 868fbc399a0b --format='%(refname)' refs/remotes/origin/`
+  → **empty** (33 remote heads); the same over `refs/remotes/pr/` → exactly
+  `refs/remotes/pr/63`, `pr/64`, `pr/97`; `git tag --contains 868fbc399a0b` →
+  **empty** (1 tag, `v0.2.0-alpha.1`); and
+  `gh api repos/HugoXK/latent/commits/868fbc399a0b/branches-where-head` → `[]`.
+  This is a snapshot, not a permanent property: re-measure before citing it.
 - `refs/pull/63|64|97/head` still contain the blob. A fresh clone plus an explicit
   `git fetch origin '+refs/pull/*/head:refs/remotes/pr/*'` followed by the history
   scan yields exactly **one** hit, reported as a path only
   (`data/model-replay/<hex>.json`). The matched content is never printed or
   recorded.
+- **What would invalidate the property**: a new live branch created from
+  `pr/63|64|97` (or any branch, tag or PR head that contains `868fbc3`) restores
+  reachability from a live ref; GitHub dropping the closed-PR refs would remove the
+  residual, but that is outside our control. Either way, re-run the measurement
+  above before the removal is cited again.
 - The hit is fixture data, not a credential: the 64-hex file name is a synthetic
   replay request key.
 - A default-refs scan (no PR refs fetched) reports zero findings, which is what CI
   and the release pipeline run.
+
+### Tier
+
+T3 — the surface Chief ruled on 2026-11-29: the diff touches
+`.github/workflows/security.yml`, `.github/scripts/secret-scan-selftest.sh`,
+`SECURITY.md`, `docs/security.md` and this ADR. **No frozen path is touched:** the
+ledger, the verifiers, the gate engine and the promotion rule are unchanged — no
+`ledger.ts`, `verifier.ts`, `gates.ts` or promotion file is in the diff — so no
+frozen-path evolution candidate is involved.
 
 ## Alternatives rejected
 
