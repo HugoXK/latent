@@ -1,6 +1,11 @@
 # 0023 — Secret scanning covers live branches and tags, not closed-PR heads
 
-- Status: accepted (T2; Security concurrence recorded in #100)
+- Status: accepted (T3; Security concurrence recorded in #100; Chief ruled the
+  surface T3 on 2026-11-29 — relayed by Fledge Lead — because the diff touches
+  `.github/workflows/security.yml`, `.github/scripts/secret-scan-selftest.sh`,
+  `SECURITY.md` and this ADR). The change strictly tightens detection — the
+  exemption is removed and a selftest case now fails if one is re-added — which is
+  why the strictness is accepted.
 - Date: 2026-11-29
 - Owner: HugoXK
 - Issue: #100
