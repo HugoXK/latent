@@ -5,10 +5,15 @@ Python suite stayed green, so CI would have published a changelog that silently
 omitted shipped work. #120 closed the other direction (folding fragments for work
 that has not shipped); this pins the release PR's own content.
 
+The shape is detected from the version bump, because bumping `package.json` is
+what `release.py --write` mechanically does. Detecting "base has fragments and
+head has none" instead would make a leftover fragment — the exact defect this
+check exists to catch — look like "not a release PR".
+
 The check can only run where both trees are visible: `gate-tests.sh` exports
 `REPO_ROOT` (the head checkout) and `BASE_SHA` (the PR base), and the `gate-tests`
-job checks out with `fetch-depth: 0`, so `git show` reads the base fragments
-without touching the network.
+job checks out with `fetch-depth: 0`, so `git show` reads the base without a
+network fetch.
 """
 
 from __future__ import annotations
@@ -40,8 +45,16 @@ def git(*args: str) -> str:
     return completed.stdout
 
 
+def read_version(tree: str | None = None) -> str:
+    if tree is None:
+        text = (REPO_ROOT / "package.json").read_text(encoding="utf-8")
+    else:
+        text = git("show", f"{tree}:package.json")
+    return json.loads(text)["version"]
+
+
 def base_fragment_names(sha: str) -> list[str]:
-    """Top-level fragment names on the base branch (the release PR deletes them)."""
+    """Top-level fragment names on the base branch (a release PR deletes them)."""
     listing = git("ls-tree", "--name-only", f"{sha}:changelog.d")
     return sorted(
         name
@@ -50,30 +63,35 @@ def base_fragment_names(sha: str) -> list[str]:
     )
 
 
-def head_fragment_names() -> list[str]:
+def head_fragment_files() -> list[Path]:
     directory = REPO_ROOT / "changelog.d"
     if not directory.is_dir():
         return []
-    return sorted(path.name for path in directory.glob("*.md") if path.name != "README.md")
+    return sorted(path for path in directory.glob("*.md") if path.name != "README.md")
+
+
+def is_release_pr(base_sha: str) -> tuple[bool, str]:
+    """A release PR is one that bumps `package.json`, as `release.py --write` does."""
+    head_version = read_version()
+    base_version = read_version(base_sha)
+    if head_version == base_version:
+        return False, f"not a release PR: package.json version unchanged at {head_version}"
+    return True, f"release PR: {base_version} -> {head_version}"
 
 
 class ReleaseFoldTests(unittest.TestCase):
     def test_the_release_pr_matches_the_fold_of_the_base_fragments(self) -> None:
-        self.assertTrue(
-            BASE_SHA,
-            "BASE_SHA is required; run this through .github/scripts/gate-tests.sh",
-        )
-
-        base_names = base_fragment_names(BASE_SHA)
-        head_names = head_fragment_names()
-        if not base_names or head_names:
-            reason = (
-                "not a release PR: "
-                f"base has {len(base_names)} top-level fragment(s), head has {len(head_names)}"
+        if not BASE_SHA:
+            self.skipTest(
+                "BASE_SHA is not set; run this through .github/scripts/gate-tests.sh"
             )
+
+        is_release, reason = is_release_pr(BASE_SHA)
+        if not is_release:
             print(f"release fold: {reason}; nothing to verify")
             self.skipTest(reason)
 
+        base_names = base_fragment_names(BASE_SHA)
         fragments: list[dict] = []
         for name in base_names:
             match = release.FRAGMENT_RE.match(name)
@@ -82,6 +100,7 @@ class ReleaseFoldTests(unittest.TestCase):
             self.assertTrue(body, f"empty base fragment: {name}")
             fragments.append(
                 {
+                    "name": name,
                     "path": None,
                     "issue": int(match.group(1)),
                     "type": match.group(2),
@@ -89,19 +108,39 @@ class ReleaseFoldTests(unittest.TestCase):
                 }
             )
 
+        version = read_version()
         head_changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        version = json.loads(
-            (REPO_ROOT / "package.json").read_text(encoding="utf-8")
-        )["version"]
         headings = {
             match.group(1): match.group(2) for match in HEADING_RE.finditer(head_changelog)
         }
         self.assertIn(
             version,
             headings,
-            f"the head CHANGELOG.md has no '## [{version}] - <date>' section",
+            f"the release PR has no '## [{version}] - <date>' section in CHANGELOG.md",
         )
         date = headings[version]
+
+        leftover = [
+            name for name in base_names if (REPO_ROOT / "changelog.d" / name).exists()
+        ]
+        self.assertEqual(
+            leftover,
+            [],
+            f"the release PR left base fragments at the head: {leftover}",
+        )
+
+        bodies = {fragment["body"]: fragment["name"] for fragment in fragments}
+        renamed = []
+        for path in head_fragment_files():
+            body = path.read_text(encoding="utf-8").strip()
+            if body in bodies:
+                renamed.append(f"{path.name} is a renamed copy of base {bodies[body]}")
+        self.assertEqual(
+            renamed,
+            [],
+            "the release PR renamed a base fragment instead of folding it: "
+            + "; ".join(renamed),
+        )
 
         recomputed = release.fold(fragments, version, date)
         expected = recomputed.split("\n", 1)[1].strip("\n")
@@ -117,13 +156,6 @@ class ReleaseFoldTests(unittest.TestCase):
                 )
             )
             self.fail(f"the release PR changelog differs from the recomputed fold:\n{diff}")
-
-        still_there = [
-            name for name in base_names if (REPO_ROOT / "changelog.d" / name).exists()
-        ]
-        self.assertEqual(
-            still_there, [], f"the release PR left fragments at the head: {still_there}"
-        )
 
 
 if __name__ == "__main__":

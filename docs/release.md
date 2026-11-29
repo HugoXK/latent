@@ -72,6 +72,7 @@ at whatever `main` happens to be later.
 | Fragments remain in publish mode | The release PR did not fold them; fix it. |
 | `package.json` version differs | The release PR did not merge the bump; fix it. |
 | SBOM generation fails | Inspect `pnpm list --json` output; do not hand-write an SBOM. |
+| The release PR leaves a fragment behind (same name, or a renamed copy) | CI fails: `test_release_fold_matches_base_fragments.py` detects the release PR by the `package.json` version bump, matches leftover fragments by name **and** by body, and names both. Publish also refuses on leftovers (`release.yml`), but that is the backstop, not the first signal. |
 | The release PR's changelog was edited by hand (an entry dropped, added or reworded) | CI fails: `test_release_fold_matches_base_fragments.py` recomputes the fold from the base branch's fragments and prints the diff. The release PR's section is generated, so a hand edit is a defect, not a ticket to re-review. |
 
 ## Scripts
