@@ -164,3 +164,48 @@ test("a skipped-question trace carries the unmet dependency and its answer state
     "a skip reason without answered would hide the unanswered case",
   );
 });
+
+test("a non-scalar unmet dependency expected is rejected", () => {
+  const base = {
+    version: 1,
+    vertical: "igem",
+    variables: {},
+    unknowns: [],
+    blocking_unknowns: [],
+    schema_version: "1.0.0",
+  };
+  const withExpected = (expected: unknown) => ({
+    ...base,
+    skipped_questions: [
+      {
+        question_id: "q.lab.readers",
+        variable: "lab.readers",
+        unmet: [{ variable: "lab.bsl", expected, answered: true, actual: 2 }],
+      },
+    ],
+  });
+
+  for (const [label, value] of [
+    ["array", []],
+    ["object", { value: 2 }],
+  ] as const) {
+    assert.throws(
+      () => assertValid("constraint", withExpected(value)),
+      (error: unknown) =>
+        error instanceof SchemaValidationError &&
+        error.errors.some(
+          (issue) =>
+            issue.instancePath ===
+            "/skipped_questions/0/unmet/0/expected",
+        ),
+      `unmet_dependency.expected must reject the ${label} ${JSON.stringify(value)}`,
+    );
+  }
+
+  for (const value of ["flow", 2, true, null]) {
+    assert.doesNotThrow(
+      () => assertValid("constraint", withExpected(value)),
+      `expected ${JSON.stringify(value)} is a scalar and must be accepted`,
+    );
+  }
+});
