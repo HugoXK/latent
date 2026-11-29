@@ -281,7 +281,7 @@ test("stableEdgeId encoding is unambiguous for ids that contain the separator", 
   assert.notEqual(first, second, "a shared separator must not collide two ids");
 });
 
-test("the store keeps the first created_at when an edge is re-upserted", () => {
+test("a repeated develop mints the same id but a fresh timestamp", () => {
   // covered by the store test; this pins the contract on the edge shape only
   const idea: Idea = {
     id: "idea_00000002",

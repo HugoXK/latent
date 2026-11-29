@@ -315,3 +315,32 @@ test("a biosafety refusal carries a machine-readable code", () => {
     db.close();
   }
 });
+
+test("memory search defaults to unscoped and only scopes with --owner", () => {
+  const captured = run(["capture", "biosensor capture regression"]);
+  assert.equal(captured.status, 0, captured.stderr);
+  const fragmentId = String(
+    (JSON.parse(captured.stdout) as { id: string }).id,
+  );
+
+  const unscoped = run(["memory", "search", "biosensor"]);
+  assert.equal(unscoped.status, 0, unscoped.stderr);
+  const unscopedHits = (
+    JSON.parse(unscoped.stdout) as { hits: { type: string; id: string }[] }
+  ).hits;
+  assert.ok(
+    unscopedHits.some((hit) => hit.id === fragmentId),
+    "a captured fragment with no edge yet must stay visible without --owner",
+  );
+
+  const scoped = run(["memory", "search", "biosensor", "--owner", "local"]);
+  assert.equal(scoped.status, 0, scoped.stderr);
+  const scopedHits = (
+    JSON.parse(scoped.stdout) as { hits: { type: string; id: string }[] }
+  ).hits;
+  assert.equal(
+    scopedHits.some((hit) => hit.id === fragmentId),
+    false,
+    "--owner scopes to that owner's graph, and this node has no edge",
+  );
+});
