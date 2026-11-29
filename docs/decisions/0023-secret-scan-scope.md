@@ -40,10 +40,8 @@ deletion can change.
 4. `.github/scripts/secret-scan-selftest.sh` is the anti-regression: after the
    removal it requires three planted credentials **and** a generic key on the old
    replay-fixture path to be found, so an exemption for that path fails the build.
-5. **No frozen path is touched.** The ledger, the verifiers, the gate engine and
-   the promotion rule are unchanged — the diff contains no `ledger.ts`,
-   `verifier.ts`, `gates.ts` or promotion file — so this is not a frozen-path
-   evolution candidate.
+5. **No frozen path is touched** — the Tier section below states why the T3
+   approval comes from the surface ruling and not from a frozen path.
 
 ## Residual
 
@@ -76,10 +74,16 @@ deletion can change.
 
 T3 — the surface Chief ruled on 2026-11-29: the diff touches
 `.github/workflows/security.yml`, `.github/scripts/secret-scan-selftest.sh`,
-`SECURITY.md`, `docs/security.md` and this ADR. **No frozen path is touched:** the
-ledger, the verifiers, the gate engine and the promotion rule are unchanged — no
-`ledger.ts`, `verifier.ts`, `gates.ts` or promotion file is in the diff — so no
-frozen-path evolution candidate is involved.
+`SECURITY.md`, `docs/security.md` and this ADR.
+
+Not a frozen path: the change touches no `ledger.ts`, `verifier.ts`, `gates.ts`
+or promotion file, so the frozen-path rule does not apply and no owner approval
+follows from it. The T3 tier — and the owner approval that tier requires — comes
+from the **surface ruling**, not from a frozen path: Chief classified the diff T3
+on 2026-11-29 (`#100` comment `7251672880`, `06:08:30Z`) because it touches
+`.github/workflows/security.yml`, `.github/scripts/secret-scan-selftest.sh`,
+`SECURITY.md` and this ADR. The card is parked (`#100` `7251777120`) on that
+tier's approval step; nothing about it is frozen-path-gated.
 
 ## Alternatives rejected
 
