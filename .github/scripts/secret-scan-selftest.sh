@@ -7,10 +7,9 @@
 #
 # This script plants three synthetic, clearly fake credentials in a temporary
 # directory and requires the scan, run with the repository config, to report all
-# three. It then proves the one rule-scoped exemption is exactly that narrow: a
-# generic key on a non-matching path is still found, an AWS key on the matching
-# path is still found (only generic-api-key is exempt there), and a generic key
-# on the matching path is the only thing exempted.
+# three. It also pins the shape of the live config after #100 removed the last
+# allowlist: a generic key on the old replay-fixture path must now be found too,
+# so nobody can re-add a silent exemption without failing this test.
 #
 # Usage: .github/scripts/secret-scan-selftest.sh [gitleaks-binary] [config]
 # Requires: python3 (already used by .github/scripts/pr_lint.py in CI).
@@ -47,22 +46,6 @@ import json, sys
 with open(sys.argv[1], encoding="utf-8") as handle:
     print(",".join(sorted(finding["RuleID"] for finding in json.load(handle))))
 PY
-}
-
-scan_clean() { # scan_clean <path> <report-path>: require zero findings
-  local target=$1 report=$2
-  set +e
-  "$gitleaks_bin" dir "$target" --config "$config" --no-banner --redact \
-    --exit-code 1 --report-format json --report-path "$report" >/dev/null 2>&1
-  local status=$?
-  set -e
-  if [[ $status -ne 0 ]]; then
-    echo "FAIL: expected no finding under $target, gitleaks exited $status" >&2
-    if [[ -f $report ]]; then
-      echo "rules that fired: $(rule_ids "$report")" >&2
-    fi
-    exit 1
-  fi
 }
 
 scan() { # scan <path> <report-path>
@@ -105,20 +88,20 @@ if [[ $planted -ne 3 ]]; then
   exit 1
 fi
 
-# A sibling file under data/model-replay/ does not match the exemption pattern:
-# a generic key there must still be found.
+# A file under data/model-replay/ with a non-fixture name: a generic key there
+# must be found.
 mkdir -p "$work/replay/data/model-replay"
 printf 'api_key = "%s"\n' "$generic_key" > "$work/replay/data/model-replay/notes.json"
 
 scan "$work/replay" "$work/replay.json"
 narrow=$(count_findings "$work/replay.json")
 if [[ $narrow -ne 1 ]]; then
-  echo "FAIL: expected 1 finding on a non-matching sibling path, got $narrow" >&2
+  echo "FAIL: expected 1 finding on a sibling path, got $narrow" >&2
   exit 1
 fi
 
-# The exemption is scoped to generic-api-key only. An AWS key under a path that
-# matches the exemption pattern must still be found.
+# The old replay-fixture path shape is not special any more: an AWS key under it
+# is found.
 replay_hash=39cd49df186ac99df89944af1bb39659906ea22e9354a04c274ce448428471db
 mkdir -p "$work/scoped/data/model-replay"
 printf 'aws_access_key_id = %s\n' "$aws_key" > "$work/scoped/data/model-replay/$replay_hash.json"
@@ -126,16 +109,20 @@ printf 'aws_access_key_id = %s\n' "$aws_key" > "$work/scoped/data/model-replay/$
 scan "$work/scoped" "$work/scoped.json"
 scoped=$(count_findings "$work/scoped.json")
 if [[ $scoped -ne 1 ]]; then
-  echo "FAIL: expected 1 AWS finding on a path matching the generic-api-key exemption, got $scoped" >&2
+  echo "FAIL: expected 1 AWS finding on the old replay-fixture path, got $scoped" >&2
   echo "rules that fired: $(rule_ids "$work/scoped.json")" >&2
   exit 1
 fi
 
-# The exemption itself: a generic key on the historical path pattern is the one
-# case it covers. Delete this check together with the [[allowlists]] block when
-# the removal condition in .gitleaks.toml is met.
+# #100 removed the allowlist: a generic key on the old historical path pattern
+# must now be a finding. Re-adding an exemption for that path fails here.
 mkdir -p "$work/exempt/data/model-replay"
 printf 'api_key = "%s"\n' "$generic_key" > "$work/exempt/data/model-replay/$replay_hash.json"
-scan_clean "$work/exempt" "$work/exempt.json"
+scan "$work/exempt" "$work/exempt.json"
+exempt=$(count_findings "$work/exempt.json")
+if [[ $exempt -ne 1 ]]; then
+  echo "FAIL: expected 1 generic-api-key finding on the old exempt path, got $exempt" >&2
+  exit 1
+fi
 
-echo "ok: 3 planted secrets found ($(rule_ids "$work/planted.json")); exemption is scoped to generic-api-key and one path pattern"
+echo "ok: 3 planted secrets found ($(rule_ids "$work/planted.json")); no path is exempt, including the old replay-fixture path"

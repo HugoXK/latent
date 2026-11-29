@@ -129,6 +129,11 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
   reformat (folding a list, moving a comment) is rejected even when no `uses:`
   line changes. Reformatting therefore rides a normal reviewed change, not the
   ref-only path.
+- **Secret scanning runs the full default gitleaks ruleset with no allowlist**
+  (#100). The historical synthetic replay fixture at `868fbc3` is unreachable
+  from every live branch and tag, so `.gitleaks.toml` contains only
+  `[extend] useDefault = true`; `secret-scan-selftest.sh` fails if an exemption
+  for that path shape is ever re-added.
 - A release carries an SBOM.
 - No secrets in build logs.
 

@@ -33,8 +33,9 @@ jobs:
           ./gitleaks version
       - name: Scan the repository history
         run: ./gitleaks git . --config .gitleaks.toml --redact --verbose --exit-code 1
-      # Guard for the single-rule exemption above: proves other rules still fire
-      # on the exempt path and generic-api-key still fires everywhere else.
+      # Guard for the config: proves the default ruleset is loaded, that no path
+      # is exempt (the last allowlist was removed in #100), and that a re-added
+      # exemption fails this test.
       - name: "Regression test: planted secrets are detected"
         run: bash .github/scripts/secret-scan-selftest.sh ./gitleaks
 
