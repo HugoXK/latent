@@ -119,6 +119,16 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
 - The `ci-ok-published` publisher accepts a pull request that only replaces a
   `uses:` ref with a commit SHA; a change to a job, trigger, permission,
   environment or command is still rejected.
+- **A pin is verified against its tag, not merely 40 hex** (#125). For every
+  accepted tag → SHA change the publisher resolves
+  `GET /repos/{owner}/{repo}/git/ref/tags/{tag}` (following one `git/tags/<sha>`
+  hop for an annotated tag) and requires the resolved commit to equal the pin.
+  Any mismatch, unknown tag or API failure blocks the publication; resolutions
+  are cached per run, and the check is point-in-time at publish.
+- Known limitation: the publisher requires identical `ci.yml` line counts, so a
+  reformat (folding a list, moving a comment) is rejected even when no `uses:`
+  line changes. Reformatting therefore rides a normal reviewed change, not the
+  ref-only path.
 - A release carries an SBOM.
 - No secrets in build logs.
 
