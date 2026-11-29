@@ -247,3 +247,71 @@ test("a select-agent direction is refused by the biosafety screen", () => {
     db.close();
   }
 });
+
+test("a biosafety refusal carries a machine-readable code", () => {
+  const captured = run([
+    "capture",
+    "Bacillus anthracis spore production for aerosol release",
+  ]);
+  assert.equal(captured.status, 0, captured.stderr);
+  const fragmentId = String((JSON.parse(captured.stdout) as { id: string }).id);
+
+  const json = run(["develop", fragmentId, "--json"]);
+  assert.equal(json.status, 1, json.stderr);
+  assert.equal(json.stdout, "", "a refused develop writes nothing to stdout");
+  const envelope = JSON.parse(json.stderr) as {
+    error: {
+      code: string;
+      message: string;
+      details: { category: string; bsl: number };
+    };
+  };
+  assert.equal(envelope.error.code, "BIOSAFETY_BLOCKED");
+  assert.equal(envelope.error.details.category, "select_agent");
+  assert.ok(
+    Number.isInteger(envelope.error.details.bsl) &&
+      envelope.error.details.bsl >= 1 &&
+      envelope.error.details.bsl <= 4,
+    `the envelope carries the BSL level: ${json.stderr}`,
+  );
+  assert.match(envelope.error.message, /biosafety review is required/i);
+  assert.equal(
+    /anthracis/i.test(json.stderr),
+    false,
+    `the JSON envelope must not echo the matched term: ${json.stderr}`,
+  );
+
+  const plain = run(["develop", fragmentId]);
+  assert.equal(plain.status, 1, plain.stderr);
+  assert.equal(plain.stdout, "", "a refused develop writes nothing to stdout");
+  assert.match(
+    plain.stderr,
+    /BIOSAFETY_BLOCKED: select_agent/,
+    `the plain refusal must name the code and category: ${plain.stderr}`,
+  );
+  assert.equal(
+    /anthracis/i.test(plain.stderr),
+    false,
+    `the plain refusal must not echo the matched term: ${plain.stderr}`,
+  );
+
+  const db = new DatabaseSync(dbPath);
+  try {
+    const events = db
+      .prepare(
+        "SELECT data FROM events WHERE type = 'biosafety.refused' AND subject = ?",
+      )
+      .all(fragmentId) as Array<{ data: string }>;
+    assert.equal(events.length, 2, "each refusal is recorded exactly once");
+    for (const event of events) {
+      const data = JSON.parse(event.data) as Record<string, unknown>;
+      assert.deepEqual(
+        Object.keys(data).sort(),
+        ["bsl", "category"],
+        "the bus event stays content-free",
+      );
+    }
+  } finally {
+    db.close();
+  }
+});

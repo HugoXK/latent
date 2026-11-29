@@ -45,12 +45,16 @@ import { reconstructorFromEnv } from "@latent/adapters";
 import { Store } from "@latent/store";
 import { igem } from "@latent/vertical-igem";
 
-const BOOLEAN_FLAGS = new Set(["all", "refute", "help", "mark", "verify"]);
+const BOOLEAN_FLAGS = new Set(["all", "json", "refute", "help", "mark", "verify"]);
 
 interface Parsed {
   positionals: string[];
   flags: Record<string, string | true>;
 }
+
+// Set once the command line is parsed, so the top-level error handler can emit
+// the same machine-readable shape the API returns for a biosafety refusal.
+let jsonOutput = false;
 
 function parseArgs(args: string[]): Parsed {
   const positionals: string[] = [];
@@ -222,6 +226,7 @@ Environment:
 async function main(): Promise<number> {
   const [command, ...rest] = process.argv.slice(2);
   const { positionals, flags } = parseArgs(rest);
+  jsonOutput = flags.json === true;
 
   if (!command || command === "help" || flags.help) {
     console.log(HELP);
@@ -689,6 +694,27 @@ main()
     if (error instanceof GateError) {
       console.error(`${error.code}: ${error.message}`);
       process.exit(3);
+    }
+    if (error instanceof BiosafetyError) {
+      // Exit 1 is the shipped contract; the code is what a script keys on.
+      // The matched term and the fragment text never reach stderr.
+      if (jsonOutput) {
+        console.error(
+          JSON.stringify({
+            error: {
+              code: error.code,
+              message: error.message,
+              details: {
+                category: error.verdict.category,
+                bsl: error.verdict.bsl,
+              },
+            },
+          }),
+        );
+      } else {
+        console.error(`${error.code}: ${error.verdict.category}`);
+      }
+      process.exit(1);
     }
     if (error instanceof CliError) {
       console.error(error.message);
