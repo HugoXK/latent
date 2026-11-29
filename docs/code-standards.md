@@ -113,6 +113,21 @@ A review states:
   head SHA), or the claim is removed. "Review found…" without a citation is
   not evidence.
 
+### ADR frozen-path statement
+
+Every ADR that records a tier decision must state plainly whether the change
+touches a frozen path. When it does not, use this sentence:
+
+    It is not a frozen path (ledger, verifier, gate engine, promotion rule), so
+    owner approval beyond the ADR review is not required.
+
+When it does, name the frozen path and the approval the change requires. A T3 ADR
+must also state that owner approval is *recorded*, with a reference (comment id and
+timestamp or decision-log entry) — a claim that concurrence exists is not a record
+of it. `docs/decisions/0007-replay-case.md` is the model for the first case;
+`0023`'s "Security concurrence recorded in #100" with no `Security:` comment in the
+issue is the failure this line exists to prevent.
+
 ## 12. Definition of done
 
 A change is done when:
