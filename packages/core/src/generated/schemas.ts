@@ -81,8 +81,20 @@ export interface ConstraintState {
   variables: Record<string, unknown>;
   unknowns: string[];
   blocking_unknowns?: string[];
+  skipped_questions?: ConstraintStateSkippedQuestion[];
   updated_at?: string;
   schema_version?: "1.0.0";
+}
+export interface ConstraintStateSkippedQuestion {
+  question_id: string;
+  variable: string;
+  unmet: ConstraintStateUnmetDependency[];
+}
+export interface ConstraintStateUnmetDependency {
+  variable: string;
+  expected: unknown;
+  actual?: unknown;
+  answered: boolean;
 }
 export interface ConstraintStateVariable {
   value: unknown;
@@ -181,6 +193,11 @@ export interface IdeaQuestion {
   expected_information_gain: number;
   variable?: string | null;
   answered?: boolean;
+  dependsOn?: IdeaQuestionDependency[];
+}
+export interface IdeaQuestionDependency {
+  variable: string;
+  equals: string | number | boolean | null;
 }
 
 export interface ReplayCase {

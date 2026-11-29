@@ -55,6 +55,7 @@ export interface OpenQuestion {
   expected_information_gain: number;
   variable?: string | null;
   answered?: boolean;
+  dependsOn?: GeneratedSchemas.IdeaQuestionDependency[];
 }
 
 export interface Idea {

@@ -1,3 +1,5 @@
+import type * as GeneratedSchemas from "./generated/schemas.js";
+
 export type ConstraintSource = "user" | "inferred" | "tool" | "default";
 
 export interface ConstraintVariable {
@@ -14,6 +16,8 @@ export interface ConstraintState {
   variables: Record<string, ConstraintVariable>;
   unknowns: string[];
   blocking_unknowns: string[];
+  /** Questions not asked, with the dependencies that explain why. */
+  skipped_questions?: SkippedQuestion[];
   updated_at?: string;
   schema_version?: "1.0.0";
 }
@@ -26,10 +30,15 @@ export interface QuestionOption {
 
 export type QuestionKind = "single" | "multi" | "text";
 
-export interface QuestionDependency {
-  variable: string;
-  equals: unknown;
-}
+/**
+ * Derived from the question schema (`$defs/question_dependency`) so the schema
+ * stays the only source of truth. `equals` is a scalar: the runtime compares
+ * with `Object.is`, so arrays and objects are deliberately not expressible.
+ */
+export type QuestionDependency = GeneratedSchemas.IdeaQuestionDependency;
+
+export type SkippedQuestion = GeneratedSchemas.ConstraintStateSkippedQuestion;
+export type UnmetDependency = GeneratedSchemas.ConstraintStateUnmetDependency;
 
 export interface QuestionDefinition {
   id: string;
@@ -51,13 +60,54 @@ export function questionKind(question: QuestionDefinition): QuestionKind {
   );
 }
 
+/**
+ * Every unmet `dependsOn` condition, in declaration order. `answered: false`
+ * separates "the source variable was never answered" from "it was answered
+ * with something else" — a skip reason that cannot tell those apart is not a
+ * reason.
+ */
+export function unmetDependencies(
+  question: QuestionDefinition,
+  state: ConstraintState,
+): UnmetDependency[] {
+  const unmet: UnmetDependency[] = [];
+  for (const dependency of question.dependsOn ?? []) {
+    const answeredVariable = state.variables[dependency.variable];
+    if (!Object.is(answeredVariable?.value, dependency.equals)) {
+      unmet.push({
+        variable: dependency.variable,
+        expected: dependency.equals,
+        actual: answeredVariable === undefined ? null : answeredVariable.value,
+        answered: answeredVariable !== undefined,
+      });
+    }
+  }
+  return unmet;
+}
+
 export function questionApplies(
   question: QuestionDefinition,
   state: ConstraintState,
 ): boolean {
-  return (question.dependsOn ?? []).every((dependency) =>
-    Object.is(state.variables[dependency.variable]?.value, dependency.equals),
-  );
+  return unmetDependencies(question, state).length === 0;
+}
+
+/** The trace an inapplicable question leaves in the constraint state. */
+export function skippedQuestions(
+  state: ConstraintState,
+  questions: QuestionDefinition[],
+): SkippedQuestion[] {
+  const skipped: SkippedQuestion[] = [];
+  for (const question of questions) {
+    const unmet = unmetDependencies(question, state);
+    if (unmet.length === 0) continue;
+    skipped.push({
+      question_id: question.id,
+      variable: question.variable,
+      unmet,
+    });
+  }
+  return skipped;
 }
 
 export class ConstraintError extends Error {
@@ -159,6 +209,7 @@ export function createConstraintState(
         .map((q) => q.variable),
     ),
   );
+  state.skipped_questions = skippedQuestions(state, questions);
   return state;
 }
 
@@ -230,6 +281,7 @@ export function answerConstraint(
   return {
     ...next,
     blocking_unknowns: blockingQuestions(next, questions).map((q) => q.variable),
+    skipped_questions: skippedQuestions(next, questions),
   };
 }
 

@@ -185,7 +185,9 @@ test("a conditional question is skipped until its dependency is met", () => {
       prompt: "Flow model?",
       blocking: true,
       dependsOn: [{ variable: "lab.bsl", equals: 2 }],
-      options: [{ value: "reporter", label: "Reporter" }],
+      options: [
+        { value: "reporter", label: "Reporter" },
+      ],
     },
   ];
   let state = createConstraintState("test", conditional);
@@ -251,4 +253,72 @@ test("variable names outside the documented shape are rejected", () => {
     () => answerConstraint(state, questions, "__proto__", 1),
     (error: unknown) => error instanceof ConstraintAnswerError,
   );
+});
+
+test("a skipped question records why it was skipped", () => {
+  const conditional: QuestionDefinition[] = [
+    {
+      id: "q.bsl",
+      variable: "lab.bsl",
+      prompt: "BSL?",
+      blocking: true,
+      options: [
+        { value: 1, label: "1" },
+        { value: 2, label: "2" },
+      ],
+    },
+    {
+      id: "q.flow",
+      variable: "lab.flow_model",
+      prompt: "Flow model?",
+      dependsOn: [{ variable: "lab.bsl", equals: 2 }],
+      options: [
+        { value: "reporter", label: "Reporter" },
+        { value: "degradation", label: "Degradation" },
+      ],
+    },
+  ];
+
+  let state = createConstraintState("test", conditional);
+  assert.deepEqual(
+    state.skipped_questions,
+    [
+      {
+        question_id: "q.flow",
+        variable: "lab.flow_model",
+        unmet: [
+          { variable: "lab.bsl", expected: 2, actual: null, answered: false },
+        ],
+      },
+    ],
+    "an unanswered source variable is recorded as unanswered, not as a wrong answer",
+  );
+
+  state = answerConstraint(state, conditional, "lab.bsl", 1);
+  assert.deepEqual(state.skipped_questions, [
+    {
+      question_id: "q.flow",
+      variable: "lab.flow_model",
+      unmet: [{ variable: "lab.bsl", expected: 2, actual: 1, answered: true }],
+    },
+  ]);
+  assert.equal(
+    nextQuestion(state, conditional),
+    null,
+    "the inapplicable question is not asked once the source is answered",
+  );
+  assert.equal(
+    blockingQuestions(state, conditional).some(
+      (question) => question.variable === "lab.flow_model",
+    ),
+    false,
+  );
+
+  state = answerConstraint(state, conditional, "lab.bsl", 2);
+  assert.deepEqual(
+    state.skipped_questions,
+    [],
+    "a satisfied dependency leaves no skip trace",
+  );
+  assert.equal(nextQuestion(state, conditional)?.variable, "lab.flow_model");
 });

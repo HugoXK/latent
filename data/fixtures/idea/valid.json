@@ -41,6 +41,19 @@
       "expected_information_gain": 0.7,
       "variable": "success.metric",
       "answered": false
+    },
+    {
+      "id": "q_2",
+      "question": "Which readout for the flow model?",
+      "expected_information_gain": 0.4,
+      "variable": "lab.readout",
+      "answered": false,
+      "dependsOn": [
+        {
+          "variable": "lab.readers",
+          "equals": "flow"
+        }
+      ]
     }
   ],
   "gate_ids": [

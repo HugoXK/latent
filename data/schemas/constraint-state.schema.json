@@ -22,6 +22,11 @@
       "description": "Unknowns that prevent promotion to verifying.",
       "items": { "type": "string" }
     },
+    "skipped_questions": {
+      "type": "array",
+      "description": "Questions not asked because a dependsOn condition is unmet, with the reason.",
+      "items": { "$ref": "#/$defs/skipped_question" }
+    },
     "updated_at": { "type": "string", "format": "date-time" },
     "schema_version": { "const": "1.0.0" }
   },
@@ -35,6 +40,32 @@
         "source": { "enum": ["user", "inferred", "tool", "default"] },
         "evidence_ref": { "type": ["string", "null"] },
         "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    },
+    "skipped_question": {
+      "type": "object",
+      "description": "A question the interviewer did not ask, and the dependencies that explain why.",
+      "required": ["question_id", "variable", "unmet"],
+      "properties": {
+        "question_id": { "type": "string" },
+        "variable": { "type": "string" },
+        "unmet": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/unmet_dependency" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "unmet_dependency": {
+      "type": "object",
+      "description": "One unsatisfied dependsOn condition. answered=false means the source variable has no answer at all, which is different from an answer that does not match.",
+      "required": ["variable", "expected", "answered"],
+      "properties": {
+        "variable": { "type": "string" },
+        "expected": {},
+        "actual": {},
+        "answered": { "type": "boolean" }
       },
       "additionalProperties": false
     }

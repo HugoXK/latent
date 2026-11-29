@@ -17,7 +17,10 @@ the validator is [`packages/core/src/pack.ts`](../packages/core/src/pack.ts).
   option has a label.
 - A `text` question may have no options.
 - A `dependsOn` entry names a declared variable; if that variable has options,
-  `equals` must match one of them.
+  `equals` must match one of them. Every entry must hold for the question to
+  apply (AND). `equals` is a scalar (`string | number | boolean | null`); a
+  multi-select answer cannot be the source of a condition, because the runtime
+  compares with `Object.is`, not membership.
 - At least one gate; gate keys are unique; every gate has a name, criteria and
   falsifier; `fallback` is one of `change_readout`, `change_host`,
   `reduce_scope`, `compute_only`, `none`.
@@ -42,6 +45,11 @@ broken pack fails CI.
    no-go areas), `text` for a candidate or a sentence. Add `allowOther` when the
    list is not exhaustive.
 3. Add `dependsOn` only when a question is meaningless without another answer.
+   A skipped question is not dropped: the constraint state records it under
+   `skipped_questions`, with the unmet conditions and whether the source
+   variable was answered (`answered: false`) or answered differently
+   (`answered: true`). Write the dependency against a single-value answer; an
+   ANY/OR form does not exist yet.
 4. Write the gates: a criterion, a falsifier, a fallback. A gate without a
    falsifier is not a gate.
 5. Add a brief template and one illustrative replay case.

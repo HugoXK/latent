@@ -110,7 +110,25 @@
           "maximum": 1
         },
         "variable": { "type": ["string", "null"] },
-        "answered": { "type": "boolean", "default": false }
+        "answered": { "type": "boolean", "default": false },
+        "dependsOn": {
+          "type": "array",
+          "description": "Conditions on earlier answers. The question applies only when every condition holds (AND).",
+          "items": { "$ref": "#/$defs/question_dependency" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "question_dependency": {
+      "type": "object",
+      "description": "One condition: the named variable must equal this scalar value.",
+      "required": ["variable", "equals"],
+      "properties": {
+        "variable": { "type": "string" },
+        "equals": {
+          "type": ["string", "number", "boolean", "null"],
+          "description": "A scalar answer. Equality is Object.is, so arrays and objects are deliberately not expressible."
+        }
       },
       "additionalProperties": false
     }
