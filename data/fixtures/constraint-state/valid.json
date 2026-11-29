@@ -37,6 +37,30 @@
           "answered": false
         }
       ]
+    },
+    {
+      "question_id": "q_anaerobic",
+      "variable": "lab.anaerobic",
+      "unmet": [
+        {
+          "variable": "lab.oxygen",
+          "expected": false,
+          "actual": true,
+          "answered": true
+        }
+      ]
+    },
+    {
+      "question_id": "q_control",
+      "variable": "lab.control",
+      "unmet": [
+        {
+          "variable": "lab.induction",
+          "expected": null,
+          "actual": "IPTG",
+          "answered": true
+        }
+      ]
     }
   ],
   "updated_at": "2026-11-25T00:00:00Z",
