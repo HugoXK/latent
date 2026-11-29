@@ -18,7 +18,8 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import quote
 
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
@@ -28,11 +29,12 @@ REQUIRED_JOBS = ("spec", "node", "gate-tests")
 TRUSTED_WORKFLOW_PATH = ".github/workflows/ci.yml"
 
 
-def api(path: str, method: str = "GET", data: dict[str, Any] | None = None) -> Any:
+def api_abs(url: str, method: str = "GET", data: dict[str, Any] | None = None) -> Any:
+    """Call an absolute API path (used for other repositories' tags, #125)."""
     if not TOKEN:
         raise RuntimeError("GITHUB_TOKEN is required")
     request = urllib.request.Request(
-        f"{API}/repos/{REPO}{path}",
+        f"{API}{url}",
         method=method,
         data=json.dumps(data).encode() if data is not None else None,
         headers={
@@ -49,7 +51,11 @@ def api(path: str, method: str = "GET", data: dict[str, Any] | None = None) -> A
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors="replace")[:300]
-        raise RuntimeError(f"GitHub API {exc.code} {path}: {body}") from exc
+        raise RuntimeError(f"GitHub API {exc.code} {url}: {body}") from exc
+
+
+def api(path: str, method: str = "GET", data: dict[str, Any] | None = None) -> Any:
+    return api_abs(f"/repos/{REPO}{path}", method=method, data=data)
 
 
 def evaluate_jobs(jobs: list[dict[str, Any]]) -> tuple[bool, str]:
@@ -79,6 +85,50 @@ def evaluate_jobs(jobs: list[dict[str, Any]]) -> tuple[bool, str]:
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 USES_RE = re.compile(r"^(\s*)(-\s*)?uses:\s*(\S+)\s*(?:#.*)?$")
 BLOCK_HEADER_RE = re.compile(r"[|>](?:[+-]?\d*|\d*[+-]?)\s*(?:#.*)?$")
+
+
+def make_tag_resolver(
+    fetch: Callable[[str], Any],
+) -> Callable[[str, str], str]:
+    """Resolve `owner/repo[/path]@tag` to the commit the tag points at.
+
+    A 40-hex ref proves immutability, not provenance: any commit in the same
+    action repository passes `evaluate_ref_only()` on shape alone. Resolution
+    therefore goes through the API:
+
+        GET /repos/{owner}/{repo}/git/ref/tags/{tag}
+        -> .object; when .type == "tag" (an annotated tag), one more hop:
+        GET /repos/{owner}/{repo}/git/tags/{object.sha}
+        -> .object.sha must be the commit
+
+    Only `.object.type == "commit"` with a 40-hex SHA is accepted; a light tag
+    resolves in one call, an annotated tag in two, and the tag object's own SHA
+    is never accepted as a pin. `fetch` is injected so the tests can run offline
+    and every failure (HTTP error, unknown tag, wrong type) raises, which the
+    caller treats as fail-closed. Results are cached per run.
+    """
+    cache: dict[tuple[str, str], str] = {}
+
+    def resolve(action: str, tag: str) -> str:
+        key = (action, tag)
+        if key in cache:
+            return cache[key]
+        parts = action.split("/")
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            raise RuntimeError(f"{action} is not an owner/repo reference")
+        owner, repo = parts[0], parts[1]
+        ref = fetch(f"/repos/{owner}/{repo}/git/ref/tags/{quote(tag, safe='')}")
+        obj = (ref or {}).get("object") or {}
+        if obj.get("type") == "tag":
+            annotated = fetch(f"/repos/{owner}/{repo}/git/tags/{obj.get('sha')}")
+            obj = (annotated or {}).get("object") or {}
+        sha = str(obj.get("sha") or "")
+        if obj.get("type") != "commit" or not SHA_RE.match(sha):
+            raise RuntimeError(f"{action}@{tag} does not resolve to a commit")
+        cache[key] = sha
+        return sha
+
+    return resolve
 
 
 def _indent(line: str) -> int:
@@ -131,7 +181,11 @@ def ci_tokens(text: str) -> list[tuple[str, str, str]]:
     return tokens
 
 
-def evaluate_ref_only(base_text: str, head_text: str) -> tuple[bool, str]:
+def evaluate_ref_only(
+    base_text: str,
+    head_text: str,
+    resolve_pin: Callable[[str, str], str] | None = None,
+) -> tuple[bool, str]:
     """Accept only a tag -> commit SHA change on an unchanged `uses:` line.
 
     This is deliberately not a workflow exemption: it accepts exactly one shape,
@@ -139,10 +193,13 @@ def evaluate_ref_only(base_text: str, head_text: str) -> tuple[bool, str]:
     Every other difference keeps the bootstrap rejection, and an unprovable diff
     fails closed.
 
-    Limitation: it cannot tell a pin to the commit the current tag points at from
-    an older commit of the same action. A 40-hex ref is accepted on shape alone,
-    so the reviewer still verifies the tag -> SHA mapping (the API check in #117);
-    the offline parser sees only the text.
+    A 40-hex ref proves the pin is immutable, not that it is the commit the tag
+    points at (#125): any commit in the same action repository has the same shape.
+    When `resolve_pin` is given (the publisher always passes one), every accepted
+    pin is resolved through `GET /repos/{owner}/{repo}/git/ref/tags/{tag}` — one
+    `git/tags/<sha>` hop for an annotated tag — and must equal the pinned commit.
+    A mismatch, an unknown tag or any API failure rejects the run; the offline
+    parser without a resolver keeps its old shape-only contract for the tests.
     """
     base_tokens = ci_tokens(base_text)
     head_tokens = ci_tokens(head_text)
@@ -152,6 +209,7 @@ def evaluate_ref_only(base_text: str, head_text: str) -> tuple[bool, str]:
             f"ci.yml line count changed from {len(base_tokens)} to {len(head_tokens)}",
         )
     changed = 0
+    pins: list[tuple[str, str, str]] = []
     for index, (base_token, head_token) in enumerate(
         zip(base_tokens, head_tokens), start=1
     ):
@@ -161,14 +219,15 @@ def evaluate_ref_only(base_text: str, head_text: str) -> tuple[bool, str]:
             if base_token[1] == head_token[1]:
                 base_action, _, base_ref = base_token[2].rpartition("@")
                 head_action, _, head_ref = head_token[2].rpartition("@")
-                base_kind, _, _ = base_ref.partition(":")
-                head_kind, _, _ = head_ref.partition(":")
+                base_kind, _, base_tag = base_ref.partition(":")
+                head_kind, _, head_pin = head_ref.partition(":")
                 if (
                     base_action == head_action
                     and base_kind == "tag"
                     and head_kind == "sha"
                 ):
                     changed += 1
+                    pins.append((base_action, base_tag, head_pin))
                     continue
         return (
             False,
@@ -176,11 +235,40 @@ def evaluate_ref_only(base_text: str, head_text: str) -> tuple[bool, str]:
             f"({base_token[2]!r} -> {head_token[2]!r})",
         )
     if changed == 0:
-        return False, "ci.yml differs but no ref-only uses: pin was found"
+        differing = [
+            str(index)
+            for index, (base_token, head_token) in enumerate(
+                zip(base_tokens, head_tokens), start=1
+            )
+            if base_token != head_token
+        ]
+        where = ", ".join(differing[:8]) or "unknown"
+        return (
+            False,
+            f"ci.yml changed at line(s) {where} but the change is not a uses: "
+            "tag -> commit SHA pin",
+        )
+    if resolve_pin is not None:
+        for action, tag, pinned in pins:
+            try:
+                resolved = resolve_pin(action, tag)
+            except Exception as error:  # noqa: BLE001 - any failure means block
+                return (
+                    False,
+                    f"cannot resolve {action}@{tag} for pin {pinned}: {error}",
+                )
+            if resolved != pinned:
+                return (
+                    False,
+                    f"{action}@{tag} resolves to {resolved}, but ci.yml pins {pinned}",
+                )
     return True, f"ci.yml differs only by {changed} uses: ref pin(s) (tag -> commit SHA)"
 
 
-def evaluate_run(facts: dict[str, Any]) -> tuple[bool, str]:
+def evaluate_run(
+    facts: dict[str, Any],
+    resolve_pin: Callable[[str, str], str] | None = None,
+) -> tuple[bool, str]:
     """The triggering run must be the trusted ci workflow on this head.
 
     `workflow_run` matches a workflow by *name* and exposes no content hash, so a
@@ -208,7 +296,9 @@ def evaluate_run(facts: dict[str, Any]) -> tuple[bool, str]:
                 "unavailable to prove a ref-only change"
             )
         else:
-            ref_only, ref_detail = evaluate_ref_only(base_text, head_text)
+            ref_only, ref_detail = evaluate_ref_only(
+                base_text, head_text, resolve_pin=resolve_pin
+            )
             if not ref_only:
                 issues.append(f"ci.yml differs from the default branch: {ref_detail}")
     if not facts.get("pr_open"):
@@ -338,7 +428,12 @@ def main() -> None:
             "pr_base": str((pull.get("base") or {}).get("ref") or ""),
             "pr_head_sha": str((pull.get("head") or {}).get("sha") or ""),
         }
-        trust_ok, trust_detail = evaluate_run(facts)
+        # A pin is verified against its tag, not merely 40 hex (#125). The
+        # resolver caches per run and raises on any API failure, so the publisher
+        # fails closed rather than publishing an unproven pin.
+        trust_ok, trust_detail = evaluate_run(
+            facts, resolve_pin=make_tag_resolver(api_abs)
+        )
         jobs_ok, jobs_detail = evaluate_jobs(run_jobs(run_id))
         ok = trust_ok and jobs_ok
         detail = trust_detail if not trust_ok else jobs_detail
