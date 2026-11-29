@@ -397,6 +397,18 @@ export class Store {
     const term = query.trim().toLowerCase();
     if (term === "") return [];
     const limit = Math.max(1, Math.min(100, Math.trunc(options.limit ?? 20)));
+    // A node belongs to an owner when a live edge of that owner touches it:
+    // fragments and ideas carry no owner column yet (#198), so the graph is the
+    // scope. No ownerId keeps local mode's unscoped search.
+    let visible: Set<string> | null = null;
+    const ownerId = options.ownerId;
+    if (ownerId !== undefined) {
+      visible = new Set<string>();
+      for (const item of this.listEdges({ ownerId, includeDeleted: false })) {
+        visible.add(`${item.from.type}:${item.from.id}`);
+        visible.add(`${item.to.type}:${item.to.id}`);
+      }
+    }
     const fragmentRows = this.#db
       .prepare("SELECT data FROM fragments WHERE deleted_at IS NULL ORDER BY id")
       .all() as Row[];
@@ -426,10 +438,14 @@ export class Store {
           label: idea.title || idea.one_liner,
         })),
     ];
-    hits.sort((a, b) =>
+    const scoped =
+      visible === null
+        ? hits
+        : hits.filter((hit) => visible.has(`${hit.type}:${hit.id}`));
+    scoped.sort((a, b) =>
       `${a.type}:${a.id}`.localeCompare(`${b.type}:${b.id}`),
     );
-    return hits.slice(0, limit);
+    return scoped.slice(0, limit);
   }
 
   exportMemory(options: { ownerId?: string; now?: string } = {}): MemoryExport {

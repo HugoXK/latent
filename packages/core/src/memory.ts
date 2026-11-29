@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { newId } from "./ids.js";
 import type {
   Idea,
@@ -16,6 +18,26 @@ export const MEMORY_RELATIONS: readonly MemoryRelation[] = [
   "duplicates",
   "collided_with",
   "outcome_of",
+];
+
+/**
+ * Relations that may carry a *support* path. Semantic relations (a
+ * contradiction, a supersede, a duplicate, a collision) are records about the
+ * nodes, not ordinary connectivity, so they never make one node a support path
+ * to another (#198). The split is exported so callers and tests share it.
+ */
+export const CONNECTIVITY_RELATIONS: readonly MemoryRelation[] = [
+  "derived_from",
+  "references",
+  "supports",
+  "outcome_of",
+];
+
+export const SEMANTIC_RELATIONS: readonly MemoryRelation[] = [
+  "contradicts",
+  "supersedes",
+  "duplicates",
+  "collided_with",
 ];
 
 export class MemoryEdgeError extends Error {
@@ -40,6 +62,24 @@ export interface CreateEdgeInput {
 
 function nodeKey(ref: MemoryNodeRef): string {
   return `${ref.type}:${ref.id}`;
+}
+
+/**
+ * A deterministic id for a typed edge. An edge is identified by what it says
+ * (owner, endpoints, relation), not by when it was built, so two develop runs
+ * over the same idea mint the same id and the store's upsert keeps one row
+ * (#198). `provenance` is deliberately excluded: the same claim from the same
+ * developer is the same edge.
+ */
+export function stableEdgeId(
+  ownerId: string,
+  from: MemoryNodeRef,
+  to: MemoryNodeRef,
+  relation: MemoryRelation,
+): string {
+  const canonical = [ownerId, nodeKey(from), nodeKey(to), relation].join("|");
+  const digest = createHash("sha256").update(canonical).digest("hex");
+  return `edg_${digest.slice(0, 16)}`;
 }
 
 function assertNode(ref: MemoryNodeRef, label: "from" | "to"): void {
@@ -159,6 +199,7 @@ export function explainConnection(
   const graph = new Map<string, Neighbor[]>();
   const live = edges
     .filter(isLiveEdge)
+    .filter((edge) => CONNECTIVITY_RELATIONS.includes(edge.relation))
     .slice()
     .sort((a, b) => a.id.localeCompare(b.id));
 
@@ -214,42 +255,51 @@ export function developEdges(input: {
   const now = input.now ?? new Date().toISOString();
   const edges: MemoryEdge[] = [];
   if (input.fragmentId) {
+    const from: MemoryNodeRef = { type: "fragment", id: input.fragmentId };
+    const to: MemoryNodeRef = { type: "idea", id: input.idea.id };
     edges.push(
       createEdge(
         {
+          id: stableEdgeId(ownerId, from, to, "derived_from"),
           owner_id: ownerId,
-          from: { type: "fragment", id: input.fragmentId },
-          to: { type: "idea", id: input.idea.id },
+          from,
+          to,
           relation: "derived_from",
-          provenance: "develop",
+          provenance: `develop:${input.fragmentId}`,
         },
         now,
       ),
     );
   }
   for (const claimId of input.idea.claims) {
+    const from: MemoryNodeRef = { type: "idea", id: input.idea.id };
+    const to: MemoryNodeRef = { type: "claim", id: claimId };
     edges.push(
       createEdge(
         {
+          id: stableEdgeId(ownerId, from, to, "references"),
           owner_id: ownerId,
-          from: { type: "idea", id: input.idea.id },
-          to: { type: "claim", id: claimId },
+          from,
+          to,
           relation: "references",
-          provenance: "develop",
+          provenance: `develop:${claimId}`,
         },
         now,
       ),
     );
   }
   for (const gateId of input.idea.gate_ids ?? []) {
+    const from: MemoryNodeRef = { type: "idea", id: input.idea.id };
+    const to: MemoryNodeRef = { type: "gate", id: gateId };
     edges.push(
       createEdge(
         {
+          id: stableEdgeId(ownerId, from, to, "references"),
           owner_id: ownerId,
-          from: { type: "idea", id: input.idea.id },
-          to: { type: "gate", id: gateId },
+          from,
+          to,
           relation: "references",
-          provenance: "develop",
+          provenance: `develop:${gateId}`,
         },
         now,
       ),

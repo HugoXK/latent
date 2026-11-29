@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/index.js";
-import { createEdge } from "@latent/core";
+import { createEdge, developEdges } from "@latent/core";
 import type { Fragment, Idea, MemoryEdge } from "@latent/core";
 
 const NOW = "2026-11-27T00:00:00.000Z";
@@ -221,5 +221,51 @@ test("an existing v1 database migrates to v2 without losing fragments", () => {
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("repeated develop calls upsert the same edges instead of duplicating", () => {
+  const store = new Store(":memory:");
+  try {
+    store.putFragment(fragment);
+    store.putIdea(idea);
+
+    const first = developEdges({ idea, fragmentId: fragment.id, now: NOW });
+    const second = developEdges({
+      idea,
+      fragmentId: fragment.id,
+      now: "2026-11-28T00:00:00.000Z",
+    });
+    for (const item of first) store.putEdge(item);
+    for (const item of second) store.putEdge(item);
+
+    assert.equal(first.length, 1);
+    assert.equal(
+      store.listEdges({ ownerId: "local" }).length,
+      first.length,
+      "a repeated develop must not duplicate an edge",
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("searchMemory is owner scoped through the graph", () => {
+  const store = new Store(":memory:");
+  try {
+    store.putFragment(fragment);
+    store.putIdea(idea);
+    store.putEdge(edge("edg_scope0001", fragment.id, idea.id));
+
+    const mine = store.searchMemory("biosensor", { ownerId: "local" });
+    assert.deepEqual(
+      mine.map((hit) => `${hit.type}:${hit.id}`).sort(),
+      [`fragment:${fragment.id}`, `idea:${idea.id}`],
+    );
+
+    const other = store.searchMemory("biosensor", { ownerId: "bob" });
+    assert.deepEqual(other, [], "another owner must not see these nodes");
+  } finally {
+    store.close();
   }
 });
