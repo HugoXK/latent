@@ -344,3 +344,17 @@ test("memory search defaults to unscoped and only scopes with --owner", () => {
     "--owner scopes to that owner's graph, and this node has no edge",
   );
 });
+
+test("a missing idea or fragment exits 2, not 1", () => {
+  try {
+    const missingIdea = run(["show", "idea_nope"]);
+    assert.equal(missingIdea.status, 2, missingIdea.stderr);
+    assert.match(missingIdea.stderr, /idea not found: idea_nope/);
+
+    const missingFragment = run(["develop", "frg_nope"]);
+    assert.equal(missingFragment.status, 2, missingFragment.stderr);
+    assert.match(missingFragment.stderr, /fragment not found: frg_nope/);
+  } finally {
+    cleanup();
+  }
+});
