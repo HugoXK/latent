@@ -88,9 +88,10 @@ model could not be understood when it could, and the adapter lost a job outright
   reason: "model returned invalid JSON"`; on this branch the model's own verdict
   is read. Measured by running the base and the head verifier against the same
   claim over 32 reply shapes × 2 verdict bodies (64 runs): **10 runs flip
-  unsupported → supported, in six shapes**, and in every one of them the accepted
-  text is exactly the reply's one fenced block body — nothing is lifted from the
-  middle of a reply:
+  unsupported → supported, in ten shapes** (shapes 5, 6, 7, 12, 13, 14, 15, 16,
+  26 and 27, each on the supporting body; six families), and in every one of them
+  the accepted text is exactly the reply's one fenced block body — nothing is
+  lifted from the middle of a reply:
   - a backtick fence whose info string is not `json` (` ```js `, ` ```jsonc `);
   - a backtick fence with whitespace between the run and the info string
     (` ``` json `);
@@ -104,9 +105,17 @@ model could not be understood when it could, and the adapter lost a job outright
   The same 64 runs flip **5 shapes the other way**, `supported: true` →
   `false`: an unclosed backtick opener, a closing fence with no opener, and an
   opener or closer indented four spaces or by a tab. Those were the two-sided
-  strip's accidental acceptances. A further 15 runs keep `supported: false` both
-  ways but stop calling the reply unparseable and report the model's own
-  `reason`.
+  strip's accidental acceptances. A further **15 runs** keep `supported: false`
+  on both sides but change the `reason`, and they run in two opposite
+  directions:
+  - 10 runs (shapes 5, 6, 7, 12, 13, 14, 15, 16, 26 and 27 on the non-supporting
+    body — the same ten shapes that flip up): base `reason` is `"model returned
+    invalid JSON"`, head reports the model's own reason, `"the span does not
+    state the limit"`;
+  - 5 runs (shapes 9, 10, 11, 18 and 20 on the non-supporting body — the five
+    shapes that flip down): the opposite direction, base reports the model's own
+    reason and head reports `"model returned invalid JSON"`. They are the
+    reason-only face of those five down flips.
 
   The adapter half, measured on this head: the pre-`47572557` adapter
   (`stripFences` in `packages/adapters/src/model-reconstructor.ts`, one regex plus
@@ -126,14 +135,34 @@ model could not be understood when it could, and the adapter lost a job outright
   Reproduce: replace `{body}` in each of the 32 replies below with
   `{"supported":true,"reason":"the span states the limit"}`, then with
   `{"supported":false,"reason":"the span does not state the limit"}`. A run flips
-  **up** when `JSON.parse(oldStrip(reply))` throws and
-  `JSON.parse(stripCodeFences(reply))` does not; **down** the reverse. `oldStrip`
-  is `/^```(?:json)?\s*([\s\S]*?)\s*```$/i` against the trimmed reply, falling
-  back to the trimmed reply. Command run on a checkout with `node_modules` (the
-  comparator is 40 lines and is not committed, because this commit is ADR-only):
+  **up** when the base reading throws and `JSON.parse(stripCodeFences(reply))`
+  succeeds; **down** the reverse. The two halves read the base differently, and
+  that is why their down counts differ (5 for the verifier, 6 for the adapter):
+
+  - **Verifier** (10 up / 5 down / 15 reason-only / 34 same over 64 runs): the
+    base strip is the one `packages/core/src/verifier.ts` ships at `c4005b042`,
+    two one-sided replaces —
+    `text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")`. That
+    reading accepts an unclosed opener and a closer-only reply, so shapes 18 and
+    20 count as down here.
+  - **Adapter** (20 up / 6 down by run, 10 up / 3 down deduped): `oldStrip` is
+    the adapter's `/^```(?:json)?\s*([\s\S]*?)\s*```$/i` against the trimmed
+    reply, falling back to the trimmed reply. That reading rejects an unclosed
+    opener by itself, so shapes 18 and 20 are *same* here — the reason the
+    adapter has 3 down shapes and the verifier 5.
+
+  Commands run on a checkout with `node_modules` (the comparators are not
+  committed, because this commit is docs-only):
 
   ```
-  TMPDIR=/tmp/l139 ./node_modules/.bin/tsx /tmp/l139/ab-adapter-final.ts
+  TMPDIR=/tmp/l139 ./node_modules/.bin/tsx /tmp/l139/ab-verifier64.ts
+  # rows=64 UP=10 DOWN=5 reason-changed=15 same=34
+  # up runs=10 in shapes (10): 5,6,7,12,13,14,15,16,26,27
+  # down runs=5 in shapes (5): 9,10,11,18,20
+  # reason-only base-invalid -> head-model-reason (10 runs, 10 shapes): 5,6,7,12,13,14,15,16,26,27
+  # reason-only base-model-reason -> head-invalid (5 runs, 5 shapes): 9,10,11,18,20
+
+  TMPDIR=/tmp/l139 ./node_modules/.bin/tsx /tmp/l139/ab-adapter-crlf.ts
   runs=64 up=20 down=6 same=38 | shapes=32 up=10 down=3 same=19
   ```
 
@@ -176,6 +205,15 @@ model could not be understood when it could, and the adapter lost a job outright
 - A truncated reply is now rejected at both sites where one site used to accept
   it. That is a deliberate behaviour change for the verifier, pinned by
   `test_the_model_verifier_fails_closed_on_an_unclosed_backtick_fence`.
+- Line endings are normalised before the scan, and that is parity, not a new
+  acceptance. CRLF (and a lone CR) is read as `\n`, so
+  `"```json\r\n{…}\r\n```\r\n"` — the shape a Windows client or a proxy
+  produces — is unwrapped again. Base `c4005b042` read it too (`trim()` and the
+  strip's `\s*` ate the CR); an earlier head of this branch rejected it, which
+  is the regression `test_a_crlf_reply_is_unwrapped_like_the_lf_one` pins. A raw
+  CR inside JSON is whitespace, so `JSON.parse` reads the same body, and prose
+  after a CRLF closer still fails closed
+  (`test_crlf_after_the_closer_followed_by_prose_still_fails_closed`).
 - The helper is a line scanner: a fence inside an HTML comment or inside another
   fence is out of scope, as in ADR `0025`. A fence whose closing run is followed
   by prose is not unwrapped, so a chatty model reply keeps failing closed rather

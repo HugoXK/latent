@@ -30,7 +30,11 @@ export function stripCodeFences(text: string): string {
   const trimmed = text.trim();
   if (trimmed === "") return trimmed;
 
-  const lines = text.split("\n");
+  // A reply from a Windows client or a proxy carries CRLF line endings, and base
+  // `c4005b042` read those: `trim()` plus a `\s*` strip ate the CR. Normalising
+  // before the scan keeps a legal reply legal instead of reporting it unparseable.
+  const normalized = normalizeLineEndings(text);
+  const lines = normalized.split("\n");
   let start = 0;
   while (start < lines.length && (lines[start] ?? "").trim() === "") start += 1;
   const opener = openerRun(lines[start] ?? "");
@@ -47,7 +51,7 @@ export function stripCodeFences(text: string): string {
   // A single-line fence (```` ```json{"a":1}``` ````) never became a block in
   // CommonMark, but the two-sided strip this helper replaces read it, so keep
   // reading it. Multi-line text stops here and fails closed.
-  if (trimmed.includes("\n")) return trimmed;
+  if (normalized.includes("\n")) return trimmed;
   const body = singleLineBody(trimmed);
   return body === null ? trimmed : body;
 }
@@ -148,6 +152,27 @@ function singleLineBody(text: string): string | null {
 
 function isSpaceOrTab(character: string | undefined): boolean {
   return character === " " || character === "\t";
+}
+
+/**
+ * `text` with every line ending read as `\n`: `\r\n` and a lone `\r` both
+ * become one `\n`. CRLF is legal model output (a Windows client or a proxy in
+ * front of the model), and the base helper read it, so the scan normalises the
+ * endings before classifying lines. What the caller parses is unchanged in
+ * value: a raw CR inside JSON is whitespace, so `JSON.parse` sees the same body.
+ */
+function normalizeLineEndings(text: string): string {
+  if (!text.includes("\r")) return text;
+  const parts: string[] = [];
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] !== "\r") continue;
+    parts.push(text.slice(start, index), "\n");
+    if (text[index + 1] === "\n") index += 1;
+    start = index + 1;
+  }
+  parts.push(text.slice(start));
+  return parts.join("");
 }
 
 function isInfoCharacter(character: string | undefined): boolean {

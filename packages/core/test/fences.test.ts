@@ -67,6 +67,26 @@ test("a single-line fence is still read the way the old two-sided strip read it"
   assert.equal(stripCodeFences("~~~json\n" + payload + "\n~~~"), payload);
 });
 
+test("a CRLF reply is unwrapped like the LF one", () => {
+  // A reply that came through Windows or a proxy carries CRLF, and base
+  // `c4005b042` read it: `trim()` plus a `\s*` strip ate the CR. The line
+  // scan must not turn a legal reply into a fail-closed rejection, which would
+  // only show up in production.
+  const text = "```json\r\n" + payload + "\r\n```\r\n";
+  assert.equal(stripCodeFences(text), payload);
+  assert.equal(JSON.parse(stripCodeFences(text)).supported, true);
+});
+
+test("a lone CR is a line break as well", () => {
+  const text = "~~~\r" + payload + "\r~~~";
+  assert.equal(stripCodeFences(text), payload);
+});
+
+test("CRLF after the closer followed by prose still fails closed", () => {
+  const text = "```json\r\n" + payload + "\r\n```\r\nhere you go";
+  assert.equal(stripCodeFences(text), text);
+});
+
 test("an empty reply stays empty", () => {
   assert.equal(stripCodeFences("   \n  "), "");
 });
