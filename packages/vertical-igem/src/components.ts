@@ -1,3 +1,5 @@
+import { escapeMarkdownCell } from "@latent/core";
+
 export type EvidenceGrade = "A" | "B" | "C";
 export type ComponentDecision = "reuse" | "recharacterise" | "build";
 
@@ -95,7 +97,7 @@ export function renderComponentTableMarkdown(table: ComponentTable): string {
   const rows = table.rows
     .map(
       (row) =>
-        `| ${row.component.name} | ${row.component.source} | ${row.component.grade} | ${row.decision} | ${row.estimated_weeks} | ${row.estimated_cost_usd} |`,
+        `| ${escapeMarkdownCell(row.component.name)} | ${escapeMarkdownCell(row.component.source)} | ${escapeMarkdownCell(row.component.grade)} | ${escapeMarkdownCell(row.decision)} | ${row.estimated_weeks} | ${row.estimated_cost_usd} |`,
     )
     .join("\n");
   return [
