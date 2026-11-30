@@ -144,9 +144,16 @@ def parse_verdict(body: str) -> str | None:
             # line's container. A blank line ends neither.
             while list_columns and indent < list_columns[-1]:
                 list_columns.pop()
-            item_column = list_content_column(expanded, indent)
-            if item_column is not None:
-                list_columns.append(item_column)
+            # A line at four spaces past its container is an indented code block in
+            # GFM even when it starts with `-` or `1.`, so it opens no item. Trusting
+            # the marker at any indent let a code block raise the container and hand
+            # the `Verdict:` beneath it to `VERDICT_LINE_RE` — a fail-open, because
+            # GitHub renders that line as code (#248).
+            container_now = list_columns[-1] if list_columns else 0
+            if indent <= container_now + 3:
+                item_column = list_content_column(expanded, indent)
+                if item_column is not None:
+                    list_columns.append(item_column)
         container = list_columns[-1] if list_columns else 0
         marker = FENCE_RE.match(stripped)
         if marker:

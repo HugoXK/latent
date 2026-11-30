@@ -4,10 +4,10 @@
 - Date: 2026-11-30
 - Owner: HugoXK
 - Issue: #240
-- Numbering: `0026` is taken by the open PR #250 for #232
+- Numbering: `0026` is taken by `#250` for `#232`, merged as `6c244ee`
   (`docs/decisions/0026-review-policy-authors.md`), and `0027` is unused; this ADR
-  keeps `0028`, the number this PR was opened with, rather than colliding with an
-  in-flight file.
+  keeps `0028`, the number it was opened with, rather than renumbering a decision
+  already under review.
 
 ## Context
 
@@ -57,10 +57,10 @@ inside a fenced block, which is exactly the fail-open `#231` removed.
    It cannot open a fence, and a `Verdict:` line in it does not score — the reader
    sees it as code, so the gate must too. That is what keeps a four-space block at
    the margin fail-closed while letting a verdict *after* it score. The bound is on
-   what the scanner tracks, not on what GFM renders: a line that only *looks* like
-   a list item (four spaces in, inside an indented code block) still pushes a
-   container, so a `Verdict:` line under it scores although GitHub shows it as code.
-   That is pre-existing and untouched here; `#248` is that defect.
+   what the scanner tracks, and the same bound now gates a list marker: a line only
+   opens an item within three columns of its container, so a marker inside an
+   indented code block stays code and the `Verdict:` line under it does not score,
+   matching what GitHub renders (#248).
 4. **The closing rule is untouched.** `review_gate.py`'s close condition still
    requires the same marker character, a run at least as long, `indent <= 3` after
    `expandtabs(4)`, and nothing after the run. That column is absolute, not
