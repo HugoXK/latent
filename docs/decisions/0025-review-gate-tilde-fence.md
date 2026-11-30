@@ -31,6 +31,10 @@ list-indented, unclosed and blockquote-adjacent all scored `PASS` in the probe o
    long as the one that opened it; any other marker run inside a fence is
    content. CommonMark's both fence characters, and the run length rule is the
    one that keeps ```` ``` ```` from being closed by a shorter ```` `` ````.
+   A closing line holds the run and optional spaces and nothing else: `~~~~ text`
+   is a paragraph *inside* the fence, not a close (the `#231` finding in
+   `7268662122`). Without that rule a doc snippet rendered as a code block can
+   lift the fence and expose the verdict under it.
 2. **The direction is fail-closed.** A line that looks like a fence can only ever
    *hide* material, never reveal it: the quoted-PASS cases score `None`, and a
    `~~~` line inside a ``` fence does not lift that fence. When the two readings
@@ -62,6 +66,9 @@ review is not required.
   passing unchanged.
 - A mixed-marker body (a ``` fence containing `~~~`) fails closed: the fence is
   held open until a backtick run closes it.
+- A closing candidate with trailing text (`~~~~ text`, ```` ```` text ````) does
+  not close. An opening line may carry an info string — CommonMark allows it only
+  there — so the asymmetry is deliberate and in the fail-closed direction.
 - The scanner remains a line scanner, not a Markdown renderer. A fence inside an
   HTML comment, or an indented code block without a marker, is out of scope —
   `#227` and the close-record tests pin the comment case for issue parsing, not

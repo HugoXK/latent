@@ -113,9 +113,17 @@ def parse_verdict(body: str) -> str | None:
         marker = FENCE_RE.match(stripped)
         if marker:
             run = marker.group("marker")
+            # CommonMark: a closing fence line holds the run and optional spaces,
+            # nothing else. "~~~~ text" is therefore a *paragraph* while a fence is
+            # open, not a close, so accepting it turned the prose under it back
+            # into scored verdict lines — the same fail-open #140 forbids.
             if fence is None:
                 fence = run
-            elif run[0] == fence[0] and len(run) >= len(fence):
+            elif (
+                run[0] == fence[0]
+                and len(run) >= len(fence)
+                and not stripped[len(run) :].strip()
+            ):
                 fence = None
             continue
         if fence is not None:

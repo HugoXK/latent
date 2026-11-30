@@ -63,6 +63,17 @@ class TildeFenceControlTests(unittest.TestCase):
         )
         self.assertEqual(review_gate.parse_verdict(body), "REQUEST_CHANGES")
 
+    def test_a_tilde_close_with_trailing_text_keeps_the_fence_open(self) -> None:
+        # CommonMark: a closing fence line is the run plus optional spaces. The
+        # line below is a paragraph inside the fence, so the PASS after it is
+        # still quoted text and must score nothing.
+        body = f"~~~\nfenced example\n~~~~ text\n{PASS_LINE}\n"
+        self.assertIsNone(review_gate.parse_verdict(body))
+
+    def test_a_backtick_close_with_trailing_text_keeps_the_fence_open(self) -> None:
+        body = f"```\nfenced example\n```` text\n{PASS_LINE}\n"
+        self.assertIsNone(review_gate.parse_verdict(body))
+
     def test_a_tilde_run_does_not_close_a_backtick_fence(self) -> None:
         # Fails closed: a mixed marker must not lift the fence and expose the
         # quoted PASS that follows it.
