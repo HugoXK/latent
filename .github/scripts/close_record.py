@@ -68,23 +68,26 @@ def visible_lines(body: str):
     block hide every closer after the fence, which is the opposite of what a
     browser shows (#225 review B4). So both states are tracked here, and a line
     that closes a comment hides its remainder: the HTML block ends on that line
-    and the rest of it is not parsed as Markdown either.
+    and the rest of it is not parsed as Markdown either. Inside a comment the
+    comment state wins: a fence marker there is comment text and opens nothing,
+    because the marker-first order let one masked ` ``` ` swallow the real closer
+    after `-->` (#225 review B6).
     """
     fence: tuple[str, int] | None = None
     in_comment = False
     for raw in (body or "").splitlines():
+        if in_comment:
+            if "-->" in raw:
+                in_comment = False
+            continue
         marker = FENCE_RE.match(raw)
-        run = marker.group("marker") if marker else ""
         if fence is not None:
+            run = marker.group("marker") if marker else ""
             if marker and run[0] == fence[0] and len(run) >= fence[1] and not marker.group("info").strip():
                 fence = None
             continue
         if marker:
-            fence = (run[0], len(run))
-            continue
-        if in_comment:
-            if "-->" in raw:
-                in_comment = False
+            fence = (marker.group("marker")[0], len(marker.group("marker")))
             continue
         line = raw
         while True:
@@ -140,22 +143,29 @@ def closing_issues(body: str) -> list[int]:
 
 def target_issues(
     candidates: list[int], lookup: "Callable[[int], dict[str, Any] | None]"
-) -> list[int]:
-    """Keep only numbers that are closed issues — never a pull request.
+) -> tuple[list[int], list[int]]:
+    """Split the candidates into `(targets, unresolved)`.
 
     GitHub does not close a pull request for `Fixes #<pr>`, so treating a PR
-    number as a delivery target would write a false record. A lookup that fails
-    or returns nothing is skipped, not guessed.
+    number as a delivery target would write a false record; an open issue is no
+    target either. A lookup that *fails* is neither: the number is returned as
+    unresolved so the caller can hold it, because dropping it wrote no record and
+    left the run green — the fail-open this module exists to prevent (#225 review
+    B5).
     """
     targets: list[int] = []
+    unresolved: list[int] = []
     for number in candidates:
         issue = lookup(number)
-        if not issue or "pull_request" in issue:
+        if issue is None:
+            unresolved.append(number)
+            continue
+        if "pull_request" in issue:
             continue
         if str(issue.get("state") or "") != "closed":
             continue
         targets.append(number)
-    return targets
+    return targets, unresolved
 
 
 def evaluate(facts: dict[str, Any]) -> dict[str, Any]:
@@ -386,19 +396,29 @@ def ensure_label() -> None:
         pass
 
 
-def hold_unreadable(pr: Any, scanned: list[int]) -> int:
-    """Label and fail on every issue GitHub closed that the body scan missed.
+def hold_unreadable(pr: Any, recorded: set[int]) -> int:
+    """Label and fail on every issue GitHub closed that got no record.
 
     `main()` used to exit 0 and print one line when the scan read nothing, so a
     card GitHub closed left the job green with no record and no signal. The scan is
-    the reconstruction; the pull request's closing references are the fact. When
-    they disagree the card gets `record-pending`, a warning annotation is written
-    and the step fails (#225 review B2).
+    the reconstruction; the pull request's closing references are the fact, and
+    `recorded` is what this run actually delivered — a posted record, an existing
+    one, or a card held with `record-pending`. Comparing the fact against the *scan*
+    instead hid every target that was read but never written (#225 review B5).
+    An unanswerable call is fail-closed too: with no fact to check against, the
+    record cannot be verified, so the warning is written and the step fails. A
+    re-run re-labels and fails again, which is idempotent for the label and noisy
+    for the job — deliberate, since silence is the defect.
     """
     closed = github_closing_issues(int(pr)) if pr else None
     if closed is None:
-        return 0
-    missed = [number for number in closed if number not in set(scanned)]
+        print(
+            "::warning file=.github/scripts/close_record.py::"
+            f"close-record: cannot read the closing references of #{pr}; "
+            "the delivery record cannot be verified"
+        )
+        return 1
+    missed = [number for number in closed if number not in recorded]
     for number in missed:
         print(
             "::warning file=.github/scripts/close_record.py::"
@@ -427,13 +447,19 @@ def main() -> None:
         else None
     )
     scanned = closing_issues(str(pull.get("body") or ""))
-    targets = target_issues(scanned, lookup_issue)
-    missed = hold_unreadable(pull.get("number"), scanned) if merged else 0
+    targets, unresolved = target_issues(scanned, lookup_issue)
+    recorded: set[int] = set()
+    if merged:
+        for number in unresolved:
+            print(
+                "::warning file=.github/scripts/close_record.py::"
+                f"close-record: cannot read #{number}, so it is held record-pending"
+            )
+            ensure_label()
+            api(f"/issues/{number}/labels", "POST", {"labels": [RECORD_PENDING_LABEL]})
+            recorded.add(number)
     if not targets:
         print("close-record: ignore — no closed issue is targeted")
-        if missed:
-            sys.exit(1)
-        return
     for issue in targets:
         result = evaluate(
             {
@@ -451,6 +477,7 @@ def main() -> None:
         print(f"close-record: #{issue} {result['action']} — {result['reason']}")
         if result["action"] == "post":
             api(f"/issues/{issue}/comments", "POST", {"body": result["record"]})
+            recorded.add(issue)
         elif result["action"] == "hold":
             ensure_label()
             api(
@@ -458,7 +485,12 @@ def main() -> None:
                 "POST",
                 {"labels": [RECORD_PENDING_LABEL]},
             )
-    if missed:
+            recorded.add(issue)
+        elif merged:
+            # `ignore` on a merged pull request means the record is already there.
+            recorded.add(issue)
+    missed = hold_unreadable(pull.get("number"), recorded) if merged else 0
+    if missed or unresolved:
         sys.exit(1)
 
 

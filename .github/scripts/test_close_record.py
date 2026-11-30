@@ -111,9 +111,18 @@ class DeliveryRecordTests(unittest.TestCase):
             225: {"number": 225, "state": "closed", "pull_request": {"url": "x"}},
             226: {"number": 226, "state": "open"},
         }
-        self.assertEqual(
-            close_record.target_issues([212, 225, 226], lookup.get), [212]
+        targets, unresolved = close_record.target_issues([212, 225, 226], lookup.get)
+        self.assertEqual(targets, [212])
+        self.assertEqual(unresolved, [])
+
+    def test_an_unreadable_lookup_is_unresolved_not_a_silent_skip(self) -> None:
+        # A 502 is not "not a closed issue": it is an unknown, and an unknown
+        # target has to be held, never dropped (#225 review B5).
+        targets, unresolved = close_record.target_issues(
+            [212, 5001], lambda number: None if number == 5001 else {"state": "closed"}
         )
+        self.assertEqual(targets, [212])
+        self.assertEqual(unresolved, [5001])
 
 
 class CommentScanningTests(unittest.TestCase):
@@ -151,6 +160,17 @@ class CommentScanningTests(unittest.TestCase):
     def test_a_closed_comment_outside_a_fence_hides_only_itself(self) -> None:
         body = "<!--\nFixes #123\n-->\nFixes #212\n"
         self.assertEqual(close_record.closing_issues(body), [212])
+
+    def test_a_fence_marker_inside_an_html_comment_is_comment_text(self) -> None:
+        # GitHub renders these markers as comment text, so they open no fence and
+        # the real closer after `-->` still counts. Reading the fence branch first
+        # left the fence open for the rest of the body (#225 review B6).
+        self.assertEqual(
+            close_record.closing_issues("<!--\n```\n-->\nFixes #215\n"), [215]
+        )
+        self.assertEqual(
+            close_record.closing_issues("<!--\n~~~\n-->\nFixes #215\n"), [215]
+        )
 
     def _find_verdict(self, comments: list[dict[str, object]]) -> dict[str, object] | None:
         """`find_verdict` with the API replaced by fixtures: no network."""
@@ -260,10 +280,16 @@ class MainSeamTests(unittest.TestCase):
     """
 
     def _drive(
-        self, body: str, closed_by_github: list[int] | None, card_comments: list[dict[str, object]] | None = None
+        self,
+        body: str,
+        closed_by_github: list[int] | None,
+        card_comments: list[dict[str, object]] | None = None,
+        lookup_fail: set[int] | None = None,
+        graphql_error: bool = False,
     ) -> tuple[int, list[tuple[str, str, object]], bool]:
         import json
         import os
+        import re
         import tempfile
 
         event = {
@@ -281,6 +307,7 @@ class MainSeamTests(unittest.TestCase):
         handle.close()
         calls: list[tuple[str, str, object]] = []
         comments = card_comments or []
+        unreadable = lookup_fail or set()
 
         def fake_api(path: str, method: str = "GET", data: object = None) -> object:
             calls.append((method, path, data))
@@ -292,17 +319,27 @@ class MainSeamTests(unittest.TestCase):
                 return [{"id": 9, "user": {"login": "HugoXK-bot"}, "body": f"Verdict: PASS at {HEAD}\n"}]
             if "/comments" in path:
                 return comments
+            card = re.fullmatch(r"/issues/(\d+)", path)
+            if card and int(card.group(1)) in unreadable:
+                raise RuntimeError(f"GitHub API 502 {path}: Bad Gateway")
             return {"number": 212, "state": "closed"}
+
+        def fake_graphql(query: str, variables: dict[str, object]) -> object:
+            raise RuntimeError("GitHub API 502 /graphql: Bad Gateway")
 
         originals = (
             close_record.api,
             close_record.github_closing_issues,
+            close_record.graphql,
             close_record.REPO,
             close_record.required_reviewer,
             os.environ.get("GITHUB_EVENT_PATH"),
         )
         close_record.api = fake_api  # type: ignore[assignment]
-        close_record.github_closing_issues = lambda pr: closed_by_github  # type: ignore[assignment]
+        if graphql_error:
+            close_record.graphql = fake_graphql  # type: ignore[assignment]
+        else:
+            close_record.github_closing_issues = lambda pr: closed_by_github  # type: ignore[assignment]
         close_record.REPO = "HugoXK/latent"
         close_record.required_reviewer = lambda: "HugoXK-bot"  # type: ignore[assignment]
         os.environ["GITHUB_EVENT_PATH"] = handle.name
@@ -316,6 +353,7 @@ class MainSeamTests(unittest.TestCase):
             (
                 close_record.api,
                 close_record.github_closing_issues,
+                close_record.graphql,
                 close_record.REPO,
                 close_record.required_reviewer,
                 previous,
@@ -359,6 +397,29 @@ class MainSeamTests(unittest.TestCase):
             [path for method, path, data in calls if method == "POST" and path.endswith("/comments")],
             [],
         )
+
+    def test_an_unreadable_target_lookup_holds_the_card_and_fails(self) -> None:
+        # The scan read #5001 and GitHub says it closed, but the issue lookup
+        # answers 502. Nothing was written, so the card is held and the step fails;
+        # comparing GitHub's set against the *scan* made this look recorded (#225
+        # review B5).
+        _, calls, failed = self._drive(
+            "Fixes #5001\n", [5001], lookup_fail={5001}
+        )
+        self.assertTrue(failed)
+        labels = [data for method, path, data in calls if method == "POST" and path.endswith("/labels")]
+        self.assertIn({"labels": ["record-pending"]}, labels)
+        self.assertEqual(
+            [path for method, path, data in calls if method == "POST" and path.endswith("/comments")],
+            [],
+        )
+
+    def test_an_unanswerable_closing_reference_read_fails_closed(self) -> None:
+        # No fact to check the scan against is not a licence to stay green: the
+        # record cannot be verified, so the run reports it and fails (#225 review
+        # B5). The record for the readable body is still written.
+        _, calls, failed = self._drive("Fixes #212\n", None, graphql_error=True)
+        self.assertTrue(failed)
 
 
 if __name__ == "__main__":
