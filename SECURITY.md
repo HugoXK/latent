@@ -56,3 +56,10 @@ GitHub keeps them after branch deletion and no pipeline builds them.
 `868fbc399a0b` is a known, non-credential fixture hit — a synthetic replay request
 key in `data/model-replay/<64-hex>.json`, removed from the tree in #98, with no
 allowlist in `.gitleaks.toml` (#100, [ADR 0023](docs/decisions/0023-secret-scan-scope.md)).
+
+## Release integrity
+
+A signing key shipped inside a release authenticates only when its fingerprint is
+**pinned and announced out of band**, because whoever can replace the key asset can
+replace the fingerprint asset with it — the pinned, out-of-band value is what turns
+the comparison into authentication rather than trust-on-first-use.
