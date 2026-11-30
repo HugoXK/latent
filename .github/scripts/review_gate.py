@@ -40,6 +40,7 @@ VERDICT_LINE_RE = re.compile(
     r"^(?:Verdict\s*:\s*|##\s*Review\s*[—-]\s*)(PASS|REQUEST_CHANGES)\b",
     re.IGNORECASE,
 )
+FENCE_RE = re.compile(r"^(?P<marker>`{3,}|~{3,})")
 WITHDRAW_RE = re.compile(
     r"\b(withdraw|withdrawn|retract|retracted|supersede|superseded|void)\b",
     re.IGNORECASE,
@@ -99,15 +100,25 @@ def parse_verdict(body: str) -> str | None:
     marker before that line makes the comment score nothing.
     """
     lines = (body or "").splitlines()
-    in_fence = False
+    # A fence is opened and closed by the same marker run: three or more
+    # backticks or tildes, CommonMark's both. Tildes were read as prose, so a
+    # quoted PASS inside one scored as a verdict (#140). The marker is tracked
+    # rather than toggled, so a `~~~` line inside a ``` fence cannot close it by
+    # mistake: the safe direction is always "nothing scores".
+    fence: str | None = None
     verdict: str | None = None
     verdict_index = -1
     for index, raw in enumerate(lines):
         stripped = raw.strip()
-        if stripped.startswith("```"):
-            in_fence = not in_fence
+        marker = FENCE_RE.match(stripped)
+        if marker:
+            run = marker.group("marker")
+            if fence is None:
+                fence = run
+            elif run[0] == fence[0] and len(run) >= len(fence):
+                fence = None
             continue
-        if in_fence:
+        if fence is not None:
             continue
         if raw.lstrip().startswith(">"):
             continue
