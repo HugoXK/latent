@@ -83,9 +83,21 @@ function tsType(schema: JsonSchema, ctx: Context, depth = 0): string {
   if (schema.$ref !== undefined) {
     if (schema.$ref.startsWith("#/$defs/")) {
       const name = schema.$ref.slice("#/$defs/".length);
-      return ctx.defs.get(name) ?? "unknown";
+      const local = ctx.defs.get(name);
+      if (local === undefined) {
+        throw new Error(
+          `unresolved $ref ${JSON.stringify(schema.$ref)}: no \`$defs.${name}\` in this schema; extend scripts/generate-schema-types.ts or fix the reference`,
+        );
+      }
+      return local;
     }
-    return ctx.refs.get(schema.$ref) ?? "unknown";
+    const referenced = ctx.refs.get(schema.$ref);
+    if (referenced === undefined) {
+      throw new Error(
+        `unresolved $ref ${JSON.stringify(schema.$ref)}: no schema in data/schemas declares that \`$id\`; extend scripts/generate-schema-types.ts or fix the reference`,
+      );
+    }
+    return referenced;
   }
   if (schema.const !== undefined) return JSON.stringify(schema.const);
   if (schema.enum !== undefined) {
@@ -139,7 +151,6 @@ function declaration(name: string, schema: JsonSchema, ctx: Context): string {
 function generate(): string {
   const files = readdirSync(SCHEMA_DIR)
     .filter((name) => name.endsWith(".schema.json"))
-    .sort()
     .sort();
   const schemas = files.map((file) => {
     const schema = JSON.parse(
@@ -187,10 +198,11 @@ export function renderSchemaTypes(): string {
 const invokedDirectly =
   process.argv[1] !== undefined &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-const output = renderSchemaTypes();
-const check = process.argv.includes("--check");
 
-if (invokedDirectly && check) {
+// Rendering reads data/schemas, so only do it when this file is the entry point:
+// an importer (the drift test) calls renderSchemaTypes() itself.
+if (invokedDirectly && process.argv.includes("--check")) {
+  const output = renderSchemaTypes();
   let existing = "";
   try {
     existing = readFileSync(OUT, "utf8");
@@ -211,6 +223,7 @@ if (invokedDirectly && check) {
   }
   console.log("generated schema types are up to date");
 } else if (invokedDirectly) {
+  const output = renderSchemaTypes();
   mkdirSync(join(ROOT, "packages/core/src/generated"), { recursive: true });
   writeFileSync(OUT, output);
   console.log(`wrote ${OUT.replace(`${ROOT}/`, "")}`);
