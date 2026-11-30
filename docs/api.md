@@ -241,7 +241,8 @@ The compiler refuses to write if any of the four validators fails:
 ## CLI
 
 Shipped in `v0.2 alpha` (this list is checked against `apps/cli/src/index.ts`; the
-`## Claim audit` table below carries the line for each one):
+`## Claim audit` table below carries a line for the commands whose behaviour is a
+claim worth checking):
 
 ```
 latent capture <text> [--json]
