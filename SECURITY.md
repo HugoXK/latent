@@ -19,7 +19,7 @@ will be agreed with you.
 In scope:
 
 - authentication, sessions, CSRF and token handling;
-- encryption at rest for fragments, blobs and provider keys;
+- encryption at rest for fragments, blobs and provider keys (planned #168; nothing in this repository encrypts today);
 - the claim ledger, verifiers and gate engine (including bypasses);
 - provider consent and the redaction of private data;
 - prompt injection through retrieved content;

@@ -240,29 +240,30 @@ The compiler refuses to write if any of the four validators fails:
 
 ## CLI
 
-Shipped in `v0.2 alpha`:
+Shipped in `v0.2 alpha` (this list is checked against `apps/cli/src/index.ts`; the
+`## Claim audit` table below carries the line for each one):
 
 ```
-latent capture <text>
-latent develop <fragment-id>
+latent capture <text> [--json]
+latent develop <fragment-id> [--json]
 latent ask <idea-id>                        # highest-information-gain question
 latent answer <idea-id> <variable> <value>  # answer a blocking constraint
-latent constraints <idea-id>                # state, blocking set, next question
+latent constraints <idea-id> [--json]       # state, blocking set, next question
 latent confirm <idea-id> <assumption-id> | --all [--refute]
 latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."]
 latent brief <idea-id> [--format md|json|html] [--verify]
 latent spec <idea-id> [--format md|json]
-latent ledger export <idea-id> [--format jsonl|md]
+latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent show <id>
+latent eval validate <fixture.json>
+latent memory search <query> [--owner <id>]
+latent memory connect <from-id> <to-id> [--depth N]
+latent memory export [--owner <id>]
+latent memory delete <fragment-id> [--mark]
 ```
 
-Targeted for `v0.3+`:
-
-```
-latent export <idea-id> --out <dir>
-latent memory search <query>
-latent job list [--status running]
-```
+A command not on that list is not shipped; see `## Planned` for the ones that are
+still design.
 
 Exit codes:
 
@@ -272,8 +273,39 @@ Exit codes:
 | `1` | Validation error (schema, units, citations) |
 | `2` | Not found |
 | `3` | Gate blocked (a hard gate is `fail` or `unknown`) |
-| `4` | Auth error |
-| `5` | Provider or runtime error |
+| `4` | Auth error — not produced today (planned #164) |
+| `5` | Provider or runtime error — not produced today (planned #179) |
+
+`0`, `1`, `2` and `3` are the reachable codes. `1` and `3` are literal
+`process.exit(<n>)` calls in `apps/cli/src/index.ts` (`:696`, `:725`, `:732`, and
+the `3`s at `:682`–`:704`); `2` has no literal because it is thrown as
+`CliError(..., 2)` at `:128`, `:263`, `:334`, `:519`, `:592` and `:598`, and the
+top-level handler exits with `error.code` at `:732`. `4` and `5` have no code path
+at all — an auth error and a provider error both surface today as `1`, and the row
+says so instead of listing a promise as if it shipped. Unifying the exit-code
+contract is #186.
+
+### `--json` contract
+
+`--json` is a per-command promise, not a global switch: each command below either
+answers a parseable document on stdout or refuses with an empty stdout and a
+plain-text reason on stderr. Nothing in this table is aspirational — a command
+whose failure path does not produce the stated form is a bug in the table (#186
+covers the unification of the error envelope).
+
+| Command | `--json` output | Failure writes |
+|---|---|---|
+| `latent capture <text> --json` | one JSON object on stdout: `{ "id": "frg_…", "status": "captured" }` | an empty text exits `1` with `usage: latent capture <text>` on stderr and empty stdout |
+| `latent develop <fragment-id> --json` | one JSON object on stdout: the idea `id`, `blocking`, `hypotheses`, `assumptions`, `questions`, `gates` | exit `1` or `2`; a biosafety refusal is the one JSON envelope (`{"error":{"code":"BIOSAFETY_BLOCKED",…}}`), every other refusal is plain text on stderr |
+| `latent brief <idea-id> --format json` | the compiled brief as JSON on stdout | exit `3`, empty stdout, plain-text `blocking constraints:` lines on stderr |
+| `latent ledger export <idea-id> --json` | JSON Lines on stdout, one claim object per line | exit `1` or `2`, empty stdout, plain-text reason on stderr |
+| `latent constraints <idea-id> --json` | one JSON object on stdout: `idea_id`, `state`, blocking set, next question | exit `2`, empty stdout, plain-text reason on stderr |
+| any command, missing id | — | exit `2`, empty stdout, `idea not found: <id>` / `fragment not found: <id>` on stderr |
+
+The matching test is `apps/cli/test/cli.test.ts` › *`--json` is a per-command
+contract and failures stay plain text*: it runs all five rows twice where a
+failure is reachable and asserts the exact form above, so the table cannot drift
+from the binary in either direction.
 
 ### Biosafety refusals
 
@@ -290,6 +322,50 @@ $ latent develop idea_01h... --json
 Without `--json` the refusal is one line, `BIOSAFETY_BLOCKED: <category>`. In both
 forms the matched term and the fragment text stay off stderr, and the
 `biosafety.refused` event records only `category` and `bsl`.
+
+## Claim audit
+
+Every row that says `implemented` names the file and line it can be checked at;
+`test -f` on that path must succeed. Anything the code does not do is `planned`
+with the issue that will do it, or `removed` if this repository will not do it.
+
+| 声明 | 状态 | 证据 |
+|---|---|---|
+| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:241` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:259` |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:450` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:466` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:555` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:568` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:612` |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:509` |
+| a biosafety refusal is machine-readable with `--json` | implemented | `apps/cli/src/index.ts:706` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:434` |
+| the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts:124` |
+| `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:108` |
+| authentication, sessions and token handling | planned #164 | — |
+| encryption at rest for fragments, blobs and provider keys | planned #168 | — |
+| owner isolation across tenants | planned #170 | — |
+| idempotency keys and pagination on the HTTP API | planned #170 | — |
+| `latent export <idea-id> --out <dir>` | planned #187 | — |
+| `latent job list [--status running]` | planned #187 | — |
+| `latent list`, `latent status`, `latent verify` | planned #187 | — |
+
+`docs/security.md` keeps its own control-status column under #156; this table
+does not repeat it.
+
+## Planned
+
+Still design, not shipped. Each row names the issue that will land it, so a
+reader can tell a missing feature from an undocumented one.
+
+| Command | What it adds | Issue |
+|---|---|---|
+| `latent export <idea-id> --out <dir>` | write an idea as a portable directory | #187 |
+| `latent job list [--status running]` | list incubation and research jobs | #187 |
+| `latent list`, `latent status`, `latent verify` | finish the loop outside `show` | #187 |
+| `latent capture --voice/--image/--link` | non-text capture with local transcription | #190 |
+| `latent` with an auth token | a `--token` flag once the server authenticates | #164 |
 
 ## Jobs and callbacks
 

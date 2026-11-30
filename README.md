@@ -383,10 +383,13 @@ Full workstreams, open questions and exit criteria: [docs/roadmap.md](docs/roadm
 ## Security and privacy
 
 Thoughts are among the most sensitive data a person has. Latent is **local-first**
-by default, encrypts secrets at rest, redacts logs, and never sends a private
-fragment to a third-party model without an explicit, per-provider setting.
+by default: the store and the CLI run on your machine, and no private fragment is
+sent to a third-party model without an explicit, per-provider setting. Encryption
+at rest (**planned** #168) and runtime log redaction (**planned** #205) are not
+shipped yet, and this page does not claim them.
 
-- No secrets in git; `.env` is ignored; logs are redacted.
+- No secrets in git; `.env` is ignored; recorded replay fixtures are redacted
+  (runtime log redaction is planned #205).
 - Retrieved content is treated as **untrusted**; it cannot rewrite the ledger or
   the gates.
 - Science verticals carry a biosafety and dual-use classifier; unsafe directions
