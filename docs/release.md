@@ -102,7 +102,7 @@ announces the release identity, not only inside the release it signs.
 **The fingerprint is not provisioned yet.** There is no value in this document and
 none is invented: when the owner provisions `RELEASE_GPG_PRIVATE_KEY` and
 `RELEASE_GPG_FINGERPRINT`, the release publishes the asset and announces the value
-out of band. The provisioning step is tracked on #212 together with the Owner
+out of band. The provisioning step is tracked on #219 together with the Owner
 approval for the release-signing class.
 
 `Good signature` means the tag object was signed by that key over the object it
