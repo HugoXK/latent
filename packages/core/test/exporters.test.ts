@@ -185,3 +185,60 @@ test("the diff renderer lists the three risk sections and writes - none when emp
   assert.match(markdown, /## Risks removed\n\n- none/);
   assert.match(markdown, /## Risks changed\n\n- none/);
 });
+
+test("the diff renderer writes one bullet per changed risk, not two", () => {
+  const markdown = renderBriefDiffMarkdown(
+    diffBriefs(
+      brief({
+        risks: [{ risk: "safety", trigger: "unsafe output", fallback: "change_readout" }],
+      }),
+      brief({ risks: [{ risk: "safety", trigger: "unsafe output shown", fallback: "compute_only" }] }),
+    ),
+  );
+  assert.match(
+    markdown,
+    /^## Risks changed\n\n- safety: trigger "unsafe output" → "unsafe output shown"; fallback "change_readout" → "compute_only"$/m,
+  );
+  assert.doesNotMatch(markdown, /^- - /m);
+});
+
+test("the diff renderer escapes a pipe in a risk field so the item cannot break", () => {
+  const markdown = renderBriefDiffMarkdown(
+    diffBriefs(
+      brief({ risks: [{ risk: "a|b", trigger: "x\ny", fallback: "compute_only" }] }),
+      brief({ risks: [{ risk: "a|b", trigger: "x y", fallback: "compute_only" }] }),
+    ),
+  );
+  assert.match(markdown, /^## Risks changed\n\n- a\\\|b: trigger "x y" → "x y"/m);
+});
+
+test("the diff tolerates a Brief whose risks array is absent", () => {
+  const withoutRisks = { ...brief(), risks: undefined } as unknown as Brief;
+  const diff = diffBriefs(withoutRisks, brief());
+  assert.deepEqual(diff.added_risks, ["r"]);
+  assert.deepEqual(diff.removed_risks, []);
+});
+
+test("a duplicate risk text collapses to the last occurrence", () => {
+  const diff = diffBriefs(
+    brief({
+      risks: [
+        { risk: "dup", trigger: "first", fallback: "reduce_scope" },
+        { risk: "dup", trigger: "second", fallback: "reduce_scope" },
+      ],
+    }),
+    brief({
+      risks: [
+        { risk: "dup", trigger: "first", fallback: "reduce_scope" },
+        { risk: "dup", trigger: "third", fallback: "reduce_scope" },
+      ],
+    }),
+  );
+  assert.deepEqual(diff.changed_risks, [
+    {
+      risk: "dup",
+      previous: { trigger: "second", fallback: "reduce_scope" },
+      next: { trigger: "third", fallback: "reduce_scope" },
+    },
+  ]);
+});

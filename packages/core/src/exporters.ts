@@ -1,3 +1,4 @@
+import { escapeMarkdownCell } from "./compiler.js";
 import type { Brief, BriefCollision, BriefRisk } from "./types.js";
 
 export function exportBriefJson(brief: Brief): string {
@@ -103,6 +104,12 @@ function collisionKey(collision: BriefCollision): string {
   return `${collision.kind}:${collision.prior_id}`;
 }
 
+/**
+ * Diff two briefs. Risks are keyed by their `risk` text, which the compiler
+ * treats as unique: when a brief carries the same text twice, only the last
+ * occurrence is kept, so a change to an earlier duplicate is not reported.
+ * Values are compared as stored; a caller passes validated briefs.
+ */
 export function diffBriefs(previous: Brief, next: Brief): BriefDiff {
   const previousEvidence = new Set(previous.evidence);
   const nextEvidence = new Set(next.evidence);
@@ -112,8 +119,10 @@ export function diffBriefs(previous: Brief, next: Brief): BriefDiff {
     (previous.collisions ?? []).map(collisionKey),
   );
   const nextCollisions = new Set((next.collisions ?? []).map(collisionKey));
-  const previousRisks = new Map(previous.risks.map((risk) => [risk.risk, risk]));
-  const nextRisks = new Map(next.risks.map((risk) => [risk.risk, risk]));
+  const previousRisks = new Map(
+    (previous.risks ?? []).map((risk) => [risk.risk, risk]),
+  );
+  const nextRisks = new Map((next.risks ?? []).map((risk) => [risk.risk, risk]));
 
   const changedRisks: BriefRiskChange[] = [];
   for (const [key, after] of nextRisks) {
@@ -144,10 +153,14 @@ export function diffBriefs(previous: Brief, next: Brief): BriefDiff {
 }
 
 export function renderBriefDiffMarkdown(diff: BriefDiff): string {
+  const items = (lines: string[]): string =>
+    lines.length > 0 ? lines.join("\n") : "- none";
   const list = (values: string[]): string =>
-    values.length > 0 ? values.map((value) => `- ${value}`).join("\n") : "- none";
+    items(values.map((value) => `- ${escapeMarkdownCell(value)}`));
+  // The changed-risk line owns its own bullet; `items()` only joins lines, so
+  // it never adds a second one.
   const riskChange = (change: BriefRiskChange): string =>
-    `- ${change.risk}: trigger "${change.previous.trigger}" → "${change.next.trigger}"; fallback "${change.previous.fallback}" → "${change.next.fallback}"`;
+    `- ${escapeMarkdownCell(change.risk)}: trigger "${escapeMarkdownCell(change.previous.trigger)}" → "${escapeMarkdownCell(change.next.trigger)}"; fallback "${escapeMarkdownCell(change.previous.fallback)}" → "${escapeMarkdownCell(change.next.fallback)}"`;
   return [
     "# Brief diff",
     "",
@@ -187,7 +200,7 @@ export function renderBriefDiffMarkdown(diff: BriefDiff): string {
     "",
     "## Risks changed",
     "",
-    list(diff.changed_risks.map(riskChange)),
+    items(diff.changed_risks.map(riskChange)),
     "",
   ].join("\n");
 }
