@@ -4,6 +4,10 @@
 - Date: 2026-11-30
 - Owner: HugoXK
 - Issue: #240
+- Numbering: `0026` is claimed by the open #232 PR
+  (`docs/decisions/0026-review-policy-authors.md`), and `0027` is unused; this
+  ADR keeps `0028`, the number this PR was opened with, rather than colliding
+  with an in-flight file.
 
 ## Context
 
@@ -55,12 +59,22 @@ inside a fenced block, which is exactly the fail-open `#231` removed.
    fail-closed while letting a verdict *after* it score.
 4. **The closing rule is untouched.** `review_gate.py`'s close condition still
    requires the same marker character, a run at least as long, `indent <= 3` after
-   `expandtabs(4)`, and nothing after the run. A fence that opens deeper than three
-   columns inside a list item therefore never closes, and everything after it stays
-   hidden — fail-closed, deliberately.
+   `expandtabs(4)`, and nothing after the run. A fence opened inside a list item at
+   any column above three therefore never closes: the asymmetry is not limited to
+   the opener at the top of its allowance — an item whose content column is 2
+   accepts an opener at column 4, which no legal close line can reach. Everything
+   after it stays hidden — fail-closed, deliberately.
 5. **The state machine remains "nothing scores" on ambiguity.** The marker is
    tracked rather than toggled; mismatched markers, trailing text and out-of-range
    indents on a close line keep the fence open.
+
+## Tier
+
+**T2**, per the #240 triage: the opener decides what scores as a verdict, so this
+is a gate-behaviour change and needs a PASS at the tip plus this ADR. It is not a
+frozen path (ledger, verifier, gate engine, promotion rule), so owner approval
+beyond the ADR review is not required — `review_gate.py` is CI review tooling, not
+the frozen gate engine, the same analysis `0025-review-gate-tilde-fence.md` used.
 
 ## Alternatives
 
@@ -104,10 +118,16 @@ inside a fenced block, which is exactly the fail-open `#231` removed.
   the first tests; `gate-tests.sh` runs the base copies of the three existing gate
   test files against the head script, so a regression on the old cases fails CI
   rather than review.
-- **Residual risk.** A list item interrupted by a lazy continuation line (a
-  paragraph line outdented past the content column) pops the item, which can make a
-  following four-space line code rather than content. The direction is fail-closed:
-  code lines never score, and the close rule is unchanged.
+- **Residual risk.** The opener/close asymmetry is the wider residual: an opener
+  is allowed up to `content column + 3`, but a close is allowed only an absolute
+  `indent <= 3`. Any list item whose content column is above 0 can therefore open a
+  fence at a column no legal line can close — an item at content column 2 accepts
+  an opener at column 4, two columns in, and everything after it stays hidden. The
+  direction is fail-closed (the material never scores) and the close rule is
+  unchanged; removing the asymmetry means changing the close rule, which is a
+  separate decision. A second case: a list item interrupted by a lazy continuation
+  line (a paragraph line outdented past the content column) pops the item, which can
+  make a following four-space line code rather than content — again fail-closed.
 - **Rollback.** One function and one helper in one file, plus a new test file, an
   ADR and a changelog fragment. Reverting restores `dbcb344c` behaviour, including
   the false red, which is strictly safer than a false PASS. No schema, no data, no
