@@ -4,10 +4,10 @@
 - Date: 2026-11-30
 - Owner: HugoXK
 - Issue: #240
-- Numbering: `0026` is claimed by the open #232 PR
-  (`docs/decisions/0026-review-policy-authors.md`), and `0027` is unused; this
-  ADR keeps `0028`, the number this PR was opened with, rather than colliding
-  with an in-flight file.
+- Numbering: `0026` is taken by the open PR #250 for #232
+  (`docs/decisions/0026-review-policy-authors.md`), and `0027` is unused; this ADR
+  keeps `0028`, the number this PR was opened with, rather than colliding with an
+  in-flight file.
 
 ## Context
 
@@ -53,17 +53,22 @@ inside a fenced block, which is exactly the fail-open `#231` removed.
    is the familiar `indent <= 3`; inside a list item it is
    `indent <= content_column + 3`, because a fence inside a container follows the
    same three-space allowance as one at the margin.
-3. **A line four or more columns past its container is code, not prose.** It cannot
-   open a fence, and a `Verdict:` line in it does not score — the reader sees it as
-   code, so the gate must too. That is what keeps a four-space block at the margin
-   fail-closed while letting a verdict *after* it score.
+3. **A line four or more columns past its tracked container is code, not prose.**
+   It cannot open a fence, and a `Verdict:` line in it does not score — the reader
+   sees it as code, so the gate must too. That is what keeps a four-space block at
+   the margin fail-closed while letting a verdict *after* it score. The bound is on
+   what the scanner tracks, not on what GFM renders: a line that only *looks* like
+   a list item (four spaces in, inside an indented code block) still pushes a
+   container, so a `Verdict:` line under it scores although GitHub shows it as code.
+   That is pre-existing and untouched here; `#248` is that defect.
 4. **The closing rule is untouched.** `review_gate.py`'s close condition still
    requires the same marker character, a run at least as long, `indent <= 3` after
-   `expandtabs(4)`, and nothing after the run. A fence opened inside a list item at
-   any column above three therefore never closes: the asymmetry is not limited to
-   the opener at the top of its allowance — an item whose content column is 2
-   accepts an opener at column 4, which no legal close line can reach. Everything
-   after it stays hidden — fail-closed, deliberately.
+   `expandtabs(4)`, and nothing after the run. That column is absolute, not
+   container-relative, so an opener inside a list item at any column above three
+   cannot be ended at its own indentation: an item whose content column is 2 accepts
+   an opener at column 4, which no legal close line reaches. Only a line back within
+   three columns of the margin ends it; until one arrives everything after the
+   opener is fence body — fail-closed, deliberately.
 5. **The state machine remains "nothing scores" on ambiguity.** The marker is
    tracked rather than toggled; mismatched markers, trailing text and out-of-range
    indents on a close line keep the fence open.
