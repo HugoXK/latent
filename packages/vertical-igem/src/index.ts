@@ -261,3 +261,4 @@ export * from "./components.js";
 export * from "./material.js";
 export * from "./timeline.js";
 export * from "./brief.js";
+export * from "./brief-doc.js";

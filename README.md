@@ -349,6 +349,7 @@ and fixtures live in [`data/replay/`](data/replay/); validate a case with
 | `docs/api.md` | REST and CLI contract |
 | `docs/security.md` | Threat model and data handling |
 | `docs/replay-plan.md` | Replay plan: fixtures, seeds and scoring |
+| `docs/examples/igem-brief.md` | A worked one-page iGEM brief (illustrative numbers), checked by `packages/vertical-igem/src/brief-doc.ts` |
 | `docs/decisions/` | Architecture decision records |
 | `data/schemas/` | JSON Schema 2020-12 for the five primitives |
 | `packages/core/` | State machine, ledger, gates, compiler, ports |
