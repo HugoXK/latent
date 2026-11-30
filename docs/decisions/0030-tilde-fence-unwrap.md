@@ -102,12 +102,12 @@ model could not be understood when it could, and the adapter lost a job outright
   - a single-line tilde fence (` ~~~json{…}~~~ `);
   - a single-line backtick fence with a non-`json` info string.
 
-  The same 64 runs flip **5 shapes the other way**, `supported: true` →
-  `false`: an unclosed backtick opener, a closing fence with no opener, and an
-  opener or closer indented four spaces or by a tab. Those were the two-sided
-  strip's accidental acceptances. A further **15 runs** keep `supported: false`
-  on both sides but change the `reason`, and they run in two opposite
-  directions:
+  The same 64 runs flip **5 runs in 5 shapes** the other way,
+  `supported: true` → `false`: an unclosed backtick opener, a closing fence with
+  no opener, and an opener or closer indented four spaces or by a tab. Those were
+  the two-sided strip's accidental acceptances. A further **15 runs** keep
+  `supported: false` on both sides but change the `reason`, and they run in two
+  opposite directions:
   - 10 runs (shapes 5, 6, 7, 12, 13, 14, 15, 16, 26 and 27 on the non-supporting
     body — the same ten shapes that flip up): base `reason` is `"model returned
     invalid JSON"`, head reports the model's own reason, `"the span does not
@@ -134,10 +134,15 @@ model could not be understood when it could, and the adapter lost a job outright
 
   Reproduce: replace `{body}` in each of the 32 replies below with
   `{"supported":true,"reason":"the span states the limit"}`, then with
-  `{"supported":false,"reason":"the span does not state the limit"}`. A run flips
-  **up** when the base reading throws and `JSON.parse(stripCodeFences(reply))`
-  succeeds; **down** the reverse. The two halves read the base differently, and
-  that is why their down counts differ (5 for the verifier, 6 for the adapter):
+  `{"supported":false,"reason":"the span does not state the limit"}`. A
+  verifier-level run is classified by `supported`: **up** when base records
+  `supported: false` and head records `true`; **down** when base records `true`
+  and head `false`; **reason-only** when both record `false` but the `reason`
+  changes — base `"model returned invalid JSON"` and head the model's own reason
+  (10 runs), or the reverse (5 runs); **same** for the remaining 34. The adapter
+  half is measured at its own strip, which is why its down count differs: **up**
+  when `oldStrip` yields no parseable reply and `stripCodeFences` does; **down**
+  the reverse.
 
   - **Verifier** (10 up / 5 down / 15 reason-only / 34 same over 64 runs): the
     base strip is the one `packages/core/src/verifier.ts` ships at `c4005b042`,
@@ -152,7 +157,7 @@ model could not be understood when it could, and the adapter lost a job outright
     adapter has 3 down shapes and the verifier 5.
 
   Commands run on a checkout with `node_modules` (the comparators are not
-  committed, because this commit is docs-only):
+  committed, because they are one-off harness scripts kept outside the repo):
 
   ```
   TMPDIR=/tmp/l139 ./node_modules/.bin/tsx /tmp/l139/ab-verifier64.ts
