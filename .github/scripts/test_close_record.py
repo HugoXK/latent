@@ -116,5 +116,83 @@ class DeliveryRecordTests(unittest.TestCase):
         )
 
 
+class CommentScanningTests(unittest.TestCase):
+    """The close scan must read what GitHub reads, not more (#225 review).
+
+    An HTML comment is not rendered, so a closing keyword inside one closes
+    nothing; and a verdict is a *line* a reviewer wrote, not the string
+    `Verdict: PASS at <sha>` appearing anywhere in their comment. A review that
+    says "post `Verdict: PASS at <sha>` only when green" is a sentence about
+    verdicts, not an approval.
+    """
+
+    def test_a_closing_keyword_inside_an_html_comment_closes_nothing(self) -> None:
+        body = "docs: tidy the release page\n\n<!--\nFixes #123\n-->\n"
+        self.assertEqual(close_record.closing_issues(body), [])
+        # ... and therefore nothing is delivered for it.
+        result = close_record.evaluate(facts(pr_body=body, targets=None))
+        self.assertEqual(result["action"], "ignore", result["reason"])
+        self.assertEqual(result["issues"], [])
+
+    def test_an_unterminated_html_comment_hides_the_rest(self) -> None:
+        body = "Fixes #212\n<!-- discussion follows\nFixes #123\n"
+        self.assertEqual(close_record.closing_issues(body), [212])
+
+    def _find_verdict(self, comments: list[dict[str, object]]) -> dict[str, object] | None:
+        """`find_verdict` with the API replaced by fixtures: no network."""
+        original = close_record.api
+
+        def fake_api(path: str, method: str = "GET", data: object = None) -> object:
+            return comments if "comments" in path else []
+
+        close_record.api = fake_api  # type: ignore[assignment]
+        try:
+            return close_record.find_verdict(214, HEAD, "HugoXK-bot")
+        finally:
+            close_record.api = original  # type: ignore[assignment]
+
+    def test_find_verdict_ignores_a_comment_that_only_mentions_the_marker(self) -> None:
+        comments = [
+            {
+                "id": 1,
+                "user": {"login": "HugoXK-bot"},
+                "body": f"Post `Verdict: PASS at {HEAD}` only when CI is green.",
+            }
+        ]
+        self.assertIsNone(self._find_verdict(comments))
+
+    def test_find_verdict_ignores_a_blockquoted_verdict(self) -> None:
+        comments = [
+            {
+                "id": 2,
+                "user": {"login": "HugoXK-bot"},
+                "body": f"> Verdict: PASS at {HEAD}\n\nwithdrawn, see below.",
+            }
+        ]
+        self.assertIsNone(self._find_verdict(comments))
+
+    def test_find_verdict_accepts_a_verdict_line_at_the_head(self) -> None:
+        comments = [
+            {
+                "id": 3,
+                "user": {"login": "HugoXK-bot"},
+                "body": f"Reviewed the tip.\n\nVerdict: PASS at {HEAD}\n",
+            }
+        ]
+        result = self._find_verdict(comments)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result["id"], 3)
+        self.assertEqual(result["sha"], HEAD)
+
+    def test_find_verdict_ignores_a_verdict_from_another_login(self) -> None:
+        comments = [
+            {"id": 4, "user": {"login": "HugoXK"}, "body": f"Verdict: PASS at {HEAD}\n"}
+        ]
+        self.assertIsNone(self._find_verdict(comments))
+
+
+
+
 if __name__ == "__main__":
     unittest.main()

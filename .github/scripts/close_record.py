@@ -25,6 +25,10 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable
 
+# The verdict reader is review_gate's, not a second copy of it: a comment counts
+# as a PASS only when the gate itself would read it as one (#225 review).
+import review_gate
+
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
 TOKEN = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
@@ -39,6 +43,18 @@ CLOSING_LINE_RE = re.compile(
 )
 REFERENCE_RE = re.compile(r"#(\d+)")
 FENCE_RE = re.compile(r"^\s*```")
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def strip_html_comments(body: str) -> str:
+    """Drop HTML comments: GitHub does not render them, so they close nothing.
+
+    An unterminated comment hides everything after it, which is what a browser
+    would show, so the tail is cut rather than scanned.
+    """
+    text = HTML_COMMENT_RE.sub("", body or "")
+    unterminated = text.find("<!--")
+    return text[:unterminated] if unterminated != -1 else text
 
 
 def closing_issues(body: str) -> list[int]:
@@ -50,7 +66,7 @@ def closing_issues(body: str) -> list[int]:
     """
     numbers: set[int] = set()
     in_fence = False
-    for raw in (body or "").splitlines():
+    for raw in strip_html_comments(body).splitlines():
         if FENCE_RE.match(raw):
             in_fence = not in_fence
             continue
@@ -213,20 +229,35 @@ def find_verdict(pr: int, merge_sha: str, reviewer: str) -> dict[str, Any] | Non
                 "reviewer": reviewer,
                 "id": review.get("id"),
             }
-    comments = api(f"/issues/{pr}/comments?per_page=100")
-    marker = f"verdict: pass at {merge_sha.lower()}"
+    return verdict_comment(
+        api(f"/issues/{pr}/comments?per_page=100"), merge_sha, reviewer
+    )
+
+
+def verdict_comment(
+    comments: list[dict[str, Any]], head_sha: str, reviewer: str
+) -> dict[str, Any] | None:
+    """The newest reviewer comment the gate itself would read as a PASS at `head_sha`.
+
+    A bare substring search accepted the sentence "post `Verdict: PASS at <sha>`
+    only when green" as an approval, and a blockquote of an old verdict too. The
+    matcher is `review_gate.parse_verdict`: an unquoted, unfenced line that starts
+    with the verdict marker, with no withdrawal before it.
+    """
     for comment in reversed(comments):
+        if str((comment.get("user") or {}).get("login") or "") != reviewer:
+            continue
         body = str(comment.get("body") or "")
-        if (
-            marker in body.lower()
-            and str((comment.get("user") or {}).get("login") or "") == reviewer
-        ):
-            return {
-                "state": "approved",
-                "sha": merge_sha,
-                "reviewer": reviewer,
-                "id": comment.get("id"),
-            }
+        if review_gate.parse_verdict(body) != "PASS":
+            continue
+        if not review_gate.references_head(body, head_sha):
+            continue
+        return {
+            "state": "approved",
+            "sha": head_sha,
+            "reviewer": reviewer,
+            "id": comment.get("id"),
+        }
     return None
 
 
