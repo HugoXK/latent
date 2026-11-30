@@ -186,10 +186,10 @@ jobs:
           # The public half is published as a release asset: a consumer needs it to
           # run `gpg --import` + `git tag -v`. The private key never leaves the runner.
           gpg --armor --export "$RELEASE_GPG_FINGERPRINT" > release-signing-key.asc
-          if [ ! -s release-signing-key.asc ]; then
-            echo "release refused: KEY-EXPORT-EMPTY (no public key was exported for $RELEASE_GPG_FINGERPRINT; the fingerprint must name an imported key)"
-            exit 1
-          fi
+          # Content, not non-emptiness: `test -s` passes on the literal string
+          # "this is not a key". The guard refuses a wrong block, a private key,
+          # a fingerprint mismatch and a multi-UID export by name.
+          python3 .github/scripts/verify_release_key.py release-signing-key.asc "$RELEASE_GPG_FINGERPRINT"
           # The fingerprint is what a consumer compares against; publish it next to
           # the key so the comparison names an artifact instead of a rumour.
           gpg --batch --with-colons --fingerprint "$RELEASE_GPG_FINGERPRINT" \

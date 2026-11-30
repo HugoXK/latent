@@ -296,7 +296,13 @@ class KeyDistributionTests(unittest.TestCase):
 
     def test_an_empty_key_export_is_refused_by_name(self) -> None:
         sign = job_block("sign-tag")
-        self.assertIn("KEY-EXPORT-EMPTY", sign)
+        self.assertIn("verify_release_key.py", sign)
+        with open(
+            os.path.join(ROOT, ".github", "scripts", "verify_release_key.py"),
+            encoding="utf-8",
+        ) as handle:
+            guard = handle.read()
+        self.assertIn("KEY-EXPORT-EMPTY", guard)
         with open(os.path.join(ROOT, "docs", "release.md"), encoding="utf-8") as handle:
             doc = handle.read()
         self.assertIn("KEY-EXPORT-EMPTY", doc)
@@ -351,6 +357,12 @@ class SignTagScriptTests(unittest.TestCase):
         assert run(["git", "init", "--bare", "-q", cls.remote], cwd=cls.tmp).returncode == 0
         cls.repo = os.path.join(cls.tmp, "work")
         os.makedirs(cls.repo)
+        scripts = os.path.join(cls.repo, ".github", "scripts")
+        os.makedirs(scripts)
+        shutil.copy2(
+            os.path.join(ROOT, ".github", "scripts", "verify_release_key.py"),
+            scripts,
+        )
         for args in (
             ["git", "init", "-q"],
             ["git", "config", "user.name", "Latent Release Test"],
