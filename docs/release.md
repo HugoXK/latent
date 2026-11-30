@@ -70,13 +70,28 @@ The `sign-tag` job imports the release signing identity from
 creates the release, so a published release cannot be re-pointed silently. If the
 key material is missing the job refuses; the release is never published unsigned.
 
+Every release publishes the armored **public** signing key as a release asset named
+`release-signing-key.asc`, next to `sbom.json` and the source archive. That asset is
+the only thing a consumer needs; the private key never enters this repository, a
+branch or a workflow file.
+
 A consumer checks the tag, not the release page:
 
 ```sh
+gh release download v0.3.0 -R HugoXK/latent --pattern release-signing-key.asc
+gpg --import release-signing-key.asc
+gpg --fingerprint                    # compare with the published fingerprint
 git fetch --tags origin
-git tag -v v0.3.0        # prints a good signature from the release identity
-git rev-list -n1 v0.3.0  # the commit the tag points at
+git tag -v v0.3.0                    # Good signature from the release identity
+git rev-list -n1 v0.3.0              # the commit the signature covers
 ```
+
+`Good signature` means the tag object was signed by that key over the object it
+names, so the tag cannot be re-pointed to another commit without a new signature;
+`git rev-list -n1` shows the commit the signature covers. `gpg --fingerprint` must
+match the fingerprint published by the named release owner. Until the owner
+provisions `RELEASE_GPG_PRIVATE_KEY` and `RELEASE_GPG_FINGERPRINT` there is no key
+and no asset, so this section describes the mechanism, not a key that exists today.
 
 `git tag -v` fails on a tag that was re-created without a signature or whose tag
 object was edited, which is the case this protects against.

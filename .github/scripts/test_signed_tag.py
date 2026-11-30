@@ -233,5 +233,33 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('gh release edit "v$VERSION" --draft=false', attest)
 
 
+
+class KeyDistributionTests(unittest.TestCase):
+    """A consumer must be able to obtain the public key the tag was signed with."""
+
+    def test_the_public_key_is_exported_and_shipped_with_the_release(self) -> None:
+        sign = job_block("sign-tag")
+        publish = job_block("publish")
+        self.assertIn(
+            'gpg --armor --export "$RELEASE_GPG_FINGERPRINT" > release-signing-key.asc',
+            sign,
+        )
+        self.assertIn("name: release-signing-key", sign)
+        self.assertIn("name: release-signing-key", publish)
+        self.assertIn("release-signing-key.asc", publish)
+
+    def test_the_docs_name_the_artifact_and_the_commands(self) -> None:
+        with open(os.path.join(ROOT, "docs", "release.md"), encoding="utf-8") as handle:
+            doc = handle.read()
+        self.assertIn("release-signing-key.asc", doc)
+        self.assertIn("gh release download v0.3.0", doc)
+        self.assertIn("gpg --import release-signing-key.asc", doc)
+        self.assertIn("git tag -v v0.3.0", doc)
+
+    def test_the_private_key_never_reaches_the_repository(self) -> None:
+        workflow = workflow_text()
+        self.assertNotIn("RELEASE_GPG_PRIVATE_KEY }} >", workflow)
+        self.assertIn('printf \'%s\\n\' "$RELEASE_GPG_PRIVATE_KEY" > "$KEY_FILE"', workflow)
+
 if __name__ == "__main__":
     unittest.main()

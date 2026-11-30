@@ -183,6 +183,10 @@ jobs:
           git config user.name "latent release bot"
           git config user.email "release@latent.invalid"
           git config user.signingkey "$RELEASE_GPG_FINGERPRINT"
+          # The public half is published as a release asset: a consumer needs it to
+          # run `gpg --import` + `git tag -v`. The private key never leaves the runner.
+          gpg --armor --export "$RELEASE_GPG_FINGERPRINT" > release-signing-key.asc
+          test -s release-signing-key.asc
           # A retry must be safe: reuse an existing tag only when it verifies and
           # points at the verified commit. Anything else is refused with a named
           # code instead of the bare exit 128 that a second run used to produce.
@@ -206,6 +210,11 @@ jobs:
           git tag -v "$TAG"
           git push origin "refs/tags/$TAG"
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-signing-key
+          path: release-signing-key.asc
+
   publish:
     name: publish
     # verify and sign-tag: prepare is skipped in publish mode, and an implicit
@@ -225,6 +234,10 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
           fetch-depth: 0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-signing-key
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
@@ -277,7 +290,8 @@ jobs:
             --title "v$VERSION" \
             --notes-file /tmp/notes.md \
             $FLAGS
-          gh release upload "v$VERSION" sbom.json "latent-$VERSION.tar.gz"
+          gh release upload "v$VERSION" sbom.json "latent-$VERSION.tar.gz" \
+            release-signing-key.asc
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
