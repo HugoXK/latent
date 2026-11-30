@@ -37,8 +37,8 @@ above; the diagram is [architecture.md](architecture.md).
 | --- | --- | --- | --- | --- |
 | `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only `apps/server/src/index.ts:492-496` |
 | `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | per-provider consent; a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless `LATENT_MODEL_SEND_PRIVATE=true` `packages/adapters/src/model-reconstructor.ts:545` |
-| `model → store` | model provider → user device | Confidential | Confidential | the reply is schema-checked before it is persisted; fragment text is not logged |
-| `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check `packages/core/src/verifier.ts:203` |
+| `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:352`); fragment text is not logged |
+| `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check `packages/core/src/verifier.ts:150` |
 | `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered `packages/core/src/verifier.ts:369` |
 
 ## Threat model
@@ -58,16 +58,16 @@ above; the diagram is [architecture.md](architecture.md).
 | Local device compromise | Lost laptop | Encryption at rest; OS keychain for the master key; export/delete |
 
 The table above names the control each threat needs. Whether that control ships
-today is the `控制与状态` column of `## STRIDE`; a row there is `implemented` only
+today is the "control and status" column of `## STRIDE`; a row there is `implemented` only
 with a `path:line`, otherwise it names the issue that will land it.
 
 ## STRIDE
 
-| 类 | 边界/资产 | 可观察后果 | 控制与状态 |
+| Class | Boundary / asset | Observable consequence | Control and status |
 | --- | --- | --- | --- |
 | **S** — Spoofing | the loopback HTTP API has no caller identity | any local process can act as the owner | planned #164 |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:22` |
-| **R** — Repudiation | which human decided a gate and when | a decision nobody can attribute | implemented `packages/store/src/index.ts:554` |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` and writes an audit event (`packages/core/src/gates.ts:46`, `packages/store/src/index.ts:554`) |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `packages/adapters/src/model-reconstructor.ts:545` |
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` |
@@ -78,7 +78,7 @@ The four T3 classes in AGENTS.md, each mapped to the STRIDE row it protects and 
 the record that decides it. `not implemented` here means the control does not
 exist in this repository yet, whatever a README says.
 
-| T3 类 | 对应威胁行 | 证据 |
+| T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
 | auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback and checks no identity `apps/server/src/index.ts:492-496` |
 | encryption | **I** — Information disclosure | not implemented; `planned #168`. No encryption code exists under `packages/**` or `apps/**` |
@@ -87,19 +87,19 @@ exist in this repository yet, whatever a README says.
 
 ## Deployment boundary
 
-| 部署 | 保证 | 现状 |
+| Deployment | Guarantee | Status |
 | --- | --- | --- |
 | local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:492-496`: the server binds `127.0.0.1` and serves one local store |
 | hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | not implemented (#164, #168, #170); nothing in `apps/server` reads a tenant or a caller identity |
 
 ## Abuse cases
 
-| 滥用 | 检测点 | 拒绝行为 |
+| Abuse case | Detection point | Refusal |
 | --- | --- | --- |
 | prompt injection through retrieved content | retrieved text is a data-only channel; the adapter JSON-encodes it and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
 | cross-tenant read | there is no tenant column and no caller identity, so there is nothing to scope today | the loopback bind is the only boundary; isolation is `planned #164` and `#170` |
-| fake citation | span-level citation verifier `packages/core/src/verifier.ts:203` | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
-| dual-use science direction | biosafety classifier on the shared reconstruction path `packages/core/src/biosafety.ts:21` | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `1`), with a content-free `biosafety.refused` event |
+| fake citation | span-level citation verifier `packages/core/src/verifier.ts:150` | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
+| dual-use science direction | biosafety classifier on the shared reconstruction path: `checkBiosafety` `packages/core/src/biosafety.ts:258`, called from `packages/core/src/develop.ts:49` | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `1`), with a content-free `biosafety.refused` event |
 | callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`packages/adapters/src/http-runtime.ts:222` and `:269`) | there is no inbound callback route yet: a signed callback with a nonce and key rotation is `planned #183`, so a replayed callback has no endpoint to reach |
 
 ## Controls
