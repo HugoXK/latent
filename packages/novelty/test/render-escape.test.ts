@@ -62,6 +62,33 @@ test("a newline in a novelty cell does not start a new line", () => {
   assert.equal(separators(rows[2]!), 5);
 });
 
+test("a pipe in a prior label stays inside its cell", () => {
+  const markdown = renderCollisionMarkdown(
+    reportWith("plain note", "Arsenic | sensor"),
+  );
+  const rows = markdown.split("\n").filter((line) => line.startsWith("|"));
+  assert.equal(rows.length, 3, `expected header, separator and one data row: ${JSON.stringify(rows)}`);
+  const dataRow = rows[2]!;
+  assert.equal(separators(dataRow), 5, `data row must keep 4 cells: ${dataRow}`);
+  assert.ok(
+    dataRow.includes("Arsenic \\| sensor"),
+    `prior label must keep its own escaped pipe: ${dataRow}`,
+  );
+});
+
+test("a newline in a prior label does not start a new line", () => {
+  const markdown = renderCollisionMarkdown(
+    reportWith("plain note", "Arsenic\nsensor"),
+  );
+  assert.ok(
+    !markdown.includes("\nsensor"),
+    "the prior label's newline leaked into the table",
+  );
+  const rows = markdown.split("\n").filter((line) => line.startsWith("|"));
+  assert.equal(rows.length, 3);
+  assert.equal(separators(rows[2]!), 5);
+});
+
 test("an escaped pipe supplied by a caller is not double-escaped into a separator", () => {
   const markdown = renderCollisionMarkdown(reportWith("literal \\| pipe"));
   const rows = markdown.split("\n").filter((line) => line.startsWith("|"));
