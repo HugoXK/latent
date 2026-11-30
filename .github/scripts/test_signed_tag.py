@@ -294,6 +294,13 @@ class KeyDistributionTests(unittest.TestCase):
         self.assertIn("release-signing-key.asc", publish)
         self.assertIn("release-signing-key.fingerprint", publish)
 
+    def test_an_empty_key_export_is_refused_by_name(self) -> None:
+        sign = job_block("sign-tag")
+        self.assertIn("KEY-EXPORT-EMPTY", sign)
+        with open(os.path.join(ROOT, "docs", "release.md"), encoding="utf-8") as handle:
+            doc = handle.read()
+        self.assertIn("KEY-EXPORT-EMPTY", doc)
+
     def test_an_existing_release_is_refused_by_name(self) -> None:
         publish = job_block("publish")
         self.assertIn("RELEASE-EXISTS-DRAFT", publish)

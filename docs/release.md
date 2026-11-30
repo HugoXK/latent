@@ -95,7 +95,15 @@ git rev-list -n1 v0.3.0              # the commit the signature covers
 Compare the fingerprint before you use the key, and keep it: check later releases
 against the value you first accepted, because an attacker who can replace the key
 asset can replace the fingerprint asset with it. That pinning is what turns the
-comparison into authentication rather than trust-on-first-use.
+comparison into authentication rather than trust-on-first-use. The owner therefore
+also publishes the fingerprint **out of band** — through the team channel that
+announces the release identity, not only inside the release it signs.
+
+**The fingerprint is not provisioned yet.** There is no value in this document and
+none is invented: when the owner provisions `RELEASE_GPG_PRIVATE_KEY` and
+`RELEASE_GPG_FINGERPRINT`, the release publishes the asset and announces the value
+out of band. The provisioning step is tracked on #212 together with the Owner
+approval for the release-signing class.
 
 `Good signature` means the tag object was signed by that key over the object it
 names, so the tag cannot be re-pointed to another commit without a new signature;
@@ -135,6 +143,7 @@ changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal 
 | `release/vX` already exists | Inspect the open release PR; do not force-push. |
 | `vX` already exists | A retry reuses the tag only when it verifies and points at the verified commit; otherwise `sign-tag` refuses with a named code. A tag without a release is a retry, not a published release. |
 | `TAG-EXISTS-MISMATCH` | A tag with this version exists and points at a different commit. Stop and investigate; a published tag is never moved. |
+| `KEY-EXPORT-EMPTY` | The fingerprint did not name an imported key, so `gpg --armor --export` produced nothing. The release refuses instead of shipping an empty key asset; check that `RELEASE_GPG_FINGERPRINT` matches the imported secret key. |
 | `RELEASE-EXISTS-DRAFT` | A draft release for this version exists (a previous `mode=publish` stopped after creating it). Delete the **draft**, then re-dispatch `publish`; never delete the signed tag it points at. |
 | `RELEASE-EXISTS-PUBLISHED` | The version is already published. Bump the version; do not move or delete the existing tag or release. |
 | `TAG-EXISTS-UNVERIFIED` | A tag with this version exists but its signature does not verify. Stop; never re-sign or delete a tag a release may point at. |
