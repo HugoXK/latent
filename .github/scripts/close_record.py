@@ -298,7 +298,8 @@ def github_closing_issues(pr: int) -> list[int] | None:
 
     The body scan reconstructs GitHub's rules; this is the fact it is measured
     against. None means the question could not be asked (no repository, no number
-    or a failed call) — the scan then proceeds alone, but the failure is printed.
+    or a failed call); a merged run then exits through `hold_unverified()` — the
+    scan never records alone.
     """
     owner, _, name = REPO.partition("/")
     if not pr or not owner or not name:
@@ -494,6 +495,19 @@ def main() -> None:
     # A closed pull request always has a fact here (`closed is None` exited
     # above); an unmerged one has nothing to record and nothing to bound.
     candidates = verified_targets(scanned, closed or []) if merged else scanned
+    # The bound is correct, but a dropped number used to leave no trace at all:
+    # the run printed only "ignore — no closed issue is targeted", so an over-read
+    # was invisible in production unless someone diffed the scan against GitHub's
+    # answer by hand. Name each dropped number once, in scan order, so the bound
+    # is observable. Which issues get a record does not change here.
+    kept = set(candidates)
+    for number in dict.fromkeys(scanned):
+        if number not in kept:
+            print(
+                "::notice file=.github/scripts/close_record.py::"
+                f"close-record: dropped #{number} — the scan read it, but GitHub "
+                "does not list it as closed by this pull request"
+            )
     targets, unresolved = target_issues(candidates, lookup_issue)
     recorded: set[int] = set()
     if merged:
