@@ -106,9 +106,73 @@ model could not be understood when it could, and the adapter lost a job outright
   opener or closer indented four spaces or by a tab. Those were the two-sided
   strip's accidental acceptances. A further 15 runs keep `supported: false` both
   ways but stop calling the reply unparseable and report the model's own
-  `reason`. The adapter's old regex-plus-fallback reads the same corpus the same
-  way (8 flips up, 1 down): it gains these fence shapes and loses the
-  four-space-indented opener, which is now `MODEL_INVALID_OUTPUT`.
+  `reason`.
+
+  The adapter half, measured on this head: the pre-`47572557` adapter
+  (`stripFences` in `packages/adapters/src/model-reconstructor.ts`, one regex plus
+  a fallback to the trimmed reply) reaches a parseable reply in **20 more runs and
+  6 fewer** than `stripCodeFences` over the same 64 runs; deduped to distinct
+  shapes that is **10 up, 3 down**. Up: an info string other than `json`,
+  whitespace between the run and the info string, a run longer than three, a closer
+  longer than the opener, a tilde fence, and the two single-line shapes. Down: an
+  opener indented four spaces or by a tab, and a closer indented four spaces — the
+  old fallback parsed the whole reply, which is now `MODEL_INVALID_OUTPUT`.
+
+  The figure this ADR carried before (`8 flips up, 1 down`) was **shape-level**,
+  measured on a separate 15-shape adapter-only corpus with one verdict body and
+  against the pre-`47572557` regex helper. It is not reproducible from the
+  32-shape corpus below, so it is deleted rather than left unsourced in a T3 ADR.
+
+  Reproduce: replace `{body}` in each of the 32 replies below with
+  `{"supported":true,"reason":"the span states the limit"}`, then with
+  `{"supported":false,"reason":"the span does not state the limit"}`. A run flips
+  **up** when `JSON.parse(oldStrip(reply))` throws and
+  `JSON.parse(stripCodeFences(reply))` does not; **down** the reverse. `oldStrip`
+  is `/^```(?:json)?\s*([\s\S]*?)\s*```$/i` against the trimmed reply, falling
+  back to the trimmed reply. Command run on a checkout with `node_modules` (the
+  comparator is 40 lines and is not committed, because this commit is ADR-only):
+
+  ```
+  TMPDIR=/tmp/l139 ./node_modules/.bin/tsx /tmp/l139/ab-adapter-final.ts
+  runs=64 up=20 down=6 same=38 | shapes=32 up=10 down=3 same=19
+  ```
+
+  The 32 replies (`\n`, `\t` and `\r` are literal escapes):
+
+  ```
+   1  {body}
+   2  ```json\n{body}\n```
+   3  ```\n{body}\n```
+   4  ```JSON\n{body}\n```
+   5  ```js\n{body}\n```
+   6  ```jsonc\n{body}\n```
+   7  ``` json\n{body}\n```
+   8     ```json\n{body}\n```
+   9      ```json\n{body}\n```
+  10  \t```json\n{body}\n```
+  11  ```json\n{body}\n    ```
+  12  ````json\n{body}\n````
+  13  ```json\n{body}\n````
+  14  ~~~json\n{body}\n~~~
+  15  ~~~\n{body}\n~~~
+  16  ~~~json\n{body}\n~~~~
+  17  ~~~json\n{body}\n~~~\nHere you go.
+  18  ```json\n{body}
+  19  ~~~json\n{body}
+  20  {body}\n```
+  21  ```json\n{body}\n```\nDone.
+  22  Here is the verdict:\n```json\n{body}\n```
+  23  ```json\n{body}\n```\n\n```json\n{body}\n```
+  24  ~~~json\n{body}\n```
+  25  ```json{body}```
+  26  ~~~json{body}~~~
+  27  ```js{body}```
+  28  ```json\r\n{body}\r\n```
+  29  ```json\n{body}\n```   
+  30  ```json\n{body}\n  ```
+  31  (empty reply)
+  32  The span does not state the limit.
+  ```
 - A truncated reply is now rejected at both sites where one site used to accept
   it. That is a deliberate behaviour change for the verifier, pinned by
   `test_the_model_verifier_fails_closed_on_an_unclosed_backtick_fence`.
