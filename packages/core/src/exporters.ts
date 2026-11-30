@@ -1,4 +1,5 @@
-import type { Brief, BriefCollision } from "./types.js";
+import { escapeMarkdownCell } from "./compiler.js";
+import type { Brief, BriefCollision, BriefRisk } from "./types.js";
 
 export function exportBriefJson(brief: Brief): string {
   return JSON.stringify(brief, null, 2);
@@ -80,6 +81,12 @@ export function exportBriefHtml(brief: Brief): string {
   ].join("\n");
 }
 
+export interface BriefRiskChange {
+  risk: string;
+  previous: Pick<BriefRisk, "trigger" | "fallback">;
+  next: Pick<BriefRisk, "trigger" | "fallback">;
+}
+
 export interface BriefDiff {
   added_evidence: string[];
   removed_evidence: string[];
@@ -87,6 +94,9 @@ export interface BriefDiff {
   removed_unknowns: string[];
   added_collisions: string[];
   removed_collisions: string[];
+  added_risks: string[];
+  removed_risks: string[];
+  changed_risks: BriefRiskChange[];
   one_liner_changed: boolean;
 }
 
@@ -94,6 +104,12 @@ function collisionKey(collision: BriefCollision): string {
   return `${collision.kind}:${collision.prior_id}`;
 }
 
+/**
+ * Diff two briefs. Risks are keyed by their `risk` text, which the compiler
+ * treats as unique: when a brief carries the same text twice, only the last
+ * occurrence is kept, so a change to an earlier duplicate is not reported.
+ * Values are compared as stored; a caller passes validated briefs.
+ */
 export function diffBriefs(previous: Brief, next: Brief): BriefDiff {
   const previousEvidence = new Set(previous.evidence);
   const nextEvidence = new Set(next.evidence);
@@ -103,6 +119,24 @@ export function diffBriefs(previous: Brief, next: Brief): BriefDiff {
     (previous.collisions ?? []).map(collisionKey),
   );
   const nextCollisions = new Set((next.collisions ?? []).map(collisionKey));
+  const previousRisks = new Map(
+    (previous.risks ?? []).map((risk) => [risk.risk, risk]),
+  );
+  const nextRisks = new Map((next.risks ?? []).map((risk) => [risk.risk, risk]));
+
+  const changedRisks: BriefRiskChange[] = [];
+  for (const [key, after] of nextRisks) {
+    const before = previousRisks.get(key);
+    if (!before) continue;
+    if (before.trigger === after.trigger && before.fallback === after.fallback) {
+      continue;
+    }
+    changedRisks.push({
+      risk: key,
+      previous: { trigger: before.trigger, fallback: before.fallback },
+      next: { trigger: after.trigger, fallback: after.fallback },
+    });
+  }
 
   return {
     added_evidence: [...nextEvidence].filter((id) => !previousEvidence.has(id)),
@@ -111,13 +145,22 @@ export function diffBriefs(previous: Brief, next: Brief): BriefDiff {
     removed_unknowns: [...previousUnknowns].filter((value) => !nextUnknowns.has(value)),
     added_collisions: [...nextCollisions].filter((key) => !previousCollisions.has(key)),
     removed_collisions: [...previousCollisions].filter((key) => !nextCollisions.has(key)),
+    added_risks: [...nextRisks.keys()].filter((key) => !previousRisks.has(key)),
+    removed_risks: [...previousRisks.keys()].filter((key) => !nextRisks.has(key)),
+    changed_risks: changedRisks,
     one_liner_changed: previous.one_liner !== next.one_liner,
   };
 }
 
 export function renderBriefDiffMarkdown(diff: BriefDiff): string {
+  const items = (lines: string[]): string =>
+    lines.length > 0 ? lines.join("\n") : "- none";
   const list = (values: string[]): string =>
-    values.length > 0 ? values.map((value) => `- ${value}`).join("\n") : "- none";
+    items(values.map((value) => `- ${escapeMarkdownCell(value)}`));
+  // The changed-risk line owns its own bullet; `items()` only joins lines, so
+  // it never adds a second one.
+  const riskChange = (change: BriefRiskChange): string =>
+    `- ${escapeMarkdownCell(change.risk)}: trigger "${escapeMarkdownCell(change.previous.trigger)}" → "${escapeMarkdownCell(change.next.trigger)}"; fallback "${escapeMarkdownCell(change.previous.fallback)}" → "${escapeMarkdownCell(change.next.fallback)}"`;
   return [
     "# Brief diff",
     "",
@@ -146,6 +189,18 @@ export function renderBriefDiffMarkdown(diff: BriefDiff): string {
     "## Collisions removed",
     "",
     list(diff.removed_collisions),
+    "",
+    "## Risks added",
+    "",
+    list(diff.added_risks),
+    "",
+    "## Risks removed",
+    "",
+    list(diff.removed_risks),
+    "",
+    "## Risks changed",
+    "",
+    items(diff.changed_risks.map(riskChange)),
     "",
   ].join("\n");
 }
