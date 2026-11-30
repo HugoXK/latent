@@ -1,9 +1,16 @@
 # 0030 — A model reply's fence is unwrapped by one shared helper, both fence characters, fail-closed
 
-- Status: accepted (T2; a PASS at the tip and the owner's merge are the gate)
+- Status: accepted, pending the repository owner's approval (T3; a PASS at the
+  tip, an `Owner approval` line at the head SHA, and the owner's merge are the
+  gate)
 - Date: 2026-12-01
 - Decision owner: HugoXK (repository owner)
 - Context issue: #139
+- Risk tier: **T3**. The issue judged this T2 and `docs/code-standards.md:63`
+  lists the verifier under T2, but `:64` makes "a frozen path" T3 and `:93`
+  freezes the verifiers (`AGENTS.md:58-60`); this change moves the verifier's
+  accept set, so the conservative reading is T3. The tier was raised by the
+  Lead, not by the author and not by a reviewer.
 
 ## Context
 
@@ -53,7 +60,9 @@ model could not be understood when it could, and the adapter lost a job outright
    stricter grammar.
 5. **Scope.** Claim semantics, the `ClaimVerification` shape, the `verifier`
    string (`model-span-v1`), the prompt and the repair attempt are unchanged.
-   Nothing renders Markdown, and no stored claim is re-verified.
+   Nothing renders Markdown, and no stored claim is re-verified. The **set of
+   replies the verifier will read does change** — see Consequences. This ADR is
+   not a "the algorithm moved, behaviour is neutral" precedent.
 
 ## Alternatives
 
@@ -74,6 +83,32 @@ model could not be understood when it could, and the adapter lost a job outright
 - A `~~~json … ~~~` reply now produces the same reconstruction as the
   backtick-wrapped one, and a tilde-fenced verdict keeps the model's answer
   instead of demoting it.
+- **The verifier's input accept set widens, and that is the reason for T3.** On
+  `main` `c4005b042` a reply of the shapes below was recorded `supported: false,
+  reason: "model returned invalid JSON"`; on this branch the model's own verdict
+  is read. Measured by running the base and the head verifier against the same
+  claim over 32 reply shapes × 2 verdict bodies (64 runs): **10 runs flip
+  unsupported → supported, in six shapes**, and in every one of them the accepted
+  text is exactly the reply's one fenced block body — nothing is lifted from the
+  middle of a reply:
+  - a backtick fence whose info string is not `json` (` ```js `, ` ```jsonc `);
+  - a backtick fence with whitespace between the run and the info string
+    (` ``` json `);
+  - a run longer than three backticks (` ````json `), or a closer longer than the
+    opener;
+  - a tilde fence (` ~~~json `, ` ~~~ `), including a closer longer than the
+    opener;
+  - a single-line tilde fence (` ~~~json{…}~~~ `);
+  - a single-line backtick fence with a non-`json` info string.
+
+  The same 64 runs flip **5 shapes the other way**, `supported: true` →
+  `false`: an unclosed backtick opener, a closing fence with no opener, and an
+  opener or closer indented four spaces or by a tab. Those were the two-sided
+  strip's accidental acceptances. A further 15 runs keep `supported: false` both
+  ways but stop calling the reply unparseable and report the model's own
+  `reason`. The adapter's old regex-plus-fallback reads the same corpus the same
+  way (8 flips up, 1 down): it gains these fence shapes and loses the
+  four-space-indented opener, which is now `MODEL_INVALID_OUTPUT`.
 - A truncated reply is now rejected at both sites where one site used to accept
   it. That is a deliberate behaviour change for the verifier, pinned by
   `test_the_model_verifier_fails_closed_on_an_unclosed_backtick_fence`.
@@ -87,11 +122,17 @@ model could not be understood when it could, and the adapter lost a job outright
 ## Risk and rollback
 
 The change touches `packages/core/src/verifier.ts`, a frozen path (`AGENTS.md`
-hard rule 5), so it carries this ADR and needs a PASS at the tip; the merge is the
+hard rule 5, `docs/code-standards.md:93`), so it carries this ADR, needs a PASS at
+the tip and the repository owner's approval at the head SHA; the merge is the
 repository owner's own action (`HugoXK`). It does **not** touch the ledger, the
-gate engine or the promotion rule, and it cannot make an unsupported claim
-`verified`: the only new acceptances are well-formed tilde fences, and every
-malformed shape still fails closed.
+gate engine or the promotion rule, and it cannot manufacture support: no new
+acceptance invents a span or a verdict — each one reads a verdict the model
+actually returned for the same claim and span, and no accepted text is taken from
+outside the reply's one fenced block. What it does change is **which replies can
+be read at all**: the verifier's input acceptance surface widens in the
+fail-closed direction (a reply that used to be "invalid JSON" is now read; a
+reply that used to be half-read is now rejected). Do not cite this ADR as
+evidence that a fence change is behaviour-neutral.
 
 Rollback is one revert: restore the two local strips and drop
 `packages/core/src/fences.ts`. No persisted data changes shape, so a rollback
