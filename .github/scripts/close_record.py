@@ -71,7 +71,9 @@ def visible_lines(body: str):
     and the rest of it is not parsed as Markdown either. Inside a comment the
     comment state wins: a fence marker there is comment text and opens nothing,
     because the marker-first order let one masked ` ``` ` swallow the real closer
-    after `-->` (#225 review B6).
+    after `-->` (#225 review B6). The close test is CommonMark's too: a closing run
+    may be indented at most three spaces, so a four-space or tab-indented marker is
+    content and leaves the fence open (#231's indent finding, same class here).
     """
     fence: tuple[str, int] | None = None
     in_comment = False
@@ -82,9 +84,18 @@ def visible_lines(body: str):
             continue
         marker = FENCE_RE.match(raw)
         if fence is not None:
-            run = marker.group("marker") if marker else ""
-            if marker and run[0] == fence[0] and len(run) >= fence[1] and not marker.group("info").strip():
-                fence = None
+            if marker:
+                run = marker.group("marker")
+                # A tab is a four-space indent; measure the column after
+                # expandtabs so `\t~~~` counts as content, not as a close.
+                indent = len(marker.group("indent").expandtabs(4))
+                if (
+                    run[0] == fence[0]
+                    and len(run) >= fence[1]
+                    and indent <= 3
+                    and not marker.group("info").strip()
+                ):
+                    fence = None
             continue
         if marker:
             fence = (marker.group("marker")[0], len(marker.group("marker")))
@@ -396,7 +407,20 @@ def ensure_label() -> None:
         pass
 
 
-def hold_unreadable(pr: Any, recorded: set[int]) -> int:
+def verified_targets(scanned: list[int], closed: list[int]) -> list[int]:
+    """Bound what the scan read by what GitHub itself says the merge closed.
+
+    The scan reconstructs GitHub's Markdown rules and it can over-read: a fence
+    opened on a list-marker line (`- ```html`) or an indented block puts a
+    `Fixes #n` in a code block that GitHub never renders as prose, and the scan
+    then wrote a delivery record for a card that was never closed (#225 review
+    S1). The closing references are the authority; the scan only orders them.
+    """
+    allowed = set(closed)
+    return [number for number in scanned if number in allowed]
+
+
+def hold_unreadable(pr: Any, closed: list[int], recorded: set[int]) -> int:
     """Label and fail on every issue GitHub closed that got no record.
 
     `main()` used to exit 0 and print one line when the scan read nothing, so a
@@ -405,19 +429,9 @@ def hold_unreadable(pr: Any, recorded: set[int]) -> int:
     `recorded` is what this run actually delivered — a posted record, an existing
     one, or a card held with `record-pending`. Comparing the fact against the *scan*
     instead hid every target that was read but never written (#225 review B5).
-    An unanswerable call is fail-closed too: with no fact to check against, the
-    record cannot be verified, so the warning is written and the step fails. A
-    re-run re-labels and fails again, which is idempotent for the label and noisy
-    for the job — deliberate, since silence is the defect.
+    A re-run re-labels and fails again, which is idempotent for the label and
+    noisy for the job — deliberate, since silence is the defect.
     """
-    closed = github_closing_issues(int(pr)) if pr else None
-    if closed is None:
-        print(
-            "::warning file=.github/scripts/close_record.py::"
-            f"close-record: cannot read the closing references of #{pr}; "
-            "the delivery record cannot be verified"
-        )
-        return 1
     missed = [number for number in closed if number not in recorded]
     for number in missed:
         print(
@@ -427,6 +441,30 @@ def hold_unreadable(pr: Any, recorded: set[int]) -> int:
         ensure_label()
         api(f"/issues/{number}/labels", "POST", {"labels": [RECORD_PENDING_LABEL]})
     return len(missed)
+
+
+def hold_unverified(pr: Any, scanned: list[int]) -> int:
+    """Fail closed when the closing references cannot be read.
+
+    With no fact to bound the scan, neither direction is safe: writing would trust
+    a reconstruction that can over-read, and staying green would trust one that can
+    under-read. So every card the scan read is held with `record-pending`, the
+    warning is written, and the step fails (#225 review B5b, S1).
+    """
+    print(
+        "::warning file=.github/scripts/close_record.py::"
+        f"close-record: cannot read the closing references of #{pr}; "
+        "the delivery record cannot be verified"
+    )
+    for number in scanned:
+        print(
+            "::warning file=.github/scripts/close_record.py::"
+            f"close-record: #{number} may be closed by #{pr} but the closing references "
+            "could not be read; holding it record-pending"
+        )
+        ensure_label()
+        api(f"/issues/{number}/labels", "POST", {"labels": [RECORD_PENDING_LABEL]})
+    return 1
 
 
 def main() -> None:
@@ -447,7 +485,16 @@ def main() -> None:
         else None
     )
     scanned = closing_issues(str(pull.get("body") or ""))
-    targets, unresolved = target_issues(scanned, lookup_issue)
+    pr_number = pull.get("number")
+    closed = (
+        github_closing_issues(int(pr_number)) if merged and pr_number else None
+    )
+    if merged and closed is None:
+        sys.exit(hold_unverified(pr_number, scanned))
+    # A closed pull request always has a fact here (`closed is None` exited
+    # above); an unmerged one has nothing to record and nothing to bound.
+    candidates = verified_targets(scanned, closed or []) if merged else scanned
+    targets, unresolved = target_issues(candidates, lookup_issue)
     recorded: set[int] = set()
     if merged:
         for number in unresolved:
@@ -489,7 +536,7 @@ def main() -> None:
         elif merged:
             # `ignore` on a merged pull request means the record is already there.
             recorded.add(issue)
-    missed = hold_unreadable(pull.get("number"), recorded) if merged else 0
+    missed = hold_unreadable(pr_number, closed, recorded) if closed is not None else 0
     if missed or unresolved:
         sys.exit(1)
 

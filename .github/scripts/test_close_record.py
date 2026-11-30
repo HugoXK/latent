@@ -269,6 +269,29 @@ class BodyScanTests(unittest.TestCase):
         body = "- demo:\n\n  ~~~\n  Fixes #5002\n  ~~~\n"
         self.assertEqual(close_record.closing_issues(body), [])
 
+    def test_a_four_space_indented_close_does_not_lift_the_fence(self) -> None:
+        # CommonMark: a closing run may be indented at most three spaces, so this
+        # line is content and the keyword under it is still fixed-width code. The
+        # #231 indent hole, same class, in this scanner (#225 review).
+        self.assertEqual(
+            close_record.closing_issues("~~~\nfenced\n    ~~~\nFixes #212\n"), []
+        )
+        self.assertEqual(
+            close_record.closing_issues("```\nfenced\n    ```\nFixes #212\n"), []
+        )
+
+    def test_a_tab_indented_close_does_not_lift_the_fence(self) -> None:
+        # A tab counts as four spaces there, so it is content too.
+        self.assertEqual(
+            close_record.closing_issues("~~~\nfenced\n\t~~~\nFixes #212\n"), []
+        )
+
+    def test_a_three_space_indented_close_still_lifts_the_fence(self) -> None:
+        # The control: three spaces are legal, so this close is real.
+        self.assertEqual(
+            close_record.closing_issues("~~~\nfenced\n   ~~~\nFixes #212\n"), [212]
+        )
+
 
 class MainSeamTests(unittest.TestCase):
     """`main()` is the production path: the writes it makes are the record (#225).
@@ -415,11 +438,31 @@ class MainSeamTests(unittest.TestCase):
         )
 
     def test_an_unanswerable_closing_reference_read_fails_closed(self) -> None:
-        # No fact to check the scan against is not a licence to stay green: the
-        # record cannot be verified, so the run reports it and fails (#225 review
-        # B5). The record for the readable body is still written.
+        # No fact to bound the scan against is not a licence to stay green, and it
+        # is not a licence to write either: the cards the scan read are held and
+        # the step fails (#225 review B5b).
         _, calls, failed = self._drive("Fixes #212\n", None, graphql_error=True)
         self.assertTrue(failed)
+        labels = [data for method, path, data in calls if method == "POST" and path.endswith("/labels")]
+        self.assertIn({"labels": ["record-pending"]}, labels)
+        self.assertEqual(
+            [path for method, path, data in calls if method == "POST" and path.endswith("/comments")],
+            [],
+        )
+
+    def test_a_fence_opened_on_a_list_marker_line_fabricates_no_record(self) -> None:
+        # GFM renders this as a code block, so GitHub closes nothing — but the line
+        # scan reads `Fixes #212`. Bounding the targets by the pull request's own
+        # closing references is what stops the record from being invented (#225
+        # review S1).
+        body = "- note\n- ```html\n  Fixes #212\n  ```\n"
+        self.assertEqual(close_record.closing_issues(body), [212])  # the scan over-reads
+        _, calls, failed = self._drive(body, [])
+        self.assertFalse(failed)
+        self.assertEqual(
+            [path for method, path, data in calls if method == "POST" and path.endswith("/comments")],
+            [],
+        )
 
 
 if __name__ == "__main__":
