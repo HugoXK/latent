@@ -48,7 +48,6 @@ FENCE_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<marker>`{3,}|~{3,})(?P<info>.*)$"
 INDENTED_CODE_RE = re.compile(r"^(?: {4,}|\t)")
 LIST_PREFIX_RE = re.compile(r"^(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
 BOLD_PREFIX_RE = re.compile(r"^(?:\*\*|__)")
-HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 CLOSING_REFS_QUERY = """
 query ($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -60,15 +59,45 @@ query ($owner: String!, $name: String!, $number: Int!) {
 """
 
 
-def strip_html_comments(body: str) -> str:
-    """Drop HTML comments: GitHub does not render them, so they close nothing.
+def visible_lines(body: str):
+    """Yield the lines GitHub renders as prose, in order.
 
-    An unterminated comment hides everything after it, which is what a browser
-    would show, so the tail is cut rather than scanned.
+    Two block constructs are stateful and they interact: fenced content is
+    literal, and an HTML comment (outside a fence) hides its lines until `-->`.
+    Stripping comments over the whole body first made a `<!--` *inside* a code
+    block hide every closer after the fence, which is the opposite of what a
+    browser shows (#225 review B4). So both states are tracked here, and a line
+    that closes a comment hides its remainder: the HTML block ends on that line
+    and the rest of it is not parsed as Markdown either.
     """
-    text = HTML_COMMENT_RE.sub("", body or "")
-    unterminated = text.find("<!--")
-    return text[:unterminated] if unterminated != -1 else text
+    fence: tuple[str, int] | None = None
+    in_comment = False
+    for raw in (body or "").splitlines():
+        marker = FENCE_RE.match(raw)
+        run = marker.group("marker") if marker else ""
+        if fence is not None:
+            if marker and run[0] == fence[0] and len(run) >= fence[1] and not marker.group("info").strip():
+                fence = None
+            continue
+        if marker:
+            fence = (run[0], len(run))
+            continue
+        if in_comment:
+            if "-->" in raw:
+                in_comment = False
+            continue
+        line = raw
+        while True:
+            start = line.find("<!--")
+            if start == -1:
+                break
+            end = line.find("-->", start + 4)
+            if end == -1:
+                in_comment = True
+                line = line[:start]
+                break
+            line = line[:start] + line[end + 3 :]
+        yield line
 
 
 def readable_line(line: str) -> str:
@@ -98,18 +127,7 @@ def closing_issues(body: str) -> list[int]:
     closed only by the same character, at least as long, with no info string.
     """
     numbers: set[int] = set()
-    fence: tuple[str, int] | None = None
-    for raw in strip_html_comments(body).splitlines():
-        marker = FENCE_RE.match(raw)
-        if marker:
-            run = marker.group("marker")
-            if fence is None:
-                fence = (run[0], len(run))
-            elif run[0] == fence[0] and len(run) >= fence[1] and not marker.group("info").strip():
-                fence = None
-            continue
-        if fence is not None:
-            continue
+    for raw in visible_lines(body):
         if INDENTED_CODE_RE.match(raw) or raw.lstrip().startswith(">"):
             continue
         match = CLOSING_LINE_RE.match(readable_line(raw))

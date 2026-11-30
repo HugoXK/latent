@@ -138,6 +138,20 @@ class CommentScanningTests(unittest.TestCase):
         body = "Fixes #212\n<!-- discussion follows\nFixes #123\n"
         self.assertEqual(close_record.closing_issues(body), [212])
 
+    def test_a_comment_inside_a_fence_does_not_hide_a_later_closer(self) -> None:
+        # Fenced content is literal, so a `<!--` in a code block opens no comment.
+        # The whole-body strip made it hide every closer after the fence instead.
+        body = "```html\n<!-- placeholder\n```\nFixes #212\n"
+        self.assertEqual(close_record.closing_issues(body), [212])
+
+    def test_a_closed_comment_inside_a_fence_stays_literal(self) -> None:
+        body = "```html\n<!-- placeholder\n-->\n```\nFixes #212\n"
+        self.assertEqual(close_record.closing_issues(body), [212])
+
+    def test_a_closed_comment_outside_a_fence_hides_only_itself(self) -> None:
+        body = "<!--\nFixes #123\n-->\nFixes #212\n"
+        self.assertEqual(close_record.closing_issues(body), [212])
+
     def _find_verdict(self, comments: list[dict[str, object]]) -> dict[str, object] | None:
         """`find_verdict` with the API replaced by fixtures: no network."""
         original = close_record.api
