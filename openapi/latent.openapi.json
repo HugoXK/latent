@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Latent local API",
-    "version": "0.3.0",
-    "description": "The local, loopback-only API. Every /v1 route requires a scoped bearer token; /healthz and /readyz are public. The canonical object schemas live in data/schemas/ and are referenced below.",
+    "version": "0.2.0-alpha.1",
+    "description": "The local, loopback-only API, describing the twelve operations this server serves today. It has no authentication yet: token scopes, bearer auth and the 401/403 responses are a target tracked in #164. Five further operations from the priors stack (priors, calibration, outcome capture, outcome listing and constraint undo) are tracked in #262. The canonical object schemas live in data/schemas/ and are referenced below.",
     "license": {
       "name": "Apache-2.0"
     }
@@ -11,11 +11,6 @@
   "servers": [
     {
       "url": "http://127.0.0.1:4310"
-    }
-  ],
-  "security": [
-    {
-      "bearerAuth": []
     }
   ],
   "tags": [
@@ -36,25 +31,9 @@
     },
     {
       "name": "brief"
-    },
-    {
-      "name": "outcome"
-    },
-    {
-      "name": "calibration"
-    },
-    {
-      "name": "priors"
     }
   ],
   "components": {
-    "securitySchemes": {
-      "bearerAuth": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "The local token from LATENT_AUTH_TOKEN or data/runtime/auth-token. Scopes: fragments:read|write, ideas:read|write, gates:run, briefs:compile, memory:read, admin."
-      }
-    },
     "schemas": {
       "Fragment": {
         "$ref": "../data/schemas/fragment.schema.json"
@@ -145,26 +124,6 @@
           }
         }
       },
-      "Unauthorized": {
-        "description": "Missing or invalid bearer token",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "Forbidden": {
-        "description": "Missing scope, or a cross-origin/non-loopback request",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
       "NotFound": {
         "description": "The object does not exist",
         "content": {
@@ -197,23 +156,6 @@
       },
       "Unprocessable": {
         "description": "A validator refused the artifact",
-        "content": {
-          "application/json": {
-            "schema": {
-              "$ref": "#/components/schemas/Error"
-            }
-          }
-        }
-      },
-      "RateLimited": {
-        "description": "Per-token rate limit exceeded",
-        "headers": {
-          "Retry-After": {
-            "schema": {
-              "type": "integer"
-            }
-          }
-        },
         "content": {
           "application/json": {
             "schema": {
@@ -331,7 +273,6 @@
           "fragments"
         ],
         "operationId": "captureFragment",
-        "x-latent-scope": "fragments:write",
         "summary": "Capture a fragment",
         "requestBody": {
           "required": true,
@@ -373,17 +314,8 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "413": {
             "$ref": "#/components/responses/TooLarge"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -394,7 +326,6 @@
           "fragments"
         ],
         "operationId": "getFragment",
-        "x-latent-scope": "fragments:read",
         "summary": "Read a fragment",
         "parameters": [
           {
@@ -412,12 +343,6 @@
               }
             }
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -430,7 +355,6 @@
           "ideas"
         ],
         "operationId": "developIdea",
-        "x-latent-scope": "ideas:write",
         "summary": "Develop a fragment into hypotheses, claims and gates",
         "requestBody": {
           "required": true,
@@ -489,12 +413,6 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -507,7 +425,6 @@
           "ideas"
         ],
         "operationId": "getIdea",
-        "x-latent-scope": "ideas:read",
         "summary": "Read an idea with its claims, gates, brief, constraint state and next question",
         "parameters": [
           {
@@ -546,7 +463,14 @@
                       }
                     },
                     "brief": {
-                      "$ref": "#/components/schemas/Brief"
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/Brief"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "constraint": {
                       "$ref": "#/components/schemas/ConstraintState"
@@ -565,12 +489,6 @@
               }
             }
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -583,7 +501,6 @@
           "constraints"
         ],
         "operationId": "getConstraints",
-        "x-latent-scope": "ideas:read",
         "summary": "Read the constraint state, blocking set and next question",
         "parameters": [
           {
@@ -620,12 +537,6 @@
               }
             }
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -638,7 +549,6 @@
           "constraints"
         ],
         "operationId": "answerConstraint",
-        "x-latent-scope": "ideas:write",
         "summary": "Answer one constraint as a human",
         "parameters": [
           {
@@ -703,12 +613,6 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -721,7 +625,6 @@
           "ideas"
         ],
         "operationId": "decideAssumption",
-        "x-latent-scope": "ideas:write",
         "summary": "Confirm or refute an assumption as a human",
         "parameters": [
           {
@@ -766,12 +669,6 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           }
@@ -784,7 +681,6 @@
           "gates"
         ],
         "operationId": "decideGate",
-        "x-latent-scope": "gates:run",
         "summary": "Decide a gate as a human",
         "parameters": [
           {
@@ -837,12 +733,6 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -858,7 +748,6 @@
           "brief"
         ],
         "operationId": "compileBrief",
-        "x-latent-scope": "briefs:compile",
         "summary": "Compile the brief; refuses on blocking constraints, gates or assumptions",
         "parameters": [
           {
@@ -876,12 +765,6 @@
               }
             }
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
@@ -898,7 +781,6 @@
           "brief"
         ],
         "operationId": "getBrief",
-        "x-latent-scope": "ideas:read",
         "summary": "Read the latest brief for an idea",
         "parameters": [
           {
@@ -915,12 +797,6 @@
                 }
               }
             }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"

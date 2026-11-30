@@ -9,6 +9,20 @@ import { Store } from "@latent/store";
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const SPEC_PATH = join(ROOT, "openapi/latent.openapi.json");
 
+interface Operation {
+  operationId?: string;
+  responses?: Record<
+    string,
+    {
+      content?: Record<
+        string,
+        { schema?: { properties?: Record<string, { oneOf?: unknown[] }> } }
+      >;
+    }
+  >;
+  "x-latent-scope"?: string;
+}
+
 interface Spec {
   openapi: string;
   security?: unknown[];
@@ -17,7 +31,7 @@ interface Spec {
     parameters?: Record<string, unknown>;
     schemas?: Record<string, unknown>;
   };
-  paths: Record<string, Record<string, unknown>>;
+  paths: Record<string, Record<string, Operation>>;
 }
 
 function spec(): Spec {
@@ -91,30 +105,88 @@ test("the OpenAPI 3.1 spec matches the Fastify routes", async () => {
   try {
     const document = spec();
     assert.equal(document.openapi, "3.1.0");
+    // The server has no authentication hook yet (#164). While that is true the
+    // spec must not claim one: the day auth lands this test fails and forces the
+    // contract to move with the server instead of staying a target document.
     assert.equal(
-      (document.components.securitySchemes as Record<string, { scheme?: string }>)
-        ?.bearerAuth?.scheme,
-      "bearer",
+      document.security,
+      undefined,
+      "the server authenticates nothing, so the spec must not declare a global security requirement (#164)",
     );
-    assert.ok(document.security);
+    assert.equal(
+      document.components.securitySchemes,
+      undefined,
+      "the server authenticates nothing, so the spec must not declare a security scheme (#164)",
+    );
 
     assert.deepEqual(specRoutes(document), actualRoutes(app));
 
     for (const [path, operations] of Object.entries(document.paths)) {
       for (const [method, operation] of Object.entries(operations)) {
-        const op = operation as {
-          operationId?: string;
-          responses?: Record<string, unknown>;
-          "x-latent-scope"?: string;
-        };
-        assert.ok(op.operationId, `${method} ${path} needs an operationId`);
-        assert.ok(op.responses?.["200"] ?? op.responses?.["201"], `${method} ${path} needs a success response`);
+        assert.ok(operation.operationId, `${method} ${path} needs an operationId`);
+        assert.ok(operation.responses?.["200"] ?? operation.responses?.["201"], `${method} ${path} needs a success response`);
         if (path.startsWith("/v1/")) {
-          assert.ok(op.responses?.["401"], `${method} ${path} must document 401`);
-          assert.ok(op["x-latent-scope"], `${method} ${path} must name a scope`);
+          // Same rule per operation (#164): document only what the server does.
+          assert.equal(
+            operation.responses?.["401"],
+            undefined,
+            `${method} ${path} must not document 401 until the server can return it (#164)`,
+          );
+          assert.equal(
+            operation.responses?.["403"],
+            undefined,
+            `${method} ${path} must not document 403 until the server can return it (#164)`,
+          );
+          assert.equal(
+            operation["x-latent-scope"],
+            undefined,
+            `${method} ${path} must not name a scope until the server enforces one (#164)`,
+          );
         }
       }
     }
+
+    // `brief` is null until a brief is compiled. A spec-only assertion would pass
+    // while the server drifts, and a server-only one while the spec lies, so check
+    // both halves against the same fresh idea (#134).
+    const captured = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "A fragment for the null-brief check." },
+    });
+    assert.equal(captured.statusCode, 201);
+    const fragmentId = (captured.json() as { id: string }).id;
+    const developed = await app.inject({
+      method: "POST",
+      url: "/v1/ideas",
+      payload: { fragment_id: fragmentId },
+    });
+    assert.equal(developed.statusCode, 201);
+    const ideaId = (developed.json() as { idea: { id: string } }).idea.id;
+    const beforeCompile = await app.inject({
+      method: "GET",
+      url: `/v1/ideas/${ideaId}`,
+    });
+    assert.equal(beforeCompile.statusCode, 200);
+    assert.equal(
+      (beforeCompile.json() as { brief: unknown }).brief,
+      null,
+      "the server returns null for an idea whose brief has not been compiled",
+    );
+    const briefProperty =
+      document.paths["/v1/ideas/{id}"]?.get?.responses?.["200"]?.content?.[
+        "application/json"
+      ]?.schema?.properties?.brief;
+    assert.ok(
+      briefProperty?.oneOf,
+      "the spec must declare the null branch of `brief`, not a bare object ref",
+    );
+    assert.ok(
+      briefProperty.oneOf.some(
+        (branch) => (branch as { type?: string }).type === "null",
+      ),
+      "the spec's `brief` must allow null, matching the server before compile",
+    );
 
     const refs = localRefs(document);
     for (const ref of refs) {

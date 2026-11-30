@@ -81,6 +81,10 @@ export type FetchLike = (
 ) => Promise<Response>;
 
 export interface LatentClientOptions {
+  /**
+   * Sent as `Authorization: Bearer <token>`. The current server has no
+   * authentication hook and ignores it; token scopes land with #164.
+   */
   token: string;
   baseUrl?: string;
   fetchImpl?: FetchLike;
