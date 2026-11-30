@@ -128,3 +128,60 @@ test("HTML escapes hostile claim and source values", () => {
   assert.equal(html.includes("<script>alert(1)</script>"), false);
   assert.match(html, /&lt;script&gt;/);
 });
+
+test("the diff reports a risk added", () => {
+  const diff = diffBriefs(
+    brief({ risks: [{ risk: "cost", trigger: "budget overrun", fallback: "reduce_scope" }] }),
+    brief({
+      risks: [
+        { risk: "cost", trigger: "budget overrun", fallback: "reduce_scope" },
+        { risk: "safety", trigger: "unsafe output", fallback: "change_readout" },
+      ],
+    }),
+  );
+  assert.deepEqual(diff.added_risks, ["safety"]);
+  assert.deepEqual(diff.removed_risks, []);
+  assert.deepEqual(diff.changed_risks, []);
+});
+
+test("the diff reports a risk removed", () => {
+  const diff = diffBriefs(
+    brief({
+      risks: [
+        { risk: "cost", trigger: "budget overrun", fallback: "reduce_scope" },
+        { risk: "timeline", trigger: "schedule slip", fallback: "compute_only" },
+      ],
+    }),
+    brief({ risks: [{ risk: "cost", trigger: "budget overrun", fallback: "reduce_scope" }] }),
+  );
+  assert.deepEqual(diff.added_risks, []);
+  assert.deepEqual(diff.removed_risks, ["timeline"]);
+  assert.deepEqual(diff.changed_risks, []);
+});
+
+test("the diff reports a risk whose trigger changed with before and after", () => {
+  const diff = diffBriefs(
+    brief({ risks: [{ risk: "safety", trigger: "unsafe output", fallback: "change_readout" }] }),
+    brief({
+      risks: [
+        { risk: "safety", trigger: "unsafe output shown to a user", fallback: "change_readout" },
+      ],
+    }),
+  );
+  assert.deepEqual(diff.added_risks, []);
+  assert.deepEqual(diff.removed_risks, []);
+  assert.deepEqual(diff.changed_risks, [
+    {
+      risk: "safety",
+      previous: { trigger: "unsafe output", fallback: "change_readout" },
+      next: { trigger: "unsafe output shown to a user", fallback: "change_readout" },
+    },
+  ]);
+});
+
+test("the diff renderer lists the three risk sections and writes - none when empty", () => {
+  const markdown = renderBriefDiffMarkdown(diffBriefs(brief(), brief()));
+  assert.match(markdown, /## Risks added\n\n- none/);
+  assert.match(markdown, /## Risks removed\n\n- none/);
+  assert.match(markdown, /## Risks changed\n\n- none/);
+});
