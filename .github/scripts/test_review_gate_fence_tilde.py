@@ -80,6 +80,30 @@ class TildeFenceControlTests(unittest.TestCase):
         body = f"```\nsome text\n~~~\n{PASS_LINE}\n```\n"
         self.assertIsNone(review_gate.parse_verdict(body))
 
+    def test_a_four_space_indented_tilde_close_keeps_the_fence_open(self) -> None:
+        # CommonMark lets a closing fence be indented at most three spaces. Four
+        # spaces make the line content, so the fence stays open and the PASS under
+        # it is still quoted text (#140 review, `#231`).
+        body = f"~~~\nfenced example\n    ~~~\n{PASS_LINE}\n"
+        self.assertIsNone(review_gate.parse_verdict(body))
+
+    def test_a_four_space_indented_backtick_close_keeps_the_fence_open(self) -> None:
+        body = f"```\nfenced example\n    ```\n{PASS_LINE}\n"
+        self.assertIsNone(review_gate.parse_verdict(body))
+
+    def test_a_tab_indented_close_keeps_the_fence_open(self) -> None:
+        # A tab counts as a four-space indent for that rule, so the column has to
+        # be measured after expandtabs; counting spaces only reads it as zero and
+        # lifts the fence (#140 review, `#231`).
+        body = f"~~~\nfenced example\n\t~~~\n{PASS_LINE}\n"
+        self.assertIsNone(review_gate.parse_verdict(body))
+
+    def test_a_three_space_indented_close_still_closes(self) -> None:
+        # The control: three spaces are legal on a closing fence, so this one has
+        # to close and expose the verdict below it.
+        body = f"~~~\nfenced example\n   ~~~\n\n{PASS_LINE}\n"
+        self.assertEqual(review_gate.parse_verdict(body), "PASS")
+
 
 if __name__ == "__main__":
     unittest.main()

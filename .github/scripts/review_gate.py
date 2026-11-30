@@ -114,14 +114,21 @@ def parse_verdict(body: str) -> str | None:
         if marker:
             run = marker.group("marker")
             # CommonMark: a closing fence line holds the run and optional spaces,
-            # nothing else. "~~~~ text" is therefore a *paragraph* while a fence is
-            # open, not a close, so accepting it turned the prose under it back
-            # into scored verdict lines — the same fail-open #140 forbids.
+            # nothing else, and it may be indented at most three spaces. A fourth
+            # space or a tab makes the line *content*, so the fence stays open and
+            # a quoted PASS under it is still quoted — the column is measured after
+            # expandtabs because a tab is a four-space indent (#140 review).
+            # "~~~~ text" is a *paragraph* while a fence is open for the same
+            # reason: accepting either turned the prose under it back into scored
+            # verdict lines, the fail-open #140 forbids.
+            expanded = raw.expandtabs(4)
+            indent = len(expanded) - len(expanded.lstrip(" "))
             if fence is None:
                 fence = run
             elif (
                 run[0] == fence[0]
                 and len(run) >= len(fence)
+                and indent <= 3
                 and not stripped[len(run) :].strip()
             ):
                 fence = None

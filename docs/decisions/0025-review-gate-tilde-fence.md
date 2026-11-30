@@ -35,10 +35,15 @@ list-indented, unclosed and blockquote-adjacent all scored `PASS` in the probe o
    is a paragraph *inside* the fence, not a close (the `#231` finding in
    `7268662122`). Without that rule a doc snippet rendered as a code block can
    lift the fence and expose the verdict under it.
-2. **The direction is fail-closed.** A line that looks like a fence can only ever
-   *hide* material, never reveal it: the quoted-PASS cases score `None`, and a
-   `~~~` line inside a ``` fence does not lift that fence. When the two readings
-   differ, the scanner takes the one where nothing scores.
+2. **The rules are CommonMark's, and the direction is fail-closed.** A fence is
+   lowered only on a line CommonMark itself would close it on: same character, at
+   least the opening run, at most three spaces of indent, nothing but spaces after
+   the run. Every other fence-looking line is content — a `~~~` line inside a
+   ``` fence, `~~~~ text`, and a four-space- or tab-indented run all leave the
+   fence open. It is therefore *not* true that a line which looks like a fence can
+   only hide material: a four-space-indented `~~~` is content, and reading it as a
+   close would reveal the quoted PASS underneath it (`#231` review, `6106951569`).
+   Where the two readings differ the scanner takes the one where nothing scores.
 3. **What else now counts as quoted.** Every `~~~` block — language-tagged,
    indented under a list item, unclosed, or adjacent to a blockquote — is
    content, not a statement. A fence that is never closed hides the rest of the
@@ -69,6 +74,10 @@ review is not required.
 - A closing candidate with trailing text (`~~~~ text`, ```` ```` text ````) does
   not close. An opening line may carry an info string — CommonMark allows it only
   there — so the asymmetry is deliberate and in the fail-closed direction.
+- A closing candidate indented four spaces or with a tab does not close either: it
+  is content for CommonMark, and treating it as a close would expose the verdict
+  under it. Three spaces still close, pinned by
+  `test_a_three_space_indented_close_still_closes`.
 - The scanner remains a line scanner, not a Markdown renderer. A fence inside an
   HTML comment, or an indented code block without a marker, is out of scope —
   `#227` and the close-record tests pin the comment case for issue parsing, not
