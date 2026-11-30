@@ -203,6 +203,12 @@ jobs:
             echo "release refused: KEY-EXPORT-NOT-A-KEY (the asset is not exactly one armored public key block)"
             exit 1
           fi
+          KEY_FIRST_LINE="$(grep -m1 -v -- '^[[:space:]]*$' release-signing-key.asc || true)"
+          KEY_LAST_LINE="$(grep -v -- '^[[:space:]]*$' release-signing-key.asc | tail -n 1)"
+          if [ "$KEY_FIRST_LINE" != "-----BEGIN PGP PUBLIC KEY BLOCK-----" ] || [ "$KEY_LAST_LINE" != "-----END PGP PUBLIC KEY BLOCK-----" ]; then
+            echo "release refused: KEY-EXPORT-NOT-A-KEY (the asset is not exactly one armored public key block; junk before or after the armor)"
+            exit 1
+          fi
           if ! KEY_LISTING="$(gpg --batch --with-colons --show-keys release-signing-key.asc 2>/dev/null)"; then
             echo "release refused: KEY-EXPORT-NOT-A-KEY (gpg could not parse the asset as a public key)"
             exit 1

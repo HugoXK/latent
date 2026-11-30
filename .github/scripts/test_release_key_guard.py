@@ -193,6 +193,21 @@ class KeyGuardTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("KEY-EXPORT-EMPTY", proc.stdout)
 
+    def test_rejects_junk_before_the_armor(self):
+        proc = run_guard(self._case(), self.primary, "comment before the key\n" + self.public, self.env)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("KEY-EXPORT-NOT-A-KEY", proc.stdout)
+
+    def test_rejects_junk_after_the_armor(self):
+        proc = run_guard(self._case(), self.primary, self.public + "junk after the key\n", self.env)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("KEY-EXPORT-NOT-A-KEY", proc.stdout)
+
+    def test_rejects_two_armored_blocks(self):
+        proc = run_guard(self._case(), self.primary, self.public + self.public, self.env)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("KEY-EXPORT-NOT-A-KEY", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
