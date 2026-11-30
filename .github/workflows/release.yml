@@ -189,7 +189,44 @@ jobs:
           # Content, not non-emptiness: `test -s` passes on the literal string
           # "this is not a key". The guard refuses a wrong block, a private key,
           # a fingerprint mismatch and a multi-UID export by name.
-          python3 .github/scripts/verify_release_key.py release-signing-key.asc "$RELEASE_GPG_FINGERPRINT"
+          # --- key-export guard BEGIN ---
+          KEY_FINGERPRINT="$(printf '%s' "${RELEASE_GPG_FINGERPRINT:-}" | tr -d ' ' | tr '[:lower:]' '[:upper:]')"
+          if [ -z "$KEY_FINGERPRINT" ] || [ ! -s release-signing-key.asc ]; then
+            echo "release refused: KEY-EXPORT-EMPTY (no public key was exported for $RELEASE_GPG_FINGERPRINT; the fingerprint must name an imported key)"
+            exit 1
+          fi
+          if grep -q 'PRIVATE KEY' release-signing-key.asc; then
+            echo "release refused: KEY-EXPORT-PRIVATE (the exported asset contains a PRIVATE KEY block)"
+            exit 1
+          fi
+          if [ "$(grep -c -- '^-----BEGIN PGP PUBLIC KEY BLOCK-----$' release-signing-key.asc || true)" -ne 1 ] || ! grep -q -- '^-----END PGP PUBLIC KEY BLOCK-----$' release-signing-key.asc; then
+            echo "release refused: KEY-EXPORT-NOT-A-KEY (the asset is not exactly one armored public key block)"
+            exit 1
+          fi
+          if ! KEY_LISTING="$(gpg --batch --with-colons --show-keys release-signing-key.asc 2>/dev/null)"; then
+            echo "release refused: KEY-EXPORT-NOT-A-KEY (gpg could not parse the asset as a public key)"
+            exit 1
+          fi
+          KEY_FPR="$(printf '%s\n' "$KEY_LISTING" | awk -F: '$1 == "fpr" && !seen { print $10; seen = 1 }')"
+          KEY_UIDS="$(printf '%s\n' "$KEY_LISTING" | awk -F: '$1 == "uid" { n++ } END { print n + 0 }')"
+          if [ -z "$KEY_FPR" ]; then
+            echo "release refused: KEY-EXPORT-NOT-A-KEY (gpg found no public key packet in the asset)"
+            exit 1
+          fi
+          if [ "$KEY_FPR" != "$KEY_FINGERPRINT" ]; then
+            echo "release refused: KEY-EXPORT-FINGERPRINT (asset fingerprint $KEY_FPR does not equal RELEASE_GPG_FINGERPRINT $KEY_FINGERPRINT)"
+            exit 1
+          fi
+          if [ "$KEY_UIDS" -ne 1 ]; then
+            if [ "$KEY_UIDS" -gt 1 ]; then
+              echo "release refused: KEY-EXPORT-MULTI-UID (the asset carries $KEY_UIDS UIDs; exactly one release UID may ship)"
+            else
+              echo "release refused: KEY-EXPORT-NO-UID (the asset carries no UID)"
+            fi
+            exit 1
+          fi
+          echo "release key verified: $KEY_FPR with 1 UID"
+          # --- key-export guard END ---
           # The fingerprint is what a consumer compares against; publish it next to
           # the key so the comparison names an artifact instead of a rumour.
           gpg --batch --with-colons --fingerprint "$RELEASE_GPG_FINGERPRINT" \
