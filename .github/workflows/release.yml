@@ -162,17 +162,17 @@ jobs:
       # never spliced into a URL. The tag is created and pushed here, before
       # `publish` runs, so an unsigned tag can never reach a published release.
       # Missing key material fails the job rather than publishing unsigned.
-      - name: Create and push a signed tag
+      - name: Create or reuse a signed tag
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ inputs.version }}
           RELEASE_SHA: ${{ needs.verify.outputs.sha }}
           RELEASE_GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
           RELEASE_GPG_FINGERPRINT: ${{ secrets.RELEASE_GPG_FINGERPRINT }}
         run: |
           set -euo pipefail
+          TAG="v$VERSION"
           if [ -z "${RELEASE_GPG_PRIVATE_KEY:-}" ] || [ -z "${RELEASE_GPG_FINGERPRINT:-}" ]; then
-            echo "release refused: RELEASE_GPG_PRIVATE_KEY and RELEASE_GPG_FINGERPRINT are required to sign v$VERSION"
+            echo "release refused: RELEASE_GPG_PRIVATE_KEY and RELEASE_GPG_FINGERPRINT are required to sign $TAG"
             exit 1
           fi
           umask 077
@@ -183,10 +183,28 @@ jobs:
           git config user.name "latent release bot"
           git config user.email "release@latent.invalid"
           git config user.signingkey "$RELEASE_GPG_FINGERPRINT"
+          # A retry must be safe: reuse an existing tag only when it verifies and
+          # points at the verified commit. Anything else is refused with a named
+          # code instead of the bare exit 128 that a second run used to produce.
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            git fetch --quiet origin "refs/tags/$TAG:refs/tags/$TAG"
+            if ! git tag -v "$TAG" >/dev/null 2>&1; then
+              echo "release refused: TAG-EXISTS-UNVERIFIED ($TAG exists but its signature does not verify; never re-sign or delete a tag a release may point at)"
+              exit 1
+            fi
+            EXISTING="$(git rev-list -n1 "$TAG")"
+            if [ "$EXISTING" != "$RELEASE_SHA" ]; then
+              echo "release refused: TAG-EXISTS-MISMATCH ($TAG points at $EXISTING, expected $RELEASE_SHA)"
+              exit 1
+            fi
+            echo "tag $TAG already exists, verifies, and points at $RELEASE_SHA; reusing it"
+            exit 0
+          fi
+          git tag -d "$TAG" >/dev/null 2>&1 || true
           # The tag points at the verified commit, not at whatever main is later.
-          git tag -s -u "$RELEASE_GPG_FINGERPRINT" -m "latent v$VERSION" "v$VERSION" "$RELEASE_SHA"
-          git tag -v "v$VERSION"
-          git push origin "refs/tags/v$VERSION"
+          git tag -s -u "$RELEASE_GPG_FINGERPRINT" -m "latent $TAG" "$TAG" "$RELEASE_SHA"
+          git tag -v "$TAG"
+          git push origin "refs/tags/$TAG"
 
   publish:
     name: publish

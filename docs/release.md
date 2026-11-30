@@ -81,13 +81,25 @@ git rev-list -n1 v0.3.0  # the commit the tag points at
 `git tag -v` fails on a tag that was re-created without a signature or whose tag
 object was edited, which is the case this protects against.
 
+## Tag rotation and deletion
+
+- **Rotation:** publish the new key and keep the retired **public** key published,
+  so tags signed with it still verify. `git tag -v` on an old tag must keep
+  working; never re-sign an existing tag with a new key to "fix" it.
+- **Deletion:** a pushed tag may be deleted only when **no release and no draft
+  references it**, and its replacement is signed with the **same fingerprint**.
+  Deleting a tag that a release points at is the attack this process exists to
+  detect, not a recovery step.
+
 ## Failure modes
 
 | Symptom | Action |
 |---|---|
 | `main` is not green | Fix `main`; do not bypass. |
 | `release/vX` already exists | Inspect the open release PR; do not force-push. |
-| `vX` already exists | The release was published; bump the version. |
+| `vX` already exists | A retry reuses the tag only when it verifies and points at the verified commit; otherwise `sign-tag` refuses with a named code. A tag without a release is a retry, not a published release. |
+| `TAG-EXISTS-MISMATCH` | A tag with this version exists and points at a different commit. Stop and investigate; a published tag is never moved. |
+| `TAG-EXISTS-UNVERIFIED` | A tag with this version exists but its signature does not verify. Stop; never re-sign or delete a tag a release may point at. |
 | Fragments remain in publish mode | The release PR did not fold them; fix it. |
 | `package.json` version differs | The release PR did not merge the bump; fix it. |
 | SBOM generation fails | Inspect `pnpm list --json` output; do not hand-write an SBOM. |

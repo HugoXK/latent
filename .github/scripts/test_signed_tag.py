@@ -56,6 +56,24 @@ def have_gpg() -> bool:
     return shutil.which("gpg") is not None
 
 
+def release_create_command(publish_block: str) -> str:
+    """The `gh release create ...` invocation with comments stripped.
+
+    A comment mentioning a flag is not the flag. Strip whole-line comments, join
+    the backslash continuations, then return the command text so an assertion can
+    be scoped to what actually runs.
+    """
+    lines = [
+        line for line in publish_block.splitlines() if not line.lstrip().startswith("#")
+    ]
+    body = "\n".join(lines)
+    match = re.search(
+        r"^\s*gh release create(?:.*?\\\n)*.*$", body, re.MULTILINE
+    )
+    assert match, "gh release create not found in the publish job"
+    return match.group(0).replace("\\\n", " ")
+
+
 class SignedTagTests(unittest.TestCase):
     """A throwaway key in a throwaway repository — no network, no real identity."""
 
@@ -175,7 +193,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("secrets.RELEASE_GPG_PRIVATE_KEY", sign)
         self.assertIn("secrets.RELEASE_GPG_FINGERPRINT", sign)
         self.assertIn('git tag -s -u "$RELEASE_GPG_FINGERPRINT"', sign)
-        self.assertIn('git push origin "refs/tags/v$VERSION"', sign)
+        self.assertIn('git push origin "refs/tags/$TAG"', sign)
         self.assertIn('gpg --batch --import "$KEY_FILE"', sign)
         self.assertIn('trap \'rm -f "$KEY_FILE"\' EXIT', sign)
         self.assertIn("umask 077", sign)
@@ -189,9 +207,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("exit 1", sign)
 
     def test_publish_attaches_to_the_existing_signed_tag(self) -> None:
-        publish = job_block("publish")
-        self.assertIn("--verify-tag", publish)
-        self.assertNotIn("--target", publish, "publish still mints its own tag")
+        # The flag must be in the command, not in a comment: asserting on the
+        # whole job block passed while a comment mentioning --verify-tag stayed
+        # behind after the real argument was deleted.
+        command = release_create_command(job_block("publish"))
+        self.assertIn("--verify-tag", command.split())
+        self.assertNotIn("--target", command.split(), "publish still mints its own tag")
+
+    def test_a_retry_reuses_a_verified_tag_or_refuses_by_name(self) -> None:
+        sign = job_block("sign-tag")
+        self.assertIn('git ls-remote --exit-code --tags origin "refs/tags/$TAG"', sign)
+        self.assertIn('git fetch --quiet origin "refs/tags/$TAG:refs/tags/$TAG"', sign)
+        self.assertIn("TAG-EXISTS-UNVERIFIED", sign)
+        self.assertIn("TAG-EXISTS-MISMATCH", sign)
+        self.assertIn('git rev-list -n1 "$TAG"', sign)
+        self.assertIn("reusing it", sign)
+
+    def test_the_signing_job_does_not_carry_an_unused_token(self) -> None:
+        sign = job_block("sign-tag")
+        self.assertNotIn("GH_TOKEN", sign)
 
     def test_attest_still_publishes_after_provenance(self) -> None:
         attest = job_block("attest")
