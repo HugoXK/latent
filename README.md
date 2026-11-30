@@ -356,6 +356,8 @@ and fixtures live in [`data/replay/`](data/replay/); validate a case with
 | `packages/store/` | SQLite store (`node:sqlite`), events, counts |
 | `packages/adapters/` | Deterministic reconstructor and offline fakes |
 | `packages/vertical-igem/` | The iGEM pack as runtime data |
+| `packages/client/` | Typed client for the local HTTP API |
+| `openapi/` | OpenAPI 3.1 description of the local HTTP API |
 | `apps/cli/` | The `latent` CLI |
 | `apps/server/` | Local Fastify API |
 | `verticals/igem/` | iGEM vertical notes and the one-page template |

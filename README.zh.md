@@ -281,6 +281,8 @@ pnpm latent develop <fragment-id>
 | `packages/store/` | SQLite 存储（`node:sqlite`）、事件、计数 |
 | `packages/adapters/` | 确定性复原器与离线 fake |
 | `packages/vertical-igem/` | 作为运行时数据的 iGEM pack |
+| `packages/client/` | 本地 HTTP API 的类型化客户端 |
+| `openapi/` | 本地 HTTP API 的 OpenAPI 3.1 描述 |
 | `apps/cli/` | `latent` CLI |
 | `apps/server/` | 本地 Fastify API |
 | `verticals/igem/` | iGEM 垂直场景说明与一页纸模板 |
