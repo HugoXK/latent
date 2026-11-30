@@ -76,21 +76,29 @@ def visible_lines(body: str):
     because the marker-first order let one masked ` ``` ` swallow the real closer
     after `-->` (#225 review B6). The close test is CommonMark's too: a closing run
     may be indented at most three spaces, so a four-space or tab-indented marker is
-    content and leaves the fence open (#231's indent finding, same class here).
+    content and leaves the fence open (#231's indent finding, same class here). The
+    opener is bounded the same way, relative to the content column of the list item
+    it sits in: `    ``` ` at the left edge is an indented code block, not a fence
+    that can never close, and every later closer stays readable (#242).
     A line that opens an HTML block is raw HTML to the `-->`, so the whole line is
     hidden even when the comment closes on it: a closer written after `<!-- x -->`
     is not prose, while only an *unterminated* opener carries the state forward
     (#234, and #241's `<!-->`/`<!--->`, which close on their own line).
     """
-    fence: tuple[str, int] | None = None
+    # `(character, run length, content column of the container it opened in)`.
+    fence: tuple[str, int, int] | None = None
     in_comment = False
+    # Content columns of the list items still open, innermost last. A fence may
+    # sit up to three spaces past its container's column, so both bounds are
+    # relative to it instead of the line start (#242).
+    columns: list[int] = []
     for raw in (body or "").splitlines():
         if in_comment:
             if "-->" in raw:
                 in_comment = False
             continue
-        marker = FENCE_RE.match(raw)
         if fence is not None:
+            marker = FENCE_RE.match(raw)
             if marker:
                 run = marker.group("marker")
                 # A tab is a four-space indent; measure the column after
@@ -99,13 +107,35 @@ def visible_lines(body: str):
                 if (
                     run[0] == fence[0]
                     and len(run) >= fence[1]
-                    and indent <= 3
+                    and indent - fence[2] <= 3
                     and not marker.group("info").strip()
                 ):
                     fence = None
             continue
-        if marker:
-            fence = (marker.group("marker")[0], len(marker.group("marker")))
+        # Track the enclosing list items before reading this line's own marker: a
+        # non-blank line outdented past an item's content column ends that item,
+        # and a fence opened inside one is bounded by its content column. Blank
+        # lines end neither an item nor a fence.
+        stripped = raw.lstrip(" \t")
+        indent = len(raw[: len(raw) - len(stripped)].expandtabs(4))
+        if stripped:
+            while columns and indent < columns[-1]:
+                columns.pop()
+            prefix = LIST_PREFIX_RE.match(stripped)
+            if prefix:
+                columns.append(indent + len(prefix.group(0).expandtabs(4)))
+        offset = columns[-1] if columns else 0
+        marker = FENCE_RE.match(raw)
+        # A fence opener is bounded like the closer: more than three spaces past
+        # the content column is an indented code block, and opening it swallowed
+        # every later closer (#242). An absolute `indent <= 3` would stop list
+        # item fences from opening at all.
+        if marker and indent - offset <= 3:
+            fence = (
+                marker.group("marker")[0],
+                len(marker.group("marker")),
+                offset,
+            )
             continue
         if HTML_BLOCK_START_RE.match(raw):
             # The line opens an HTML block, so all of it is raw HTML: a closer
