@@ -275,8 +275,9 @@ Read the spec in this order:
    spend, safety or publication.
 5. **Anti-homogenisation.** Enforce multi-persona, cross-domain and adversarial
    passes. LLM ideas are measurably less diverse at the set level.
-6. **Local-first and private.** Thoughts are sensitive. Encrypt at rest, redact
-   logs, and make export a first-class feature.
+6. **Local-first and private.** Thoughts are sensitive. Export is a first-class
+   feature; encryption at rest (planned #168) and log redaction (planned #205) are
+   goals this page does not claim as shipped.
 7. **Ports, not dependencies.** Runtime, model, search, evolution and calibration
    are adapters. The core does not require any one vendor.
 

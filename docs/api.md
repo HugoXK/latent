@@ -256,10 +256,12 @@ latent spec <idea-id> [--format md|json]
 latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent show <id>
 latent eval validate <fixture.json>
+latent eval replay <fixture.json> [--format md]
 latent memory search <query> [--owner <id>]
 latent memory connect <from-id> <to-id> [--depth N]
 latent memory export [--owner <id>]
 latent memory delete <fragment-id> [--mark]
+latent help
 ```
 
 A command not on that list is not shipped; see `## Planned` for the ones that are
@@ -280,7 +282,7 @@ Exit codes:
 `process.exit(<n>)` calls in `apps/cli/src/index.ts` (`:696`, `:725`, `:732`, and
 the `3`s at `:682`–`:704`); `2` has no literal because it is thrown as
 `CliError(..., 2)` at `:128`, `:263`, `:334`, `:519`, `:592` and `:598`, and the
-top-level handler exits with `error.code` at `:732`. `4` and `5` have no code path
+top-level handler exits with `error.code` at `:729`. `4` and `5` have no code path
 at all — an auth error and a provider error both surface today as `1`, and the row
 says so instead of listing a promise as if it shipped. Unifying the exit-code
 contract is #186.
