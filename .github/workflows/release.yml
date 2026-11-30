@@ -177,7 +177,7 @@ jobs:
           fi
           umask 077
           KEY_FILE="$(mktemp)"
-          trap 'rm -f "$KEY_FILE"' EXIT
+          trap 'rm -f "$KEY_FILE"' EXIT TERM INT HUP
           printf '%s\n' "$RELEASE_GPG_PRIVATE_KEY" > "$KEY_FILE"
           gpg --batch --import "$KEY_FILE"
           git config user.name "latent release bot"
@@ -187,6 +187,11 @@ jobs:
           # run `gpg --import` + `git tag -v`. The private key never leaves the runner.
           gpg --armor --export "$RELEASE_GPG_FINGERPRINT" > release-signing-key.asc
           test -s release-signing-key.asc
+          # The fingerprint is what a consumer compares against; publish it next to
+          # the key so the comparison names an artifact instead of a rumour.
+          gpg --batch --with-colons --fingerprint "$RELEASE_GPG_FINGERPRINT" \
+            | awk -F: '/^fpr:/ { print $10; exit }' > release-signing-key.fingerprint
+          test -s release-signing-key.fingerprint
           # A retry must be safe: reuse an existing tag only when it verifies and
           # points at the verified commit. Anything else is refused with a named
           # code instead of the bare exit 128 that a second run used to produce.
@@ -213,7 +218,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-signing-key
-          path: release-signing-key.asc
+          path: |
+            release-signing-key.asc
+            release-signing-key.fingerprint
 
   publish:
     name: publish
@@ -282,6 +289,17 @@ jobs:
             -o "latent-$VERSION.tar.gz" "${{ needs.verify.outputs.sha }}"
           # Draft until attestation succeeds: a release that exists without its
           # provenance is the half-published state we are avoiding.
+          # A retry after a draft was created would die inside gh with no code.
+          # Refuse by name and say what to do instead.
+          EXISTING_RELEASE="$(gh release view "v$VERSION" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+          if [ -n "$EXISTING_RELEASE" ]; then
+            if [ "$EXISTING_RELEASE" = "true" ]; then
+              echo "release refused: RELEASE-EXISTS-DRAFT (draft v$VERSION exists; delete the draft, then re-dispatch publish — never delete the signed tag)"
+              exit 1
+            fi
+            echo "release refused: RELEASE-EXISTS-PUBLISHED (v$VERSION is already published; bump the version)"
+            exit 1
+          fi
           # --verify-tag: the signed tag already exists (sign-tag pushed it), so
           # gh must attach the release to it instead of creating an unsigned tag.
           gh release create "v$VERSION" \
@@ -291,7 +309,7 @@ jobs:
             --notes-file /tmp/notes.md \
             $FLAGS
           gh release upload "v$VERSION" sbom.json "latent-$VERSION.tar.gz" \
-            release-signing-key.asc
+            release-signing-key.asc release-signing-key.fingerprint
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

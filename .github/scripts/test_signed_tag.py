@@ -74,6 +74,49 @@ def release_create_command(publish_block: str) -> str:
     return match.group(0).replace("\\\n", " ")
 
 
+
+def make_key(home: str) -> str:
+    """Create a throwaway key in `home` and return its fingerprint."""
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    env = {"GNUPGHOME": home}
+    params = os.path.join(home, "key.params")
+    with open(params, "w", encoding="utf-8") as handle:
+        handle.write(
+            "%no-protection\n"
+            "Key-Type: RSA\n"
+            "Key-Length: 3072\n"
+            "Name-Real: Latent Release Test\n"
+            "Name-Email: release-test@latent.invalid\n"
+            "Expire-Date: 0\n"
+            "%commit\n"
+        )
+    generated = run(["gpg", "--batch", "--gen-key", params], cwd=home, env=env)
+    assert generated.returncode == 0, generated.stderr
+    listing = run(["gpg", "--batch", "--with-colons", "--list-secret-keys"], cwd=home, env=env)
+    return next(
+        line.split(":")[9] for line in listing.stdout.splitlines() if line.startswith("fpr:")
+    )
+
+
+def sign_tag_script() -> str:
+    """The real `run:` block of the sign-tag step, dedented, so it can be executed."""
+    lines = job_block("sign-tag").splitlines()
+    try:
+        start = next(i for i, line in enumerate(lines) if line.strip() == "run: |")
+    except StopIteration:  # pragma: no cover - the step always has one
+        raise AssertionError("sign-tag has no run block")
+    indent = len(lines[start]) - len(lines[start].lstrip()) + 2
+    body: list[str] = []
+    for line in lines[start + 1 :]:
+        if not line.strip():
+            body.append("")
+            continue
+        if len(line) - len(line.lstrip()) < indent:
+            break
+        body.append(line[indent:])
+    return "\n".join(body).strip("\n") + "\n"
+
+
 class SignedTagTests(unittest.TestCase):
     """A throwaway key in a throwaway repository — no network, no real identity."""
 
@@ -244,22 +287,168 @@ class KeyDistributionTests(unittest.TestCase):
             'gpg --armor --export "$RELEASE_GPG_FINGERPRINT" > release-signing-key.asc',
             sign,
         )
+        self.assertIn("release-signing-key.asc", sign)
+        self.assertIn("release-signing-key.fingerprint", sign)
         self.assertIn("name: release-signing-key", sign)
         self.assertIn("name: release-signing-key", publish)
         self.assertIn("release-signing-key.asc", publish)
+        self.assertIn("release-signing-key.fingerprint", publish)
+
+    def test_an_existing_release_is_refused_by_name(self) -> None:
+        publish = job_block("publish")
+        self.assertIn("RELEASE-EXISTS-DRAFT", publish)
+        self.assertIn("RELEASE-EXISTS-PUBLISHED", publish)
+        with open(os.path.join(ROOT, "docs", "release.md"), encoding="utf-8") as handle:
+            doc = handle.read()
+        self.assertIn("RELEASE-EXISTS-DRAFT", doc)
+        self.assertIn("RELEASE-EXISTS-PUBLISHED", doc)
 
     def test_the_docs_name_the_artifact_and_the_commands(self) -> None:
         with open(os.path.join(ROOT, "docs", "release.md"), encoding="utf-8") as handle:
             doc = handle.read()
         self.assertIn("release-signing-key.asc", doc)
+        self.assertIn("release-signing-key.fingerprint", doc)
         self.assertIn("gh release download v0.3.0", doc)
         self.assertIn("gpg --import release-signing-key.asc", doc)
+        self.assertIn("gpg --fingerprint", doc)
         self.assertIn("git tag -v v0.3.0", doc)
 
     def test_the_private_key_never_reaches_the_repository(self) -> None:
         workflow = workflow_text()
         self.assertNotIn("RELEASE_GPG_PRIVATE_KEY }} >", workflow)
         self.assertIn('printf \'%s\\n\' "$RELEASE_GPG_PRIVATE_KEY" > "$KEY_FILE"', workflow)
+
+class SignTagScriptTests(unittest.TestCase):
+    """Drive the workflow's own `run:` block against a temp repo and a bare remote.
+
+    String presence cannot prove the retry invariant: `if false; then` keeps every
+    message and passes a textual assertion while reusing a tag on another commit.
+    Executing the block is the only way to falsify that mutation.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not have_gpg():
+            raise unittest.SkipTest("gpg is not installed; the step needs it")
+        cls.tmp = tempfile.mkdtemp(prefix="latent-sign-step-")
+        cls.home = os.path.join(cls.tmp, "gnupg")
+        cls.fingerprint = make_key(cls.home)
+        exported = run(
+            ["gpg", "--batch", "--armor", "--export-secret-keys", cls.fingerprint],
+            cwd=cls.tmp,
+            env={"GNUPGHOME": cls.home},
+        )
+        assert exported.returncode == 0, exported.stderr
+        cls.private_key = exported.stdout
+        cls.remote = os.path.join(cls.tmp, "remote.git")
+        assert run(["git", "init", "--bare", "-q", cls.remote], cwd=cls.tmp).returncode == 0
+        cls.repo = os.path.join(cls.tmp, "work")
+        os.makedirs(cls.repo)
+        for args in (
+            ["git", "init", "-q"],
+            ["git", "config", "user.name", "Latent Release Test"],
+            ["git", "config", "user.email", "release-test@latent.invalid"],
+            ["git", "remote", "add", "origin", cls.remote],
+        ):
+            assert run(args, cwd=cls.repo).returncode == 0, f"failed: {args}"
+        for name in ("first", "second"):
+            with open(os.path.join(cls.repo, "notes.txt"), "a", encoding="utf-8") as handle:
+                handle.write(f"{name}\n")
+            assert run(["git", "add", "-A"], cwd=cls.repo).returncode == 0
+            assert run(["git", "commit", "-q", "-m", name], cwd=cls.repo).returncode == 0
+            sha = run(["git", "rev-parse", "HEAD"], cwd=cls.repo).stdout.strip()
+            if name == "first":
+                cls.first = sha
+            else:
+                cls.second = sha
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if getattr(cls, "tmp", None):
+            shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self) -> None:
+        run(["git", "tag", "-d", "v9"], cwd=self.repo)
+        run(["git", "push", "origin", "--delete", "v9"], cwd=self.repo)
+
+    def remote_tag(self) -> str:
+        listing = run(["git", "ls-remote", "--tags", "origin", "refs/tags/v9"], cwd=self.repo)
+        return listing.stdout.strip()
+
+    def publish_tag(self, sha: str, signed: bool) -> None:
+        args = ["git", "tag", "-s", "-u", self.fingerprint, "-m", "v9", "v9", sha]
+        if not signed:
+            args = ["git", "tag", "-a", "-m", "v9", "v9", sha]
+        built = run(args, cwd=self.repo, env={"GNUPGHOME": self.home})
+        self.assertEqual(built.returncode, 0, built.stderr)
+        pushed = run(["git", "push", "origin", "refs/tags/v9"], cwd=self.repo)
+        self.assertEqual(pushed.returncode, 0, pushed.stderr)
+
+    def run_step(self, release_sha: str, fingerprint: str | None = None) -> subprocess.CompletedProcess:
+        env = {
+            **os.environ,
+            "GNUPGHOME": self.home,
+            "VERSION": "9",
+            "RELEASE_SHA": release_sha,
+            "RELEASE_GPG_PRIVATE_KEY": self.private_key,
+            "RELEASE_GPG_FINGERPRINT": fingerprint or self.fingerprint,
+        }
+        return run(["bash", "-c", sign_tag_script()], cwd=self.repo, env=env)
+
+    def test_a_fresh_run_signs_and_pushes_the_tag(self) -> None:
+        result = self.run_step(self.first)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.remote_tag(), "", "no tag was pushed")
+        fingerprint_file = os.path.join(self.repo, "release-signing-key.fingerprint")
+        self.assertTrue(os.path.exists(fingerprint_file), "no fingerprint asset was written")
+        with open(fingerprint_file, encoding="utf-8") as handle:
+            self.assertEqual(handle.read().strip(), self.fingerprint)
+
+    def test_a_retry_over_the_same_verified_commit_reuses_the_tag(self) -> None:
+        self.assertEqual(self.run_step(self.first).returncode, 0)
+        before = self.remote_tag()
+        retry = self.run_step(self.first)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertIn("reusing it", retry.stdout)
+        self.assertEqual(self.remote_tag(), before, "the retry moved the published tag")
+
+    def test_a_tag_on_another_commit_is_refused_by_name(self) -> None:
+        self.publish_tag(self.second, signed=True)
+        before = self.remote_tag()
+        result = self.run_step(self.first)
+        self.assertNotEqual(result.returncode, 0, "a tag on another commit was reused")
+        self.assertIn("TAG-EXISTS-MISMATCH", result.stdout + result.stderr)
+        self.assertEqual(self.remote_tag(), before, "the refused run pushed a tag")
+
+    def test_an_unsigned_tag_is_refused_by_name(self) -> None:
+        self.publish_tag(self.first, signed=False)
+        before = self.remote_tag()
+        result = self.run_step(self.first)
+        self.assertNotEqual(result.returncode, 0, "an unsigned tag was reused")
+        self.assertIn("TAG-EXISTS-UNVERIFIED", result.stdout + result.stderr)
+        self.assertEqual(self.remote_tag(), before, "the refused run pushed a tag")
+
+    def test_a_wrong_fingerprint_pushes_nothing(self) -> None:
+        result = self.run_step(self.first, fingerprint="0" * 40)
+        self.assertNotEqual(result.returncode, 0, "signing succeeded with the wrong fingerprint")
+        self.assertEqual(self.remote_tag(), "", "a failed signing run pushed a tag")
+
+    def test_the_step_signs_verifies_then_pushes(self) -> None:
+        # Look only at the creation path: the retry branch legitimately runs
+        # `git tag -v` before any signing, so a global index comparison would
+        # assert the wrong thing (it failed exactly that way in a gpg container).
+        script = sign_tag_script()
+        create_path = script.split('git tag -d "$TAG"', 1)[1]
+        steps = ("git tag -s", "git tag -v", "git push origin")
+        missing = [token for token in steps if token not in create_path]
+        self.assertEqual(missing, [], f"the creation path lost steps: {missing}")
+        positions = [create_path.index(token) for token in steps]
+        self.assertEqual(
+            positions,
+            sorted(positions),
+            "the step must sign, verify, then push",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -55,8 +55,9 @@ The workflow refuses unless `main` is green, no changelog fragments remain, and
 2. builds `sbom.json` with `.github/scripts/sbom.py` from
    `pnpm list --json --depth Infinity`;
 3. creates a source archive `latent-0.3.0.tar.gz` from the verified main commit;
-4. creates the `v0.3.0` tag at that commit and the GitHub release with the notes;
-5. uploads `sbom.json` and the source archive;
+4. attaches the GitHub release to the tag `sign-tag` already created and verified —
+   it does not create the tag itself;
+5. uploads `sbom.json`, the source archive and `release-signing-key.asc`;
 6. records a build-provenance attestation for the source archive.
 
 The tag points at the commit whose CI run was verified at the start of the job, not
@@ -70,21 +71,31 @@ The `sign-tag` job imports the release signing identity from
 creates the release, so a published release cannot be re-pointed silently. If the
 key material is missing the job refuses; the release is never published unsigned.
 
-Every release publishes the armored **public** signing key as a release asset named
-`release-signing-key.asc`, next to `sbom.json` and the source archive. That asset is
-the only thing a consumer needs; the private key never enters this repository, a
-branch or a workflow file.
+Every release publishes two assets next to `sbom.json` and the source archive:
 
-A consumer checks the tag, not the release page:
+- `release-signing-key.asc` — the armored **public** key;
+- `release-signing-key.fingerprint` — the fingerprint that key must have, written by
+  the same job from `gpg --fingerprint --with-colons`.
+
+The private key never enters this repository, a branch or a workflow file.
+
+A consumer authenticates the key before importing it:
 
 ```sh
-gh release download v0.3.0 -R HugoXK/latent --pattern release-signing-key.asc
+gh release download v0.3.0 -R HugoXK/latent \
+  --pattern release-signing-key.asc \
+  --pattern release-signing-key.fingerprint
 gpg --import release-signing-key.asc
-gpg --fingerprint                    # compare with the published fingerprint
+gpg --fingerprint                    # must equal the content of the .fingerprint asset
 git fetch --tags origin
 git tag -v v0.3.0                    # Good signature from the release identity
 git rev-list -n1 v0.3.0              # the commit the signature covers
 ```
+
+Compare the fingerprint before you use the key, and keep it: check later releases
+against the value you first accepted, because an attacker who can replace the key
+asset can replace the fingerprint asset with it. That pinning is what turns the
+comparison into authentication rather than trust-on-first-use.
 
 `Good signature` means the tag object was signed by that key over the object it
 names, so the tag cannot be re-pointed to another commit without a new signature;
@@ -124,6 +135,8 @@ changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal 
 | `release/vX` already exists | Inspect the open release PR; do not force-push. |
 | `vX` already exists | A retry reuses the tag only when it verifies and points at the verified commit; otherwise `sign-tag` refuses with a named code. A tag without a release is a retry, not a published release. |
 | `TAG-EXISTS-MISMATCH` | A tag with this version exists and points at a different commit. Stop and investigate; a published tag is never moved. |
+| `RELEASE-EXISTS-DRAFT` | A draft release for this version exists (a previous `mode=publish` stopped after creating it). Delete the **draft**, then re-dispatch `publish`; never delete the signed tag it points at. |
+| `RELEASE-EXISTS-PUBLISHED` | The version is already published. Bump the version; do not move or delete the existing tag or release. |
 | `TAG-EXISTS-UNVERIFIED` | A tag with this version exists but its signature does not verify. Stop; never re-sign or delete a tag a release may point at. |
 | Fragments remain in publish mode | The release PR did not fold them; fix it. |
 | `package.json` version differs | The release PR did not merge the bump; fix it. |
