@@ -144,12 +144,94 @@ jobs:
 
           Changelog-not-needed: the release folds the existing fragments."
 
-  publish:
-    name: publish
-    # Only verify: prepare is skipped in publish mode, and an implicit success()
-    # on a skipped dependency would skip publish for ever.
+  sign-tag:
+    name: sign-tag
     needs: verify
     if: inputs.mode == 'publish' && needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          fetch-depth: 0
+
+      # The signing identity comes from the secret store, never from argv and
+      # never spliced into a URL. The tag is created and pushed here, before
+      # `publish` runs, so an unsigned tag can never reach a published release.
+      # Missing key material fails the job rather than publishing unsigned.
+      - name: Create or reuse a signed tag
+        env:
+          VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ needs.verify.outputs.sha }}
+          RELEASE_GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          RELEASE_GPG_FINGERPRINT: ${{ secrets.RELEASE_GPG_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          if [ -z "${RELEASE_GPG_PRIVATE_KEY:-}" ] || [ -z "${RELEASE_GPG_FINGERPRINT:-}" ]; then
+            echo "release refused: RELEASE_GPG_PRIVATE_KEY and RELEASE_GPG_FINGERPRINT are required to sign $TAG; see docs/release.md#operator-provisioning"
+            exit 1
+          fi
+          umask 077
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT TERM INT HUP
+          printf '%s\n' "$RELEASE_GPG_PRIVATE_KEY" > "$KEY_FILE"
+          gpg --batch --import "$KEY_FILE"
+          git config user.name "latent release bot"
+          git config user.email "release@latent.invalid"
+          git config user.signingkey "$RELEASE_GPG_FINGERPRINT"
+          # The public half is published as a release asset: a consumer needs it to
+          # run `gpg --import` + `git tag -v`. The private key never leaves the runner.
+          gpg --armor --export "$RELEASE_GPG_FINGERPRINT" > release-signing-key.asc
+          if [ ! -s release-signing-key.asc ]; then
+            echo "release refused: KEY-EXPORT-EMPTY (no public key was exported for $RELEASE_GPG_FINGERPRINT; the fingerprint must name an imported key)"
+            exit 1
+          fi
+          # The fingerprint is what a consumer compares against; publish it next to
+          # the key so the comparison names an artifact instead of a rumour.
+          gpg --batch --with-colons --fingerprint "$RELEASE_GPG_FINGERPRINT" \
+            | awk -F: '/^fpr:/ { print $10; exit }' > release-signing-key.fingerprint
+          test -s release-signing-key.fingerprint
+          # A retry must be safe: reuse an existing tag only when it verifies and
+          # points at the verified commit. Anything else is refused with a named
+          # code instead of the bare exit 128 that a second run used to produce.
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            git fetch --quiet origin "refs/tags/$TAG:refs/tags/$TAG"
+            if ! git tag -v "$TAG" >/dev/null 2>&1; then
+              echo "release refused: TAG-EXISTS-UNVERIFIED ($TAG exists but its signature does not verify; never re-sign or delete a tag a release may point at)"
+              exit 1
+            fi
+            EXISTING="$(git rev-list -n1 "$TAG")"
+            if [ "$EXISTING" != "$RELEASE_SHA" ]; then
+              echo "release refused: TAG-EXISTS-MISMATCH ($TAG points at $EXISTING, expected $RELEASE_SHA)"
+              exit 1
+            fi
+            echo "tag $TAG already exists, verifies, and points at $RELEASE_SHA; reusing it"
+            exit 0
+          fi
+          git tag -d "$TAG" >/dev/null 2>&1 || true
+          # The tag points at the verified commit, not at whatever main is later.
+          git tag -s -u "$RELEASE_GPG_FINGERPRINT" -m "latent $TAG" "$TAG" "$RELEASE_SHA"
+          git tag -v "$TAG"
+          git push origin "refs/tags/$TAG"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-signing-key
+          path: |
+            release-signing-key.asc
+            release-signing-key.fingerprint
+
+  publish:
+    name: publish
+    # verify and sign-tag: prepare is skipped in publish mode, and an implicit
+    # success() on a skipped dependency would skip publish for ever. The release
+    # is only created after the signed tag exists.
+    needs: [verify, sign-tag]
+    if: inputs.mode == 'publish' && needs.verify.result == 'success' && needs.sign-tag.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -162,6 +244,10 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
           fetch-depth: 0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-signing-key
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
@@ -206,13 +292,27 @@ jobs:
             -o "latent-$VERSION.tar.gz" "${{ needs.verify.outputs.sha }}"
           # Draft until attestation succeeds: a release that exists without its
           # provenance is the half-published state we are avoiding.
+          # A retry after a draft was created would die inside gh with no code.
+          # Refuse by name and say what to do instead.
+          EXISTING_RELEASE="$(gh release view "v$VERSION" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
+          if [ -n "$EXISTING_RELEASE" ]; then
+            if [ "$EXISTING_RELEASE" = "true" ]; then
+              echo "release refused: RELEASE-EXISTS-DRAFT (draft v$VERSION exists; delete the draft, then re-dispatch publish — never delete the signed tag)"
+              exit 1
+            fi
+            echo "release refused: RELEASE-EXISTS-PUBLISHED (v$VERSION is already published; bump the version)"
+            exit 1
+          fi
+          # --verify-tag: the signed tag already exists (sign-tag pushed it), so
+          # gh must attach the release to it instead of creating an unsigned tag.
           gh release create "v$VERSION" \
             --draft \
-            --target "${{ needs.verify.outputs.sha }}" \
+            --verify-tag \
             --title "v$VERSION" \
             --notes-file /tmp/notes.md \
             $FLAGS
-          gh release upload "v$VERSION" sbom.json "latent-$VERSION.tar.gz"
+          gh release upload "v$VERSION" sbom.json "latent-$VERSION.tar.gz" \
+            release-signing-key.asc release-signing-key.fingerprint
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

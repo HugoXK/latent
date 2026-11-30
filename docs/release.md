@@ -55,12 +55,85 @@ The workflow refuses unless `main` is green, no changelog fragments remain, and
 2. builds `sbom.json` with `.github/scripts/sbom.py` from
    `pnpm list --json --depth Infinity`;
 3. creates a source archive `latent-0.3.0.tar.gz` from the verified main commit;
-4. creates the `v0.3.0` tag at that commit and the GitHub release with the notes;
-5. uploads `sbom.json` and the source archive;
+4. attaches the GitHub release to the tag `sign-tag` already created and verified —
+   it does not create the tag itself;
+5. uploads `sbom.json`, the source archive and `release-signing-key.asc`;
 6. records a build-provenance attestation for the source archive.
 
 The tag points at the commit whose CI run was verified at the start of the job, not
 at whatever `main` happens to be later.
+
+### Verify a signed release
+
+The `sign-tag` job imports the release signing identity from
+`secrets.RELEASE_GPG_PRIVATE_KEY` / `secrets.RELEASE_GPG_FINGERPRINT`, signs
+`v<version>` on the verified commit and pushes the tag **before** `publish`
+creates the release, so a published release cannot be re-pointed silently. If the
+key material is missing the job refuses; the release is never published unsigned.
+
+Every release publishes two assets next to `sbom.json` and the source archive:
+
+- `release-signing-key.asc` — the armored **public** key;
+- `release-signing-key.fingerprint` — the fingerprint that key must have, written by
+  the same job from `gpg --fingerprint --with-colons`.
+
+The private key never enters this repository, a branch or a workflow file.
+
+A consumer authenticates the key before importing it:
+
+```sh
+gh release download v0.3.0 -R HugoXK/latent \
+  --pattern release-signing-key.asc \
+  --pattern release-signing-key.fingerprint
+gpg --import release-signing-key.asc
+gpg --fingerprint                    # must equal the content of the .fingerprint asset
+git fetch --tags origin
+git tag -v v0.3.0                    # Good signature from the release identity
+git rev-list -n1 v0.3.0              # the commit the signature covers
+```
+
+Compare the fingerprint before you use the key, and keep it: check later releases
+against the value you first accepted, because an attacker who can replace the key
+asset can replace the fingerprint asset with it. That pinning is what turns the
+comparison into authentication rather than trust-on-first-use. The owner therefore
+also publishes the fingerprint **out of band** — through the team channel that
+announces the release identity, not only inside the release it signs.
+
+**The fingerprint is not provisioned yet.** There is no value in this document and
+none is invented: when the owner provisions `RELEASE_GPG_PRIVATE_KEY` and
+`RELEASE_GPG_FINGERPRINT`, the release publishes the asset and announces the value
+out of band. The provisioning step is tracked on #212 together with the Owner
+approval for the release-signing class.
+
+`Good signature` means the tag object was signed by that key over the object it
+names, so the tag cannot be re-pointed to another commit without a new signature;
+`git rev-list -n1` shows the commit the signature covers. `gpg --fingerprint` must
+match the fingerprint published by the named release owner. Until the owner
+provisions `RELEASE_GPG_PRIVATE_KEY` and `RELEASE_GPG_FINGERPRINT` there is no key
+and no asset, so this section describes the mechanism, not a key that exists today.
+
+`git tag -v` fails on a tag that was re-created without a signature or whose tag
+object was edited, which is the case this protects against.
+
+<a id="operator-provisioning"></a>
+
+### Provisioning the signing identity
+
+`RELEASE_GPG_PRIVATE_KEY` and `RELEASE_GPG_FINGERPRINT` are provisioned once, by the
+named release owner, in repository settings — never committed to the repository, a
+branch or a workflow file. Until both exist, a `mode:publish` run stops at `sign-tag`
+with nothing tagged and nothing published, and re-running before provisioning
+changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal key.
+
+## Tag rotation and deletion
+
+- **Rotation:** publish the new key and keep the retired **public** key published,
+  so tags signed with it still verify. `git tag -v` on an old tag must keep
+  working; never re-sign an existing tag with a new key to "fix" it.
+- **Deletion:** a pushed tag may be deleted only when **no release and no draft
+  references it**, and its replacement is signed with the **same fingerprint**.
+  Deleting a tag that a release points at is the attack this process exists to
+  detect, not a recovery step.
 
 ## Failure modes
 
@@ -68,10 +141,17 @@ at whatever `main` happens to be later.
 |---|---|
 | `main` is not green | Fix `main`; do not bypass. |
 | `release/vX` already exists | Inspect the open release PR; do not force-push. |
-| `vX` already exists | The release was published; bump the version. |
+| `vX` already exists | A retry reuses the tag only when it verifies and points at the verified commit; otherwise `sign-tag` refuses with a named code. A tag without a release is a retry, not a published release. |
+| `TAG-EXISTS-MISMATCH` | A tag with this version exists and points at a different commit. Stop and investigate; a published tag is never moved. |
+| `KEY-EXPORT-EMPTY` | The fingerprint did not name an imported key, so `gpg --armor --export` produced nothing. The release refuses instead of shipping an empty key asset; check that `RELEASE_GPG_FINGERPRINT` matches the imported secret key. |
+| `RELEASE-EXISTS-DRAFT` | A draft release for this version exists (a previous `mode=publish` stopped after creating it). Delete the **draft**, then re-dispatch `publish`; never delete the signed tag it points at. |
+| `RELEASE-EXISTS-PUBLISHED` | The version is already published. Bump the version; do not move or delete the existing tag or release. |
+| `TAG-EXISTS-UNVERIFIED` | A tag with this version exists but its signature does not verify. Stop; never re-sign or delete a tag a release may point at. |
 | Fragments remain in publish mode | The release PR did not fold them; fix it. |
 | `package.json` version differs | The release PR did not merge the bump; fix it. |
 | SBOM generation fails | Inspect `pnpm list --json` output; do not hand-write an SBOM. |
+| The release signing secret is absent | `sign-tag` refuses with `RELEASE_GPG_PRIVATE_KEY and RELEASE_GPG_FINGERPRINT are required`, so no release is published unsigned. Add the secret; do not fall back to `--target` |
+| `mode=publish` stops at `sign-tag` | Until `RELEASE_GPG_PRIVATE_KEY` and `RELEASE_GPG_FINGERPRINT` are provisioned, a re-run changes nothing: the job refuses before the tag exists, so it is not a transient failure and retrying cannot succeed. The provisioning owner is named in the release runbook: it is recorded with the #211 approval for the release-signing class, and no re-run can substitute for provisioning. |
 | The release PR leaves a fragment behind (same name, or a renamed copy) | CI fails: `test_release_fold_matches_base_fragments.py` detects the release PR by the `package.json` version bump, matches leftover fragments by name **and** by body, and names both. Publish also refuses on leftovers (`release.yml`), but that is the backstop, not the first signal. |
 | The release PR's changelog was edited by hand (an entry dropped, added or reworded) | CI fails: `test_release_fold_matches_base_fragments.py` recomputes the fold from the base branch's fragments and prints the diff. The release PR's section is generated, so a hand edit is a defect, not a ticket to re-review. |
 
