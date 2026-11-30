@@ -1,3 +1,4 @@
+import { escapeMarkdownCell } from "@latent/core";
 import type { CollisionReport } from "./types.js";
 
 export function renderCollisionMarkdown(report: CollisionReport): string {
@@ -6,7 +7,7 @@ export function renderCollisionMarkdown(report: CollisionReport): string {
       ? report.hits
           .map(
             (hit) =>
-              `| ${hit.kind} | ${hit.prior_label} | ${hit.severity} | ${hit.note} |`,
+              `| ${escapeMarkdownCell(hit.kind)} | ${escapeMarkdownCell(hit.prior_label)} | ${escapeMarkdownCell(hit.severity)} | ${escapeMarkdownCell(hit.note)} |`,
           )
           .join("\n")
       : "| — | — | — | — |";
