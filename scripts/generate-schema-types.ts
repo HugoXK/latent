@@ -83,9 +83,21 @@ function tsType(schema: JsonSchema, ctx: Context, depth = 0): string {
   if (schema.$ref !== undefined) {
     if (schema.$ref.startsWith("#/$defs/")) {
       const name = schema.$ref.slice("#/$defs/".length);
-      return ctx.defs.get(name) ?? "unknown";
+      const local = ctx.defs.get(name);
+      if (local === undefined) {
+        throw new Error(
+          `unresolved $ref ${JSON.stringify(schema.$ref)}: no \`$defs.${name}\` in this schema; fix the reference (or extend scripts/generate-schema-types.ts if the construct is genuinely unsupported)`,
+        );
+      }
+      return local;
     }
-    return ctx.refs.get(schema.$ref) ?? "unknown";
+    const referenced = ctx.refs.get(schema.$ref);
+    if (referenced === undefined) {
+      throw new Error(
+        `unresolved $ref ${JSON.stringify(schema.$ref)}: no schema in data/schemas declares that \`$id\`; fix the reference (or extend scripts/generate-schema-types.ts if the construct is genuinely unsupported)`,
+      );
+    }
+    return referenced;
   }
   if (schema.const !== undefined) return JSON.stringify(schema.const);
   if (schema.enum !== undefined) {
@@ -136,14 +148,13 @@ function declaration(name: string, schema: JsonSchema, ctx: Context): string {
   return `export type ${name} = ${tsType(schema, ctx)};`;
 }
 
-function generate(): string {
-  const files = readdirSync(SCHEMA_DIR)
+function generate(dir: string = SCHEMA_DIR): string {
+  const files = readdirSync(dir)
     .filter((name) => name.endsWith(".schema.json"))
-    .sort()
     .sort();
   const schemas = files.map((file) => {
     const schema = JSON.parse(
-      readFileSync(join(SCHEMA_DIR, file), "utf8"),
+      readFileSync(join(dir, file), "utf8"),
     ) as JsonSchema;
     const title = schema.title;
     if (!title) throw new Error(`${file}: missing title`);
@@ -180,17 +191,18 @@ function generate(): string {
 }
 
 /** Pure: render the generated file in memory (used by the drift test). */
-export function renderSchemaTypes(): string {
-  return generate();
+export function renderSchemaTypes(dir: string = SCHEMA_DIR): string {
+  return generate(dir);
 }
 
 const invokedDirectly =
   process.argv[1] !== undefined &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-const output = renderSchemaTypes();
-const check = process.argv.includes("--check");
 
-if (invokedDirectly && check) {
+// Rendering reads data/schemas, so only do it when this file is the entry point:
+// an importer (the drift test) calls renderSchemaTypes() itself.
+if (invokedDirectly && process.argv.includes("--check")) {
+  const output = renderSchemaTypes();
   let existing = "";
   try {
     existing = readFileSync(OUT, "utf8");
@@ -211,6 +223,7 @@ if (invokedDirectly && check) {
   }
   console.log("generated schema types are up to date");
 } else if (invokedDirectly) {
+  const output = renderSchemaTypes();
   mkdirSync(join(ROOT, "packages/core/src/generated"), { recursive: true });
   writeFileSync(OUT, output);
   console.log(`wrote ${OUT.replace(`${ROOT}/`, "")}`);

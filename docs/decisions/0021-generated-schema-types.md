@@ -27,7 +27,9 @@ path happened to exercise the difference.
    on its `properties` being the full shape. The output is deterministic: schema
    files are sorted, property order follows the schema, and a re-run is
    byte-identical. `tsconfig.json` includes `scripts/**/*.ts`, so the generator is
-   checked by `pnpm typecheck`.
+   checked by `pnpm typecheck`. A `$ref` that names no local `$defs` entry and
+   no schema `$id` also throws, naming the reference, rather than emitting
+   `unknown` (#137).
 2. **The generated file is committed build output.** `pnpm schema:types` writes it;
    `pnpm schema:types:check` regenerates in memory and exits non-zero with the first
    stale line when the committed file differs.
@@ -54,6 +56,35 @@ path happened to exercise the difference.
 5. **`data/schemas/` remains the single source of truth.** The generated file is
    never edited by hand; a schema change is reviewed together with its regenerated
    diff.
+
+## Consequences
+
+- **A schema change is three files, not one.** Editing `data/schemas/` now means
+  regenerating `packages/core/src/generated/schemas.ts` and checking whether the
+  change disturbs a `types.ts` alias or an exception; the drift test is red until
+  the generated file is committed.
+- **The supported construct set is closed.** `oneOf`, `anyOf`, `allOf`, `if`,
+  `then` and an unresolved `$ref` fail the build instead of degrading to
+  `unknown`. A schema that needs one of them waits for a generator change in the
+  same pull request.
+- **The exception list is permanent debt until reconciled.** `Gate`,
+  `ConstraintState` and `ReplayCase` are outside the generated types, so a schema
+  change to their shape is not caught by the generator; only enum drift is pinned
+  by the compile-time assertions `#136` added.
+- **Rollback has an order.** Restore the hand-written declarations in
+  `packages/core/src/types.ts` (the four aliases and the six enum unions derived
+  from them) before deleting the generated file, the re-export in
+  `packages/core/src/index.ts`, the drift test and the two `schema:types` scripts;
+  otherwise the imports point at a module that no longer exists. `git revert` of
+  the introducing commit is the short path and is safe because no schema or stored
+  data changed.
+
+## Tier
+
+T2 — the decision this ADR records, as its Status line says. The amendment in this
+pull request is T1 (build tooling and docs only). It is not a frozen path (ledger,
+verifier, gate engine, promotion rule), so owner approval beyond the ADR review is
+not required.
 
 ## Exception list (deliberately different from the schema)
 

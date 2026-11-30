@@ -18,9 +18,9 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <
   : false;
 type Assert<T extends true> = T;
 
-// Aliased 1:1 in types.ts (Fragment, Claim, MemoryEdge) and the two shapes that
-// stay hand-written because they are equal today (Idea, Brief): if a schema
-// change makes any pair differ, `tsc --noEmit` fails here.
+// Aliased 1:1 in types.ts (Fragment, Claim, MemoryEdge, Source) and the two
+// shapes that stay hand-written while they are equal today (Idea, Brief): if a
+// schema change makes any pair differ, `tsc --noEmit` fails here.
 type _Fragment = Assert<Equal<Fragment, Generated.Fragment>>;
 type _Claim = Assert<Equal<Claim, Generated.Claim>>;
 type _MemoryEdge = Assert<Equal<MemoryEdge, Generated.MemoryEdge>>;
