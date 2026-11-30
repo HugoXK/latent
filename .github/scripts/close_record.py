@@ -38,12 +38,26 @@ POLICY_PATH = os.path.join(
 )
 
 CLOSING_LINE_RE = re.compile(
-    r"^\s*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(.+)$",
+    r"^(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(.+)$",
     re.IGNORECASE,
 )
 REFERENCE_RE = re.compile(r"#(\d+)")
-FENCE_RE = re.compile(r"^\s*```")
+# A fence is three or more backticks or tildes; Markdown renders both, and only a
+# run of the same character that is at least as long closes it (#225 review B1).
+FENCE_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
+INDENTED_CODE_RE = re.compile(r"^(?: {4,}|\t)")
+LIST_PREFIX_RE = re.compile(r"^(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
+BOLD_PREFIX_RE = re.compile(r"^(?:\*\*|__)")
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+CLOSING_REFS_QUERY = """
+query ($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      closingIssuesReferences(first: 50) { nodes { number } }
+    }
+  }
+}
+"""
 
 
 def strip_html_comments(body: str) -> str:
@@ -57,22 +71,48 @@ def strip_html_comments(body: str) -> str:
     return text[:unterminated] if unterminated != -1 else text
 
 
+def readable_line(line: str) -> str:
+    """Drop the list and emphasis markers a closing keyword may sit behind.
+
+    GitHub reads `- Fixes #4` and `**Fixes #5**` as closers, so a scanner that only
+    accepts a bare line turns a real close into a silent miss — the same defect as
+    a fabricated record, in the other direction (#225 review B2). A heading marker
+    is *not* stripped: this stays fail-closed and a divergence is reported instead.
+    """
+    text = line.lstrip()
+    while True:
+        shorter = LIST_PREFIX_RE.sub("", text, count=1)
+        if shorter == text:
+            break
+        text = shorter
+    return BOLD_PREFIX_RE.sub("", text, count=1).lstrip()
+
+
 def closing_issues(body: str) -> list[int]:
     """Issue numbers a pull request body closes, the way GitHub reads them.
 
     Only a line that *starts* with a closing keyword counts: a reference inside a
-    fenced block, a blockquote, or mid-sentence ("this does not fix #7") closes
-    nothing. Every `#n` after the keyword on that line is collected.
+    fenced block, an indented code block, a blockquote, or mid-sentence ("this does
+    not fix #7") closes nothing. Every `#n` after the keyword on that line is
+    collected. A fence is opened by three or more backticks *or* tildes and is
+    closed only by the same character, at least as long, with no info string.
     """
     numbers: set[int] = set()
-    in_fence = False
+    fence: tuple[str, int] | None = None
     for raw in strip_html_comments(body).splitlines():
-        if FENCE_RE.match(raw):
-            in_fence = not in_fence
+        marker = FENCE_RE.match(raw)
+        if marker:
+            run = marker.group("marker")
+            if fence is None:
+                fence = (run[0], len(run))
+            elif run[0] == fence[0] and len(run) >= fence[1] and not marker.group("info").strip():
+                fence = None
             continue
-        if in_fence or raw.lstrip().startswith(">"):
+        if fence is not None:
             continue
-        match = CLOSING_LINE_RE.match(raw)
+        if INDENTED_CODE_RE.match(raw) or raw.lstrip().startswith(">"):
+            continue
+        match = CLOSING_LINE_RE.match(readable_line(raw))
         if not match:
             continue
         for number in REFERENCE_RE.findall(match.group(1)):
@@ -182,11 +222,11 @@ def evaluate(facts: dict[str, Any]) -> dict[str, Any]:
     return {"action": "post", "issues": issues, "record": record, "reason": "record written"}
 
 
-def api(path: str, method: str = "GET", data: dict[str, Any] | None = None) -> Any:
+def _request(url: str, method: str = "GET", data: dict[str, Any] | None = None) -> Any:
     if not TOKEN:
         raise RuntimeError("GITHUB_TOKEN is required")
     request = urllib.request.Request(
-        f"{API}/repos/{REPO}{path}",
+        url,
         method=method,
         data=json.dumps(data).encode() if data is not None else None,
         headers={
@@ -203,7 +243,41 @@ def api(path: str, method: str = "GET", data: dict[str, Any] | None = None) -> A
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors="replace")[:300]
-        raise RuntimeError(f"GitHub API {exc.code} {path}: {body}") from exc
+        raise RuntimeError(f"GitHub API {exc.code} {url}: {body}") from exc
+
+
+def api(path: str, method: str = "GET", data: dict[str, Any] | None = None) -> Any:
+    return _request(f"{API}/repos/{REPO}{path}", method, data)
+
+
+def graphql(query: str, variables: dict[str, Any]) -> Any:
+    return _request(f"{API}/graphql", "POST", {"query": query, "variables": variables})
+
+
+def github_closing_issues(pr: int) -> list[int] | None:
+    """The issues GitHub itself links as closed by `pr`, or None when unknown.
+
+    The body scan reconstructs GitHub's rules; this is the fact it is measured
+    against. None means the question could not be asked (no repository, no number
+    or a failed call) — the scan then proceeds alone, but the failure is printed.
+    """
+    owner, _, name = REPO.partition("/")
+    if not pr or not owner or not name:
+        return None
+    try:
+        payload = graphql(
+            CLOSING_REFS_QUERY, {"owner": owner, "name": name, "number": int(pr)}
+        )
+    except RuntimeError as error:
+        print(f"close-record: cannot read the closing references of #{pr}: {error}")
+        return None
+    try:
+        nodes = (payload.get("data") or {}).get("repository", {}).get("pullRequest", {})
+        nodes = (nodes.get("closingIssuesReferences") or {}).get("nodes") or []
+        return sorted({int(node["number"]) for node in nodes if node})
+    except (AttributeError, KeyError, TypeError, ValueError):
+        print(f"close-record: unreadable closing references in the answer for #{pr}")
+        return None
 
 
 def required_reviewer() -> str:
@@ -294,6 +368,29 @@ def ensure_label() -> None:
         pass
 
 
+def hold_unreadable(pr: Any, scanned: list[int]) -> int:
+    """Label and fail on every issue GitHub closed that the body scan missed.
+
+    `main()` used to exit 0 and print one line when the scan read nothing, so a
+    card GitHub closed left the job green with no record and no signal. The scan is
+    the reconstruction; the pull request's closing references are the fact. When
+    they disagree the card gets `record-pending`, a warning annotation is written
+    and the step fails (#225 review B2).
+    """
+    closed = github_closing_issues(int(pr)) if pr else None
+    if closed is None:
+        return 0
+    missed = [number for number in closed if number not in set(scanned)]
+    for number in missed:
+        print(
+            "::warning file=.github/scripts/close_record.py::"
+            f"close-record: #{number} is closed by #{pr} but the body scan read no keyword for it"
+        )
+        ensure_label()
+        api(f"/issues/{number}/labels", "POST", {"labels": [RECORD_PENDING_LABEL]})
+    return len(missed)
+
+
 def main() -> None:
     event_path = os.environ.get("GITHUB_EVENT_PATH", "")
     if not REPO or not event_path:
@@ -311,9 +408,13 @@ def main() -> None:
         if merged and head_sha and reviewer
         else None
     )
-    targets = target_issues(closing_issues(str(pull.get("body") or "")), lookup_issue)
+    scanned = closing_issues(str(pull.get("body") or ""))
+    targets = target_issues(scanned, lookup_issue)
+    missed = hold_unreadable(pull.get("number"), scanned) if merged else 0
     if not targets:
         print("close-record: ignore — no closed issue is targeted")
+        if missed:
+            sys.exit(1)
         return
     for issue in targets:
         result = evaluate(
@@ -339,6 +440,8 @@ def main() -> None:
                 "POST",
                 {"labels": [RECORD_PENDING_LABEL]},
             )
+    if missed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

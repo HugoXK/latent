@@ -191,7 +191,160 @@ class CommentScanningTests(unittest.TestCase):
         ]
         self.assertIsNone(self._find_verdict(comments))
 
+class BodyScanTests(unittest.TestCase):
+    """The scan must read what GitHub reads: neither more nor less (#225 review B1).
 
+    Markdown renders a `~~~` fence and a backtick fence the same way, so a scanner
+    that only knows backticks reads the *example* inside a fenced demo as a real
+    closer and invents a delivery record. A four-space indent is a code block for
+    the same reason. The other direction matters too: a closing keyword behind a
+    list marker or bold emphasis is a real closer, and missing it leaves a closed
+    card without a record.
+    """
+
+    def test_a_tilde_fence_is_not_read_as_a_closer(self) -> None:
+        body = "feat: x\n\ndemo:\n~~~\nFixes #5002\n~~~\n"
+        self.assertEqual(close_record.closing_issues(body), [])
+
+    def test_a_language_tagged_tilde_fence_is_not_read_as_a_closer(self) -> None:
+        body = "feat: x\n\n~~~md\nFixes #5002\n~~~\n"
+        self.assertEqual(close_record.closing_issues(body), [])
+
+    def test_an_unclosed_tilde_fence_hides_the_rest(self) -> None:
+        self.assertEqual(close_record.closing_issues("~~~\nFixes #5002\n"), [])
+
+    def test_a_backtick_run_inside_a_tilde_fence_does_not_close_it(self) -> None:
+        body = "feat: x\n\n~~~\n```\nFixes #5002\n```\n~~~\n"
+        self.assertEqual(close_record.closing_issues(body), [])
+
+    def test_an_indented_code_block_is_not_read_as_a_closer(self) -> None:
+        body = "feat: x\n\ndemo:\n\n    Fixes #5003\n"
+        self.assertEqual(close_record.closing_issues(body), [])
+
+    def test_a_list_item_is_read_as_a_closer(self) -> None:
+        self.assertEqual(close_record.closing_issues("- Fixes #5004\n"), [5004])
+        self.assertEqual(close_record.closing_issues("  - Fixes #5007\n"), [5007])
+
+    def test_a_numbered_list_item_is_read_as_a_closer(self) -> None:
+        self.assertEqual(close_record.closing_issues("1. Fixes #5006\n"), [5006])
+
+    def test_a_bold_closing_line_is_read_as_a_closer(self) -> None:
+        self.assertEqual(close_record.closing_issues("**Fixes #5005**\n"), [5005])
+
+    def test_a_fence_inside_a_list_item_still_hides_its_body(self) -> None:
+        body = "- demo:\n\n  ~~~\n  Fixes #5002\n  ~~~\n"
+        self.assertEqual(close_record.closing_issues(body), [])
+
+
+class MainSeamTests(unittest.TestCase):
+    """`main()` is the production path: the writes it makes are the record (#225).
+
+    The seam is driven with a stub API, so the tests stay offline, and the closing
+    references GitHub reports are stubbed separately: when the scan and GitHub
+    disagree the card must be labelled and the step must fail, because a closed
+    card with no record and a green job is the defect #222 exists to prevent.
+    """
+
+    def _drive(
+        self, body: str, closed_by_github: list[int] | None, card_comments: list[dict[str, object]] | None = None
+    ) -> tuple[int, list[tuple[str, str, object]], bool]:
+        import json
+        import os
+        import tempfile
+
+        event = {
+            "pull_request": {
+                "number": 214,
+                "merged": True,
+                "merge_commit_sha": MERGE,
+                "head": {"sha": HEAD},
+                "body": body,
+                "merged_by": {"login": "HugoXK"},
+            }
+        }
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        json.dump(event, handle)
+        handle.close()
+        calls: list[tuple[str, str, object]] = []
+        comments = card_comments or []
+
+        def fake_api(path: str, method: str = "GET", data: object = None) -> object:
+            calls.append((method, path, data))
+            if method != "GET":
+                return {}
+            if "/reviews" in path:
+                return []
+            if path.startswith("/issues/214/comments"):
+                return [{"id": 9, "user": {"login": "HugoXK-bot"}, "body": f"Verdict: PASS at {HEAD}\n"}]
+            if "/comments" in path:
+                return comments
+            return {"number": 212, "state": "closed"}
+
+        originals = (
+            close_record.api,
+            close_record.github_closing_issues,
+            close_record.REPO,
+            close_record.required_reviewer,
+            os.environ.get("GITHUB_EVENT_PATH"),
+        )
+        close_record.api = fake_api  # type: ignore[assignment]
+        close_record.github_closing_issues = lambda pr: closed_by_github  # type: ignore[assignment]
+        close_record.REPO = "HugoXK/latent"
+        close_record.required_reviewer = lambda: "HugoXK-bot"  # type: ignore[assignment]
+        os.environ["GITHUB_EVENT_PATH"] = handle.name
+        failed = False
+        try:
+            try:
+                close_record.main()
+            except SystemExit as exit_signal:
+                failed = exit_signal.code not in (0, None)
+        finally:
+            (
+                close_record.api,
+                close_record.github_closing_issues,
+                close_record.REPO,
+                close_record.required_reviewer,
+                previous,
+            ) = originals
+            if previous is None:
+                os.environ.pop("GITHUB_EVENT_PATH", None)
+            else:
+                os.environ["GITHUB_EVENT_PATH"] = previous
+            os.unlink(handle.name)
+        return len(comments), calls, failed
+
+    def test_a_readable_close_posts_the_record_and_stays_green(self) -> None:
+        _, calls, failed = self._drive("Fixes #212\n", [212])
+        self.assertFalse(failed)
+        bodies = [data for method, path, data in calls if method == "POST" and "/comments" in path]
+        self.assertEqual(len(bodies), 1)
+        assert isinstance(bodies[0], dict)
+        self.assertIn(f"Close: delivered {MERGE}", str(bodies[0]["body"]))
+        self.assertNotIn("record-pending", str(bodies[0]["body"]))
+
+    def test_a_miss_the_scan_could_not_read_fails_and_labels_the_card(self) -> None:
+        # GitHub reports #5009 closed; the scan reads nothing (table cell).
+        _, calls, failed = self._drive("feat: x\n\n| Fixes #5009 |\n", [5009])
+        self.assertTrue(failed)
+        labels = [data for method, path, data in calls if method == "POST" and path.endswith("/labels")]
+        self.assertIn({"labels": ["record-pending"]}, labels)
+        self.assertEqual(
+            [path for method, path, data in calls if method == "POST" and path.endswith("/comments")],
+            [],
+        )
+
+    def test_an_existing_record_is_not_posted_twice(self) -> None:
+        commented, calls, failed = self._drive(
+            "Fixes #212\n",
+            [212],
+            card_comments=[{"body": f"Close: delivered {MERGE}\nEvidence: #214 merged as {MERGE}\n"}],
+        )
+        self.assertFalse(failed)
+        self.assertEqual(commented, 1)
+        self.assertEqual(
+            [path for method, path, data in calls if method == "POST" and path.endswith("/comments")],
+            [],
+        )
 
 
 if __name__ == "__main__":
