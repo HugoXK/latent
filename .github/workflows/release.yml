@@ -74,6 +74,24 @@ jobs:
         with:
           python-version: "3.12"
 
+      # `$VERSION` becomes a tag ref in `sign-tag`, and until this step nothing
+      # checked it: `0.3`, `v0.3.0` or an empty input built `v$VERSION`, pushed
+      # it, and left a tag that `publish` then refused. Validate the input in the
+      # one job every mode waits on, so `sign-tag` cannot start with a typo.
+      # The validator is release.py's own `VERSION_RE`; a second regex here would
+      # drift from what `--write` and `--notes` accept. `--release-flags` is the
+      # side-effect-free mode: it prints the publish flags and touches nothing.
+      - name: Validate the release version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if ! PROBLEM="$(python3 .github/scripts/release.py --version "$VERSION" --release-flags 2>&1 >/dev/null)"; then
+            echo "release refused: VERSION-INVALID ('$VERSION': ${PROBLEM#release: })"
+            exit 1
+          fi
+          echo "release version $VERSION is a semantic version"
+
       - name: Verify the workspace
         run: |
           pnpm install --frozen-lockfile

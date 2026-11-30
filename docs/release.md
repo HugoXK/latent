@@ -48,8 +48,12 @@ After the release PR is merged and `main` is green again:
 gh workflow run release.yml -f mode=publish -f version=0.3.0
 ```
 
-The workflow refuses unless `main` is green, no changelog fragments remain, and
-`package.json` already carries the version. It then:
+The workflow refuses unless the version is a semantic version, `main` is green,
+no changelog fragments remain, and `package.json` already carries the version. The
+version is checked in `verify`, before anything exists to sign: `0.3`, `v0.3.0`, an
+empty input or a suffix on a short version is refused with `VERSION-INVALID`, so a
+typo cannot leave a `v<version>` tag that no release points at. A hyphenated
+version is a prerelease and stays valid. It then:
 
 1. prints the release notes from `CHANGELOG.md` (`release.py --notes`);
 2. builds `sbom.json` with `.github/scripts/sbom.py` from
@@ -150,6 +154,7 @@ changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal 
 | `TAG-EXISTS-UNVERIFIED` | A tag with this version exists but its signature does not verify. Stop; never re-sign or delete a tag a release may point at. |
 | Fragments remain in publish mode | The release PR did not fold them; fix it. |
 | `package.json` version differs | The release PR did not merge the bump; fix it. |
+| `VERSION-INVALID` | The `version` input is not a semantic version (`MAJOR.MINOR.PATCH`, optionally `-prerelease`). The refusal happens in `verify`, before a key is imported or a tag exists, so nothing was signed and nothing was pushed; dispatch again with the fixed version. |
 | SBOM generation fails | Inspect `pnpm list --json` output; do not hand-write an SBOM. |
 | The release signing secret is absent | `sign-tag` refuses with `RELEASE_GPG_PRIVATE_KEY and RELEASE_GPG_FINGERPRINT are required`, so no release is published unsigned. Add the secret; do not fall back to `--target` |
 | `mode=publish` stops at `sign-tag` | Until `RELEASE_GPG_PRIVATE_KEY` and `RELEASE_GPG_FINGERPRINT` are provisioned, a re-run changes nothing: the job refuses before the tag exists, so it is not a transient failure and retrying cannot succeed. The provisioning owner is named in the release runbook: it is recorded with the #211 approval for the release-signing class, and no re-run can substitute for provisioning. |
