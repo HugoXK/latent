@@ -41,6 +41,10 @@ VERDICT_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 FENCE_RE = re.compile(r"^(?P<marker>`{3,}|~{3,})")
+# A list item marker and the spaces after it. The content column is where the
+# item's own content starts, which is what a fence inside the item is measured
+# from (#240).
+LIST_ITEM_RE = re.compile(r"^(?P<marker>[-+*]|\d{1,9}[.)])(?P<space> +)(?P<content>\S)")
 WITHDRAW_RE = re.compile(
     r"\b(withdraw|withdrawn|retract|retracted|supersede|superseded|void)\b",
     re.IGNORECASE,
@@ -90,6 +94,21 @@ def reviewer_login(policy: dict[str, Any] | None = None) -> str:
     return REVIEWER_FALLBACK
 
 
+def list_content_column(expanded: str, indent: int) -> int | None:
+    """Return the content column of a list item that starts on this line.
+
+    `expanded` is the tab-expanded line and `indent` its leading spaces. A marker
+    takes one to four spaces before its content; five or more means an indented
+    code block inside the item, where the content column is one space past the
+    marker (#240).
+    """
+    match = LIST_ITEM_RE.match(expanded[indent:])
+    if match is None:
+        return None
+    spaces = len(match.group("space"))
+    return indent + len(match.group("marker")) + (spaces if spaces <= 4 else 1)
+
+
 def parse_verdict(body: str) -> str | None:
     """Read a verdict only from a verdict line that starts a line.
 
@@ -106,10 +125,29 @@ def parse_verdict(body: str) -> str | None:
     # rather than toggled, so a `~~~` line inside a ``` fence cannot close it by
     # mistake: the safe direction is always "nothing scores".
     fence: str | None = None
+    # Content columns of the list items still open, outermost first. A four-space
+    # line is an indented code block at the document margin but an item's *content*
+    # once a list is open, so whether a fence opens is measured from the innermost
+    # item's content column, not from the margin (#240). The close rule below is
+    # untouched: a fence that opens deeper inside a list item still never closes,
+    # which keeps that case fail-closed.
+    list_columns: list[int] = []
     verdict: str | None = None
     verdict_index = -1
     for index, raw in enumerate(lines):
         stripped = raw.strip()
+        expanded = raw.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        if fence is None and stripped:
+            # A non-blank line outdented past an item's content column ends that
+            # item, so the innermost surviving item — or the margin — is this
+            # line's container. A blank line ends neither.
+            while list_columns and indent < list_columns[-1]:
+                list_columns.pop()
+            item_column = list_content_column(expanded, indent)
+            if item_column is not None:
+                list_columns.append(item_column)
+        container = list_columns[-1] if list_columns else 0
         marker = FENCE_RE.match(stripped)
         if marker:
             run = marker.group("marker")
@@ -121,10 +159,14 @@ def parse_verdict(body: str) -> str | None:
             # "~~~~ text" is a *paragraph* while a fence is open for the same
             # reason: accepting either turned the prose under it back into scored
             # verdict lines, the fail-open #140 forbids.
-            expanded = raw.expandtabs(4)
-            indent = len(expanded) - len(expanded.lstrip(" "))
             if fence is None:
-                fence = run
+                # A fence may be indented at most three spaces past its container:
+                # the document margin, or the content column of the list item it
+                # sits in. Four spaces past it is an indented code block in either
+                # container, and opening a fence on that line became one no legal
+                # close line could end, hiding a real verdict after it (#240).
+                if indent <= container + 3:
+                    fence = run
             elif (
                 run[0] == fence[0]
                 and len(run) >= len(fence)
@@ -134,6 +176,11 @@ def parse_verdict(body: str) -> str | None:
                 fence = None
             continue
         if fence is not None:
+            continue
+        # An indented code block is content, not prose: a `Verdict:` line that
+        # GitHub renders as code must not score, and the block ends at the first
+        # line back inside the container's three-space allowance (#240).
+        if indent >= container + 4:
             continue
         if raw.lstrip().startswith(">"):
             continue
