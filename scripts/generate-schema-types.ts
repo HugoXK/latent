@@ -86,7 +86,7 @@ function tsType(schema: JsonSchema, ctx: Context, depth = 0): string {
       const local = ctx.defs.get(name);
       if (local === undefined) {
         throw new Error(
-          `unresolved $ref ${JSON.stringify(schema.$ref)}: no \`$defs.${name}\` in this schema; extend scripts/generate-schema-types.ts or fix the reference`,
+          `unresolved $ref ${JSON.stringify(schema.$ref)}: no \`$defs.${name}\` in this schema; fix the reference (or extend scripts/generate-schema-types.ts if the construct is genuinely unsupported)`,
         );
       }
       return local;
@@ -94,7 +94,7 @@ function tsType(schema: JsonSchema, ctx: Context, depth = 0): string {
     const referenced = ctx.refs.get(schema.$ref);
     if (referenced === undefined) {
       throw new Error(
-        `unresolved $ref ${JSON.stringify(schema.$ref)}: no schema in data/schemas declares that \`$id\`; extend scripts/generate-schema-types.ts or fix the reference`,
+        `unresolved $ref ${JSON.stringify(schema.$ref)}: no schema in data/schemas declares that \`$id\`; fix the reference (or extend scripts/generate-schema-types.ts if the construct is genuinely unsupported)`,
       );
     }
     return referenced;

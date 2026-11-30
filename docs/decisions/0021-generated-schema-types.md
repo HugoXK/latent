@@ -86,7 +86,6 @@ pull request is T1 (build tooling and docs only). It is not a frozen path (ledge
 verifier, gate engine, promotion rule), so owner approval beyond the ADR review is
 not required.
 
-
 ## Exception list (deliberately different from the schema)
 
 - **`Gate`** — only the shape still differs: the schema requires `evidence`, but the
