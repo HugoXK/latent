@@ -23,8 +23,9 @@ type 2 starts at `<!--` (at most three spaces in) and runs to the line containin
 `-->`; nothing in it is Markdown prose, so GitHub never reads a closer after a
 same-line `-->`. The scanner did: `<!-- x --> Fixes #7` came back as `[7]`.
 
-Measured on `main` `4426c7b8` (and identically on the pre-merge `#225` tip
-`136a89fb`), calling `closing_issues()` directly:
+The card measured this table on `main` `4426c7b8`, and identically on the
+pre-merge `#225` tip `136a89fb`, calling `closing_issues()` directly; this PR's
+red half re-ran the same rows on `main` `7471571` with the same result:
 
 | body | before | expected |
 |---|---|---|
