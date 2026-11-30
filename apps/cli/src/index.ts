@@ -611,11 +611,19 @@ async function main(): Promise<number> {
 
       case "memory": {
         const sub = positionals[0];
-        const ownerId = typeof flags.owner === "string" ? flags.owner : "local";
+        // `--owner` is opt-in: without it memory search keeps the library's
+        // unscoped local mode, so a fresh fragment with no edge is still found.
+        const ownerFlag =
+          typeof flags.owner === "string" ? flags.owner : undefined;
+        const ownerId = ownerFlag ?? "local";
         if (sub === "search") {
           const query = positionals.slice(1).join(" ").trim();
           if (!query) throw new CliError("usage: latent memory search <query>", 1);
-          print({ owner_id: ownerId, hits: store.searchMemory(query, { ownerId }) });
+          const hits = store.searchMemory(
+            query,
+            ownerFlag === undefined ? {} : { ownerId: ownerFlag },
+          );
+          print({ owner_id: ownerId, hits });
           return 0;
         }
         if (sub === "connect") {

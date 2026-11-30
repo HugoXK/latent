@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { assertValid, explainConnection, newId } from "@latent/core";
+import { MemoryEdgeError, assertValid, explainConnection, newId } from "@latent/core";
 import type {
   Brief,
   Claim,
@@ -307,6 +307,28 @@ export class Store {
 
   putEdge(edge: MemoryEdge): void {
     assertValid("edge", edge);
+    // An id identifies one fact. Upserting a different edge over an existing id
+    // would silently take over its row (#198), so a mismatch is rejected.
+    let row = edge;
+    const existing = this.getEdge(edge.id);
+    if (existing) {
+      const sameIdentity =
+        existing.owner_id === edge.owner_id &&
+        existing.from.type === edge.from.type &&
+        existing.from.id === edge.from.id &&
+        existing.to.type === edge.to.type &&
+        existing.to.id === edge.to.id &&
+        existing.relation === edge.relation;
+      if (!sameIdentity) {
+        throw new MemoryEdgeError(
+          "EDGE_ID_CONFLICT",
+          `EDGE_ID_CONFLICT: edge id ${edge.id} already names a different edge.`,
+        );
+      }
+      // A re-upsert refreshes weight/state but keeps the first creation time, in
+      // the column and in the JSON payload alike.
+      row = { ...edge, created_at: existing.created_at };
+    }
     this.#db
       .prepare(
         `INSERT INTO edges
@@ -325,17 +347,17 @@ export class Store {
            data = excluded.data`,
       )
       .run(
-        edge.id,
-        edge.owner_id,
-        edge.from.type,
-        edge.from.id,
-        edge.to.type,
-        edge.to.id,
-        edge.relation,
-        edge.weight ?? 1,
-        edge.created_at,
-        edge.deleted_at ?? null,
-        JSON.stringify(edge),
+        row.id,
+        row.owner_id,
+        row.from.type,
+        row.from.id,
+        row.to.type,
+        row.to.id,
+        row.relation,
+        row.weight ?? 1,
+        row.created_at,
+        row.deleted_at ?? null,
+        JSON.stringify(row),
       );
   }
 
@@ -397,12 +419,34 @@ export class Store {
     const term = query.trim().toLowerCase();
     if (term === "") return [];
     const limit = Math.max(1, Math.min(100, Math.trunc(options.limit ?? 20)));
+    // A node belongs to an owner when a live edge of that owner touches it:
+    // fragments and ideas carry no owner column yet (#198), so the graph is the
+    // scope. The predicate is pushed into SQL — a post-filter would still read
+    // every owner's rows, and the store's contract is that queries are scoped.
+    const ownerId = options.ownerId;
+    const fragmentSql =
+      ownerId === undefined
+        ? "SELECT data FROM fragments n WHERE n.deleted_at IS NULL ORDER BY n.id"
+        : `SELECT data FROM fragments n WHERE n.deleted_at IS NULL AND EXISTS (
+             SELECT 1 FROM edges e
+              WHERE e.owner_id = ? AND e.deleted_at IS NULL
+                AND ((e.from_type = 'fragment' AND e.from_id = n.id)
+                  OR (e.to_type = 'fragment' AND e.to_id = n.id))
+           ) ORDER BY n.id`;
+    const ideaSql =
+      ownerId === undefined
+        ? "SELECT data FROM ideas n ORDER BY n.id"
+        : `SELECT data FROM ideas n WHERE EXISTS (
+             SELECT 1 FROM edges e
+              WHERE e.owner_id = ? AND e.deleted_at IS NULL
+                AND ((e.from_type = 'idea' AND e.from_id = n.id)
+                  OR (e.to_type = 'idea' AND e.to_id = n.id))
+           ) ORDER BY n.id`;
+    const params = ownerId === undefined ? [] : [ownerId];
     const fragmentRows = this.#db
-      .prepare("SELECT data FROM fragments WHERE deleted_at IS NULL ORDER BY id")
-      .all() as Row[];
-    const ideaRows = this.#db
-      .prepare("SELECT data FROM ideas ORDER BY id")
-      .all() as Row[];
+      .prepare(fragmentSql)
+      .all(...params) as Row[];
+    const ideaRows = this.#db.prepare(ideaSql).all(...params) as Row[];
 
     const hits: MemorySearchHit[] = [
       ...fragmentRows
