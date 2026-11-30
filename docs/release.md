@@ -81,6 +81,16 @@ git rev-list -n1 v0.3.0  # the commit the tag points at
 `git tag -v` fails on a tag that was re-created without a signature or whose tag
 object was edited, which is the case this protects against.
 
+<a id="operator-provisioning"></a>
+
+### Provisioning the signing identity
+
+`RELEASE_GPG_PRIVATE_KEY` and `RELEASE_GPG_FINGERPRINT` are provisioned once, by the
+named release owner, in repository settings — never committed to the repository, a
+branch or a workflow file. Until both exist, a `mode:publish` run stops at `sign-tag`
+with nothing tagged and nothing published, and re-running before provisioning
+changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal key.
+
 ## Tag rotation and deletion
 
 - **Rotation:** publish the new key and keep the retired **public** key published,
@@ -104,6 +114,7 @@ object was edited, which is the case this protects against.
 | `package.json` version differs | The release PR did not merge the bump; fix it. |
 | SBOM generation fails | Inspect `pnpm list --json` output; do not hand-write an SBOM. |
 | The release signing secret is absent | `sign-tag` refuses with `RELEASE_GPG_PRIVATE_KEY and RELEASE_GPG_FINGERPRINT are required`, so no release is published unsigned. Add the secret; do not fall back to `--target` |
+| `mode=publish` stops at `sign-tag` | Until `RELEASE_GPG_PRIVATE_KEY` and `RELEASE_GPG_FINGERPRINT` are provisioned, a re-run changes nothing: the job refuses before the tag exists, so it is not a transient failure and retrying cannot succeed. The provisioning owner is named in the release runbook: it is recorded with the #211 approval for the release-signing class, and no re-run can substitute for provisioning. |
 | The release PR leaves a fragment behind (same name, or a renamed copy) | CI fails: `test_release_fold_matches_base_fragments.py` detects the release PR by the `package.json` version bump, matches leftover fragments by name **and** by body, and names both. Publish also refuses on leftovers (`release.yml`), but that is the backstop, not the first signal. |
 | The release PR's changelog was edited by hand (an entry dropped, added or reworded) | CI fails: `test_release_fold_matches_base_fragments.py` recomputes the fold from the base branch's fragments and prints the diff. The release PR's section is generated, so a hand edit is a defect, not a ticket to re-review. |
 
