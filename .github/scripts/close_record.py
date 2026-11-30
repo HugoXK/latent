@@ -48,6 +48,9 @@ FENCE_RE = re.compile(r"^(?P<indent>[ \t]*)(?P<marker>`{3,}|~{3,})(?P<info>.*)$"
 INDENTED_CODE_RE = re.compile(r"^(?: {4,}|\t)")
 LIST_PREFIX_RE = re.compile(r"^(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+)")
 BOLD_PREFIX_RE = re.compile(r"^(?:\*\*|__)")
+# HTML block type 2 opens with `<!--`, at most three spaces in, and runs to the
+# line that contains `-->`. Both lines are raw HTML, so neither is Markdown prose.
+HTML_BLOCK_START_RE = re.compile(r"^ {0,3}<!--")
 CLOSING_REFS_QUERY = """
 query ($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -74,6 +77,10 @@ def visible_lines(body: str):
     after `-->` (#225 review B6). The close test is CommonMark's too: a closing run
     may be indented at most three spaces, so a four-space or tab-indented marker is
     content and leaves the fence open (#231's indent finding, same class here).
+    A line that opens an HTML block is raw HTML to the `-->`, so the whole line is
+    hidden even when the comment closes on it: a closer written after `<!-- x -->`
+    is not prose, while only an *unterminated* opener carries the state forward
+    (#234, and #241's `<!-->`/`<!--->`, which close on their own line).
     """
     fence: tuple[str, int] | None = None
     in_comment = False
@@ -99,6 +106,14 @@ def visible_lines(body: str):
             continue
         if marker:
             fence = (marker.group("marker")[0], len(marker.group("marker")))
+            continue
+        if HTML_BLOCK_START_RE.match(raw):
+            # The line opens an HTML block, so all of it is raw HTML: a closer
+            # after a same-line `-->` is not prose either. Stripping the comment
+            # first left `Fixes #7` behind and invented a close (#234, #241).
+            # Only an opener without `-->` carries the comment state forward.
+            if "-->" not in raw:
+                in_comment = True
             continue
         line = raw
         while True:
