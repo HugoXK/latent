@@ -14,7 +14,8 @@ import unittest
 
 import close_record
 
-SHA = "a" * 40
+HEAD = "a" * 40
+MERGE = "c" * 40
 OTHER = "b" * 40
 
 
@@ -23,12 +24,14 @@ def facts(**overrides: object) -> dict[str, object]:
         "pr_number": 214,
         "pr_body": "feat(release): sign tags\n\nFixes #212\n",
         "merged": True,
-        "merge_sha": SHA,
+        "head_sha": HEAD,
+        "merge_sha": MERGE,
+        "existing_record": False,
         "merger": "HugoXK",
         "required_reviewer": "HugoXK-bot",
         "verdict": {
             "state": "approved",
-            "sha": SHA,
+            "sha": HEAD,
             "reviewer": "HugoXK-bot",
             "id": 7265904000,
         },
@@ -44,9 +47,9 @@ class DeliveryRecordTests(unittest.TestCase):
         self.assertEqual(result["issues"], [212])
         record = result["record"]
         assert record is not None
-        self.assertIn(f"Close: delivered {SHA}", record)
+        self.assertIn(f"Close: delivered {MERGE}", record)
         self.assertIn("#214", record)
-        self.assertIn(f"Evidence: #214 merged as {SHA}", record)
+        self.assertIn(f"Evidence: #214 merged as {MERGE}", record)
         self.assertIn("Decided-by: HugoXK", record)
         self.assertIn("Approved-by: HugoXK-bot", record)
         self.assertIn("7265904000", record)
@@ -66,9 +69,21 @@ class DeliveryRecordTests(unittest.TestCase):
         )
         self.assertEqual(result["action"], "hold", result["reason"])
 
+    def test_a_pass_at_the_head_posts_even_when_the_merge_sha_differs(self) -> None:
+        # The production shape: PASS binds the head, the squash commit is the
+        # delivery sha. This used to be the hold case and made the writer dead.
+        result = close_record.evaluate(facts())
+        self.assertEqual(result["action"], "post", result["reason"])
+        self.assertIn(f"delivered {MERGE}", result["record"])
+
+    def test_an_existing_record_is_not_posted_twice(self) -> None:
+        result = close_record.evaluate(facts(existing_record=True))
+        self.assertEqual(result["action"], "ignore", result["reason"])
+        self.assertIsNone(result["record"])
+
     def test_a_pass_by_another_login_does_not_bind(self) -> None:
         result = close_record.evaluate(
-            facts(verdict={"state": "approved", "sha": SHA, "reviewer": "HugoXK", "id": 1})
+            facts(verdict={"state": "approved", "sha": HEAD, "reviewer": "HugoXK", "id": 1})
         )
         self.assertEqual(result["action"], "hold", result["reason"])
 
@@ -84,6 +99,21 @@ class DeliveryRecordTests(unittest.TestCase):
     def test_every_closing_keyword_and_issue_is_collected(self) -> None:
         body = "Fixes #212\nCloses #219\nresolved #77\n"
         self.assertEqual(close_record.closing_issues(body), [77, 212, 219])
+
+    def test_fenced_quoted_and_mid_sentence_references_do_not_close(self) -> None:
+        self.assertEqual(close_record.closing_issues("```\nFixes #999\n```\n"), [])
+        self.assertEqual(close_record.closing_issues("> Fixes #888\n"), [])
+        self.assertEqual(close_record.closing_issues("This does not fix #777\n"), [])
+
+    def test_only_closed_issues_are_targets(self) -> None:
+        lookup = {
+            212: {"number": 212, "state": "closed"},
+            225: {"number": 225, "state": "closed", "pull_request": {"url": "x"}},
+            226: {"number": 226, "state": "open"},
+        }
+        self.assertEqual(
+            close_record.target_issues([212, 225, 226], lookup.get), [212]
+        )
 
 
 if __name__ == "__main__":

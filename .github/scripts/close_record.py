@@ -23,7 +23,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
@@ -33,15 +33,55 @@ POLICY_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "agent", "review-policy.json"
 )
 
-CLOSING_RE = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)",
+CLOSING_LINE_RE = re.compile(
+    r"^\s*(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(.+)$",
     re.IGNORECASE,
 )
+REFERENCE_RE = re.compile(r"#(\d+)")
+FENCE_RE = re.compile(r"^\s*```")
 
 
 def closing_issues(body: str) -> list[int]:
-    """Every issue number a pull request body closes, de-duplicated and sorted."""
-    return sorted({int(number) for number in CLOSING_RE.findall(body or "")})
+    """Issue numbers a pull request body closes, the way GitHub reads them.
+
+    Only a line that *starts* with a closing keyword counts: a reference inside a
+    fenced block, a blockquote, or mid-sentence ("this does not fix #7") closes
+    nothing. Every `#n` after the keyword on that line is collected.
+    """
+    numbers: set[int] = set()
+    in_fence = False
+    for raw in (body or "").splitlines():
+        if FENCE_RE.match(raw):
+            in_fence = not in_fence
+            continue
+        if in_fence or raw.lstrip().startswith(">"):
+            continue
+        match = CLOSING_LINE_RE.match(raw)
+        if not match:
+            continue
+        for number in REFERENCE_RE.findall(match.group(1)):
+            numbers.add(int(number))
+    return sorted(numbers)
+
+
+def target_issues(
+    candidates: list[int], lookup: "Callable[[int], dict[str, Any] | None]"
+) -> list[int]:
+    """Keep only numbers that are closed issues — never a pull request.
+
+    GitHub does not close a pull request for `Fixes #<pr>`, so treating a PR
+    number as a delivery target would write a false record. A lookup that fails
+    or returns nothing is skipped, not guessed.
+    """
+    targets: list[int] = []
+    for number in candidates:
+        issue = lookup(number)
+        if not issue or "pull_request" in issue:
+            continue
+        if str(issue.get("state") or "") != "closed":
+            continue
+        targets.append(number)
+    return targets
 
 
 def evaluate(facts: dict[str, Any]) -> dict[str, Any]:
@@ -53,7 +93,12 @@ def evaluate(facts: dict[str, Any]) -> dict[str, Any]:
     """
     if not facts.get("merged"):
         return {"action": "ignore", "issues": [], "record": None, "reason": "not merged"}
-    issues = closing_issues(str(facts.get("pr_body") or ""))
+    targets = facts.get("targets")
+    issues = (
+        [int(number) for number in targets]
+        if isinstance(targets, list)
+        else closing_issues(str(facts.get("pr_body") or ""))
+    )
     if not issues:
         return {
             "action": "ignore",
@@ -62,7 +107,16 @@ def evaluate(facts: dict[str, Any]) -> dict[str, Any]:
             "reason": "no closing keyword in the pull request body",
         }
 
+    if facts.get("existing_record"):
+        return {
+            "action": "ignore",
+            "issues": issues,
+            "record": None,
+            "reason": "the delivery record is already on the card",
+        }
+
     merge_sha = str(facts.get("merge_sha") or "")
+    head_sha = str(facts.get("head_sha") or "")
     reviewer = str(facts.get("required_reviewer") or "")
     verdict = facts.get("verdict") or {}
     if not merge_sha:
@@ -79,19 +133,25 @@ def evaluate(facts: dict[str, Any]) -> dict[str, Any]:
             "record": None,
             "reason": "no required reviewer configured",
         }
+    if not head_sha:
+        return {
+            "action": "hold",
+            "issues": issues,
+            "record": None,
+            "reason": "the pull request head SHA is unknown",
+        }
+    # The PASS binds the *head* the reviewer read; `merge_commit_sha` is the
+    # squash commit on main. A squash merge makes those different by design.
     if (
         verdict.get("state") != "approved"
-        or str(verdict.get("sha") or "") != merge_sha
+        or str(verdict.get("sha") or "") != head_sha
         or str(verdict.get("reviewer") or "") != reviewer
     ):
         return {
             "action": "hold",
             "issues": issues,
             "record": None,
-            "reason": (
-                "no PASS by "
-                f"{reviewer} at the merged head {merge_sha[:7] or '?'}"
-            ),
+            "reason": f"no PASS by {reviewer} at the head {head_sha[:7] or '?'}",
         }
 
     pr = facts.get("pr_number")
@@ -100,7 +160,7 @@ def evaluate(facts: dict[str, Any]) -> dict[str, Any]:
             f"Close: delivered {merge_sha}",
             f"Evidence: #{pr} merged as {merge_sha}",
             f"Decided-by: {facts.get('merger') or 'unknown'}",
-            f"Approved-by: {reviewer} (verdict {verdict.get('id')} at {merge_sha})",
+            f"Approved-by: {reviewer} (verdict {verdict.get('id')} at {head_sha})",
         ]
     )
     return {"action": "post", "issues": issues, "record": record, "reason": "record written"}
@@ -170,6 +230,23 @@ def find_verdict(pr: int, merge_sha: str, reviewer: str) -> dict[str, Any] | Non
     return None
 
 
+def has_record(issue: int, merge_sha: str) -> bool:
+    """True when this card already carries the record for this merge."""
+    marker = f"Close: delivered {merge_sha}"
+    for comment in api(f"/issues/{issue}/comments?per_page=100"):
+        if str(comment.get("body") or "").startswith(marker):
+            return True
+    return False
+
+
+def lookup_issue(number: int) -> dict[str, Any] | None:
+    try:
+        return api(f"/issues/{number}")
+    except RuntimeError as error:
+        print(f"close-record: cannot read #{number}: {error}")
+        return None
+
+
 def ensure_label() -> None:
     try:
         api(
@@ -196,37 +273,41 @@ def main() -> None:
     pull = event.get("pull_request") or {}
     merged = bool(pull.get("merged"))
     merge_sha = str(pull.get("merge_commit_sha") or "")
+    head_sha = str((pull.get("head") or {}).get("sha") or "")
     reviewer = required_reviewer()
     verdict = (
-        find_verdict(int(pull.get("number")), merge_sha, reviewer)
-        if merged and merge_sha and reviewer
+        find_verdict(int(pull.get("number")), head_sha, reviewer)
+        if merged and head_sha and reviewer
         else None
     )
-    result = evaluate(
-        {
-            "pr_number": pull.get("number"),
-            "pr_body": pull.get("body"),
-            "merged": merged,
-            "merge_sha": merge_sha,
-            "merger": ((pull.get("merged_by") or {}).get("login")),
-            "required_reviewer": reviewer,
-            "verdict": verdict,
-        }
-    )
-    print(f"close-record: {result['action']} — {result['reason']}")
-    if result["action"] == "post":
-        for issue in result["issues"]:
+    targets = target_issues(closing_issues(str(pull.get("body") or "")), lookup_issue)
+    if not targets:
+        print("close-record: ignore — no closed issue is targeted")
+        return
+    for issue in targets:
+        result = evaluate(
+            {
+                "pr_number": pull.get("number"),
+                "targets": [issue],
+                "merged": merged,
+                "head_sha": head_sha,
+                "merge_sha": merge_sha,
+                "existing_record": has_record(issue, merge_sha) if merge_sha else False,
+                "merger": ((pull.get("merged_by") or {}).get("login")),
+                "required_reviewer": reviewer,
+                "verdict": verdict,
+            }
+        )
+        print(f"close-record: #{issue} {result['action']} — {result['reason']}")
+        if result["action"] == "post":
             api(f"/issues/{issue}/comments", "POST", {"body": result["record"]})
-            print(f"close-record: recorded #{issue}")
-    elif result["action"] == "hold":
-        ensure_label()
-        for issue in result["issues"]:
+        elif result["action"] == "hold":
+            ensure_label()
             api(
                 f"/issues/{issue}/labels",
                 "POST",
                 {"labels": [RECORD_PENDING_LABEL]},
             )
-            print(f"close-record: #{issue} marked {RECORD_PENDING_LABEL}")
 
 
 if __name__ == "__main__":
