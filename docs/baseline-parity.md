@@ -100,20 +100,34 @@ How `9d660676` was determined to be the v0.3 tip, and how the counts in #151 rel
    `6b5370cf`, which is an ancestor of the current `main`. The line owns every
    commit after that fork point.
 3. **32 commits, not 25.** `compare/dbcb344c...9d660676` returns `diverged,
-   ahead=32, behind=50`. The 32 break down as **25 feature/test/ci/docs commits**
-   (`9d660676` … `32483d30`) plus **7 `chore: integration snapshot v0.3` commits**
-   (`70fb9ea3`, `77f2f663`, `1050c6c3`, `d0c2acaf`, `debd0d10`, `37677905`,
-   `71c76a34`). #151's "25 commits" is the first group; the 7 snapshots are why the
-   `compare` count reads 32.
-4. **24 PRs vs 25 commits.** These are two different sets, not one set counted
-   twice. Of the 24 PRs in #68–#91, **19 merged** and **5 were closed unmerged**
-   (#75, #79, #83, #87, #90 — all stacked on another `agent/issue-*` head, not on
-   the v0.3 tip). Each of the 5 duplicates a change already on the line through
-   another PR (#75 vs #74, #79 vs #78, #83 vs #82, #87 vs #86) or landed as a
-   direct commit (#90's BSL classifier is `b682ff1a`). Of the 25 feature commits,
-   **19 are linked to merged PRs** (`/commits/<sha>/pulls`) and **6 landed directly**
-   on the integration branch with no linked PR: `b682ff1a`, `1ffdb9c6`, `66d94eb4`,
-   `8232626d`, `e488136f`, `32483d30`. 19 + 6 = 25; 19 + 5 = 24.
+   ahead=32, behind=50`. Measured, the 32 split as **24 feature/test/ci/docs
+   commits** plus **8 `chore: integration snapshot v0.3` commits** (`70fb9ea3`,
+   `77f2f663`, `1050c6c3`, `d0c2acaf`, `debd0d10`, `37677905`, `71c76a34`,
+   `32483d30` — the last is `chore: integration snapshot v0.3 (evidence ledger)`).
+   A snapshot commit is bookkeeping, not shipped feature work, so it is counted in
+   its own group and never in the feature group.
+
+   The "25" in #151 is therefore not a group inside the 32 and is not reproducible
+   from `origin`. Its stated provenance is the card's own Problem section — "Local
+   `integration/v0.3` at `34cdc8d`, 25 commits ahead of its tracking ref" — i.e. a
+   count taken **locally**, against a tracking ref that no longer exists:
+   `origin/integration/v0.3` is deleted and `commits/34cdc8d` returns `422`. That
+   makes it a measurement at a different point, not a subset of the 32; anyone who
+   needs the number should use 32 ahead split 24 + 8, which the two commands above
+   re-derive from `origin`.
+4. **24 PRs vs 24 non-snapshot commits.** These are two different sets, not one
+   set counted twice. Of the 24 PRs in #68–#91, **19 merged** and **5 were closed
+   unmerged** (#75, #79, #83, #87, #90 — all stacked on another `agent/issue-*`
+   head, not on the v0.3 tip). Each of the 5 duplicates a change already on the
+   line through another PR (#75 vs #74, #79 vs #78, #83 vs #82, #87 vs #86) or
+   landed as a direct commit (#90's BSL classifier is `b682ff1a`). Of the 24
+   non-snapshot commits, **19 are linked to merged PRs** (`/commits/<sha>/pulls`)
+   and **5 landed directly** on the integration branch with no linked PR:
+   `b682ff1a`, `1ffdb9c6`, `66d94eb4`, `8232626d`, `e488136f`. The 19 line up one
+   for one: each of the 19 merged PRs resolves to exactly one commit on the line,
+   and the 5 direct commits never had a PR. So the commit side reads 24 = 19 + 5
+   and the PR side reads 24 = 19 merged + 5 closed, with the same 19 on both sides
+   and a different 5.
 5. **The local `34cdc8d` cannot be evidence.** `gh api
    repos/HugoXK/latent/commits/34cdc8d` returns `422 No commit found for SHA:
    34cdc8d` (measured 2026-11-30). It exists only in the Owner's local clone, so
@@ -122,10 +136,22 @@ How `9d660676` was determined to be the v0.3 tip, and how the counts in #151 rel
 
 ## Re-verify
 
-One command re-reads every row of the matrix; `MISSING` is the `404` case:
+One command re-reads every row of the matrix; `MISSING` is the `404` case. Both
+refs are pins, not moving tips: `commits/main` has moved twice since the Matrix was
+measured (`eb12d201` from #246 when the matrix was reviewed, `1ce8c1f7` from #245
+while this fix was written), and reading a moving tip would compare rows measured
+against two different trees. To re-pin, set `MAIN` to the sha the Matrix names and
+expect the `main` column to move with it.
 
 ```sh
-MAIN=$(gh api repos/HugoXK/latent/commits/main --jq .sha)
+blob() {  # $1 = path, $2 = ref; prints the blob sha or MISSING
+  if out=$(gh api "repos/HugoXK/latent/contents/$1?ref=$2" --jq '.sha[0:12]' 2>/dev/null); then
+    printf '%s' "$out"
+  else
+    echo MISSING
+  fi
+}
+MAIN=dbcb344c7e135d546c84cd9886f559269dafdec2  # the Matrix pin, not commits/main
 V03=9d660676684f5f35be3e90bdcfee49f6fc5effe6
 for p in \
   apps/server/test/auth.test.ts packages/client/src/index.ts \
@@ -136,14 +162,17 @@ for p in \
   apps/cli/src/index.ts apps/cli/test/cli.test.ts \
   data/fixtures/runtime/flybot-contract.json packages/adapters/src/http-runtime.ts \
   packages/core/src/snapshots.ts; do
-  printf '%s\tmain=%s\tv03=%s\n' "$p" \
-    "$(gh api "repos/HugoXK/latent/contents/$p?ref=$MAIN" --jq '.sha[0:12]' 2>/dev/null || echo MISSING)" \
-    "$(gh api "repos/HugoXK/latent/contents/$p?ref=$V03" --jq '.sha[0:12]' 2>/dev/null || echo MISSING)"
+  printf '%s\tmain=%s\tv03=%s\n' "$p" "$(blob "$p" "$MAIN")" "$(blob "$p" "$V03")"
 done
 ```
 
+The `if out=$(…)` form is there on purpose: `gh api` writes the `404`'s error body
+to stdout *before* exiting non-zero, so the `$(… || echo MISSING)` shorthand prints
+`{"message":"Not Found","documentation_url":…}MISSING` for a path a line does not
+have.
+
 The v0.3 tip is re-checked by the same single-parent walk described in step 1; the
-`compare` counts by `gh api repos/HugoXK/latent/compare/<main>...9d660676`.
+`compare` counts by `gh api repos/HugoXK/latent/compare/dbcb344c...9d660676`.
 
 ## What this document does not decide
 
