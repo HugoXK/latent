@@ -81,9 +81,10 @@ path happened to exercise the difference.
 
 ## Tier
 
-T2, and it is not a frozen path (ledger, verifier, gate engine, promotion rule):
-`scripts/generate-schema-types.ts` is build tooling, so owner approval beyond the
-ADR review is not required.
+T2 — the decision this ADR records, as its Status line says. The amendment in this
+pull request is T1 (build tooling and docs only). It is not a frozen path (ledger,
+verifier, gate engine, promotion rule), so owner approval beyond the ADR review is
+not required.
 
 
 ## Exception list (deliberately different from the schema)
