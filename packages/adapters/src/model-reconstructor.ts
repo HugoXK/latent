@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripCodeFences } from "@latent/core";
 import type {
   ClaimStatus,
   ConfidenceBasis,
@@ -439,17 +440,10 @@ function parseOutput(value: unknown): ReconstructOutput {
   };
 }
 
-function stripFences(text: string): string {
-  const trimmed = text.trim();
-  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  const inner = match?.[1];
-  return inner ? inner.trim() : trimmed;
-}
-
 function parseContent(content: string): ReconstructOutput {
   let value: unknown;
   try {
-    value = JSON.parse(stripFences(content)) as unknown;
+    value = JSON.parse(stripCodeFences(content)) as unknown;
   } catch {
     throw new ModelOutputError("response is not valid JSON");
   }

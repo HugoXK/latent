@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { stripCodeFences } from "./fences.js";
 import type { ModelProvider } from "./ports.js";
 import type { Claim } from "./types.js";
 
@@ -306,11 +307,7 @@ export class ModelClaimVerifier implements ClaimVerifier {
       };
     }
 
-    const stripped = text
-      .trim()
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/, "")
-      .trim();
+    const stripped = stripCodeFences(text);
     let parsed: { supported?: unknown; reason?: unknown };
     try {
       parsed = JSON.parse(stripped) as {

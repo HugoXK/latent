@@ -128,6 +128,39 @@ test("the model verifier fails closed on malformed output", async () => {
   assert.match(result.reason, /invalid JSON/);
 });
 
+test("the model verifier fails closed on an unclosed backtick fence", async () => {
+  const verifier = new ModelClaimVerifier(
+    new FakeModel('```json\n{"supported": true, "reason": "the span states the limit"}'),
+    { now: () => NOW },
+  );
+  const result = await verifier.verify(claim());
+  assert.equal(result.supported, false);
+  assert.match(result.reason, /invalid JSON/);
+});
+
+test("the model verifier accepts a tilde-fenced verdict", async () => {
+  const verifier = new ModelClaimVerifier(
+    new FakeModel(
+      '~~~json\n{"supported": true, "reason": "the span states the limit"}\n~~~',
+    ),
+    { now: () => NOW },
+  );
+  const result = await verifier.verify(claim());
+  assert.equal(result.supported, true);
+  assert.equal(result.reason, "the span states the limit");
+  assert.equal(result.verifier, "model-span-v1");
+});
+
+test("the model verifier fails closed on an unclosed tilde fence", async () => {
+  const verifier = new ModelClaimVerifier(
+    new FakeModel('~~~json\n{"supported": true, "reason": "the span states the limit"}'),
+    { now: () => NOW },
+  );
+  const result = await verifier.verify(claim());
+  assert.equal(result.supported, false);
+  assert.match(result.reason, /invalid JSON/);
+});
+
 test("the model verifier fails closed when the model says no", async () => {
   const verifier = new ModelClaimVerifier(
     new FakeModel('{"supported": false, "reason": "the span is about water"}'),
