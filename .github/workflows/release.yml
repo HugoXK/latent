@@ -144,12 +144,57 @@ jobs:
 
           Changelog-not-needed: the release folds the existing fragments."
 
-  publish:
-    name: publish
-    # Only verify: prepare is skipped in publish mode, and an implicit success()
-    # on a skipped dependency would skip publish for ever.
+  sign-tag:
+    name: sign-tag
     needs: verify
     if: inputs.mode == 'publish' && needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          fetch-depth: 0
+
+      # The signing identity comes from the secret store, never from argv and
+      # never spliced into a URL. The tag is created and pushed here, before
+      # `publish` runs, so an unsigned tag can never reach a published release.
+      # Missing key material fails the job rather than publishing unsigned.
+      - name: Create and push a signed tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ needs.verify.outputs.sha }}
+          RELEASE_GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          RELEASE_GPG_FINGERPRINT: ${{ secrets.RELEASE_GPG_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_GPG_PRIVATE_KEY:-}" ] || [ -z "${RELEASE_GPG_FINGERPRINT:-}" ]; then
+            echo "release refused: RELEASE_GPG_PRIVATE_KEY and RELEASE_GPG_FINGERPRINT are required to sign v$VERSION"
+            exit 1
+          fi
+          umask 077
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$RELEASE_GPG_PRIVATE_KEY" > "$KEY_FILE"
+          gpg --batch --import "$KEY_FILE"
+          git config user.name "latent release bot"
+          git config user.email "release@latent.invalid"
+          git config user.signingkey "$RELEASE_GPG_FINGERPRINT"
+          # The tag points at the verified commit, not at whatever main is later.
+          git tag -s -u "$RELEASE_GPG_FINGERPRINT" -m "latent v$VERSION" "v$VERSION" "$RELEASE_SHA"
+          git tag -v "v$VERSION"
+          git push origin "refs/tags/v$VERSION"
+
+  publish:
+    name: publish
+    # verify and sign-tag: prepare is skipped in publish mode, and an implicit
+    # success() on a skipped dependency would skip publish for ever. The release
+    # is only created after the signed tag exists.
+    needs: [verify, sign-tag]
+    if: inputs.mode == 'publish' && needs.verify.result == 'success' && needs.sign-tag.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -206,9 +251,11 @@ jobs:
             -o "latent-$VERSION.tar.gz" "${{ needs.verify.outputs.sha }}"
           # Draft until attestation succeeds: a release that exists without its
           # provenance is the half-published state we are avoiding.
+          # --verify-tag: the signed tag already exists (sign-tag pushed it), so
+          # gh must attach the release to it instead of creating an unsigned tag.
           gh release create "v$VERSION" \
             --draft \
-            --target "${{ needs.verify.outputs.sha }}" \
+            --verify-tag \
             --title "v$VERSION" \
             --notes-file /tmp/notes.md \
             $FLAGS

@@ -62,6 +62,25 @@ The workflow refuses unless `main` is green, no changelog fragments remain, and
 The tag points at the commit whose CI run was verified at the start of the job, not
 at whatever `main` happens to be later.
 
+### Verify a signed release
+
+The `sign-tag` job imports the release signing identity from
+`secrets.RELEASE_GPG_PRIVATE_KEY` / `secrets.RELEASE_GPG_FINGERPRINT`, signs
+`v<version>` on the verified commit and pushes the tag **before** `publish`
+creates the release, so a published release cannot be re-pointed silently. If the
+key material is missing the job refuses; the release is never published unsigned.
+
+A consumer checks the tag, not the release page:
+
+```sh
+git fetch --tags origin
+git tag -v v0.3.0        # prints a good signature from the release identity
+git rev-list -n1 v0.3.0  # the commit the tag points at
+```
+
+`git tag -v` fails on a tag that was re-created without a signature or whose tag
+object was edited, which is the case this protects against.
+
 ## Failure modes
 
 | Symptom | Action |
@@ -72,6 +91,7 @@ at whatever `main` happens to be later.
 | Fragments remain in publish mode | The release PR did not fold them; fix it. |
 | `package.json` version differs | The release PR did not merge the bump; fix it. |
 | SBOM generation fails | Inspect `pnpm list --json` output; do not hand-write an SBOM. |
+| The release signing secret is absent | `sign-tag` refuses with `RELEASE_GPG_PRIVATE_KEY and RELEASE_GPG_FINGERPRINT are required`, so no release is published unsigned. Add the secret; do not fall back to `--target` |
 | The release PR leaves a fragment behind (same name, or a renamed copy) | CI fails: `test_release_fold_matches_base_fragments.py` detects the release PR by the `package.json` version bump, matches leftover fragments by name **and** by body, and names both. Publish also refuses on leftovers (`release.yml`), but that is the backstop, not the first signal. |
 | The release PR's changelog was edited by hand (an entry dropped, added or reworded) | CI fails: `test_release_fold_matches_base_fragments.py` recomputes the fold from the base branch's fragments and prints the diff. The release PR's section is generated, so a hand edit is a defect, not a ticket to re-review. |
 
