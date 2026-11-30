@@ -148,13 +148,13 @@ function declaration(name: string, schema: JsonSchema, ctx: Context): string {
   return `export type ${name} = ${tsType(schema, ctx)};`;
 }
 
-function generate(): string {
-  const files = readdirSync(SCHEMA_DIR)
+function generate(dir: string = SCHEMA_DIR): string {
+  const files = readdirSync(dir)
     .filter((name) => name.endsWith(".schema.json"))
     .sort();
   const schemas = files.map((file) => {
     const schema = JSON.parse(
-      readFileSync(join(SCHEMA_DIR, file), "utf8"),
+      readFileSync(join(dir, file), "utf8"),
     ) as JsonSchema;
     const title = schema.title;
     if (!title) throw new Error(`${file}: missing title`);
@@ -191,8 +191,8 @@ function generate(): string {
 }
 
 /** Pure: render the generated file in memory (used by the drift test). */
-export function renderSchemaTypes(): string {
-  return generate();
+export function renderSchemaTypes(dir: string = SCHEMA_DIR): string {
+  return generate(dir);
 }
 
 const invokedDirectly =
