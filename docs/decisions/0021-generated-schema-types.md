@@ -57,10 +57,15 @@ path happened to exercise the difference.
 
 ## Exception list (deliberately different from the schema)
 
-- **`Gate`** — the schema requires `evidence`, but the runtime lets a gate exist
-  before any evidence is attached; the hand-written type keeps `evidence?` optional.
-  Aliasing it would introduce a false required field at every call site. Reconcile
-  the schema or the code first, then drop this exception.
+- **`Gate`** — only the shape still differs: the schema requires `evidence`, but the
+  runtime lets a gate exist before any evidence is attached; the hand-written type
+  keeps `evidence?` optional. Aliasing it would introduce a false required field at
+  every call site. The three enums are no longer covered by this exception:
+  `GateStatus`, `GateFallback` and `GateDecider` are pinned to their generated
+  counterparts (`Gate["status"]`, `Gate["fallback"]`, `Gate["decided_by"]`) by
+  compile-time assertions in `packages/core/src/types.ts`, so a schema enum rename
+  that regenerates the types fails `tsc --noEmit` at the assertion naming that union
+  (#136). Reconcile the shape or the code first, then drop this exception.
 - **`ConstraintState`** — the hand-written type carries
   `variables: Record<string, ConstraintVariable>` (typed `value`/`confidence`/
   `source`/`evidence_ref`) and a required `blocking_unknowns`; the schema leaves the

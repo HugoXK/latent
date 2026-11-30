@@ -86,6 +86,29 @@ export type GateFallback =
   | "none";
 export type GateDecider = "rule" | "model" | "human";
 
+// The three unions above are hand-written, so the generated `Gate` interface
+// cannot vouch for them by aliasing (ADR 0021 keeps `Gate` hand-written for its
+// optional `evidence`). Without a check, renaming a value in
+// `data/schemas/gate.schema.json` regenerated this file and left the union
+// compiling against a schema that had moved (#136). These assertions make that
+// a `tsc --noEmit` error at the named line instead of a silent drift.
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B
+  ? 1
+  : 2
+  ? true
+  : false;
+type Expect<T extends true> = T;
+
+type _GateStatusMatchesSchema = Expect<
+  Equal<GateStatus, GeneratedSchemas.Gate["status"]>
+>;
+type _GateFallbackMatchesSchema = Expect<
+  Equal<GateFallback, GeneratedSchemas.Gate["fallback"]>
+>;
+type _GateDeciderMatchesSchema = Expect<
+  Equal<GateDecider, GeneratedSchemas.Gate["decided_by"]>
+>;
+
 export interface Gate {
   id: string;
   idea_id?: string;
