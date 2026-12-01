@@ -305,6 +305,31 @@ test("A10: a date is inconclusive, not a contradiction", async () => {
   assert.match(alone.reason, /^UNIT_NOT_COMPARABLE:/, alone.reason);
 });
 
+test("A11: a date must not neutralize a contradicting quantity in the same span", async () => {
+  // The date leaves a bare digit, but the span also states 1000 ng/mL against a
+  // claim of 10 ng/mL. Running the unparsed-numeral check first scored that span
+  // as inconclusive and let the clean span carry the claim: a true contradiction
+  // read as agreement, fail-open on a frozen path.
+  const result = await verify("the culture reached 10 ng/mL", [
+    "the culture reached 10 ng/mL",
+    "on 2026-12-01 the culture reached 1000 ng/mL",
+  ]);
+  assert.equal(
+    result.supported,
+    false,
+    `a dated span must not neutralize its contradicting number: ${result.reason}`,
+  );
+  assert.match(
+    result.reason,
+    /^CONTRADICTED_BY_SPAN: NUMERIC_MISMATCH:/,
+    result.reason,
+  );
+  assert.equal(
+    result.span_hash,
+    spanHash("on 2026-12-01 the culture reached 1000 ng/mL"),
+  );
+});
+
 test("D1: 200 fixed-seed rounds agree on equivalents and reject orders of magnitude", async () => {
   const outcomes = await propertyRun(162);
   assert.equal(outcomes.length > 200, true);

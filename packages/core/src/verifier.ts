@@ -220,12 +220,26 @@ function assessSpan(claimText: string, span: string): SpanAssessment {
       };
     }
   }
+  // The quantity gate: numbers and units are a judgement, not decoration.
+  // It runs before the unparsed-numeral check, because an extra digit is not a
+  // licence to ignore a parsed one: a span that carries a date (or a factor)
+  // *and* a quantity that contradicts the claim is still a contradiction.
+  const comparison = compareClaimToSpan(
+    extractQuantities(claimText),
+    extractQuantities(span),
+  );
+  if (
+    comparison.verdict === "NUMERIC_MISMATCH" ||
+    comparison.verdict === "UNIT_MISMATCH"
+  ) {
+    return { kind: "veto", reason: comparison.detail, span };
+  }
   // A digit the extractor could not parse (a range, a factor, a date, a bare
   // number) is not a prose difference, and it is not evidence against the claim
-  // either: it is inconclusive. The span cannot support the claim, so on its own
-  // it leaves the claim unsupported; it must never turn an otherwise supported
-  // claim into CONTRADICTED_BY_SPAN, because "2026-12-01" and "10-fold" are not
-  // contradictions of anything.
+  // either: where the numeric gate has no opinion, it is inconclusive. The span
+  // cannot support the claim, so on its own it leaves the claim unsupported; it
+  // must never turn an otherwise supported claim into CONTRADICTED_BY_SPAN,
+  // because "2026-12-01" and "10-fold" are not contradictions of anything.
   if (hasUnparsedNumerals(claimText) || hasUnparsedNumerals(span)) {
     return {
       kind: "fail",
@@ -234,19 +248,10 @@ function assessSpan(claimText: string, span: string): SpanAssessment {
       span,
     };
   }
-  // The quantity gate: numbers and units are a judgement, not decoration.
-  // Equivalent values across units stay support; anything the gate cannot
-  // decide fails closed.
-  const comparison = compareClaimToSpan(
-    extractQuantities(claimText),
-    extractQuantities(span),
-  );
-  if (comparison.verdict === "NUMERIC_MISSING_IN_SPAN") {
-    // Fail closed for this span, but do not veto a claim another span supports.
-    return { kind: "fail", reason: comparison.detail, span };
-  }
   if (comparison.verdict !== "AGREE") {
-    return { kind: "veto", reason: comparison.detail, span };
+    // UNIT_NOT_COMPARABLE / NUMERIC_MISSING_IN_SPAN: fail closed for this span,
+    // but do not veto a claim another span supports.
+    return { kind: "fail", reason: comparison.detail, span };
   }
   return {
     kind: "support",
