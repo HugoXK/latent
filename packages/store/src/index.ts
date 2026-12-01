@@ -12,6 +12,9 @@ import type {
   MemoryNodeRef,
   MemoryNodeType,
   MemoryRelation,
+  UsageQuery,
+  UsageRecord,
+  UsageTotals,
 } from "@latent/core";
 
 /**
@@ -84,7 +87,35 @@ CREATE INDEX IF NOT EXISTS idx_edges_from ON edges(from_type, from_id);
 CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(to_type, to_id);
 `;
 
-const MIGRATIONS: readonly string[] = [BASE_SCHEMA, MEMORY_SCHEMA];
+const USAGE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS model_usage (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_tokens INTEGER NOT NULL,
+  completion_tokens INTEGER NOT NULL,
+  cost_cny REAL NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_model_usage_job ON model_usage(job_id);
+CREATE INDEX IF NOT EXISTS idx_model_usage_at ON model_usage(at);
+`;
+
+/**
+ * Every priced response is metered, not only the accepted ones: a rejected or
+ * truncated call still costs money, so the row records how it ended and the
+ * cap bounds total spend. Defaulted, so version-3 rows read as accepted.
+ */
+const USAGE_OUTCOME_SCHEMA = `
+ALTER TABLE model_usage ADD COLUMN outcome TEXT NOT NULL DEFAULT 'accepted';
+`;
+
+const MIGRATIONS: readonly string[] = [
+  BASE_SCHEMA,
+  MEMORY_SCHEMA,
+  USAGE_SCHEMA,
+  USAGE_OUTCOME_SCHEMA,
+];
 
 type Row = { data: string };
 
@@ -557,6 +588,68 @@ export class Store {
     }
 
     return { deleted: true, orphanedIdeas };
+  }
+
+  // --- usage ---------------------------------------------------------------
+
+  /**
+   * Append one priced call. One row per call: `totals` is the sum, so a
+   * reconciled correction is a new row with a compensating cost, never an
+   * update of history.
+   */
+  record(usage: UsageRecord): void {
+    const id = newId("use");
+    this.#db
+      .prepare(
+        "INSERT INTO model_usage (id, job_id, model, prompt_tokens, completion_tokens, cost_cny, at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        id,
+        usage.job_id,
+        usage.model,
+        usage.prompt_tokens,
+        usage.completion_tokens,
+        usage.cost_cny,
+        usage.at,
+        usage.outcome ?? "accepted",
+      );
+  }
+
+  totals(query: UsageQuery = {}): UsageTotals {
+    const clauses: string[] = [];
+    const values: string[] = [];
+    if (query.jobId !== undefined) {
+      clauses.push("job_id = ?");
+      values.push(query.jobId);
+    }
+    if (query.day !== undefined) {
+      clauses.push("substr(at, 1, 10) = ?");
+      values.push(query.day);
+    }
+    const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+    const row = this.#db
+      .prepare(
+        `SELECT COUNT(*) AS calls, COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, COALESCE(SUM(completion_tokens), 0) AS completion_tokens, COALESCE(SUM(cost_cny), 0) AS cost_cny FROM model_usage${where}`,
+      )
+      .get(...values) as
+      | {
+          calls: number;
+          prompt_tokens: number;
+          completion_tokens: number;
+          cost_cny: number;
+        }
+      | undefined;
+    return {
+      calls: Number(row?.calls ?? 0),
+      prompt_tokens: Number(row?.prompt_tokens ?? 0),
+      completion_tokens: Number(row?.completion_tokens ?? 0),
+      cost_cny: Number(row?.cost_cny ?? 0),
+    };
+  }
+
+  /** CNY already spent for a job or UTC day; the adapter's budget guard. */
+  spent(query: UsageQuery = {}): number {
+    return this.totals(query).cost_cny;
   }
 
   // --- events --------------------------------------------------------------

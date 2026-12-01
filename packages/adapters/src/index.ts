@@ -1,16 +1,19 @@
 import type {
   AgentRuntime,
   Calibrator,
+  EventSink,
   ModelProvider,
   ReconstructInput,
   ReconstructOutput,
   Reconstructor,
   SearchHit,
   SearchProvider,
+  UsageMeter,
 } from "@latent/core";
-import {
-  ModelReconstructor,
-  createReplayFetch,
+import { ModelReconstructor, createReplayFetch } from "./model-reconstructor.js";
+import type {
+  BudgetGuard,
+  UsagePrices,
 } from "./model-reconstructor.js";
 import { HttpAgentRuntime, RuntimeError } from "./http-runtime.js";
 
@@ -178,8 +181,77 @@ export class InMemoryCalibrator implements Calibrator {
   }
 }
 
+/**
+ * The spend side of a model adapter: where usage is written, where budget and
+ * truncation events go, and what has already been spent. `Store` satisfies all
+ * three structurally, so the CLI and the server pass the same object.
+ */
+export interface SpendWiring {
+  meter?: UsageMeter;
+  events?: EventSink;
+  budget?: BudgetGuard;
+}
+
+function envNumber(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback?: number,
+): number | undefined {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`${name} must be a non-negative number, got: ${raw}`);
+  }
+  return value;
+}
+
+/**
+ * Both unit prices or neither. A half-configured price list would silently
+ * price one direction at an invented zero, which is the failure mode #178
+ * exists to prevent.
+ */
+function pricesFromEnv(env: NodeJS.ProcessEnv): UsagePrices | undefined {
+  const input = envNumber(env, "LATENT_PRICE_INPUT_CNY_PER_1K");
+  const output = envNumber(env, "LATENT_PRICE_OUTPUT_CNY_PER_1K");
+  if (input === undefined && output === undefined) return undefined;
+  if (input === undefined || output === undefined) {
+    throw new Error(
+      "set both LATENT_PRICE_INPUT_CNY_PER_1K and LATENT_PRICE_OUTPUT_CNY_PER_1K, or neither",
+    );
+  }
+  return { inputPer1kCny: input, outputPer1kCny: output };
+}
+
+function spendOptions(
+  env: NodeJS.ProcessEnv,
+  wiring: SpendWiring,
+): {
+  maxTokens: number;
+  meter?: UsageMeter;
+  events?: EventSink;
+  budget?: BudgetGuard;
+  jobCapCny?: number;
+  dailyCapCny?: number;
+  prices?: UsagePrices;
+} {
+  const jobCapCny = envNumber(env, "LATENT_JOB_BUDGET_CNY");
+  const dailyCapCny = envNumber(env, "LATENT_DAILY_BUDGET_CNY");
+  const prices = pricesFromEnv(env);
+  return {
+    maxTokens: envNumber(env, "LATENT_MAX_TOKENS", 2048) ?? 2048,
+    ...(wiring.meter ? { meter: wiring.meter } : {}),
+    ...(wiring.events ? { events: wiring.events } : {}),
+    ...(wiring.budget ? { budget: wiring.budget } : {}),
+    ...(jobCapCny !== undefined ? { jobCapCny } : {}),
+    ...(dailyCapCny !== undefined ? { dailyCapCny } : {}),
+    ...(prices ? { prices } : {}),
+  };
+}
+
 export function reconstructorFromEnv(
   env: NodeJS.ProcessEnv = process.env,
+  wiring: SpendWiring = {},
 ): Reconstructor {
   const mode = env.LATENT_RECONSTRUCTOR ?? "template";
   if (mode === "template") return new TemplateReconstructor();
@@ -195,6 +267,7 @@ export function reconstructorFromEnv(
       // fragment is only reconstructed when the operator sets
       // LATENT_MODEL_SEND_PRIVATE. Recording it under data/ is refused anyway.
       allowPrivate: env.LATENT_MODEL_SEND_PRIVATE === "true",
+      ...spendOptions(env, wiring),
       fetchImpl: createReplayFetch({
         dir: env.LATENT_MODEL_REPLAY_DIR ?? "data/model-replay",
       }),
@@ -217,6 +290,7 @@ export function reconstructorFromEnv(
       jsonMode: env.LATENT_MODEL_JSON_MODE !== "false",
       temperature: Number.isFinite(temperature) ? temperature : 0,
       allowPrivate: env.LATENT_MODEL_SEND_PRIVATE === "true",
+      ...spendOptions(env, wiring),
     });
   }
   throw new Error(`unknown LATENT_RECONSTRUCTOR: ${mode}`);

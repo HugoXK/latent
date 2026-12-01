@@ -217,7 +217,13 @@ async function main(): Promise<number> {
   }
 
   const store = openStore();
-  const reconstructor = reconstructorFromEnv();
+  // One object is the meter, the event sink and the budget guard: the same
+  // rows the spend cap reads are the rows the operator can query later.
+  const reconstructor = reconstructorFromEnv(process.env, {
+    meter: store,
+    events: store,
+    budget: store,
+  });
   const app = createApplication({ store, reconstructor, vertical: igem });
 
   try {
