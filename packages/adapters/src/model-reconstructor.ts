@@ -795,11 +795,13 @@ export class ModelReconstructor implements Reconstructor {
   }
 
   /**
-   * Record what the accepted call actually cost, after the schema accepted the
-   * output: a rejected response is a retry, not a stored result. A price list
-   * that is absent marks the row `usage.unpriced`; a priced provider that
-   * answers without `usage` marks it `usage.missing` and the row carries the
-   * pre-call upper bound, never a zero that reads as "accounted".
+   * Record one priced response, whatever became of it: `outcome` is `accepted`,
+   * `rejected` (schema, JSON or empty content refused it) or `truncated`
+   * (`finish_reason: "length"`). A rejected response is still a paid row, not
+   * just a retry. A price list that is absent marks the row `usage.unpriced`; a
+   * priced provider that answers without `usage` marks it `usage.missing` and
+   * the row carries the pre-call estimate, never a zero that reads as
+   * "accounted".
    */
   async #recordUsage(
     call: ModelCall,

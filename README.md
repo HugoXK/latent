@@ -284,7 +284,7 @@ configuration error, and so is a cap without both prices: a ceiling that cannot
 be enforced is refused at startup instead of silently spending nothing. With
 neither price set, the tokens are recorded with `cost_cny: 0` and a
 `usage.unpriced` event; a priced provider that answers without `usage` records
-the pre-call upper bound and a `usage.missing` event, so an empty ledger never
+the pre-call estimate and a `usage.missing` event, so an empty ledger never
 looks like a free one. `finish_reason: "length"` is a
 `MODEL_OUTPUT_TRUNCATED` refusal: no half JSON is parsed or stored, and a
 `model.truncated` event is recorded. To approve an over-budget run, raise the

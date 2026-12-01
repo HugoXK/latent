@@ -83,7 +83,7 @@ would make the same row count in two days for two readers.
 both: the constructor refuses `LATENT_JOB_BUDGET_CNY`/`LATENT_DAILY_BUDGET_CNY`
 without prices, because a ceiling that cannot be priced is silently inert.
 A priced response without a provider `usage` object is not written as a zero-cost
-row: the row carries the pre-call upper bound and a `usage.missing` event records
+row: the row carries the pre-call estimate and a `usage.missing` event records
 that it is an estimate, not a bill. Setting
 one and not the other is a configuration error, not a partial price list: it
 would price one direction at an invented zero.
@@ -155,29 +155,34 @@ envelope.
 
 - **Cap the response, not the request.** Rejected: the spend happens at the
   provider; a post-hoc check cannot refuse anything.
-- **Tokenise the prompt with a real tokenizer for the estimate.** Rejected for
-  now: it adds a dependency whose version would change the estimate, and the
-  four-characters-per-token rule is deliberately conservative for the estimate
-  (the response `usage` remains authoritative for the recorded cost).
+- **Keep the four-characters-per-token estimate.** Rejected: it under-counts a
+  CJK prompt four-fold, and with realistic defaults it let a cap be exceeded by
+  62% (`:52-55`). The estimate now charges one token per character — generous
+  for ASCII, about right for CJK, still not a proven upper bound. A real
+  tokenizer stays out of scope for now: it adds a dependency whose version
+  would change the estimate, while the response `usage` remains authoritative
+  for the recorded cost.
 - **A model price table.** Out of scope; two unit prices keep the operator in
   charge and avoid a table that goes stale silently.
-- **Record usage before validation.** Rejected by the same reasoning as the
-  decision: a rejected attempt is not a reconstruction, and a ledger that counts
-  it would answer "what did this idea cost" with exceptions no query can see.
-  The under-count above is the price of that consistency, and it is bounded by
-  the two-attempt loop.
+- **Meter only accepted responses.** Rejected: a rejected attempt still spends
+  real tokens, so reading only accepted rows makes the caps bound accepted
+  spend instead of spend; a caller can then exceed the ceiling without bound by
+  feeding responses that always fail the schema (`:96-105`). The probe in
+  `budget.test.ts:480-511` is refused only because the rejected first attempt
+  is a paid row.
 - **Local-time day boundary.** Rejected: events are UTC and the store compares
   the `at` prefix; a second timezone would make totals irreproducible.
 
 ## Consequences
 
-- Every accepted model call is one immutable row; corrections are compensating
-  rows, never updates. `Store.totals({ jobId })` and `Store.totals({ day })`
-  answer "what did this job cost" and "what did today cost".
+- Every priced model response is one immutable row — `accepted`, `rejected` or
+  `truncated`; corrections are compensating rows, never updates.
+  `Store.totals({ jobId })` and `Store.totals({ day })` answer "what did this
+  job cost" and "what did today cost".
 - A day's cap depends on the row `at`, so two processes with skewed clocks can
   disagree at the boundary for as long as the skew lasts.
-- A rejected or truncated call is invisible to the caps (see the limitation
-  above).
+- A rejected or truncated call still moves both caps: it is priced before it is
+  made, and its row counts toward the same `Store.totals` the cap reads.
 - `Store` now satisfies three ports structurally (`UsageMeter`, `EventSink`,
   `BudgetGuard`); the CLI and the server pass the same object, so the rows the
   cap reads are the rows the operator can query.

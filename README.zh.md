@@ -208,7 +208,7 @@ pnpm latent develop <fragment-id>
 
 ### 花费上限
 
-模型调用要花钱，所以适配器在发送前先估价，调用被接受后记录实际花费：
+模型调用要花钱，所以适配器在发送前先估价，并记录实际花费：
 
 | 变量 | 含义 | 默认 |
 |---|---|---|
@@ -227,7 +227,7 @@ token 计（BPE 下偏保守：一个 CJK 字符约等于一个 token）。检�
 只设置一个单价属于配置错误；只设上限却没有两个单价同样属于配置错误——无法执行的
 上限在启动时就被拒绝，而不是静默地一分钱都不拦。两个单价都不设置时仍然记录 token，
 但 `cost_cny: 0` 并记 `usage.unpriced` 事件；已配置单价而 provider 没有返回
-`usage` 时，按调用前上限计入并记 `usage.missing` 事件——空账本不会被伪装成免费。
+`usage` 时，按调用前估价计入并记 `usage.missing` 事件——空账本不会被伪装成免费。
 `finish_reason: "length"` 视为 `MODEL_OUTPUT_TRUNCATED`：不解析、不落库半截 JSON，
 并记 `model.truncated` 事件。要批准一次超预算的运行，调高上限后重跑；没有让模型
 自己决定花钱的 flag。
