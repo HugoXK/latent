@@ -330,6 +330,40 @@ test("A11: a date must not neutralize a contradicting quantity in the same span"
   );
 });
 
+test("A12: two parsed quantities in different units contradict when nothing is unparsed", async () => {
+  // 300 K is 26.85 °C, so the span contradicts a claim of 37 °C. The gate parses
+  // both numbers but cannot convert them, which is UNIT_NOT_COMPARABLE, not a
+  // shrug: with no unparsed numeral left on either side the span is evidence
+  // against the claim and vetoes, exactly as it did before the gate moved ahead
+  // of the unparsed check.
+  const withSupport = await verify("the culture grew at 37 °C", [
+    "the culture grew at 37 °C",
+    "the culture grew at 300 K",
+  ]);
+  assert.equal(
+    withSupport.supported,
+    false,
+    `a non-comparable parsed quantity must veto: ${withSupport.reason}`,
+  );
+  assert.match(
+    withSupport.reason,
+    /^CONTRADICTED_BY_SPAN: UNIT_NOT_COMPARABLE:/,
+    withSupport.reason,
+  );
+  assert.equal(
+    withSupport.span_hash,
+    spanHash("the culture grew at 300 K"),
+  );
+
+  // Alone the same span is still a contradiction, not "unsupported, nothing to
+  // say": the claim is not left standing on a number that disagrees.
+  const alone = await verify("the culture grew at 37 °C", [
+    "the culture grew at 300 K",
+  ]);
+  assert.equal(alone.supported, false);
+  assert.match(alone.reason, /^UNIT_NOT_COMPARABLE:/, alone.reason);
+});
+
 test("D1: 200 fixed-seed rounds agree on equivalents and reject orders of magnitude", async () => {
   const outcomes = await propertyRun(162);
   assert.equal(outcomes.length > 200, true);

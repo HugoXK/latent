@@ -248,10 +248,16 @@ function assessSpan(claimText: string, span: string): SpanAssessment {
       span,
     };
   }
-  if (comparison.verdict !== "AGREE") {
-    // UNIT_NOT_COMPARABLE / NUMERIC_MISSING_IN_SPAN: fail closed for this span,
-    // but do not veto a claim another span supports.
+  if (comparison.verdict === "NUMERIC_MISSING_IN_SPAN") {
+    // Fail closed for this span, but do not veto a claim another span supports.
     return { kind: "fail", reason: comparison.detail, span };
+  }
+  if (comparison.verdict !== "AGREE") {
+    // UNIT_NOT_COMPARABLE with no unparsed numeral left in either side: the gate
+    // parsed both quantities and still cannot compare them (37 °C vs 300 K is
+    // 26.85 °C). Two parsed quantities in different units are not evidence for
+    // the claim, so this is a contradiction, not a shrug.
+    return { kind: "veto", reason: comparison.detail, span };
   }
   return {
     kind: "support",
