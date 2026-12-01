@@ -4,7 +4,7 @@ const $ = (selector, root = document) => root.querySelector(selector);
 
 // The DOM writers and the ledger/brief renderers live in `lib/render.js` so
 // `node --test` can call them with a fake document; this page passes the real one.
-const { el, clear, safeUrl, num, renderLedger, renderBrief } = createRenderers(document);
+const { el, clear, num, renderLedger, renderBrief } = createRenderers(document);
 
 /* ------------------------------------------------------------------ state */
 

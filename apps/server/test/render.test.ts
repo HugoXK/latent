@@ -58,6 +58,21 @@ function findByTag(root: any, tag: string): any[] {
   return walk(root).filter((n) => n.nodeType === 1 && n.tagName === tag.toUpperCase());
 }
 
+// Compare a linked href exactly instead of matching a URL with a regular
+// expression: a regex over the page text can match anywhere, so it would accept
+// `https://evil.example/https://example.org/mercury-sensor`. Set equality says
+// the page linked that one URL and no other.
+function linkedHrefs(root: any): string[] {
+  return [...new Set(findByTag(root, "a").map((node) => String(node.attrs.href)))];
+}
+
+// The evidence block also shows the url itself as the link text.
+function linkedTexts(root: any, href: string): string[] {
+  return findByTag(root, "a")
+    .filter((node) => node.attrs.href === href)
+    .map((node) => text(node));
+}
+
 const claim = (over: Record<string, unknown> = {}) => ({
   id: "clm_01234567",
   text: "The soil biosensor detects 0.5 µg/L mercury.",
@@ -92,7 +107,11 @@ function render(claims: any[], brief: any = null) {
 test("B1: a claim shows its source url, title, span and snapshot_hash", () => {
   const { box } = render([claim()]);
   const shown = text(box);
-  assert.match(shown, /https:\/\/example\.org\/mercury-sensor/);
+  assert.deepEqual(linkedHrefs(box), ["https://example.org/mercury-sensor"]);
+  assert.deepEqual(linkedTexts(box, "https://example.org/mercury-sensor"), [
+    "A field sensor for mercury",
+    "https://example.org/mercury-sensor",
+  ]);
   assert.match(shown, /A field sensor for mercury/);
   assert.match(shown, /Results, p\. 4: 0\.5 µg\/L/);
   assert.match(shown, /sha256:9f2c/);
@@ -121,6 +140,7 @@ test("B3: contradictions are listed one by one, not counted", () => {
   const { box } = render([
     claim({
       status: "contradicted",
+      sources: [],
       contradictions: [
         {
           kind: "web",
@@ -134,7 +154,7 @@ test("B3: contradictions are listed one by one, not counted", () => {
     }),
   ]);
   const shown = text(box);
-  assert.match(shown, /https:\/\/example\.org\/counter/);
+  assert.deepEqual(linkedHrefs(box), ["https://example.org/counter"]);
   assert.match(shown, /Table 2: no signal/);
   assert.doesNotMatch(shown, /1 contradiction\(s\) recorded/);
 });
