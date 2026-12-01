@@ -139,3 +139,61 @@ rule), so owner approval beyond the ADR review is not required — the same anal
   continuation) to stop a held card — that is a new decision, not a patch to this one.
 - The HTML-block opener (`#234`) is found to need the same container treatment; this
   ADR deliberately leaves it at the margin.
+
+## Amendment
+
+- Date: 2026-12-01
+- Issue: #270
+- What: Decision 1 is applied inside the fence as well. When a non-blank line is
+  outdented past the content column of the list item that holds an open fence, the
+  item ends and the fence ends with it; that line is then read as prose in the
+  enclosing context. No item marker is read while a fence is open, because fenced
+  content is literal. A fence at the document margin has no item, so no outdent can
+  end it; only its closing run or the end of the body does.
+- Why: `visible_lines()` ended the fence branch in `continue`, so the container
+  maintenance below it never ran once a fence was open. The item therefore never
+  ended, the fence never ended with it, and a closing keyword written at the margin
+  after an unclosed list-item fence was swallowed as code. Measured on the base of
+  this amendment (`main` `a6745e6f`), `closing_issues()` returned `[]` for both
+  bodies the amendment fixes, while GitHub's GFM renders both closing keywords as
+  prose and closes the cards:
+
+  | body | before | after | GFM |
+  |---|---|---|---|
+  | ``"- outer\n\n    ```\nFixes #5002\n```\n"`` | `[]` — **defect** | `[5002]` | prose |
+  | ``"- outer\n  - inner\n\n      ~~~\n  Fixes #5002\n      ~~~\n"`` | `[]` — **defect** | `[5002]` | prose |
+  | ``"- demo:\n\n    ```\n  Fixes #5002\n    ```\n"`` (control) | `[]` | `[]` | code |
+  | ``"```\n- Fixes #5002\n```\n"`` (margin control) | `[]` | `[]` | code |
+
+  The failure direction stays fail-closed: the old behaviour turned a real close
+  into a red run and a `record-pending` card, never into a fabricated record. The
+  risk of this amendment is the other direction — an over-eager outdent would read
+  fence body as prose and invent a close — which is why the two controls above are
+  pinned: a body line at the item's content column keeps the fence, and a fence at
+  the margin is never ended by a list-shaped line inside it.
+- Exception: correcting this changes one existing assertion,
+  `test_close_record_fence_indent.py:74-79`
+  (`test_a_nested_item_bounds_the_fence_by_its_own_column`), which pinned `[]` —
+  the parser's swallow, not GFM. `test-integrity.sh` fails any pull request that
+  edits a base gate test, and that guard must not be relaxed in general. So the
+  correction is registered in `.github/agent/test-corrections.txt`, and
+  `test-integrity.sh` honours a registered path only when all of these hold: the
+  named record is an ADR under `docs/decisions/` that exists at the head and cites
+  `#270`; that ADR names the corrected file; the file is not a test of the guard
+  (`test_gate_*`, `test_test_integrity*`, `test_integrity*`), because that recursion
+  cannot audit itself; and the head keeps at least the base's `def test_` and
+  `assert` counts, so a correction changes an expected value and never removes a
+  method or empties a test. A deletion is never a correction. Every other shape
+  fails: an unregistered edit, a changelog fragment or a note in place of an ADR, a
+  missing ADR, one that does not cite the issue, one that never names the test, a
+  registration without an issue number, the guard's own tests, and a head that
+  shrinks. `test_test_integrity_corrections.py` pins those cases, including the
+  probe the earlier conditions let through — a registration pointing at
+  `changelog.d/270.changed.md`, which carries `#270` but is not a decision.
+- Residual risk: the registration is written by the very pull request it
+  authorises. Nothing in `test-integrity.sh` requires an independent approver, so
+  this channel is not a proof that the gate cannot be weakened; it is a requirement
+  that any weakening be declared here, cited to an issue, and specific to one file.
+  The only independent controls are the T2 review and this ADR — a line in
+  `test-corrections.txt` declares a weakening, it does not clear one, and no future
+  reader should treat it as approval on its own.

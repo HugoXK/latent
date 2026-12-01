@@ -73,10 +73,15 @@ class FenceOpenerIndentTest(unittest.TestCase):
 
     def test_a_nested_item_bounds_the_fence_by_its_own_column(self) -> None:
         # The inner item's content column is four, so the fence six spaces in sits
-        # two past it and opens; its body is at two, which would leak if the bound
-        # were still measured from the outer item's column of two.
+        # two past it and opens. Its body line at two is outdented past the inner
+        # item, so GFM ends the inner item *and* the fence opened inside it, and
+        # `Fixes #5002` renders as prose — the outer item (column two) is still
+        # open, so the line is inside that item's text (#270; ADR 0029 Amendment).
+        # This body used to assert `[]`, which pinned the parser's swallow, not
+        # GFM; the corrected expectation is registered in
+        # `.github/agent/test-corrections.txt`.
         body = "- outer\n  - inner\n\n      ~~~\n  Fixes #5002\n      ~~~\n"
-        self.assertEqual(close_record.closing_issues(body), [])
+        self.assertEqual(close_record.closing_issues(body), [5002])
 
     def test_a_list_that_ends_at_an_outdented_line_no_longer_bounds(self) -> None:
         # The item's column is two until a prose line at the margin ends it; after
