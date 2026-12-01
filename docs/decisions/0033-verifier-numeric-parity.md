@@ -58,7 +58,8 @@ citation is a release blocker, so both gaps are defects, not polish.
    parsed both quantities and cannot compare them, so the span **vetoes** with
    `UNIT_NOT_COMPARABLE` — `37 °C` against `300 K` is a contradiction, because
    `300 K` is `26.85 °C`. The exception is a numeral the extractor cannot read
-   at all (a date, an en-dash range, a factor): that is undecidable, not a
+   at all (a date, the unread endpoint of an en-dash range, a factor): that
+   is undecidable, not a
    contradiction, and it is `fail` rather than `veto` (see 4). No temperature-
    scale conversion is implemented; an offset guessed wrongly would let `30 °C`
    support `86 °F`, which is the fabricated-evidence door this gate exists to
@@ -118,13 +119,18 @@ citation is a release blocker, so both gaps are defects, not polish.
   decorative.
 - **Use a third-party unit library for ranges, word numbers (`ten ng/mL`) and
   interval arithmetic.** Out of scope: a new dependency, and the card is a
-  verifier tightening, not a units rewrite. A range is not judged on both
-  endpoints: the extractor reads one of them, so `10–20 ng/mL` against a claim of
-  `10 ng/mL` is `NUMERIC_MISMATCH` (span says 20 ng/mL), while against a claim of
-  `20 ng/mL` the unread endpoint fails that span closed as
-  `UNIT_NOT_COMPARABLE`. A range therefore does not always reach
-  `UNIT_NOT_COMPARABLE`: a parsed endpoint that contradicts the claim vetoes
-  first (Decision 4).
+  verifier tightening, not a units rewrite. A range is not judged on one endpoint, and the spelling decides what is left
+  unread: the extractor reads `<number><unit>` pairs, so compact `10–20 ng/mL`
+  yields only `20 ng/mL`. Every parsed pair is compared first, so a claim of
+  `10 ng/mL` or `15 ng/mL` is `NUMERIC_MISMATCH` (span says 20 ng/mL), and a
+  claim of `20 ng/mL` — nothing parsed contradicts it — falls through to the
+  unread `10` as `UNIT_NOT_COMPARABLE`. Spelled-out ranges read differently:
+  `10 to 20 ng/mL` parses `10 to` as a pair and supports a claim of `20 ng/mL`,
+  while `10 ng/mL to 20 ng/mL` parses both endpoints, so the veto may cite
+  either (`20 ng/mL` is `NUMERIC_MISMATCH`, span says 10 ng/mL). The rule is
+  therefore neither "ranges fail closed" nor "one endpoint is read": every
+  parsed quantity is compared, and an unread numeral fails the span closed only
+  when no parsed quantity contradicted the claim (Decision 4, pinned by A13).
 - **`10 mg/mL` versus `10 ug/mL`: `UNIT_MISMATCH` (A4) or `UNIT_NOT_COMPARABLE`
   (A5b)?** The issue lists both. Taken as `UNIT_MISMATCH`: both units normalize
   to `g/L`, so the gate *can* compare them and the difference is real; declaring
