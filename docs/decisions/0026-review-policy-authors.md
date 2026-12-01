@@ -16,13 +16,21 @@ consumer for that reading already exists outside this repository: `fledge`
 `authors` array, and `:104-107` (`checkAttribution()`) fails a pull request whose
 `Written-by:` value is not in that list.
 
-The two meanings cannot both hold. Measured at base `dbcb344c`:
+The two meanings cannot both hold. Measured at `139ac877`
+(`139ac8770e30b663213cb498b32194239c60faa3`, 2026-11-30T16:11Z), and dated to
+that instant because the population moves with every merge: 87 merged pull
+requests carried 48 `Written-by:` occurrences in 8 distinct spellings.
 
-- Every `Written-by:` value that has appeared on merged latent pull requests is
-  seat text, never an address: 5 distinct spellings over 33 occurrences —
-  `Latent Dev 1` (12), `Latent Dev 3` (11), `Latent Dev 2 (Developer)` (7),
-  `Latent Lead` (2), `Latent Test` (1). `Latent Dev 2 (Developer)` shows the
-  field is free-form, so no name list is reliable.
+- The values are mostly seat text, but not only seat text — the 48 occurrences
+  break down as `Latent Dev 1` (19), `Latent Dev 3` (12),
+  `Latent Dev 2 (Developer)` (7), `Latent Dev 2` (4),
+  `Latent Dev 1 <dev-1@latent.invalid>` (2), `Latent Lead` (2),
+  `Latent Dev 2 (HugoXK)` (1), `Latent Test` (1). Two occurrences are an
+  address — `#256` (08:49:36Z) and `#264` (10:50:45Z) — so "every value is seat
+  text, never an address" would be false, and a name list is no better: the
+  field is free text, one seat family already carries three spellings
+  (`Latent Dev 2`, `Latent Dev 2 (Developer)`, and `Latent Dev 2 (HugoXK)` from
+  `#261`), so no name list is reliable.
 - The commit authors are not in the list either: the GitHub commits API for
   `main` reports 8/8 commits authored by
   `Day Dreamer <87640074+HugoXK@users.noreply.github.com>`, an address absent
