@@ -1,12 +1,13 @@
 # 0031 — A new CodeQL high/error alert fails `ci-ok` through a `codeql-required` job
 
-- Status: accepted, pending a PASS at the tip (T3)
+- Status: accepted, pending a PASS at the tip (T2)
 - Date: 2026-12-01
 - Context issue: #271
-- Risk tier: **T3**. Chief re-tiered it at 2026-12-01 03:06Z on the merge record
-  because the diff now decides whether `main` can move; the owner approval is
-  recorded on that merge record. It does not touch the ledger, a verifier, the gate
-  engine, the promotion rule or a schema, so no migration is required.
+- Risk tier: **T2**. It changes the required-check aggregator and adds a gate job;
+  it does not touch the ledger, a verifier, the gate engine, the promotion rule or
+  a schema, so no owner approval and no migration are required. Chief re-tiered
+  this PR T3 at 03:06Z and reversed that call at 03:28Z; the tier follows the diff
+  and the touched paths.
 
 ## Context
 
@@ -46,8 +47,10 @@ to the head sha.
    (highest `id`) must be `success`; while a newer analysis for the same sha has not
    completed, an older success is stale and the job keeps polling until the
    deadline. `failure` or any other conclusion fails; an absent check-run at the
-   deadline fails; an API error fails closed. Non-pull-request events (`push`, `schedule`, `workflow_dispatch`) return 0 with a
-   printed reason, because the analysis is a property of a PR head.
+   deadline fails; an API error fails closed. Only a check-run created by the
+   GitHub Advanced Security app counts; a same-named run from another app, or one
+   with no app, is ignored. Non-pull-request events (`push`, `schedule`,
+   `workflow_dispatch`) return 0 with a printed reason, because the analysis is a property of a PR head.
 3. **The judgement code comes from the base branch.** Both jobs prefer
    `base/.github/scripts/*.py`; while `base/.github/scripts/<file>` does not exist
    at the pull request's `base.sha` — any PR whose base commit predates this merge,
