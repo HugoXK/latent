@@ -95,6 +95,17 @@ const CASES: Record<SchemaName, () => void> = {
     provenance.provenance = "";
     rejects("edge", provenance);
   },
+  reconstructOutput: () => {
+    const title = fixture("reconstruct-output/valid.json");
+    title.title = "z".repeat(201);
+    rejects("reconstructOutput", title);
+    const hypotheses = fixture("reconstruct-output/valid.json");
+    hypotheses.hypotheses.push(hypotheses.hypotheses[0]);
+    rejects("reconstructOutput", hypotheses);
+    const extra = fixture("reconstruct-output/valid.json");
+    extra.confidence_basis = "A";
+    rejects("reconstructOutput", extra);
+  },
   replayCase: () => {
     const candidates = replay();
     candidates.expected_candidates = [];
@@ -114,6 +125,7 @@ const KEY_BY_FILE: Record<string, SchemaName> = {
   "brief.schema.json": "brief",
   "edge.schema.json": "edge",
   "replay-case.schema.json": "replayCase",
+  "reconstruct-output.schema.json": "reconstructOutput",
 };
 
 test("every schema rejects a boundary violation", () => {

@@ -200,6 +200,36 @@ export interface IdeaQuestionDependency {
   equals: string | number | boolean | null;
 }
 
+export interface ReconstructOutput {
+  title: string;
+  one_liner: string;
+  hypotheses: ReconstructOutputHypothesis[];
+  assumptions: ReconstructOutputAssumption[];
+  claims: ReconstructOutputClaim[];
+  open_questions: ReconstructOutputQuestion[];
+}
+export interface ReconstructOutputAssumption {
+  statement: string;
+  risk: "low" | "medium" | "high";
+}
+export interface ReconstructOutputClaim {
+  text: string;
+  status: "inferred" | "unknown";
+  confidence: number;
+  confidence_basis: "C";
+}
+export interface ReconstructOutputHypothesis {
+  variant: "conservative" | "ambitious" | "cross_domain";
+  statement: string;
+  confidence: number;
+  confidence_basis: "C";
+}
+export interface ReconstructOutputQuestion {
+  question: string;
+  expected_information_gain: number;
+  variable?: string;
+}
+
 export interface ReplayCase {
   metadata: ReplayCaseMetadata;
   constraints: ConstraintState;

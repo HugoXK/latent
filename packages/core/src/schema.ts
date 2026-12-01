@@ -35,6 +35,7 @@ const SCHEMA_FILES = {
   brief: "brief.schema.json",
   edge: "edge.schema.json",
   replayCase: "replay-case.schema.json",
+  reconstructOutput: "reconstruct-output.schema.json",
 } as const;
 
 // Register every schema first so a cross-schema `$ref` (replay-case refers to
@@ -59,6 +60,7 @@ const validators = {
   brief: getValidator(SCHEMA_FILES.brief),
   edge: getValidator(SCHEMA_FILES.edge),
   replayCase: getValidator(SCHEMA_FILES.replayCase),
+  reconstructOutput: getValidator(SCHEMA_FILES.reconstructOutput),
 } satisfies Record<string, ValidateFunction>;
 
 export type SchemaName = keyof typeof validators;

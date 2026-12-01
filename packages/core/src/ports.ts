@@ -1,11 +1,6 @@
 import type { ConstraintState } from "./constraints.js";
-import type {
-  ClaimStatus,
-  ConfidenceBasis,
-  Fragment,
-  HypothesisVariant,
-  RiskLevel,
-} from "./types.js";
+import type * as GeneratedSchemas from "./generated/schemas.js";
+import type { Fragment } from "./types.js";
 
 export interface ReconstructInput {
   fragment: Fragment;
@@ -14,40 +9,21 @@ export interface ReconstructInput {
   now?: string;
 }
 
-export interface ReconstructHypothesis {
-  variant: HypothesisVariant;
-  statement: string;
-  confidence: number;
-  confidence_basis: ConfidenceBasis;
-  assumption_ids?: string[];
-}
+// The wire contract comes from the canonical schema
+// (`data/schemas/reconstruct-output.schema.json`); these aliases are the only
+// hand-written names left, so a schema edit that widens or narrows the contract
+// reaches the parser without a second definition to keep in sync.
+export type ReconstructHypothesis =
+  GeneratedSchemas.ReconstructOutputHypothesis;
 
-export interface ReconstructAssumption {
-  statement: string;
-  risk: RiskLevel;
-}
+export type ReconstructAssumption =
+  GeneratedSchemas.ReconstructOutputAssumption;
 
-export interface ReconstructClaim {
-  text: string;
-  status: ClaimStatus;
-  confidence: number;
-  confidence_basis: ConfidenceBasis;
-}
+export type ReconstructClaim = GeneratedSchemas.ReconstructOutputClaim;
 
-export interface ReconstructQuestion {
-  question: string;
-  expected_information_gain: number;
-  variable?: string;
-}
+export type ReconstructQuestion = GeneratedSchemas.ReconstructOutputQuestion;
 
-export interface ReconstructOutput {
-  title: string;
-  one_liner: string;
-  hypotheses: ReconstructHypothesis[];
-  assumptions: ReconstructAssumption[];
-  claims: ReconstructClaim[];
-  open_questions: ReconstructQuestion[];
-}
+export type ReconstructOutput = GeneratedSchemas.ReconstructOutput;
 
 export interface Reconstructor {
   reconstruct(input: ReconstructInput): Promise<ReconstructOutput>;

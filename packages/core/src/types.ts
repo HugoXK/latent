@@ -109,6 +109,21 @@ type _GateDeciderMatchesSchema = Expect<
   Equal<GateDecider, GeneratedSchemas.Gate["decided_by"]>
 >;
 
+// The model wire contract also uses these hand-written unions. They are
+// aliased into `ports.ts` from the generated schema types, but the unions above
+// stay hand-written for the stored primitives, so pin the two views together:
+// a variant or a risk renamed in `reconstruct-output.schema.json` must fail
+// `tsc --noEmit` here instead of drifting at the adapter boundary (#181).
+type _WireVariantMatchesSchema = Expect<
+  Equal<
+    HypothesisVariant,
+    GeneratedSchemas.ReconstructOutputHypothesis["variant"]
+  >
+>;
+type _WireRiskMatchesSchema = Expect<
+  Equal<RiskLevel, GeneratedSchemas.ReconstructOutputAssumption["risk"]>
+>;
+
 export interface Gate {
   id: string;
   idea_id?: string;
