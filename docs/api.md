@@ -306,9 +306,12 @@ covers the unification of the error envelope).
 | any command, missing id | — | exit `2`, empty stdout, `idea not found: <id>` / `fragment not found: <id>` on stderr |
 
 The matching test is `apps/cli/test/cli.test.ts` › *`--json` is a per-command
-contract and failures stay plain text*: it runs all five rows twice where a
-failure is reachable and asserts the exact form above, so the table cannot drift
-from the binary in either direction.
+contract and failures stay plain text*: it runs `capture`, `develop`,
+`ledger export` and `constraints` successfully, the blocked `brief`/`spec`
+exit-3 plain-text form and the missing-id text form, and asserts the forms it
+exercises. The other failure paths above, and a table row naming a command the
+suite does not run, are review-checked rather than test-enforced (#186 covers
+the unification of the error envelope).
 
 ### Biosafety refusals
 
