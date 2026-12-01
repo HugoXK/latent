@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 import { stripCodeFences } from "./fences.js";
 import type { ModelProvider } from "./ports.js";
 import type { Claim } from "./types.js";
+import {
+  compareClaimToSpan,
+  extractQuantities,
+  stripQuantities,
+} from "./verifier-quantities.js";
 
 export interface ClaimVerification {
   claim_id: string;
@@ -148,10 +153,51 @@ function chassis(text: string): Set<string> {
   return found;
 }
 
-function supports(claimText: string, span: string): boolean {
+type SpanVerdict = "support" | "veto" | "fail" | "neutral";
+
+interface SpanAssessment {
+  kind: SpanVerdict;
+  reason: string;
+  span: string;
+}
+
+// Numbers and units are the quantity gate's job, so the overlap gate runs on
+// the prose alone; a stray "10 ng/mL" must not dilute a two-word claim out of
+// the term check (A6 would otherwise read as "neutral").
+function proseTokens(text: string): Set<string> {
+  return tokens(stripQuantities(text));
+}
+
+function assessSpan(claimText: string, span: string): SpanAssessment {
+  const claimTokens = proseTokens(claimText);
+  const spanTokens = proseTokens(span);
+  let overlap = 0;
+  for (const token of claimTokens) {
+    if (spanTokens.has(token)) overlap += 1;
+  }
+  // A span that shares too few of the claim's terms is silent, not a
+  // contradiction: it cannot veto a claim another span supports (B2).
+  const required = Math.max(
+    Math.min(2, claimTokens.size),
+    Math.ceil(claimTokens.size * 0.6),
+  );
+  if (claimTokens.size === 0 || overlap < required) {
+    return {
+      kind: "neutral",
+      reason: "span shares too few of the claim's key terms",
+      span,
+    };
+  }
   // A span that states the opposite polarity is not support, however many terms
   // it shares: "does not respond" vs "responds" has the same token set.
-  if (negated(claimText) !== negated(span)) return false;
+  if (negated(claimText) !== negated(span)) {
+    return {
+      kind: "veto",
+      reason:
+        "POLARITY_MISMATCH: the span states the opposite polarity",
+      span,
+    };
+  }
   // A span about another chassis is not support for a claim about this one.
   const claimHosts = chassis(claimText);
   const spanHosts = chassis(span);
@@ -160,24 +206,42 @@ function supports(claimText: string, span: string): boolean {
     for (const host of claimHosts) {
       if (spanHosts.has(host)) shared = true;
     }
-    if (!shared) return false;
+    if (!shared) {
+      return {
+        kind: "veto",
+        reason: "CHASSIS_MISMATCH: the span is about another chassis",
+        span,
+      };
+    }
   }
-  const claimTokens = tokens(claimText);
-  if (claimTokens.size === 0) return false;
-  const spanTokens = tokens(span);
-  let overlap = 0;
-  for (const token of claimTokens) {
-    if (spanTokens.has(token)) overlap += 1;
-  }
-  // Conservative rule: a span supports a claim only when it covers at least
-  // two claim terms and at least 60% of them. A plain two-token overlap marked
-  // an unrelated span ("the protein was purified in vitro") as support for a
-  // different claim, i.e. fabricated evidence under AGENTS.md rule 2.
-  const required = Math.max(
-    Math.min(2, claimTokens.size),
-    Math.ceil(claimTokens.size * 0.6),
+  // The quantity gate: numbers and units are a judgement, not decoration.
+  // Equivalent values across units stay support; anything the gate cannot
+  // decide fails closed.
+  const comparison = compareClaimToSpan(
+    extractQuantities(claimText),
+    extractQuantities(span),
   );
-  return overlap >= required;
+  if (comparison.verdict === "NUMERIC_MISSING_IN_SPAN") {
+    // Fail closed for this span, but do not veto a claim another span supports.
+    return { kind: "fail", reason: comparison.detail, span };
+  }
+  if (comparison.verdict !== "AGREE") {
+    return { kind: "veto", reason: comparison.detail, span };
+  }
+  return {
+    kind: "support",
+    reason: "span shares the claim's key terms",
+    span,
+  };
+}
+
+function allSpans(claim: Claim): string[] {
+  const spans: string[] = [];
+  for (const source of claim.sources) {
+    const span = source.span;
+    if (typeof span === "string" && span.trim().length > 0) spans.push(span);
+  }
+  return spans;
 }
 
 function firstSpan(claim: Claim): string | null {
@@ -220,8 +284,8 @@ export class DeterministicClaimVerifier implements ClaimVerifier {
         span_hash: null,
       };
     }
-    const span = firstSpan(claim);
-    if (span === null) {
+    const spans = allSpans(claim);
+    if (spans.length === 0) {
       return {
         claim_id: claim.id,
         supported: false,
@@ -231,16 +295,59 @@ export class DeterministicClaimVerifier implements ClaimVerifier {
         span_hash: null,
       };
     }
-    const supported = supports(claim.text, span);
+    // Every span is judged: one that contradicts vetoes even when another span
+    // supports, one that shares too few terms is silent (B2).
+    const assessments = spans.map((span) => assessSpan(claim.text, span));
+    const support = assessments.find((item) => item.kind === "support");
+    const veto = assessments.find((item) => item.kind === "veto");
+    const failed = assessments.find((item) => item.kind === "fail");
+    if (support && veto) {
+      return {
+        claim_id: claim.id,
+        supported: false,
+        reason: `CONTRADICTED_BY_SPAN: ${veto.reason}`,
+        verifier: "deterministic-span-v1",
+        checked_at: checkedAt,
+        span_hash: spanHash(veto.span),
+      };
+    }
+    if (support) {
+      return {
+        claim_id: claim.id,
+        supported: true,
+        reason: "span shares the claim's key terms",
+        verifier: "deterministic-span-v1",
+        checked_at: checkedAt,
+        span_hash: spanHash(support.span),
+      };
+    }
+    if (veto) {
+      return {
+        claim_id: claim.id,
+        supported: false,
+        reason: veto.reason,
+        verifier: "deterministic-span-v1",
+        checked_at: checkedAt,
+        span_hash: spanHash(veto.span),
+      };
+    }
+    if (failed) {
+      return {
+        claim_id: claim.id,
+        supported: false,
+        reason: failed.reason,
+        verifier: "deterministic-span-v1",
+        checked_at: checkedAt,
+        span_hash: spanHash(failed.span),
+      };
+    }
     return {
       claim_id: claim.id,
-      supported,
-      reason: supported
-        ? "span shares the claim's key terms"
-        : "span does not support the claim",
+      supported: false,
+      reason: "span does not support the claim",
       verifier: "deterministic-span-v1",
       checked_at: checkedAt,
-      span_hash: spanHash(span),
+      span_hash: spanHash(spans[0] as string),
     };
   }
 }
