@@ -177,11 +177,19 @@ rule), so owner approval beyond the ADR review is not required — the same anal
   the parser's swallow, not GFM. `test-integrity.sh` fails any pull request that
   edits a base gate test, and that guard must not be relaxed in general. So the
   correction is registered in `.github/agent/test-corrections.txt`, and
-  `test-integrity.sh` honours a registered path only when the ADR it names exists
-  at the head, cites the issue as `#270`, and names the corrected file. A deletion
-  is never a correction, and an unregistered edit, a missing ADR, an ADR that does
-  not cite the issue, or one that never names the test all still fail.
-  `test_test_integrity_corrections.py` pins those cases.
+  `test-integrity.sh` honours a registered path only when all of these hold: the
+  named record is an ADR under `docs/decisions/` that exists at the head and cites
+  `#270`; that ADR names the corrected file; the file is not a test of the guard
+  (`test_gate_*`, `test_test_integrity*`, `test_integrity*`), because that recursion
+  cannot audit itself; and the head keeps at least the base's `def test_` and
+  `assert` counts, so a correction changes an expected value and never removes a
+  method or empties a test. A deletion is never a correction. Every other shape
+  fails: an unregistered edit, a changelog fragment or a note in place of an ADR, a
+  missing ADR, one that does not cite the issue, one that never names the test, a
+  registration without an issue number, the guard's own tests, and a head that
+  shrinks. `test_test_integrity_corrections.py` pins those cases, including the
+  probe the earlier conditions let through — a registration pointing at
+  `changelog.d/270.changed.md`, which carries `#270` but is not a decision.
 - Residual risk: the registration is written by the very pull request it
   authorises. Nothing in `test-integrity.sh` requires an independent approver, so
   this channel is not a proof that the gate cannot be weakened; it is a requirement

@@ -3,22 +3,29 @@
 `test-integrity.sh` fails a pull request that edits or deletes a base gate test,
 which is what keeps a PR from weakening its own gate. A renderer-corrected
 assertion is the one case where a base test legitimately changes, so the channel
-added for `#270` is a registration file plus four conditions: the path is listed,
-the ADR it names exists at the head, that ADR cites the issue as `#<number>`, and
-that ADR names the corrected file. The last condition is what stops a registration
-pointing at a general decision that mentions the issue but never discusses the test
-it authorises — a "decision record" that records no decision about this file.
+added for `#270` is a registration file plus five conditions: the named record is
+an ADR under `docs/decisions/` that exists at the head and cites the issue as
+`#<number>`; that ADR names the corrected file; the file is not a test of the guard
+itself; the head keeps at least the base's `def test_` and `assert` counts; and the
+file is not deleted.
 
-These cases drive the guard against synthetic repositories. They are the negative
-matrix the card requires: an unregistered edit fails, a registered edit whose ADR
-is missing fails, one whose ADR does not cite the issue fails, one whose ADR cites
-the issue but never names the corrected file fails, and a deletion fails even when
-registered — a correction may change an assertion, never remove a test.
+The conditions are mechanical because the registration is written by the pull
+request it authorises — there is no independent approver — so every remaining
+weakness must at least be declared, cited, file-specific and shape-preserving.
+A registration that points at a changelog fragment (which carries the issue number
+but is not a decision) is the probe this file was extended for: it used to pass.
 
-The channel is not a proof that a correction is right. The registration is written
-by the pull request it authorises, so the only independent control is the T2 review
-plus the ADR the registration names; these cases pin that a weakening must at least
-be declared, cited and specific to a file.
+These cases drive the guard against synthetic repositories. The negative matrix is:
+an unregistered edit fails; an ADR that is missing, outside `docs/decisions/`, does
+not cite the issue, does not name the file, or names another file fails; a
+registration without an issue number fails; the guard's own tests can never be
+corrected; a correction that removes a method or empties an assertion fails; and a
+deletion fails even when registered. The positive cases show the normal path still
+works and that `--registered-paths` returns exactly the validated set.
+
+`gate-tests.sh` asks for that set through the explicit mode instead of parsing the
+verdict text, so rewording a message cannot quietly send a corrected test back to
+its base copy.
 """
 
 from __future__ import annotations
@@ -31,7 +38,14 @@ import unittest
 SCRIPT = os.path.join(os.path.dirname(__file__), "test-integrity.sh")
 TEST_FILE = os.path.join(".github", "scripts", "test_sample.py")
 OTHER_TEST = os.path.join(".github", "scripts", "test_other.py")
+GUARD_TESTS = (
+    os.path.join(".github", "scripts", "test_gate_test_integrity.py"),
+    os.path.join(".github", "scripts", "test_test_integrity_corrections.py"),
+    os.path.join(".github", "scripts", "test_integrity_guard.py"),
+)
 ADR = os.path.join("docs", "decisions", "9999-sample-correction.md")
+NOTES = os.path.join("notes", "9999-not-a-decision.md")
+CHANGELOG = os.path.join("changelog.d", "4242-sample.md")
 CORRECTIONS = os.path.join(".github", "agent", "test-corrections.txt")
 ISSUE = "4242"
 
@@ -40,12 +54,41 @@ SAMPLE_TEST = (
     "class SampleTests(unittest.TestCase):\n"
     "    def test_a(self):\n"
     "        self.assertTrue(True)\n"
+    "    def test_b(self):\n"
+    "        self.assertTrue(True)\n"
 )
 OTHER_SAMPLE = (
     "import unittest\n\n"
     "class OtherTests(unittest.TestCase):\n"
     "    def test_b(self):\n"
     "        self.assertTrue(True)\n"
+)
+# A correction swaps a pinned value; this one also adds an assertion, which is the
+# allowed direction (the head may grow, never shrink).
+CORRECTED_ADDING_AN_ASSERT = (
+    "import unittest\n\n"
+    "class SampleTests(unittest.TestCase):\n"
+    "    def test_a(self):\n"
+    "        self.assertTrue(False)\n"
+    "        self.assertIn(5002, (5002,))\n"
+    "    def test_b(self):\n"
+    "        self.assertTrue(True)\n"
+)
+# Same story, but one method is gone: the count check must catch it.
+CORRECTED_REMOVING_A_METHOD = (
+    "import unittest\n\n"
+    "class SampleTests(unittest.TestCase):\n"
+    "    def test_a(self):\n"
+    "        self.assertTrue(False)\n"
+)
+# The method survives with its name, the assertion does not: still a weakening.
+CORRECTED_EMPTYING_A_TEST = (
+    "import unittest\n\n"
+    "class SampleTests(unittest.TestCase):\n"
+    "    def test_a(self):\n"
+    "        self.assertTrue(False)\n"
+    "    def test_b(self):\n"
+    "        pass\n"
 )
 
 
@@ -87,6 +130,8 @@ class CorrectionChannelTest(unittest.TestCase):
         git(self.repo, "config", "user.name", "test")
         write(self.repo, TEST_FILE, SAMPLE_TEST)
         write(self.repo, OTHER_TEST, OTHER_SAMPLE)
+        for guard_test in GUARD_TESTS:
+            write(self.repo, guard_test, SAMPLE_TEST)
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "base")
         self.base = git(self.repo, "rev-parse", "HEAD")
@@ -113,7 +158,16 @@ class CorrectionChannelTest(unittest.TestCase):
             text=True,
         )
 
-    # --- the one allowed shape --------------------------------------------
+    def run_registered(self) -> subprocess.CompletedProcess:
+        """Ask the machine interface, the one `gate-tests.sh` consumes."""
+        return subprocess.run(
+            ["bash", SCRIPT, "--registered-paths", self.base, ".github/scripts"],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+        )
+
+    # --- the allowed shape ------------------------------------------------
 
     def test_a_registered_correction_with_an_adr_that_cites_the_issue_passes(
         self,
@@ -126,6 +180,34 @@ class CorrectionChannelTest(unittest.TestCase):
         self.assertIn("registered correction", result.stdout)
         self.assertIn("ok: gate tests are not weakened", result.stdout)
 
+    def test_a_correction_that_adds_an_assertion_still_passes(self) -> None:
+        # The check is "the head may not shrink", not "the head must not change".
+        write(self.repo, TEST_FILE, CORRECTED_ADDING_AN_ASSERT)
+        self.register(f"{TEST_FILE} {ADR} {ISSUE}")
+        write(self.repo, ADR, adr_text())
+        result = self.run_guard()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_registered_paths_lists_exactly_the_validated_registration(self) -> None:
+        # `gate-tests.sh` runs the head copy of the paths in this list, so the list
+        # must be the same set the verdict accepts — not a re-derived guess.
+        self.weaken()
+        self.register(f"{TEST_FILE} {ADR} {ISSUE}")
+        write(self.repo, ADR, adr_text())
+        result = self.run_registered()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), [TEST_FILE])
+
+    def test_registered_paths_is_empty_when_a_condition_does_not_hold(self) -> None:
+        # No validated registration means no head copy: the base copy stays in
+        # force, which is the fail-closed direction.
+        self.weaken()
+        self.register(f"{TEST_FILE} {ADR} {ISSUE}")
+        write(self.repo, ADR, adr_text(file_name=None))
+        result = self.run_registered()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "")
+
     # --- every other shape fails closed -----------------------------------
 
     def test_an_unregistered_edit_still_fails(self) -> None:
@@ -137,6 +219,29 @@ class CorrectionChannelTest(unittest.TestCase):
     def test_a_registered_edit_without_the_adr_fails(self) -> None:
         self.weaken()
         self.register(f"{TEST_FILE} {ADR} {ISSUE}")
+        result = self.run_guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must not be weakened", result.stderr)
+
+    def test_a_registration_pointing_at_a_changelog_fails(self) -> None:
+        # The probe this file was extended for: a changelog fragment carries the
+        # issue number and can name the file, but it is not a decision record.
+        self.weaken()
+        write(
+            self.repo,
+            CHANGELOG,
+            f"Corrected test_sample.py for #{ISSUE}; details in the ADR.\n",
+        )
+        self.register(f"{TEST_FILE} {CHANGELOG} {ISSUE}")
+        result = self.run_guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must not be weakened", result.stderr)
+        self.assertEqual(self.run_registered().stdout.strip(), "")
+
+    def test_a_registration_whose_record_is_outside_docs_decisions_fails(self) -> None:
+        self.weaken()
+        self.register(f"{TEST_FILE} {NOTES} {ISSUE}")
+        write(self.repo, NOTES, adr_text())
         result = self.run_guard()
         self.assertEqual(result.returncode, 1)
         self.assertIn("must not be weakened", result.stderr)
@@ -164,6 +269,35 @@ class CorrectionChannelTest(unittest.TestCase):
         self.weaken()
         self.register(f"{TEST_FILE} {ADR} {ISSUE}")
         write(self.repo, ADR, adr_text(file_name=OTHER_TEST))
+        result = self.run_guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must not be weakened", result.stderr)
+
+    def test_the_guards_own_tests_can_never_be_corrected(self) -> None:
+        # A correction there would let a PR switch off the recursion that is
+        # checking it, so the deny-list rejects a registration that is otherwise
+        # well formed — valid ADR, cited issue, named file.
+        for guard_test in GUARD_TESTS:
+            with self.subTest(guard_test=guard_test):
+                self.weaken(guard_test)
+                self.register(f"{guard_test} {ADR} {ISSUE}")
+                write(self.repo, ADR, adr_text(file_name=guard_test))
+                result = self.run_guard()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("must not be weakened", result.stderr)
+
+    def test_a_correction_that_removes_a_test_method_fails(self) -> None:
+        write(self.repo, TEST_FILE, CORRECTED_REMOVING_A_METHOD)
+        self.register(f"{TEST_FILE} {ADR} {ISSUE}")
+        write(self.repo, ADR, adr_text())
+        result = self.run_guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must not be weakened", result.stderr)
+
+    def test_a_correction_that_empties_a_test_fails(self) -> None:
+        write(self.repo, TEST_FILE, CORRECTED_EMPTYING_A_TEST)
+        self.register(f"{TEST_FILE} {ADR} {ISSUE}")
+        write(self.repo, ADR, adr_text())
         result = self.run_guard()
         self.assertEqual(result.returncode, 1)
         self.assertIn("must not be weakened", result.stderr)

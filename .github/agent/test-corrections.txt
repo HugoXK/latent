@@ -3,9 +3,16 @@
 #
 # `test-integrity.sh` fails a pull request whose head differs from the base at any
 # `.github/scripts/test_*.py`. That rule is what stops a PR from weakening its own
-# gate, so it must not be relaxed in general. A correction is the narrow exception:
-# it is allowed only when the path is listed here, the ADR file exists at the head,
-# that ADR cites the issue as `#<number>`, and that ADR names this test file.
+# gate, so it must not be relaxed in general. A correction is the narrow exception,
+# and it is allowed only when every condition holds:
+#   * the path is listed here;
+#   * the record is an ADR under `docs/decisions/` that exists at the head and
+#     cites the issue as `#<number>` — a changelog fragment or a note is not an ADR;
+#   * that ADR names this test file (its basename);
+#   * the test is not one of the guard's own (`test_gate_*`, `test_test_integrity*`,
+#     `test_integrity*`): a guard cannot correct the test that checks it;
+#   * the head keeps at least the base's `def test_` and `assert` counts, so an
+#     expected value may change but no method or assertion may disappear.
 # Anything else still fails.
 #
 # A deletion is never a correction: a test that exists on the base must exist at the

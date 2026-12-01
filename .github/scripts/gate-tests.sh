@@ -15,11 +15,13 @@ trap 'rm -rf "$TMP"' EXIT
 integrity_out="$(bash "$DIR/test-integrity.sh" "$BASE" "$DIR")"
 printf '%s\n' "$integrity_out"
 # A registered correction is a base test whose pinned expectation the renderer
-# contradicts; `test-integrity.sh` has already checked that the registration names
-# an existing ADR that cites the issue and names the test. Those paths run from the
-# head copy below, because the base copy asserts the conclusion the correction
-# exists to fix (#270).
-corrections="$(printf '%s\n' "$integrity_out" | sed -n 's/^correction: //p')"
+# contradicts; `test-integrity.sh` has already checked that the registration names a
+# decision ADR that cites the issue, names the test, is not a test of the guard, and
+# keeps the method/assert counts. Those paths run from the head copy below, because
+# the base copy asserts the conclusion the correction exists to fix (#270). The list
+# comes from the explicit mode, not from the verdict text, so rewording a message
+# cannot quietly move a test back to its base copy.
+corrections="$(bash "$DIR/test-integrity.sh" --registered-paths "$BASE" "$DIR")"
 
 # Tests that read a repository file (release.yml, data/schemas/*) must not resolve
 # it relative to __file__: in base mode they run from a flat temp dir.
