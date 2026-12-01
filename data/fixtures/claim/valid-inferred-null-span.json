@@ -1,0 +1,16 @@
+{
+  "id": "clm_fixinfer01",
+  "text": "The reporter detects cadmium at 1 ppb in soil extract.",
+  "confidence": 0.6,
+  "confidence_basis": "B",
+  "status": "inferred",
+  "sources": [
+    {
+      "kind": "paper",
+      "url": "https://example.org/paper",
+      "title": "A characterised whole-cell reporter",
+      "span": null,
+      "accessed_at": "2026-12-01T00:00:00Z"
+    }
+  ]
+}

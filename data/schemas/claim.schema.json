@@ -31,6 +31,51 @@
     "verifier": { "type": ["string", "null"] },
     "schema_version": { "const": "1.0.0" }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "const": "verified" } },
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["sources"],
+        "properties": {
+          "sources": {
+            "contains": {
+              "type": "object",
+              "required": ["span"],
+              "properties": { "span": { "type": "string", "pattern": "\\S" } }
+            },
+            "minContains": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "verified" } },
+        "required": ["status"]
+      },
+      "then": { "properties": { "confidence_basis": { "not": { "const": "C" } } } }
+    },
+    {
+      "if": {
+        "properties": { "status": { "const": "contradicted" } },
+        "required": ["status"]
+      },
+      "then": {
+        "required": ["contradictions"],
+        "properties": { "contradictions": { "minItems": 1 } }
+      }
+    },
+    {
+      "if": { "properties": { "value": { "type": "number" } }, "required": ["value"] },
+      "then": {
+        "required": ["unit"],
+        "properties": { "unit": { "type": "string", "pattern": "\\S" } }
+      }
+    }
+  ],
   "$defs": {
     "source": {
       "type": "object",

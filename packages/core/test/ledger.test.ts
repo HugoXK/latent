@@ -1,12 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   applyContradictions,
+  assertValid,
   blocksBrief,
   validateClaim,
   validateLedger,
 } from "../src/index.js";
 import type { Claim } from "../src/index.js";
+
+function fixture(path: string): unknown {
+  return JSON.parse(
+    readFileSync(
+      fileURLToPath(new URL(`../../../data/fixtures/${path}`, import.meta.url)),
+      "utf8",
+    ),
+  ) as unknown;
+}
 
 function claim(overrides: Partial<Claim> = {}): Claim {
   return {
@@ -94,4 +106,60 @@ test("contradiction cannot launder an unsupported claim", () => {
   const relabelled = applyContradictions(unsupported, [CONTRADICTION]);
   assert.equal(relabelled.status, "contradicted");
   assert.equal(blocksBrief(relabelled), true);
+});
+
+// The schema is the rule; `validateClaim` is the diagnostic. They must agree on
+// every case, or a claim can be refused at the store with no code to key on.
+test("every schema refusal maps to the claim code it names", () => {
+  const withSpan = {
+    kind: "paper" as const,
+    url: "https://example.org/paper",
+    span: "the limit of detection was 10 ng/mL",
+    accessed_at: "2026-12-01T00:00:00Z",
+  };
+  const cases: Array<[string, unknown, string]> = [
+    [
+      "verified with a null span",
+      fixture("claim/invalid-verified-null-span.json"),
+      "UNSUPPORTED_VERIFIED",
+    ],
+    [
+      "verified with a blank span",
+      fixture("claim/invalid-verified-blank-span.json"),
+      "UNSUPPORTED_VERIFIED",
+    ],
+    [
+      "verified on a grade-C basis",
+      claim({ status: "verified", confidence_basis: "C", sources: [withSpan] }),
+      "C_CANNOT_BE_VERIFIED",
+    ],
+    [
+      "contradicted with no contradicting source",
+      claim({ status: "contradicted" }),
+      "CONTRADICTION_WITHOUT_SOURCE",
+    ],
+    [
+      "numeric with no unit",
+      (fixture("migration/163-legacy-claims.json") as unknown[])[2],
+      "NUMERIC_WITHOUT_UNIT",
+    ],
+    [
+      "confidence above one",
+      claim({ confidence: 1.5 }),
+      "CONFIDENCE_OUT_OF_RANGE",
+    ],
+  ];
+
+  for (const [label, value, code] of cases) {
+    assert.throws(
+      () => assertValid("claim", value),
+      /failed schema validation/,
+      `${label}: the schema must refuse it`,
+    );
+    const issues = validateClaim(value as Claim);
+    assert.ok(
+      issues.some((issue) => issue.code === code),
+      `${label}: validateClaim must report ${code}, got ${JSON.stringify(issues.map((i) => i.code))}`,
+    );
+  }
 });
