@@ -1,6 +1,6 @@
 import { newId } from "./ids.js";
 import { blockingGates } from "./gates.js";
-import { blocksBrief, validateLedger } from "./ledger.js";
+import { contradictedClaims, validateLedger } from "./ledger.js";
 import type {
   Brief,
   BriefCollision,
@@ -46,9 +46,19 @@ export function compileBrief(input: CompileInput): Brief {
 
   issues.push(...ledgerIssues.map((i) => `${i.code}: ${i.message}`));
 
-  const blockedClaims = input.claims.filter(blocksBrief);
-  if (blockedClaims.length > 0) {
-    issues.push(`UNSUPPORTED_CLAIMS: ${blockedClaims.map((c) => c.id).join(", ")}`);
+  const unsupportedClaims = input.claims.filter(
+    (claim) => claim.status === "unsupported",
+  );
+  if (unsupportedClaims.length > 0) {
+    issues.push(
+      `UNSUPPORTED_CLAIMS: ${unsupportedClaims.map((c) => c.id).join(", ")}`,
+    );
+  }
+  const contradicted = contradictedClaims(input.claims);
+  if (contradicted.length > 0) {
+    issues.push(
+      `CONTRADICTED_CLAIMS: ${contradicted.map((c) => c.id).join(", ")}`,
+    );
   }
 
   const blockedGates = blockingGates(input.gates);
@@ -80,15 +90,6 @@ export function compileBrief(input: CompileInput): Brief {
         risk: `${gate.name} is ${gate.status}`,
         trigger: gate.falsifier,
         fallback: gate.fallback,
-      });
-    }
-  }
-  for (const claim of input.claims) {
-    if (claim.status === "contradicted") {
-      risks.push({
-        risk: `Contradicted claim: ${claim.text}`,
-        trigger: "A source contradicts this claim",
-        fallback: "reduce_scope",
       });
     }
   }

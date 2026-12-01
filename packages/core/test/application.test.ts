@@ -449,3 +449,46 @@ test("one compile chain stamps every event with the injected clock", async () =>
     "claims.verified lists after the brief.compiled it causes",
   );
 });
+
+test("compileBrief refuses a contradicted claim", async () => {
+  // A rebuffed claim is not a risk line: `compileBrief` must refuse, and it must
+  // refuse before the state machine advances or a `brief.compiled` event lands.
+  const { store, app } = service();
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  const target: Claim = {
+    id: "clm_probe0002",
+    text: "the chassis grows at 45 degrees in arsenic soil",
+    status: "contradicted",
+    confidence: 0.9,
+    confidence_basis: "A",
+    sources: [],
+    contradictions: [
+      {
+        kind: "paper",
+        url: "https://example.org/contradiction",
+        span: "the chassis does not grow at 45 degrees",
+        accessed_at: at,
+      },
+    ],
+    verifier: "contradiction-v1",
+    verified_at: at,
+  };
+  store.putClaims(idea.id, [target]);
+  await assert.rejects(
+    () => app.compileBrief(idea.id),
+    (error: unknown) =>
+      error instanceof BriefValidationError &&
+      error.issues.some(
+        (issue) =>
+          issue.startsWith("CONTRADICTED_CLAIMS:") &&
+          issue.includes(target.id),
+      ),
+  );
+  assert.equal(
+    store.events.some((event) => event === `brief.compiled:${idea.id}`),
+    false,
+  );
+  assert.equal(app.getBriefView(idea.id), null);
+});

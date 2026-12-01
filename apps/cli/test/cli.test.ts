@@ -448,3 +448,76 @@ test("a missing idea or fragment exits 2, not 1", () => {
     cleanup();
   }
 });
+
+test("a contradicted claim blocks the CLI brief with its own code", () => {
+  // The entry points share one pipeline: no bypass flag on `brief`, so the
+  // blocking judgement must surface here as exit 3 and a code a script can key
+  // on, distinct from `UNSUPPORTED_CLAIMS`.
+  try {
+    const capture = run(["capture", "soil biosensor for heavy metals"]);
+    assert.equal(capture.status, 0, capture.stderr);
+    const fragment = JSON.parse(capture.stdout) as { id: string };
+
+    const develop = run(["develop", fragment.id]);
+    assert.equal(develop.status, 0, develop.stderr);
+    const idea = JSON.parse(develop.stdout) as { id: string };
+
+    const answers: Array<[string, string]> = [
+      ["lab.bsl", "1"],
+      ["lab.readers", "plate_reader"],
+      ["time.summer_weeks", "6"],
+      ["success.metric", "detection_limit"],
+    ];
+    for (const [variable, value] of answers) {
+      const answer = run(["answer", idea.id, variable, value]);
+      assert.equal(answer.status, 0, answer.stderr);
+    }
+    const decide = run(["decide", idea.id, "--all", "pass", "--reason", "test"]);
+    assert.equal(decide.status, 0, decide.stderr);
+    const confirm = run(["confirm", idea.id, "--all"]);
+    assert.equal(confirm.status, 0, confirm.stderr);
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      const rows = db
+        .prepare("SELECT id, data FROM claims WHERE idea_id = ?")
+        .all(idea.id) as Array<{ id: string; data: string }>;
+      assert.ok(rows.length > 0, "develop must store at least one claim");
+      for (const row of rows) {
+        const stored = JSON.parse(row.data) as {
+          contradictions?: unknown[];
+        };
+        stored.contradictions = [
+          ...(stored.contradictions ?? []),
+          {
+            kind: "paper",
+            url: "https://example.org/contradiction",
+            span: "the chassis does not grow at 45 degrees",
+            accessed_at: "2026-12-01T00:00:00Z",
+          },
+        ];
+        db.prepare(
+          "UPDATE claims SET status = ?, data = ? WHERE id = ?",
+        ).run(
+          "contradicted",
+          JSON.stringify({
+            ...stored,
+            status: "contradicted",
+            verifier: "contradiction-v1",
+            verified_at: "2026-12-01T00:00:00Z",
+          }),
+          row.id,
+        );
+      }
+    } finally {
+      db.close();
+    }
+
+    const brief = run(["brief", idea.id]);
+    assert.equal(brief.status, 3, brief.stderr);
+    assert.equal(brief.stdout, "", "a blocked brief writes nothing to stdout");
+    assert.match(brief.stderr, /CONTRADICTED_CLAIMS: clm_/);
+  } finally {
+    cleanup();
+  }
+});

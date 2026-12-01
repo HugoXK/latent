@@ -135,3 +135,29 @@ test("an open high-risk assumption blocks the spec", () => {
       error.issues.some((issue) => issue.startsWith("BLOCKING_ASSUMPTIONS")),
   );
 });
+
+test("a contradicted claim blocks the spec", () => {
+  assert.throws(
+    () =>
+      compileSpec({
+        idea: idea(),
+        claims: [
+          claim({
+            status: "contradicted",
+            contradictions: [
+              {
+                kind: "paper",
+                url: "https://example.org/contradiction",
+                span: "the host is not unknown",
+                accessed_at: "2026-11-25T00:00:00Z",
+              },
+            ],
+          }),
+        ],
+        gates: [gate()],
+      }),
+    (error: unknown) =>
+      error instanceof SpecValidationError &&
+      error.issues.includes("CONTRADICTED_CLAIMS: clm_1"),
+  );
+});
