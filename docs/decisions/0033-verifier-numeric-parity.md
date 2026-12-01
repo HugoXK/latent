@@ -122,14 +122,16 @@ citation is a release blocker, so both gaps are defects, not polish.
   verifier tightening, not a units rewrite. A range is not judged on one
   endpoint, and the spelling decides what is left unread: the extractor reads
   `<number><unit>` pairs, so compact `10–20 ng/mL` yields only `20 ng/mL`.
-  The comparison is narrower than "every parsed pair": only a pair whose unit
-  `normalizeQuantity` resolves is compared (`comparable()` at
-  `packages/core/src/verifier-quantities.ts:91-105`, kept in `normalized` at
-  `:129-133`), and a resolvable pair whose value differs vetoes as
-  `NUMERIC_MISMATCH` or `UNIT_MISMATCH`. So a claim of `10 ng/mL` or
-  `15 ng/mL` against compact `10–20 ng/mL` is `NUMERIC_MISMATCH` (span says
-  `20 ng/mL`), and a claim of `20 ng/mL` has no resolvable pair to contradict
-  it. A pair whose unit does not resolve — the extractor reads `10 to` as
+  The comparison is narrower than "every parsed pair": a pair counts only when
+  `normalizeQuantity` resolves its unit to the same base unit as the claim's
+  (`comparable()` at `packages/core/src/verifier-quantities.ts:91-105`, kept in
+  `normalized` at `:129-133`); a counted pair whose value differs vetoes as
+  `NUMERIC_MISMATCH` or `UNIT_MISMATCH`, and a pair that resolves to a different
+  base unit is not counted either — it is only reached by the literal same-unit
+  fallback below. So a claim of `10 ng/mL` or `15 ng/mL` against compact
+  `10–20 ng/mL` is `NUMERIC_MISMATCH` (span says `20 ng/mL`), and a claim of
+  `20 ng/mL` has no counted pair to contradict it. A pair whose unit does not
+  resolve — the extractor reads `10 to` as
   value `10` with unit `to` — has a null base and is left out of the normalized
   comparison entirely, so `10 to 20 ng/mL` supports a claim of `20 ng/mL`: the
   `10 to` pair never reaches the comparison, it is not "compared and found
@@ -142,9 +144,9 @@ citation is a release blocker, so both gaps are defects, not polish.
   `fail` is not a veto. Spelled-out `10 ng/mL to 20 ng/mL` parses both
   endpoints, so one of them contradicts a claim at either endpoint. The rule
   is therefore neither "ranges fail closed" nor "one endpoint is read":
-  resolvable pairs are compared and a differing one vetoes, a dropped pair
-  does not speak, and an unread numeral fails the span closed only when no
-  resolvable pair contradicted the claim (Decision 4, pinned by A13).
+  counted pairs are compared and a differing one vetoes, a dropped pair does
+  not speak, and an unread numeral fails the span closed only when no counted
+  pair contradicted the claim (Decision 4, pinned by A13).
 - **`10 mg/mL` versus `10 ug/mL`: `UNIT_MISMATCH` (A4) or `UNIT_NOT_COMPARABLE`
   (A5b)?** The issue lists both. Taken as `UNIT_MISMATCH`: both units normalize
   to `g/L`, so the gate *can* compare them and the difference is real; declaring
