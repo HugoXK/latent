@@ -40,8 +40,9 @@ The CI workflow runs the same check and fails on invalid JSON.
 
 - A `Claim` always carries a `status`, a `confidence` and a `confidence_basis`. It
   cannot be "just text".
-- A `Claim` with `status: verified` should have at least one source with a `span`
-  (the runtime enforces this; the schema permits an empty list for `unknown`).
+- A `Claim` with `status: verified` must have at least one source with a
+  non-blank `span`. A missing span makes a claim `inferred` or `unknown`, never
+  `verified`.
 - An `Idea` always has at least one hypothesis. There is no single-answer idea.
 - A `Gate` always names a `falsifier` and a `fallback`. A gate without a falsifier
   is not a gate.

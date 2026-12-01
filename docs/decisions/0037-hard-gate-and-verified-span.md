@@ -61,12 +61,26 @@ derived from it rather than deleted.**
   `#/properties/confidence/` → `CONFIDENCE_OUT_OF_RANGE`). A schema error with no
   row does not become a `ClaimIssue` — the `id` pattern is a store rule, not a
   ledger diagnostic, which keeps `compiler.ts:122-130`'s code sets untouched.
-- The gate rule has no code twin, so no runtime file changes for it: the store,
-  the CLI and the server inherit it from `assertValid`.
+- The gate rule already had a code twin in `packages/core/src/gates.ts:20-30`
+  (`isHard = gate.hard !== false`, then `HUMAN_REQUIRED` for a pass or waive by
+  a non-human); what it lacked was a schema projection, so the store, the CLI and
+  the server inherit the new check from `assertValid` with no runtime file change
+  for it.
+- **Not encoded, and still enforced only in `decideGate`:** a `waived` gate
+  requires a human regardless of `hard` (`gates.ts:32-38`), and a `waived` gate
+  requires a non-empty reason (`gates.ts:40-48`). The schema's conditional names
+  `pass` and `waived` only for the hard-gate rule; these two are a known gap in
+  the schema, not a todo, and the gate engine remains their enforcement point.
 - **Read old, refuse new.** Stored rows are not rewritten and no
   `schema_version` is bumped. `putClaims`/`putGates` validate on write;
   `listClaims`/`listGates` do not, so a pre-change row loads and round-trips
   unchanged and the same shape is refused if it is written again.
+- The boundary is honest about compilation: a legacy row still *loads*, and a
+  brief compiled over one is *refused* with a 422 `BRIEF_VALIDATION_FAILED`,
+  because compiling verifies the claims and writes them back — `compileBrief`
+  runs `validateLedger` after verification and before `putClaims`, so the
+  refusal is the same typed error the compiler produces and nothing is written.
+  "Read old" is not a promise that a brief over a legacy row compiles.
 
 ## Alternatives
 
