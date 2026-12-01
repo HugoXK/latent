@@ -37,6 +37,11 @@ export interface IdeaBundle {
   next_question: Question | null;
 }
 
+export interface ListResponse<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
 export interface DevelopResponse {
   idea: Idea;
   claims: Claim[];
@@ -103,8 +108,10 @@ export interface ClientOperation {
 export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "health", method: "get", path: "/healthz" },
   { operationId: "ready", method: "get", path: "/readyz" },
+  { operationId: "listFragments", method: "get", path: "/v1/fragments" },
   { operationId: "captureFragment", method: "post", path: "/v1/fragments" },
   { operationId: "getFragment", method: "get", path: "/v1/fragments/{id}" },
+  { operationId: "listIdeas", method: "get", path: "/v1/ideas" },
   { operationId: "developIdea", method: "post", path: "/v1/ideas" },
   { operationId: "getIdea", method: "get", path: "/v1/ideas/{id}" },
   { operationId: "getConstraints", method: "get", path: "/v1/ideas/{id}/constraints" },
@@ -176,6 +183,11 @@ export class LatentClient {
     return this.#request<Ready>("GET", "/readyz");
   }
 
+  listFragments(input: { limit?: number } = {}): Promise<ListResponse<Fragment>> {
+    const query = input.limit === undefined ? "" : `?limit=${encodeURIComponent(String(input.limit))}`;
+    return this.#request<ListResponse<Fragment>>("GET", `/v1/fragments${query}`);
+  }
+
   capture(input: {
     content: string;
     privacy?: Fragment["privacy"];
@@ -196,6 +208,17 @@ export class LatentClient {
 
   getIdea(id: string): Promise<IdeaBundle> {
     return this.#request<IdeaBundle>("GET", `/v1/ideas/${encodeURIComponent(id)}`);
+  }
+
+  listIdeas(
+    input: { status?: Idea["status"]; limit?: number } = {},
+  ): Promise<ListResponse<Idea>> {
+    const query = new URLSearchParams();
+    if (input.status !== undefined) query.set("status", input.status);
+    if (input.limit !== undefined) query.set("limit", String(input.limit));
+    const encoded = query.toString();
+    const suffix = encoded ? `?${encoded}` : "";
+    return this.#request<ListResponse<Idea>>("GET", `/v1/ideas${suffix}`);
   }
 
   getConstraints(id: string): Promise<ConstraintResponse> {

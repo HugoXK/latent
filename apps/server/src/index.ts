@@ -1,7 +1,7 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import Fastify, { type FastifyInstance } from "fastify";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import {
   BiosafetyError,
   BriefValidationError,
@@ -25,6 +25,7 @@ import type {
   AssumptionStatus,
   Fragment,
   Idea,
+  IdeaStatus,
   QuestionDefinition,
 } from "@latent/core";
 import { TemplateReconstructor, reconstructorFromEnv } from "@latent/adapters";
@@ -39,6 +40,52 @@ export interface ServerOptions {
 }
 
 const VERSION = "0.2.0-alpha.0";
+
+const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "public");
+const WEB_CSP =
+  "default-src 'self'; connect-src 'self'; img-src 'self' data:; " +
+  "style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'";
+const STATIC_ROUTES: Record<string, { file: string; type: string }> = {
+  "index.html": { file: "index.html", type: "text/html; charset=utf-8" },
+  "assets/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+  "assets/style.css": { file: "style.css", type: "text/css; charset=utf-8" },
+  "assets/favicon.svg": { file: "favicon.svg", type: "image/svg+xml" },
+};
+const IDEA_STATUSES: IdeaStatus[] = [
+  "fragment",
+  "developed",
+  "incubating",
+  "verifying",
+  "viable",
+  "parked",
+  "killed",
+  "briefed",
+  "learned",
+];
+
+function serveStatic(reply: FastifyReply, route: keyof typeof STATIC_ROUTES) {
+  const entry = STATIC_ROUTES[route]!;
+  try {
+    const body = readFileSync(resolve(PUBLIC_DIR, entry.file));
+    reply.header("cache-control", "no-cache");
+    reply.header("x-content-type-options", "nosniff");
+    if (entry.type.startsWith("text/html")) {
+      reply.header("content-security-policy", WEB_CSP);
+      reply.header("referrer-policy", "no-referrer");
+    }
+    return reply.type(entry.type).send(body);
+  } catch {
+    return reply
+      .code(404)
+      .send({ error: { code: "NOT_FOUND", message: "asset not found" } });
+  }
+}
+
+function limitFrom(raw: unknown, fallback: number, max = 200): number {
+  const value = Number.parseInt(String(raw ?? fallback), 10);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(Math.max(value, 1), max);
+}
 
 function normalizeSingle(
   question: QuestionDefinition,
@@ -80,6 +127,41 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
   app.get("/readyz", async () => ({ status: "ok", counts: store.counts() }));
+
+  app.get("/", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/ui", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/ui/", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/ui/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/assets/app.js", async (_req, reply) => serveStatic(reply, "assets/app.js"));
+  app.get("/assets/style.css", async (_req, reply) =>
+    serveStatic(reply, "assets/style.css"),
+  );
+  app.get("/assets/favicon.svg", async (_req, reply) =>
+    serveStatic(reply, "assets/favicon.svg"),
+  );
+
+  app.get("/v1/fragments", async (req) => {
+    const query = req.query as { limit?: string };
+    const items = store.listFragments(limitFrom(query.limit, 50));
+    return { items, next_cursor: null };
+  });
+
+  app.get("/v1/ideas", async (req) => {
+    const query = req.query as { limit?: string; status?: string };
+    const status = IDEA_STATUSES.includes(query.status as IdeaStatus)
+      ? (query.status as IdeaStatus)
+      : undefined;
+    const items = store
+      .listIdeas(status)
+      .sort((a, b) =>
+        String(b.updated_at ?? b.created_at ?? "").localeCompare(
+          String(a.updated_at ?? a.created_at ?? ""),
+        ),
+      )
+      .slice(0, limitFrom(query.limit, 50));
+    return { items, next_cursor: null };
+  });
 
   app.post("/v1/fragments", async (req, reply) => {
     const body = req.body as
