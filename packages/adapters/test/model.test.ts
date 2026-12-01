@@ -178,6 +178,20 @@ test("a code-fenced response is accepted", async () => {
   assert.equal(out.title, "soil biosensor");
 });
 
+test("a tilde-fenced response is accepted", async () => {
+  const model = make(async () => reply("~~~json\n" + JSON.stringify(valid) + "\n~~~"));
+  const out = await model.reconstruct({ fragment, verticalId: "igem" });
+  assert.equal(out.title, "soil biosensor");
+});
+
+test("a tilde fence without a closer is not partially unwrapped", async () => {
+  const model = make(async () => reply("~~~json\n" + JSON.stringify(valid)));
+  await assert.rejects(
+    () => model.reconstruct({ fragment, verticalId: "igem" }),
+    /not valid JSON/,
+  );
+});
+
 test("an invalid response is repaired once", async () => {
   let calls = 0;
   const model = make(async () => {
