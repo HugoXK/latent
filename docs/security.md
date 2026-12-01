@@ -20,7 +20,7 @@ within 72 hours.
 
 | Class | Examples | Default handling |
 |---|---|---|
-| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider without per-provider consent; encryption at rest is `planned #168`, not implemented |
+| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; encryption at rest is `planned #168`, not implemented |
 | **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Stored in the local SQLite file; encryption at rest and runtime log redaction are `planned #168` / `#205` |
 | **Internal** | Audit events, job metadata, timings, counters | Redacted; retained per policy |
 | **Public** | Retrieved public sources, compiled briefs the user marks public | Snapshotted with a content hash |
@@ -36,7 +36,7 @@ above; the diagram is [architecture.md](architecture.md).
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
 | `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only `apps/server/src/index.ts:492-496` |
-| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | per-provider consent; a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless `LATENT_MODEL_SEND_PRIVATE=true` `packages/adapters/src/model-reconstructor.ts:545` |
+| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:197` and `:219`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set `packages/adapters/src/model-reconstructor.ts:545` |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:352`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check `packages/core/src/verifier.ts:150` |
 | `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered `packages/core/src/verifier.ts:369` |
@@ -45,8 +45,8 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Threat | Vector | Control |
 |---|---|---|
-| Data exfiltration to a model provider | A private fragment in a prompt | Local default; per-provider consent; redaction is `planned #205`; a visible "what will be sent" preview is planned too |
-| Prompt injection | A retrieved page says "ignore previous instructions" | Retrieved content is a data-only channel; no tool calls from it; instruction allowlist |
+| Data exfiltration to a model provider | A private fragment in a prompt | Local default; a single process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`) gates private fragments, so it covers every provider the process talks to; redaction is `planned #205`; a visible "what will be sent" preview is planned too |
+| Prompt injection | A retrieved page says "ignore previous instructions" | Retrieved content is a data-only channel; no tool calls from it; the system prompt tells the model not to follow instructions in it `packages/adapters/src/model-reconstructor.ts:595` |
 | Fabricated citation | A plausible but unsupported source | Span-level citation verifier; existence check; demote to `unsupported` |
 | Numeric deception | A wrong unit or order of magnitude | Unit normalisation and sanity bounds |
 | Silent spend | Incubator or research jobs | Per-job budget, quota, hard stop, human approval for overage |
@@ -155,7 +155,8 @@ Treat "the logs are clean" as a goal, not a property of the current build.
 
 - Retrieved content is stored as a snapshot and treated as data.
 - The orchestrator never executes instructions found in retrieved text.
-- Tool calls are allowlisted; a retrieved page cannot add a tool.
+- A retrieved page is untrusted data: nothing executes it, and this repository has
+  no tool-call channel today, so a retrieved page cannot add a tool.
 
 ### Frozen paths
 
@@ -165,8 +166,10 @@ requires an ADR and human approval.
 
 ### Sandbox
 
-Code execution, if any, runs through the research adapter's sandbox with explicit
-consent. The core never executes user code.
+This repository has no code-execution path and no sandbox: the core never executes
+user code, and `packages/adapters/` holds no research adapter. Any future code
+execution must run in a sandbox with explicit consent; nothing of that kind ships
+today.
 
 ### Biosafety
 
