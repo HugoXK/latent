@@ -83,11 +83,18 @@ class ApiError extends Error {
 }
 
 async function api(path, options = {}) {
+  // Every call is meant for this origin. Resolving against it and refusing a
+  // cross-origin result means a stored id can never turn a request into a
+  // navigation to another host, even if the id is shaped like an absolute URL.
+  const url = new URL(path, window.location.origin);
+  if (url.origin !== window.location.origin) {
+    throw new ApiError("Refusing a cross-origin request.", 0);
+  }
   const headers = { accept: "application/json" };
   const token = getToken();
   if (token) headers.authorization = `Bearer ${token}`;
   if (options.body !== undefined) headers["content-type"] = "application/json";
-  const response = await fetch(path, {
+  const response = await fetch(url, {
     method: options.method || "GET",
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
