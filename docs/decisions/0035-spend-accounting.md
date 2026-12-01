@@ -31,7 +31,7 @@ is not a cap; it is a report.
 
 ## Decision
 
-**A call is priced before it is made and recorded after it is accepted.**
+**A call is priced before it is made, and every priced response is metered — accepted, rejected or truncated — into one `model_usage` row whose `outcome` says which. The caps bound spend, not accepted spend.**
 
 ### The request carries a bound
 
@@ -52,8 +52,11 @@ The full output allowance is charged, not a guess at the answer's length. The
 prompt and the system message are both charged, at one token per character. That
 is the conservative side of a BPE tokenizer — a CJK character is about one token,
 and the earlier `ceil(characters / 4)` under-counted CJK four-fold, which let a
-cap be exceeded by 62% with realistic defaults. The estimate is an upper bound on
-the priced parts for UTF-8 text, not a prediction.
+cap be exceeded by 62% with realistic defaults. The estimate is a conservative estimate of
+the priced parts, not a prediction. At one token per character it is generous for
+ASCII and for the CJK case above, but a byte-level BPE can split one code point
+into several tokens, so it is not a proven upper bound; it errs toward refusing a
+call, never toward admitting one cheaply.
 
 ### The caps are checked before the fetch, and both are checked
 
@@ -192,8 +195,9 @@ refuse every call. The mitigation is that both caps are optional — unset means
 no check — and the default install sets neither, so a broken guard cannot brick
 a default configuration.
 
-Rollback: revert the commit. The database keeps `model_usage` at version 3; v2
-code ignores it. No frozen path (ledger, verifier, gate engine, promotion rule)
+Rollback: revert the commit. A database at version 4 keeps the `outcome` column
+unused, and code that predates it ignores both the column and the `model_usage`
+table. No frozen path (ledger, verifier, gate engine, promotion rule)
 is touched.
 
 ## Reconsider when
