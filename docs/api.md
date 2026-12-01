@@ -314,7 +314,7 @@ test-enforced, with one exception: the develop row's biosafety envelope, which
 `apps/cli/test/cli.test.ts:251-317` pins (`:269` the JSON code, `:289` the plain
 `BIOSAFETY_BLOCKED: select_agent` form). One table row, `latent brief <idea-id>
 --format json` (`:303`), is not run to success in this test: it pins only that
-row's blocked exit-3 document (`apps/cli/test/cli.test.ts:401-409`). Its success
+row's blocked exit-3 document (`apps/cli/test/cli.test.ts:402-410`). Its success
 document is pinned by an earlier test (`apps/cli/test/cli.test.ts:183-196`),
 which asserts `unknowns.length >= 1` and `validators.length === 4`. `brief`
 verifies the evidence on every invocation — `--verify` is accepted and changes
