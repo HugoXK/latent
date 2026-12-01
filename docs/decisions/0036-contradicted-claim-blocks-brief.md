@@ -1,6 +1,6 @@
 # 0036 — A contradicted claim blocks the brief and the spec
 
-- Status: accepted (T2; a PASS at the tip is the gate)
+- Status: accepted (T3; owner approval 7322845572, 2026-12-01T19:27:22Z, Chief delegated)
 - Date: 2026-12-02
 - Owner: HugoXK
 - Issue: #161
@@ -102,10 +102,17 @@ is reported under its own code, `CONTRADICTED_CLAIMS: <ids>`.**
   used it as "unsupported only" now sees `contradicted` too — that is the
   intended contract, and the ADR is the record.
 - Tier: the diff touches the ledger, the compiler and the spec. The card's
-  assumption 3 argued T3 (a frozen judgement); `AGENTS.md`'s tier table names the
-  ledger under T2, the card and the dispatch carry `risk:T2`, and the gate is a
-  PASS at the tip by a reviewer who is not the author. If review holds T3, the
-  merge stops for owner approval instead of proceeding on the label.
+  assumption 3 argued T3 (a frozen judgement) and the Lead ruled T3 on the
+  frozen-path axis (`7322939366`); owner approval is recorded in `7322845572`
+  (Chief, signed against `962a1027`, and re-signed at any later head because a
+  new commit voids it). `AGENTS.md`'s tier table names the ledger under T2 and the
+  dispatch carried `risk:T2`; the ruling overrides the label, so the gate is a
+  PASS at the tip by a reviewer who is not the author *plus* the recorded
+  approval.
+- Frozen path: yes — the ledger (`packages/core/src/ledger.ts:70-72`, where
+  `blocksBrief` widens) is a frozen path under `AGENTS.md` rule 5, so this change
+  requires owner approval beyond the ADR review, and that approval is recorded in
+  comment `7322845572`.
 - Rollback is `git revert <sha>`; the tests that pin the new behaviour fail with
   the revert, which is the intended signal rather than a silent regression.
 
