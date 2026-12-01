@@ -1,16 +1,19 @@
 # 0023 — Secret scanning covers live branches and tags, not closed-PR heads
 
-- Status: proposed — **parked pending owner approval**. T3: the surface was ruled
-  T3 by Chief in #100 comment `7251672880` (2026-11-29T06:08:30Z, relayed by
+- Status: accepted, approval deviation recorded — the T3 gate is kept; the merge
+  went through without an owner approval line in the record. T3: the surface was
+  ruled T3 by Chief in #100 comment `7251672880` (2026-11-29T06:08:30Z, relayed by
   Fledge Lead) because the diff touches `.github/workflows/security.yml`,
   `.github/scripts/secret-scan-selftest.sh`, `SECURITY.md` and this ADR. The
   narrowed acceptance is approved in #100 comment `7251548665`
   (2026-11-29T05:56:22Z), which adopts Security's position in comment `7251544242`
   (2026-11-29T05:55:55Z, "Security position on the narrowed acceptance — accept,
-  with three conditions"). The merge is parked by #100 comment `7251777120`
-  (2026-11-29T06:18:40Z — no merge, no signature), with the approval question with
-  the Owner through Chief. The change strictly tightens detection — the exemption is
-  removed and the selftest now fails if one is re-added — which is why Security
+  with three conditions"). #100 comment `7251777120` (2026-11-29T06:18:40Z — no
+  merge, no signature) parked the merge, and it merged anyway as
+  `094ceda1df16c6ce916c3a9a60b3e92d543bd750` at 2026-11-29T07:44:17Z with no
+  approval statement before it in the record; #211 carries that deviation and the
+  ratify-or-revert question. The change strictly tightens detection — the exemption
+  is removed and the selftest now fails if one is re-added — which is why Security
   accepted it.
 - Date: 2026-11-29
 - Owner: HugoXK

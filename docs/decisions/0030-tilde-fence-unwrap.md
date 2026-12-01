@@ -1,8 +1,8 @@
 # 0030 — A model reply's fence is unwrapped by one shared helper, both fence characters, fail-closed
 
-- Status: accepted, pending the repository owner's approval (T3; a PASS at the
-  tip, an `Owner approval` line at the head SHA, and the owner's merge are the
-  gate)
+- Status: accepted — merged as `e397f17a061d1ca86d4b926edd2ba60fd8da7fdb` at
+  2026-12-01T01:39:40Z at head `8866291cc7f41ec27ee387001883be4c7fd7d16b`. The T3
+  gate carries the delegated owner approval line `7297748561` (2026-12-01T01:39:32Z)
 - Date: 2026-12-01
 - Decision owner: HugoXK (repository owner)
 - Context issue: #139

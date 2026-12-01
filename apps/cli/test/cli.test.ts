@@ -351,8 +351,9 @@ test("memory search defaults to unscoped and only scopes with --owner", () => {
 // biosafety refusal as a JSON envelope (`:251-317` pins both that envelope and
 // the plain form). This test also pins the four success envelopes, the blocked
 // brief/spec exit-3 form and the missing-id form. docs/api.md carries the same
-// table; its other failure paths and row set are review-checked, not
-// test-enforced.
+// table; the `brief --format json` row's success document is pinned by the
+// earlier `capture -> develop -> confirm -> decide -> brief` test (`:183-196`),
+// and the remaining failure paths are review-checked, not test-enforced.
 test("--json is a per-command contract and failures stay plain text", () => {
   try {
     const captured = run([
