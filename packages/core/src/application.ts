@@ -1,5 +1,8 @@
 import { BiosafetyError } from "./biosafety.js";
-import { compileBrief as compileBriefDocument } from "./compiler.js";
+import {
+  BriefValidationError,
+  compileBrief as compileBriefDocument,
+} from "./compiler.js";
 import {
   ConstraintError,
   answerConstraint as applyConstraintAnswer,
@@ -13,6 +16,7 @@ import type { ConstraintState, QuestionDefinition } from "./constraints.js";
 import { develop as developIdea } from "./develop.js";
 import { verifyEvidence } from "./evidence.js";
 import { decideGate as applyGateDecision } from "./gates.js";
+import { validateLedger } from "./ledger.js";
 import { newId } from "./ids.js";
 import { developEdges } from "./memory.js";
 import type { Reconstructor } from "./ports.js";
@@ -527,6 +531,18 @@ export function createApplication(options: ApplicationOptions): Application {
         now: at,
       });
       const claims = report.claims;
+      // `putClaims` validates every row now that the claim rules are schema
+      // rules (#163). A legacy row the verifier cannot repair — a numeric claim
+      // with no unit, a contradicted claim with no contradicting source — would
+      // therefore fail the *write* and surface as a 500. Refuse here with the
+      // same typed error `compileBriefDocument` produces, before anything is
+      // written: the boundary is read old, refuse new, and compiling writes.
+      const ledgerIssues = validateLedger(claims);
+      if (ledgerIssues.length > 0) {
+        throw new BriefValidationError(
+          ledgerIssues.map((issue) => `${issue.code}: ${issue.message}`),
+        );
+      }
       store.putClaims(idea.id, claims);
       store.appendEvent(
         "claims.verified",

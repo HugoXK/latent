@@ -60,7 +60,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/core/src/gates.ts:22",
       guardNeedle: 'by !== "human"',
-      caller: "packages/core/src/application.ts:466",
+      caller: "packages/core/src/application.ts:470",
       callerNeedle: "applyGateDecision(",
     },
     status: "enforced",
@@ -73,7 +73,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/core/src/verifier.ts:501",
       guardNeedle: "!result.supported",
-      caller: "packages/core/src/application.ts:525",
+      caller: "packages/core/src/application.ts:529",
       callerNeedle: "verifyEvidence(store.listClaims",
     },
     status: "enforced",
@@ -111,14 +111,17 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "A claim contradicted by a source blocks the brief and the spec, and the refusal names the contradiction instead of downgrading it to a risk note.",
     enforcement: {
-      guard: "packages/core/src/ledger.ts:71",
-      guardNeedle: '"contradicted"',
+      guard: "packages/core/src/ledger.ts:62",
+      guardNeedle: 'c.status === "contradicted"',
       caller: "packages/core/src/compiler.ts:57",
       callerNeedle: "contradictedClaims(input.claims)",
     },
-    // #161 (W1-04) widened `blocksBrief` and landed in 2f424378; the spec
-    // reaches the same judgement at `packages/core/src/spec.ts:100`, and the
-    // core driver asserts both surfaces.
+    // #161 (W1-04) widened `blocksBrief` and landed in 2f424378; #163 shrank
+    // the ledger, so the pin follows the judgement to where the caller reaches
+    // it — the body of `contradictedClaims`, not the old line inside
+    // `blocksBrief`. Gutting that body to `return []` turns the grep red. The
+    // spec reaches the same judgement at `packages/core/src/spec.ts:100`, and
+    // the core driver asserts both surfaces.
     status: "enforced",
     entries: ["core", "server", "cli"],
   },

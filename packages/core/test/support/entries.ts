@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -181,6 +182,23 @@ export async function seedDecidedIdea(store: Store): Promise<SeededIdea> {
 /** The same store with one extra claim written straight through the store. */
 export function appendClaim(store: Store, ideaId: string, extra: Claim): void {
   store.putClaims(ideaId, [...store.listClaims(ideaId), extra]);
+}
+
+/**
+ * Write a claim row the way the pre-#163 binary did, before the span/value
+ * rules became schema rules. The store refuses the shape now, so a database
+ * written by that binary is the only way it can reach an entry: that is exactly
+ * the read-old half of the boundary, and the entry must still refuse the brief.
+ */
+function writeLegacyClaim(dbPath: string, ideaId: string, claim: Claim): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.prepare(
+      `INSERT INTO claims (id, idea_id, status, data) VALUES (?, ?, ?, ?)`,
+    ).run(claim.id, ideaId, claim.status, JSON.stringify(claim));
+  } finally {
+    db.close();
+  }
 }
 
 // --- CLI plumbing ----------------------------------------------------------
@@ -374,53 +392,86 @@ export const REJECTIONS: Readonly<
     },
 
     server: async () => {
-      const store = new Store(":memory:");
-      const app = buildServer({ store });
+      const place = scratch();
+      const store = new Store(place.dbPath);
+      const seeded = await seedDecidedIdea(store);
       try {
-        const seeded = await seedDecidedIdea(store);
-        appendClaim(store, seeded.ideaId, verifiedWithoutSpan());
-        const blocked = await app.inject({
-          method: "POST",
-          url: `/v1/ideas/${seeded.ideaId}/brief`,
-        });
-        assert.equal(blocked.statusCode, 422, blocked.body);
-        const body = blocked.json() as {
-          error?: { code?: string; message?: string; details?: string[] };
-        };
-        assert.equal(body.error?.code, "BRIEF_VALIDATION_FAILED");
-        assert.match(JSON.stringify(body.error?.details ?? []), /UNSUPPORTED_CLAIMS/);
-        assert.match(JSON.stringify(body.error?.details ?? []), /clm_invariant1/);
-
-        // Control: swap the span in and the same route compiles.
-        store.putClaims(
-          seeded.ideaId,
-          store
-            .listClaims(seeded.ideaId)
-            .map((item) =>
-              item.id === "clm_invariant1" ? verifiedWithSpan() : item,
-            ),
+        // Refuse-new: since #163 the span rule is a schema rule, so the write is
+        // refused before a claim can reach the brief — and the refusal names the
+        // field instead of reporting "invalid claim".
+        assert.throws(
+          () => appendClaim(store, seeded.ideaId, verifiedWithoutSpan()),
+          (error: unknown) =>
+            error instanceof SchemaValidationError &&
+            /\/sources\/0\/span must be string/.test(error.message) &&
+            /must match "then" schema/.test(error.message),
         );
-        const allowed = await app.inject({
-          method: "POST",
-          url: `/v1/ideas/${seeded.ideaId}/brief`,
-        });
-        assert.equal(allowed.statusCode, 201, allowed.body);
+        assert.equal(
+          store.listClaims(seeded.ideaId).some((item) => item.id === "clm_invariant1"),
+          false,
+          "a refused claim must not be persisted",
+        );
       } finally {
-        await app.close();
         store.close();
+      }
+
+      try {
+        // Read-old: a row the pre-#163 binary wrote still loads, is demoted by
+        // the verifier, and blocks the brief instead of compiling it.
+        writeLegacyClaim(place.dbPath, seeded.ideaId, verifiedWithoutSpan());
+        const reopened = new Store(place.dbPath);
+        const app = buildServer({ store: reopened });
+        try {
+          const blocked = await app.inject({
+            method: "POST",
+            url: `/v1/ideas/${seeded.ideaId}/brief`,
+          });
+          assert.equal(blocked.statusCode, 422, blocked.body);
+          const body = blocked.json() as {
+            error?: { code?: string; message?: string; details?: string[] };
+          };
+          assert.equal(body.error?.code, "BRIEF_VALIDATION_FAILED");
+          assert.match(JSON.stringify(body.error?.details ?? []), /UNSUPPORTED_CLAIMS/);
+          assert.match(JSON.stringify(body.error?.details ?? []), /clm_invariant1/);
+
+          // Control: swap the span in and the same route compiles.
+          reopened.putClaims(
+            seeded.ideaId,
+            reopened
+              .listClaims(seeded.ideaId)
+              .map((item) =>
+                item.id === "clm_invariant1" ? verifiedWithSpan() : item,
+              ),
+          );
+          const allowed = await app.inject({
+            method: "POST",
+            url: `/v1/ideas/${seeded.ideaId}/brief`,
+          });
+          assert.equal(allowed.statusCode, 201, allowed.body);
+        } finally {
+          await app.close();
+          reopened.close();
+        }
+      } finally {
+        place.cleanup();
       }
     },
 
     cli: async () => {
       const place = scratch();
-      const store = new Store(place.dbPath);
       try {
+        const store = new Store(place.dbPath);
         const seeded = await seedDecidedIdea(store);
-        // Control first: the idea compiles.
-        const clean = runCliSync(["brief", seeded.ideaId], place.dbPath);
-        assert.equal(clean.status, 0, clean.stderr);
-        appendClaim(store, seeded.ideaId, verifiedWithoutSpan());
-        store.close();
+        try {
+          // Control first: the idea compiles.
+          const clean = runCliSync(["brief", seeded.ideaId], place.dbPath);
+          assert.equal(clean.status, 0, clean.stderr);
+        } finally {
+          store.close();
+        }
+        // The CLI has no claim-write command, so the shape can only reach it in
+        // a database the pre-#163 binary wrote; the brief must still refuse.
+        writeLegacyClaim(place.dbPath, seeded.ideaId, verifiedWithoutSpan());
         const blocked = runCliSync(["brief", seeded.ideaId], place.dbPath);
         assert.equal(
           blocked.status,
