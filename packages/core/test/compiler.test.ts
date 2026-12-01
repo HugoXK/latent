@@ -263,3 +263,29 @@ test("risk cells escape a pipe and collapse a raw newline", () => {
   assert.match(row, /a\\\|b/);
   assert.ok(row.includes("t x"), `the trigger must collapse its newline: ${row}`);
 });
+
+test("a contradicted claim blocks the brief", () => {
+  assert.throws(
+    () =>
+      compileBrief({
+        idea: idea(),
+        claims: [
+          claim({
+            status: "contradicted",
+            contradictions: [
+              {
+                kind: "paper",
+                url: "https://example.org/contradiction",
+                span: "the chassis does not grow at 45 degrees",
+                accessed_at: "2026-11-25T00:00:00Z",
+              },
+            ],
+          }),
+        ],
+        gates: [gate()],
+      }),
+    (e: unknown) =>
+      e instanceof BriefValidationError &&
+      e.issues.includes("CONTRADICTED_CLAIMS: clm_1"),
+  );
+});

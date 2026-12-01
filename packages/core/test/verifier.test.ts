@@ -276,3 +276,25 @@ test("a span with the opposite polarity vetoes a claim another span supports", a
   assert.equal(applyVerification(contradicted, result).status, "unsupported");
   assert.match(result.reason, /^CONTRADICTED_BY_SPAN: POLARITY_MISMATCH:/);
 });
+
+test("a contradicted claim is never re-promoted to verified", async () => {
+  // The laundering path runs the other way: `applyVerification` returns a claim
+  // unchanged unless it is `verified`, so a verifier result cannot wash a
+  // contradicted claim back into the accepted set.
+  const verifier = new DeterministicClaimVerifier({ now: () => NOW });
+  const contradicted = claim({
+    status: "contradicted",
+    contradictions: [
+      {
+        kind: "paper",
+        url: "https://example.org/contradiction",
+        span: "the limit of detection is not 10 ng/mL",
+        accessed_at: NOW,
+      },
+    ],
+  });
+  const result = await verifyClaims([contradicted], verifier);
+  assert.equal(result.results[0]?.supported, true);
+  assert.equal(result.claims[0]?.status, "contradicted");
+  assert.equal(blocksBrief(result.claims[0] ?? contradicted), true);
+});
