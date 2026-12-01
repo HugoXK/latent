@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LocalRetrievalIndex } from "../src/index.js";
+import { Bm25Index, LocalRetrievalIndex, tokenize } from "../src/index.js";
 import type { RetrievalDocument } from "../src/index.js";
 
 const documents: RetrievalDocument[] = [
@@ -101,4 +101,95 @@ test("the index is deterministic", async () => {
     a.map((hit) => hit.id),
     b.map((hit) => hit.id),
   );
+});
+
+// #173: tokenizer contract. CJK queries must reach CJK documents, `not` must
+// score like any other term, and a number plus its unit must not be split.
+const chineseDocuments: RetrievalDocument[] = [
+  {
+    id: "doc_zh",
+    title: "抑制蛋白质合成",
+    text: "抑制蛋白质合成在大肠杆菌中完成",
+    url: "https://example.org/zh",
+    metadata: { language: "zh" },
+  },
+];
+
+test("a Chinese query finds a Chinese document through BM25", async () => {
+  const chinese = await LocalRetrievalIndex.build(chineseDocuments);
+  const hits = await chinese.searchDetailed({ text: "抑制蛋白质", limit: 1 });
+  assert.equal(hits[0]?.id, "doc_zh");
+  assert.ok((hits[0]?.bm25 ?? 0) > 0, "the hit must carry lexical evidence");
+});
+
+test("an unrelated Chinese query has no lexical match", async () => {
+  // No-match thresholding is #172, so the negative half is asserted on the
+  // lexical layer: `searchDetailed` always has a vector candidate (every
+  // document gets a cosine rank), which is why `bm25` must be 0 here.
+  const bm25 = new Bm25Index(
+    chineseDocuments.map((document) => ({
+      id: document.id,
+      tokens: [...tokenize(document.title), ...tokenize(document.text)],
+    })),
+  );
+  assert.equal(bm25.score(tokenize("完全无关的检索词")).size, 0);
+
+  const chinese = await LocalRetrievalIndex.build(chineseDocuments);
+  const hits = await chinese.searchDetailed({
+    text: "完全无关的检索词",
+    limit: 5,
+  });
+  for (const hit of hits) {
+    assert.equal(hit.bm25, 0, "a fused hit must carry no lexical evidence");
+  }
+});
+
+test("negation changes the ranking and the BM25 score is not a tie", async () => {
+  const negation = await LocalRetrievalIndex.build([
+    {
+      id: "doc_affirm",
+      title: "inhibits protein synthesis",
+      text: "",
+      url: "https://example.org/affirm",
+      metadata: {},
+    },
+    {
+      id: "doc_negated",
+      title: "not inhibits protein synthesis",
+      text: "",
+      url: "https://example.org/negated",
+      metadata: {},
+    },
+  ]);
+  const hits = await negation.searchDetailed({ text: "not inhibits", limit: 2 });
+  assert.equal(hits[0]?.id, "doc_negated");
+  const negated = hits.find((hit) => hit.id === "doc_negated");
+  const affirm = hits.find((hit) => hit.id === "doc_affirm");
+  assert.ok(
+    (negated?.bm25 ?? 0) > (affirm?.bm25 ?? 0),
+    `expected ${negated?.bm25} > ${affirm?.bm25}`,
+  );
+});
+
+test("a number plus its unit does not match a different dose", async () => {
+  const document: RetrievalDocument = {
+    id: "doc_ten",
+    title: "dose 10 mg",
+    text: "",
+    url: "https://example.org/ten",
+    metadata: {},
+  };
+  const bm25 = new Bm25Index([
+    {
+      id: document.id,
+      tokens: [...tokenize(document.title), ...tokenize(document.text)],
+    },
+  ]);
+  assert.equal(bm25.score(tokenize("5 mg")).size, 0);
+
+  const doses = await LocalRetrievalIndex.build([document]);
+  const hits = await doses.searchDetailed({ text: "5 mg", limit: 5 });
+  for (const hit of hits) {
+    assert.equal(hit.bm25, 0, "5 mg must not match the 10 mg document");
+  }
 });
