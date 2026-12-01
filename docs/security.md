@@ -45,7 +45,7 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Threat | Vector | Control |
 |---|---|---|
-| Data exfiltration to a model provider | A private fragment in a prompt | Local default; a single process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`) gates private fragments, so it covers every provider the process talks to; redaction is `planned #205`; a visible "what will be sent" preview is `planned #282` |
+| Data exfiltration to a model provider | A private fragment in a prompt | Local default; a single process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`) gates every private fragment the process sends to a model provider today; redaction is `planned #205`; a visible "what will be sent" preview is `planned #282` |
 | Prompt injection | A retrieved page says "ignore previous instructions" | Retrieved content is a data-only channel; no tool calls from it; the system prompt tells the model not to follow instructions in it `packages/adapters/src/model-reconstructor.ts:595` |
 | Fabricated citation | A plausible but unsupported source | Span-level citation verifier; existence check; demote to `unsupported` |
 | Numeric deception | A wrong unit or order of magnitude | Unit normalisation and sanity bounds |
@@ -67,7 +67,7 @@ with a `path:line`, otherwise it names the issue that will land it.
 | --- | --- | --- | --- |
 | **S** — Spoofing | the loopback HTTP API has no caller identity | any local process can act as the owner | planned #164 |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:22` |
-| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` and writes an audit event (`packages/core/src/gates.ts:46`, `packages/store/src/index.ts:554`) |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` and writes an audit event (`packages/core/src/gates.ts:46`, `apps/server/src/index.ts:382`, `apps/cli/src/index.ts:386`) |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `packages/adapters/src/model-reconstructor.ts:545` |
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` |
@@ -156,8 +156,9 @@ Treat "the logs are clean" as a goal, not a property of the current build.
 
 - The retrieval path is not wired yet: `packages/retrieval` is a library with no
   consumer under `apps/*`, so nothing fetches a page, and no snapshot is
-  persisted. A `SnapshotStore` (`packages/core/src/snapshots.ts:35`), held by the
-  corpus (`packages/retrieval/src/corpus.ts:76`), is in memory only.
+  persisted. A `SnapshotStore` (`packages/core/src/snapshots.ts:35`) is an
+  in-memory type that a corpus (`packages/retrieval/src/corpus.ts:76`) holds only
+  when a caller constructs one; no app constructs a corpus today.
 - The orchestrator never executes instructions found in retrieved text.
 - A retrieved page is untrusted data: nothing executes it, and this repository has
   no tool-call channel today, so a retrieved page cannot add a tool.
@@ -229,8 +230,8 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
 - **Delete**: deleting a fragment deletes it and its derived rows; derived ideas
   are marked `orphaned` and require an explicit decision
   (`packages/store/src/index.ts:499`).
-- **Retention**: audit events have no retention job today. The 90-day default is
-  `#283`'s proposal, not a running timer.
+- **Retention**: audit events have no retention job today. `#283` proposes a
+  90-day default; no retention window is configured yet.
 - **Backup**: an online SQLite backup plus the blob directory, with a restore
   drill, is `planned #206`.
 
