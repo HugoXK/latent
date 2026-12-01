@@ -60,7 +60,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/core/src/gates.ts:22",
       guardNeedle: 'by !== "human"',
-      caller: "packages/core/src/application.ts:466",
+      caller: "packages/core/src/application.ts:470",
       callerNeedle: "applyGateDecision(",
     },
     status: "enforced",
@@ -73,7 +73,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/core/src/verifier.ts:501",
       guardNeedle: "!result.supported",
-      caller: "packages/core/src/application.ts:525",
+      caller: "packages/core/src/application.ts:529",
       callerNeedle: "verifyEvidence(store.listClaims",
     },
     status: "enforced",
@@ -111,7 +111,12 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "A claim contradicted by a source blocks the brief and the spec, and the refusal names the contradiction instead of downgrading it to a risk note.",
     enforcement: {
-      guard: "packages/core/src/ledger.ts:71",
+      // The guard is the line that decides *which* claims are contradicted, not
+      // `blocksBrief` above it: gutting `contradictedClaims` to `return []`
+      // keeps `blocksBrief` intact and would keep this pin green if it pointed
+      // there (Reviewer 1's counterexample on `#308`). `:62` dies with the
+      // behaviour, and the caller shows the refusal is still named.
+      guard: "packages/core/src/ledger.ts:62",
       guardNeedle: '"contradicted"',
       caller: "packages/core/src/compiler.ts:57",
       callerNeedle: "contradictedClaims(input.claims)",

@@ -10,6 +10,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import {
   copyFileSync,
   existsSync,
@@ -181,6 +182,28 @@ export async function seedDecidedIdea(store: Store): Promise<SeededIdea> {
 /** The same store with one extra claim written straight through the store. */
 export function appendClaim(store: Store, ideaId: string, extra: Claim): void {
   store.putClaims(ideaId, [...store.listClaims(ideaId), extra]);
+}
+
+/**
+ * Seed a claim the way a pre-change binary would have written it.
+ *
+ * `putClaims` validates now (ADR 0037), so the read-old drivers cannot create
+ * the legacy rows they are about through the store: they open the database and
+ * insert. That is also the realistic shape — the row predates the running code.
+ */
+export function insertLegacyClaim(
+  dbPath: string,
+  ideaId: string,
+  claim: Claim,
+): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.prepare(
+      "INSERT INTO claims (id, idea_id, status, data) VALUES (?, ?, ?, ?)",
+    ).run(claim.id, ideaId, claim.status, JSON.stringify(claim));
+  } finally {
+    db.close();
+  }
 }
 
 // --- CLI plumbing ----------------------------------------------------------
@@ -374,11 +397,17 @@ export const REJECTIONS: Readonly<
     },
 
     server: async () => {
-      const store = new Store(":memory:");
-      const app = buildServer({ store });
+      const place = scratch();
+      const seededStore = new Store(place.dbPath);
+      let store: Store | null = null;
+      let app: ReturnType<typeof buildServer> | null = null;
       try {
-        const seeded = await seedDecidedIdea(store);
-        appendClaim(store, seeded.ideaId, verifiedWithoutSpan());
+        const seeded = await seedDecidedIdea(seededStore);
+        seededStore.close();
+        // Read-old: a span-less `verified` row written before the schema rule.
+        insertLegacyClaim(place.dbPath, seeded.ideaId, verifiedWithoutSpan());
+        store = new Store(place.dbPath);
+        app = buildServer({ store });
         const blocked = await app.inject({
           method: "POST",
           url: `/v1/ideas/${seeded.ideaId}/brief`,
@@ -406,8 +435,9 @@ export const REJECTIONS: Readonly<
         });
         assert.equal(allowed.statusCode, 201, allowed.body);
       } finally {
-        await app.close();
-        store.close();
+        await app?.close();
+        store?.close();
+        place.cleanup();
       }
     },
 
@@ -419,8 +449,8 @@ export const REJECTIONS: Readonly<
         // Control first: the idea compiles.
         const clean = runCliSync(["brief", seeded.ideaId], place.dbPath);
         assert.equal(clean.status, 0, clean.stderr);
-        appendClaim(store, seeded.ideaId, verifiedWithoutSpan());
         store.close();
+        insertLegacyClaim(place.dbPath, seeded.ideaId, verifiedWithoutSpan());
         const blocked = runCliSync(["brief", seeded.ideaId], place.dbPath);
         assert.equal(
           blocked.status,

@@ -105,6 +105,16 @@ derived from it rather than deleted.**
   edit hit the rule; that is the intended tightening and it is recorded here.
 - The confidence check now reports through the schema's `minimum`/`maximum`, so
   the `ClaimIssue.message` text is unchanged but its provenance moved.
+- **Read-old, refuse-new, and the brief write path.** A legacy row still loads
+  (`listClaims` does not validate), but compiling a brief writes the claims back,
+  so the boundary has to close there as well as in the store: `compileBrief`
+  runs `validateLedger` over the verified claims after `verifyEvidence` and
+  before `store.putClaims` (`packages/core/src/application.ts`), and throws the
+  compiler's `BriefValidationError`. The route answers `422
+  BRIEF_VALIDATION_FAILED` with the ledger code and the CLI exits 3; neither
+  writes. Without that step the store's schema error escaped as a `500`, which
+  is the wrong answer for a store that is holding exactly the rows this decision
+  says must still load.
 
 ## Risk and rollback
 
