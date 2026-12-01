@@ -15,10 +15,10 @@ const fragment: Fragment = {
   privacy: "team",
 };
 
-test("a new database is at schema version 3", () => {
+test("a new database is at schema version 4", () => {
   const store = new Store(":memory:");
   try {
-    assert.equal(store.schemaVersion(), 3);
+    assert.equal(store.schemaVersion(), 4);
   } finally {
     store.close();
   }
@@ -34,6 +34,7 @@ test("record appends a usage row and totals aggregate by job and by UTC day", ()
       completion_tokens: 50,
       cost_cny: 0.15,
       at: "2026-12-01T10:00:00.000Z",
+      outcome: "accepted",
     });
     store.record({
       job_id: "job_a",
@@ -42,6 +43,7 @@ test("record appends a usage row and totals aggregate by job and by UTC day", ()
       completion_tokens: 0,
       cost_cny: 0.01,
       at: "2026-12-01T11:00:00.000Z",
+      outcome: "rejected",
     });
     store.record({
       job_id: "job_b",
@@ -50,6 +52,7 @@ test("record appends a usage row and totals aggregate by job and by UTC day", ()
       completion_tokens: 3,
       cost_cny: 0.02,
       at: "2026-12-02T00:30:00.000Z",
+      outcome: "truncated",
     });
 
     assert.deepEqual(store.totals({ jobId: "job_a" }), {
@@ -78,7 +81,7 @@ test("record appends a usage row and totals aggregate by job and by UTC day", ()
   }
 });
 
-test("a version 2 database migrates to 3 without losing fragments or ideas", () => {
+test("a version 2 database migrates to 4 with the usage table and its outcome", () => {
   const dir = mkdtempSync(join(tmpdir(), "latent-usage-"));
   const path = join(dir, "v2.sqlite");
   try {
@@ -97,7 +100,7 @@ test("a version 2 database migrates to 3 without losing fragments or ideas", () 
 
     const upgraded = new Store(path);
     try {
-      assert.equal(upgraded.schemaVersion(), 3);
+      assert.equal(upgraded.schemaVersion(), 4);
       assert.equal(upgraded.getFragment(fragment.id)?.content, fragment.content);
       upgraded.record({
         job_id: "job_a",
@@ -105,6 +108,7 @@ test("a version 2 database migrates to 3 without losing fragments or ideas", () 
         prompt_tokens: 1,
         completion_tokens: 1,
         cost_cny: 0.1,
+        outcome: "accepted",
         at: "2026-12-01T10:00:00.000Z",
       });
       assert.equal(upgraded.totals({ jobId: "job_a" }).calls, 1);

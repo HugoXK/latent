@@ -208,7 +208,7 @@ test("a priced call records one usage row with the CNY cost", async () => {
   });
 });
 
-test("a truncated response is refused before parsing and records no usage", async () => {
+test("a truncated response is refused before parsing and is still metered", async () => {
   const store = new FakeUsageStore();
   const model = make(
     async () =>
@@ -227,7 +227,9 @@ test("a truncated response is refused before parsing and records no usage", asyn
       error instanceof ModelReconstructionError &&
       error.code === "MODEL_OUTPUT_TRUNCATED",
   );
-  assert.equal(store.rows.length, 0, "a truncated call must not look accounted");
+  assert.equal(store.rows.length, 1);
+  assert.equal(store.rows[0]?.outcome, "truncated");
+  assert.equal(store.rows[0]?.cost_cny, 0.15, "a cut-off call still costs money");
   assert.deepEqual(
     store.events.map((event) => event.type),
     ["model.truncated"],
@@ -250,7 +252,10 @@ test("a job over its cap is refused before fetch and records no second row", asy
       budget: store,
       maxTokens: 1,
       prices: { inputPer1kCny: 1, outputPer1kCny: 1 },
-      jobCapCny: 0.35,
+      // 229 system + 1367 prompt characters = 1.596 CNY of input at 1 CNY/1k,
+      // plus 0.001 for the output allowance: 1.597 per call. The first call
+      // records 0.02, so the second needs 1.617 and is refused at 1.61.
+      jobCapCny: 1.61,
       clock: () => new Date("2026-12-01T10:00:00Z"),
     },
   );
@@ -279,7 +284,7 @@ test("a day over its cap is refused, and the next UTC day admits calls again", a
     async () => {
       calls += 1;
       return reply(valid, {
-        usage: { prompt_tokens: 20, completion_tokens: 0 },
+        usage: { prompt_tokens: 20, completion_tokens: 1000 },
       });
     },
     {
@@ -287,7 +292,9 @@ test("a day over its cap is refused, and the next UTC day admits calls again", a
       budget: store,
       maxTokens: 1,
       prices: { inputPer1kCny: 1, outputPer1kCny: 1 },
-      dailyCapCny: 0.37,
+      // estimate 1.597 per call; each admitted call records 0.02 input + 1.0
+      // output, so 2.04 is spent before the third call asks for 1.597 more.
+      dailyCapCny: 3.6,
       clock: () => now,
     },
   );
@@ -323,4 +330,185 @@ test("without prices the row costs zero and usage.unpriced says so", async () =>
   const data = unpriced?.data as { model?: string; prompt_tokens?: number };
   assert.equal(data.model, "test-model");
   assert.equal(data.prompt_tokens, 100);
+});
+
+test("two overlapping calls at a 0.03 day cap accept exactly one", async () => {
+  const store = new FakeUsageStore();
+  let calls = 0;
+  let release: (() => void) | undefined;
+  const inFlight = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const model = make(
+    async () => {
+      calls += 1;
+      if (calls === 1) await inFlight;
+      return reply(valid, { usage: { prompt_tokens: 20, completion_tokens: 1 } });
+    },
+    {
+      meter: store,
+      budget: store,
+      maxTokens: 1,
+      // estimate 0.025 per call; the second overlapping call would need 0.05
+      prices: { inputPer1kCny: 0, outputPer1kCny: 25 },
+      dailyCapCny: 0.03,
+      clock: () => new Date("2026-12-01T10:00:00Z"),
+    },
+  );
+  const first = model.reconstruct({
+    fragment,
+    verticalId: "igem",
+    jobId: "job_first",
+  });
+  const second = model.reconstruct({
+    fragment,
+    verticalId: "igem",
+    jobId: "job_second",
+  });
+  await assert.rejects(
+    second,
+    (error: unknown) =>
+      error instanceof BudgetExceededError && error.limit === "day",
+  );
+  release?.();
+  await first;
+  assert.equal(calls, 1, "exactly one of the two calls reaches fetch");
+  assert.equal(store.rows.length, 1, "exactly one accepted call");
+  assert.ok(
+    store.spent({ day: "2026-12-01" }) <= 0.03,
+    "the ledger stays at or under the cap",
+  );
+});
+
+test("the estimate charges one token per character, so CJK cannot slip under a cap", async () => {
+  const store = new FakeUsageStore();
+  let calls = 0;
+  const model = make(
+    async () => {
+      calls += 1;
+      return reply(valid, {
+        usage: { prompt_tokens: 8000, completion_tokens: 100 },
+      });
+    },
+    {
+      meter: store,
+      budget: store,
+      maxTokens: 2048,
+      prices: { inputPer1kCny: 1, outputPer1kCny: 1 },
+      dailyCapCny: 5,
+    },
+  );
+  await assert.rejects(
+    () =>
+      model.reconstruct({
+        fragment: { ...fragment, content: "\u6297".repeat(8000) },
+        verticalId: "igem",
+      }),
+    (error: unknown) =>
+      error instanceof BudgetExceededError && error.limit === "day",
+  );
+  assert.equal(calls, 0, "the over-cap call must not reach fetch");
+  assert.equal(store.rows.length, 0);
+});
+
+test("a priced call without usage is charged the upper bound and marked usage.missing", async () => {
+  const store = new FakeUsageStore();
+  const model = make(async () => reply(valid), {
+    meter: store,
+    prices: { inputPer1kCny: 1, outputPer1kCny: 1 },
+    maxTokens: 1,
+  });
+  const output = await model.reconstruct({ fragment, verticalId: "igem" });
+  assert.equal(output.hypotheses.length, 3);
+  assert.equal(store.rows.length, 1);
+  assert.equal(store.rows[0]?.prompt_tokens, 0);
+  assert.equal(store.rows[0]?.completion_tokens, 0);
+  assert.equal(
+    store.rows[0]?.cost_cny,
+    1.597,
+    "the row carries the pre-call upper bound, not a free zero",
+  );
+  assert.deepEqual(
+    store.events.map((event) => event.type),
+    ["usage.missing"],
+  );
+  const data = store.events[0]?.data as { model?: string; charged_cny?: number };
+  assert.equal(data.model, "test-model");
+  assert.equal(data.charged_cny, 1.597);
+});
+
+test("a ledger failure is not retried as a second paid call", async () => {
+  class FailingStore extends FakeUsageStore {
+    override record(): void {
+      throw new Error("disk full");
+    }
+  }
+  const store = new FailingStore();
+  let calls = 0;
+  const model = make(
+    async () => {
+      calls += 1;
+      return reply(valid, { usage: { prompt_tokens: 20, completion_tokens: 0 } });
+    },
+    { meter: store, prices: { inputPer1kCny: 1, outputPer1kCny: 1 } },
+  );
+  await assert.rejects(
+    () => model.reconstruct({ fragment, verticalId: "igem" }),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message === "disk full" &&
+      !(error instanceof ModelReconstructionError),
+  );
+  assert.equal(calls, 1, "a storage error must not become a paid retry");
+});
+
+test("a cap without unit prices is refused at configuration time", () => {
+  assert.throws(
+    () => make(async () => reply(valid), { jobCapCny: 10 }),
+    /spend cap needs both unit prices/,
+  );
+  assert.throws(
+    () =>
+      make(async () => reply(valid), {
+        dailyCapCny: 10,
+        maxTokens: 1,
+      }),
+    /spend cap needs both unit prices/,
+  );
+});
+
+test("a rejected response is metered, so rejected calls cannot bypass the cap", async () => {
+  const store = new FakeUsageStore();
+  let calls = 0;
+  const model = make(
+    async () => {
+      calls += 1;
+      return reply(
+        calls === 1 ? '{not json' : valid,
+        { usage: { prompt_tokens: 100, completion_tokens: 50 } },
+      );
+    },
+    {
+      meter: store,
+      budget: store,
+      maxTokens: 1,
+      prices: { inputPer1kCny: 1, outputPer1kCny: 1 },
+      jobCapCny: 1.89,
+    },
+  );
+  await model.reconstruct({ fragment, verticalId: "igem" });
+  assert.deepEqual(
+    store.rows.map((row) => row.outcome),
+    ["rejected", "accepted"],
+    "the rejected first attempt is a paid row",
+  );
+  assert.equal(store.spent({ jobId: "frg_budget0001" }), 0.3);
+  // The next reconstruction needs 1.597 of estimate on top of 0.3 spent, so
+  // the rejected attempt is what makes this refusal happen at all.
+  await assert.rejects(
+    () => model.reconstruct({ fragment, verticalId: "igem" }),
+    (error: unknown) =>
+      error instanceof BudgetExceededError && error.limit === "job",
+  );
+  assert.equal(calls, 2, "the refusal happens before a third paid call");
 });

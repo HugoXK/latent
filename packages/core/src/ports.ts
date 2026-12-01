@@ -60,6 +60,9 @@ export interface AgentRuntime {
  * One model call, priced. `cost_cny` is what the call was charged at the
  * configured unit prices; zero means unpriced, not free (`usage.unpriced`).
  */
+/** How a priced model response ended; every returned response is metered. */
+export type UsageOutcome = "accepted" | "rejected" | "truncated";
+
 export interface UsageRecord {
   job_id: string;
   model: string;
@@ -67,6 +70,8 @@ export interface UsageRecord {
   completion_tokens: number;
   cost_cny: number;
   at: string;
+  /** Accepted output, a rejected response, or a `finish_reason: "length"` cut. */
+  outcome: UsageOutcome;
 }
 
 export interface UsageTotals {

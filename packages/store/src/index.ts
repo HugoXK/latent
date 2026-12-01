@@ -101,7 +101,21 @@ CREATE INDEX IF NOT EXISTS idx_model_usage_job ON model_usage(job_id);
 CREATE INDEX IF NOT EXISTS idx_model_usage_at ON model_usage(at);
 `;
 
-const MIGRATIONS: readonly string[] = [BASE_SCHEMA, MEMORY_SCHEMA, USAGE_SCHEMA];
+/**
+ * Every priced response is metered, not only the accepted ones: a rejected or
+ * truncated call still costs money, so the row records how it ended and the
+ * cap bounds total spend. Defaulted, so version-3 rows read as accepted.
+ */
+const USAGE_OUTCOME_SCHEMA = `
+ALTER TABLE model_usage ADD COLUMN outcome TEXT NOT NULL DEFAULT 'accepted';
+`;
+
+const MIGRATIONS: readonly string[] = [
+  BASE_SCHEMA,
+  MEMORY_SCHEMA,
+  USAGE_SCHEMA,
+  USAGE_OUTCOME_SCHEMA,
+];
 
 type Row = { data: string };
 
@@ -587,7 +601,7 @@ export class Store {
     const id = newId("use");
     this.#db
       .prepare(
-        "INSERT INTO model_usage (id, job_id, model, prompt_tokens, completion_tokens, cost_cny, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO model_usage (id, job_id, model, prompt_tokens, completion_tokens, cost_cny, at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         id,
@@ -597,6 +611,7 @@ export class Store {
         usage.completion_tokens,
         usage.cost_cny,
         usage.at,
+        usage.outcome ?? "accepted",
       );
   }
 

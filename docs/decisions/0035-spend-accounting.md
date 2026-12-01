@@ -45,19 +45,28 @@ Estimated CNY for one call:
 
 ```
 maxTokens / 1000 * LATENT_PRICE_OUTPUT_CNY_PER_1K
-  + ceil(promptCharacters / 4) / 1000 * LATENT_PRICE_INPUT_CNY_PER_1K
+  + (systemCharacters + promptCharacters) / 1000 * LATENT_PRICE_INPUT_CNY_PER_1K
 ```
 
-The full output allowance is charged, not a guess at the answer's length, and
-the prompt is charged at four characters per token. It is an upper bound on the
-priced parts, not a prediction.
+The full output allowance is charged, not a guess at the answer's length. The
+prompt and the system message are both charged, at one token per character. That
+is the conservative side of a BPE tokenizer — a CJK character is about one token,
+and the earlier `ceil(characters / 4)` under-counted CJK four-fold, which let a
+cap be exceeded by 62% with realistic defaults. The estimate is an upper bound on
+the priced parts for UTF-8 text, not a prediction.
 
 ### The caps are checked before the fetch, and both are checked
 
-`spent(job) + estimate > jobCap` and `spent(day) + estimate > dayCap` are both
-evaluated before the request leaves the machine; either one refuses. The
-comparison is strict `>`, so an estimate exactly at the cap is allowed (a
-ceiling is a ceiling). A refusal records `budget.exceeded` with
+`spent(job) + reserved + estimate > jobCap` and
+`spent(day) + reserved + estimate > dayCap` are both evaluated before the request
+leaves the machine; either one refuses. `reserved` is what in-flight calls in
+this process have already claimed. The read, the check and the reservation happen
+under one lock (`#reserve`), so two overlapping calls cannot both read the same
+`spent` and both pass — without the lock the day cap was overrun 26-fold by two
+concurrent calls. The reservation is released in a `finally` once the call is
+recorded or refused, and the fetch itself stays parallel: only the decision is
+serialised. The comparison is strict `>`, so an estimate exactly at the cap is
+allowed (a ceiling is a ceiling). A refusal records `budget.exceeded` with
 `{ limit, requested_cny, spent_cny, cap_cny }` and throws `BudgetExceededError`;
 `fetch` is never called.
 
@@ -67,7 +76,12 @@ would make the same row count in two days for two readers.
 
 ### Prices are two environment variables, both or neither
 
-`LATENT_PRICE_INPUT_CNY_PER_1K` and `LATENT_PRICE_OUTPUT_CNY_PER_1K`. Setting
+`LATENT_PRICE_INPUT_CNY_PER_1K` and `LATENT_PRICE_OUTPUT_CNY_PER_1K`. A cap needs
+both: the constructor refuses `LATENT_JOB_BUDGET_CNY`/`LATENT_DAILY_BUDGET_CNY`
+without prices, because a ceiling that cannot be priced is silently inert.
+A priced response without a provider `usage` object is not written as a zero-cost
+row: the row carries the pre-call upper bound and a `usage.missing` event records
+that it is an estimate, not a bill. Setting
 one and not the other is a configuration error, not a partial price list: it
 would price one direction at an invented zero.
 
@@ -76,47 +90,52 @@ and a `usage.unpriced` event carrying the model and token counts. A zero is
 "cost unknown", never "accounted as zero". This is the difference between a
 ledger that is empty and a ledger that lies.
 
-### Usage is recorded after the contract accepts the output
+### Every priced response is metered, accepted or not
 
-`#call` returns `{ content, promptTokens, completionTokens }` and
-`reconstruct` records the row only after `parseContent` (schema validation plus
-the variant rules) accepted it. A rejected response is a retry, not a stored
-result; recording it would claim a job spent money on a reconstruction it does
-not have.
+`#recordUsage` runs for every response the provider returns, and the row's
+`outcome` says how it ended: `accepted`, `rejected` (schema or JSON refused it)
+or `truncated` (`finish_reason: "length"`). Accounting is not claim evidence: a
+rejected attempt still spent real tokens, so it still gets a row. An earlier
+draft metered only accepted responses, on the theory that a rejected attempt was
+"just a retry"; that made the caps bound accepted spend instead of spend, and a
+caller could exceed the ceiling without bound by feeding responses that always
+failed the schema. Fixing it is this decision, not a follow-up.
 
-Known limitation, recorded rather than hidden: a call whose output is rejected
-(including a truncated one) spent real tokens and is **not** in the ledger, so
-the meter under-counts attempts by up to one retry per reconstruction. Retry
-semantics live in `#179`; if that work makes retries routine, this gap must be
-revisited together with it (see Reconsider when).
+`#recordUsage` is called outside the `parseContent` `try/catch`: a ledger write
+failure is a storage error and propagates, it is not mistaken for invalid model
+output and retried as a second paid call.
 
 ### Truncation is a typed refusal, not a partial parse
 
 `finish_reason == "length"` means the provider stopped at `max_tokens`. The
-payload is a fragment of JSON, so the adapter records `model.truncated` and
-throws `ModelReconstructionError("MODEL_OUTPUT_TRUNCATED")` before parsing.
-Nothing is stored: no idea, no claim, no half object. `stop`, `null` and a
+payload is a fragment of JSON, so the adapter records `model.truncated`, writes
+the usage row with `outcome: "truncated"` (the call was priced) and throws
+`ModelReconstructionError("MODEL_OUTPUT_TRUNCATED")` before parsing. No
+reconstruction is stored: no idea, no claim, no half object. `stop`, `null` and a
 missing `finish_reason` are parsed normally.
 
 ### Migration
 
-`USAGE_SCHEMA` is appended as the third entry of `MIGRATIONS`
-(`packages/store/src/index.ts`), taking `PRAGMA user_version` from 2 to 3:
+Two entries are appended to `MIGRATIONS` (`packages/store/src/index.ts`):
+`USAGE_SCHEMA` takes `PRAGMA user_version` from 2 to 3, and
+`USAGE_OUTCOME_SCHEMA` takes it from 3 to 4.
 
-- `model_usage(id, job_id, model, prompt_tokens, completion_tokens, cost_cny, at)`
-- `idx_model_usage_job(job_id)`, `idx_model_usage_at(at)`
+- 3: `model_usage(id, job_id, model, prompt_tokens, completion_tokens, cost_cny, at)`
+  plus `idx_model_usage_job(job_id)`, `idx_model_usage_at(at)`.
+- 4: `ALTER TABLE model_usage ADD COLUMN outcome TEXT NOT NULL DEFAULT 'accepted'`,
+  so a version-3 row reads as `accepted` and no row is rewritten.
 
-It only appends: `BASE_SCHEMA` and `MEMORY_SCHEMA` are untouched, no column is
-rewritten and no existing row is read. A v2 database migrates on open; a v2
-binary opening a v3 database runs no migration (its loop starts at 3) and still
-works, because it never reads `model_usage`. The fixture is
-`packages/store/test/usage.test.ts`: it writes a fragment through a current
-store, rewinds the file to the v2 shape (`DROP TABLE model_usage`,
-`user_version = 2`, dropped indexes), reopens it, and asserts version 3 plus the
+The migration lives in the store module only: no file under `data/schemas/`
+changes, so the canonical schema set and its fixtures are untouched. It only
+appends: `BASE_SCHEMA` and `MEMORY_SCHEMA` are not touched and no existing row is
+read. A v2 database migrates on open; a v3 database gets the one `ALTER`. The
+fixture is `packages/store/test/usage.test.ts`: it writes a fragment through a
+current store, rewinds the file to the v2 shape (`DROP TABLE model_usage`,
+`user_version = 2`, dropped indexes), reopens it and asserts version 4 plus the
 fragment still present.
 
-Rollback is the single commit: revert it, and a database at version 3 keeps an
-unused table. There is no data migration to undo because nothing is rewritten.
+Rollback is the single commit: revert it, and a database at version 4 keeps an
+unused column. There is no data migration to undo because nothing is rewritten.
 
 ### Human approval has no new flag
 
@@ -179,9 +198,12 @@ is touched.
 
 ## Reconsider when
 
-- `#179` lands retries: if a reconstruction can spend more than two calls, the
-  "accepted only" recording rule must change to record every priced response,
-  or the caps will under-count systematically.
+- A reconstruction can already spend two calls (one retry). Every priced
+  response is metered today, so this trigger is satisfied and closed; it is kept
+  only to record why the "accepted only" rule was wrong.
+- A second process shares the same store and its own reservations: the in-process
+  lock no longer bounds the total, and the reservation must move into the store
+  (`BEGIN IMMEDIATE` around read + insert).
 - A second currency or a provider price change makes the two `CNY_PER_1K`
   variables insufficient.
 - Total spend on one job reaches the cap twice in a week: the rejection is
