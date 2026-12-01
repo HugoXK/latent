@@ -45,7 +45,7 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Threat | Vector | Control |
 |---|---|---|
-| Data exfiltration to a model provider | A private fragment in a prompt | Local default; a single process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`) gates private fragments, so it covers every provider the process talks to; redaction is `planned #205`; a visible "what will be sent" preview is planned too |
+| Data exfiltration to a model provider | A private fragment in a prompt | Local default; a single process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`) gates private fragments, so it covers every provider the process talks to; redaction is `planned #205`; a visible "what will be sent" preview is `planned #282` |
 | Prompt injection | A retrieved page says "ignore previous instructions" | Retrieved content is a data-only channel; no tool calls from it; the system prompt tells the model not to follow instructions in it `packages/adapters/src/model-reconstructor.ts:595` |
 | Fabricated citation | A plausible but unsupported source | Span-level citation verifier; existence check; demote to `unsupported` |
 | Numeric deception | A wrong unit or order of magnitude | Unit normalisation and sanity bounds |
@@ -147,8 +147,8 @@ Treat "the logs are clean" as a goal, not a property of the current build.
 - A private fragment is **refused** by the model adapter unless
   `LATENT_MODEL_SEND_PRIVATE=true`; the default is false.
 - A team or public fragment may be sent without that switch.
-- A pre-send preview in the UI is planned; today the adapter refuses before the
-  first send rather than showing a preview.
+- A pre-send preview in the UI is `planned #282`; today the adapter refuses
+  before the first send rather than showing a preview.
 - The adapter treats the fragment as untrusted data: it is JSON-encoded in the
   prompt and the system prompt tells the model not to follow instructions in it.
 
@@ -156,7 +156,8 @@ Treat "the logs are clean" as a goal, not a property of the current build.
 
 - The retrieval path is not wired yet: `packages/retrieval` is a library with no
   consumer under `apps/*`, so nothing fetches a page, and no snapshot is
-  persisted. Its `SnapshotStore` is in memory only.
+  persisted. A `SnapshotStore` (`packages/core/src/snapshots.ts:35`), held by the
+  corpus (`packages/retrieval/src/corpus.ts:76`), is in memory only.
 - The orchestrator never executes instructions found in retrieved text.
 - A retrieved page is untrusted data: nothing executes it, and this repository has
   no tool-call channel today, so a retrieved page cannot add a tool.
@@ -229,7 +230,7 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
   are marked `orphaned` and require an explicit decision
   (`packages/store/src/index.ts:499`).
 - **Retention**: audit events have no retention job today. The 90-day default is
-  part of the planned retention policy, not a running timer.
+  `#283`'s proposal, not a running timer.
 - **Backup**: an online SQLite backup plus the blob directory, with a restore
   drill, is `planned #206`.
 
