@@ -225,6 +225,13 @@ conditions, status (`verified`, `inferred`, `unsupported`, `unknown`,
 4. **Contradiction** — is there a source that says the opposite?
 5. **Freshness** — is the source still current for the vertical?
 
+The deterministic verifier compares a claim's quantities with every span it
+cites (`packages/core/src/verifier-quantities.ts`): equivalent values across
+units support, a different value or unit vetoes, a unit the gate cannot
+normalize is compared by its literal unit string and otherwise fails closed
+(`UNIT_NOT_COMPARABLE`) rather than falling back to word overlap, and one
+contradicting span vetoes even when another span supports.
+
 A brief cannot contain a `verified` claim without a passing citation check. A
 failed check demotes the claim to `unsupported` and blocks compilation.
 

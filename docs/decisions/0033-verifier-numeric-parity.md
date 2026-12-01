@@ -1,0 +1,160 @@
+# 0033 — Numbers and units are a verifier judgement, and one contradicting span vetoes
+
+- Status: accepted (T3 on the frozen-path axis; a PASS at the tip **and** the
+  owner approval recorded at that tip are the gates)
+- Date: 2026-12-01
+- Owner: HugoXK
+- Issue: #162
+- Decision owner: HugoXK (repository owner), signed through the delegated
+  sprint authority recorded in the PR's `Owner approval — <head sha>` comment;
+  the author does not sign it.
+- Risk tier: **T3**. The card was triaged `risk:T2`, and
+  `docs/code-standards.md:63` lists the verifier under T2, but `:64` makes "a
+  frozen path" T3, `:93` freezes the verifiers, and `AGENTS.md:58-60` requires
+  owner approval for a change to one. This change adds a veto path inside
+  `packages/core/src/verifier.ts`, so the conservative reading — the one ADR
+  `0030` took for the same file — is T3. Nothing in the diff changes the tier
+  downwards: no schema, no migration, but a real widening of what can veto.
+- Numbering: the issue names `0031`, but `0031` is `#288`'s
+  `0031-codeql-required-gate.md` and `0032` is `#185`'s application service
+  layer, both on `main`; this decision takes the next free number.
+
+## Context
+
+`DeterministicClaimVerifier` judged support from words alone. `tokens()`
+(`packages/core/src/verifier.ts:93-100` before this change) drops every token
+shorter than three characters, so `10`, `ng`, `ml`, `mg` and `ug` never reached
+the comparison. A claim that said `10 ng/mL` and a span that said `1000 ng/mL`
+shared `{culture, reached}`, cleared the overlap threshold and were recorded as
+`supported: true`; `10 mg/mL` versus `10 ug/mL` likewise. `units.ts` already had
+`normalizeQuantity`/`compareQuantities`, but `checkNumericClaim` only compared a
+claim with its own bounds, never a claim with its span. Separately, `firstSpan()`
+returned only the first non-empty span, so a claim that carried a supporting
+span and a contradicting span was still `verified` — `sources[]` entries after
+the first were decoration.
+
+Under `AGENTS.md` rule 2 a fluent sentence is not evidence and a fabricated
+citation is a release blocker, so both gaps are defects, not polish.
+
+## Decision
+
+1. **A pure quantity gate between claim and span.**
+   `packages/core/src/verifier-quantities.ts` exports `extractQuantities(text)`
+   (a `<number> <unit>` pair, including `%`, `cfu/mL` and `°C`, with decimals,
+   exponents and thousands separators) and `compareClaimToSpan(claim, span)`,
+   which returns one of `AGREE`, `NUMERIC_MISMATCH`, `UNIT_MISMATCH`,
+   `UNIT_NOT_COMPARABLE` or `NUMERIC_MISSING_IN_SPAN`. It imports only
+   `units.ts`'s `normalizeQuantity`; `units.ts` is not changed.
+2. **Comparable values speak through `normalizeQuantity`.** When both quantities
+   normalize to the same base unit, their base values are compared (relative
+   tolerance `1e-9`). `10 mg/L` and `0.01 g/L` are the same concentration and
+   support; `10 ng/mL` and `1000 ng/mL` are not. When the values differ and the
+   unit strings differ but the base unit is shared, the verdict is
+   `UNIT_MISMATCH` (the claim and span are not stating the same quantity); when
+   the unit strings are the same it is `NUMERIC_MISMATCH`.
+3. **Unnormalizable units are compared by their literal unit string.** `°C`, `%`
+   and `cfu/mL` have no entry in `units.ts`. Same unit string: compare values
+   (`30 °C` vs `37 °C` is `NUMERIC_MISMATCH`). Different unit string: fail closed
+   with `UNIT_NOT_COMPARABLE` (`30 °C` vs `303 K`, `10 %` vs `10 cfu/mL`). No
+   temperature-scale conversion is implemented; an offset guessed wrongly would
+   let `30 °C` support `86 °F`, which is the fabricated-evidence door this gate
+   exists to close.
+4. **Every span is judged and one contradiction vetoes.** `allSpans()` replaces
+   `firstSpan()` in the deterministic verifier. A span that shares too few prose
+   terms is silent (it neither supports nor vetoes), a span with the opposite
+   polarity or another chassis vetoes, a quantity mismatch vetoes, and a claim
+   quantity with no span quantity fails that span closed (`NUMERIC_MISSING_IN_SPAN`).
+   If any span supports and any span vetoes, the claim is `supported: false` and
+   `reason` starts with `CONTRADICTED_BY_SPAN:`; `span_hash` is the vetoing
+   span's hash. A supporting span plus a silent span stays supported.
+5. **No interface change.** `ClaimVerification` keeps its fields and the verifier
+   keeps its name `deterministic-span-v1`. The verdict is carried in the existing
+   `reason` string with a stable literal prefix, and tests assert the prefix, not
+   the sentence.
+6. **Prose overlap is computed after quantities are stripped.** A number is the
+   quantity gate's business, so `stripQuantities()` removes `<number> <unit>`
+   pairs before `tokens()` runs. Without it a two-word claim like `the culture
+   reached 10 ng/mL` would fall below the overlap threshold and the quantity gate
+   would never run (`A6` would read as "neutral").
+7. **`ModelClaimVerifier` is untouched.** It keeps `firstSpan()` and its
+   model-backed judgement; this decision governs the deterministic verifier only.
+
+## Alternatives
+
+- **Keep word overlap and add a numeric check on top of the same span.** That is
+  what failed: `supports()` already ran on one span and had no quantity input.
+  Adding the gate without `allSpans()` would still record a claim as supported
+  while a second span contradicted it.
+- **Support if any span agrees, ignore disagreeing spans.** Rejected. It is the
+  current fabricated-evidence shape; a contradiction is evidence, not noise.
+- **Let a span with no quantity veto.** Rejected, because a source page often
+  states a claim in prose and omits the number; vetoing would demote honest
+  claims. A quantity-free span is silent, and the claim is decided by spans that
+  do state a quantity (B2).
+- **Skip comparison for `°C`/`%`/`cfu` instead of vetoing across unit strings.**
+  Rejected: "cannot compare" must not read as support. The deliberate trade is a
+  **false negative** (`30 °C` versus a legitimate `303.15 K` is unsupported) over
+  a **false positive** (a wrong value passing because the units could not be
+  read). The same reasoning is why `°C↔°F↔K` is left to a later card.
+- **Fall back to the old word overlap when units are uncomparable.** Rejected;
+  that is exactly the fallback A5b forbids, and it would make `UNIT_NOT_COMPARABLE`
+  decorative.
+- **Use a third-party unit library for ranges, word numbers (`ten ng/mL`) and
+  interval arithmetic.** Out of scope: a new dependency, and the card is a
+  verifier tightening, not a units rewrite. A range fails closed rather than
+  being judged on one endpoint: `10–20 ng/mL` leaves the first endpoint
+  unparsed, and an unparsed digit is `UNIT_NOT_COMPARABLE`, never support.
+- **`10 mg/mL` versus `10 ug/mL`: `UNIT_MISMATCH` (A4) or `UNIT_NOT_COMPARABLE`
+  (A5b)?** The issue lists both. Taken as `UNIT_MISMATCH`: both units normalize
+  to `g/L`, so the gate *can* compare them and the difference is real; declaring
+  them incomparable would call a decidable comparison undecidable. This
+  resolution is stated here because the acceptance list contradicts itself.
+
+## Consequences
+
+- A claim whose span omits the number it states is now `unsupported`
+  (`NUMERIC_MISSING_IN_SPAN`) instead of passing on words. This is the intended
+  direction, and it is the one place an existing claim could flip in a corpus
+  that has such spans. The checked-in fixtures have no such claim (one `verified`
+  claim, whose span carries the same value; no multi-span claim anywhere under
+  `data/`), so `data/fixtures/claim/valid.json` verifies unchanged.
+- Determinism is preserved: no model call, no clock read in the gate, no
+  randomness. A fixed-seed property test (`mulberry32(162)`, 200 rounds) asserts
+  equivalents support and orders of magnitude do not, and the same seed
+  reproduces byte-identical output.
+- The gate is narrow on purpose: two quantities in one sentence are compared
+  positionally, so a claim and span that state the same two numbers in opposite
+  order may mismatch. That is a false negative, accepted; ordering prose is not
+  modelled.
+
+## Risk and rollback
+
+**Frozen path.** This change touches `packages/core/src/verifier.ts`, a frozen
+path (`AGENTS.md:58-60`, `docs/code-standards.md:93`), because a span can now
+veto a claim that words alone used to support. It therefore requires the
+repository owner's approval in addition to the PASS at the tip
+(`docs/code-standards.md:64`, `:124-127`); that approval is recorded as an
+`Owner approval — <head sha> — by <signer> (delegated)` comment at the PR tip,
+and no author or reviewer signs it. The `It is not a frozen path …` sentence on
+`docs/code-standards.md:121` does not apply and is deliberately not used: the
+file is the verifier. It does not touch the ledger, the gate engine or the
+promotion rule, and it cannot manufacture support — no new acceptance invents a
+span, and every veto cites the span hash it read.
+
+Risk is a tighter accept set: a claim that used to pass on words alone can now
+fail on a number the span does not carry. That is a false negative by design,
+and the reason prefixes make it traceable. Rollback is one `revert` of this PR:
+`verifier.ts` returns to `firstSpan()` word-overlap support, and
+`verifier-quantities.ts` and the new tests are deleted. No schema change, no
+migration, no data write, no `units.ts` change, no stored `status` recomputation,
+and `pnpm check` is green after the revert.
+
+## Reconsider when
+
+- A vertical pack needs ranges or word numbers, or a real corpus shows
+  `°C↔°F↔K` conversions the gate keeps demoting (that card needs its own red/green
+  tests and an ADR).
+- A source routinely states a number in prose that a span omits and the
+  `NUMERIC_MISSING_IN_SPAN` demotions overwhelm the ledger.
+- `ClaimVerification` gains a structured verdict field, at which point the
+  `reason` prefix convention is retired rather than extended.

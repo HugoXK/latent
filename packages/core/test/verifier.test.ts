@@ -223,3 +223,56 @@ test("a span about a different chassis does not support the claim", async () => 
   assert.equal(result.supported, false);
   assert.equal(applyVerification(swapped, result).status, "unsupported");
 });
+
+test("a span with a different quantity vetoes a claim another span supports", async () => {
+  const verifier = new DeterministicClaimVerifier({ now: () => NOW });
+  const contradicted = claim({
+    text: "The limit of detection is 10 ng/mL.",
+    sources: [
+      {
+        kind: "paper",
+        url: "https://example.org/paper-a",
+        span: "the limit of detection was 10 ng/mL",
+        accessed_at: NOW,
+      },
+      {
+        kind: "paper",
+        url: "https://example.org/paper-b",
+        span: "the limit of detection was 1000 ng/mL",
+        accessed_at: NOW,
+      },
+    ],
+  });
+  const result = await verifier.verify(contradicted);
+  assert.equal(result.supported, false);
+  assert.match(result.reason, /^CONTRADICTED_BY_SPAN:/);
+  assert.equal(
+    result.span_hash,
+    spanHash("the limit of detection was 1000 ng/mL"),
+  );
+});
+
+test("a span with the opposite polarity vetoes a claim another span supports", async () => {
+  const verifier = new DeterministicClaimVerifier({ now: () => NOW });
+  const contradicted = claim({
+    text: "The ArsR repressor does not respond to arsenite.",
+    sources: [
+      {
+        kind: "paper",
+        url: "https://example.org/paper-a",
+        span: "The ArsR repressor does not respond to arsenite",
+        accessed_at: NOW,
+      },
+      {
+        kind: "paper",
+        url: "https://example.org/paper-b",
+        span: "The ArsR repressor responds to arsenite",
+        accessed_at: NOW,
+      },
+    ],
+  });
+  const result = await verifier.verify(contradicted);
+  assert.equal(result.supported, false);
+  assert.equal(applyVerification(contradicted, result).status, "unsupported");
+  assert.match(result.reason, /^CONTRADICTED_BY_SPAN: POLARITY_MISMATCH:/);
+});
