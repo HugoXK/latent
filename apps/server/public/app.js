@@ -1,38 +1,10 @@
+import { createRenderers } from "./lib/render.js";
+
 const $ = (selector, root = document) => root.querySelector(selector);
 
-function el(tag, attrs = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs || {})) {
-    if (value === null || value === undefined || value === false) continue;
-    if (key === "class") node.className = value;
-    else if (key === "text") node.textContent = value;
-    else if (key === "dataset") Object.assign(node.dataset, value);
-    else if (key === "value") node.value = value;
-    else if (key.startsWith("on") && typeof value === "function") {
-      node.addEventListener(key.slice(2), value);
-    } else if (value === true) node.setAttribute(key, "");
-    else node.setAttribute(key, String(value));
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined || child === false) continue;
-    node.append(child.nodeType ? child : document.createTextNode(String(child)));
-  }
-  return node;
-}
-
-function clear(node) {
-  node.replaceChildren();
-  return node;
-}
-
-function safeUrl(value) {
-  try {
-    const url = new URL(String(value));
-    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
-  } catch {
-    return null;
-  }
-}
+// The DOM writers and the ledger/brief renderers live in `lib/render.js` so
+// `node --test` can call them with a fake document; this page passes the real one.
+const { el, clear, safeUrl, num, renderLedger, renderBrief } = createRenderers(document);
 
 /* ------------------------------------------------------------------ state */
 
@@ -125,8 +97,6 @@ async function api(path, options = {}) {
 
 const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const stampFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-const num = (value, digits = 2) =>
-  typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
 const pct = (value) => (typeof value === "number" ? `${(value * 100).toFixed(0)}%` : "—");
 
 function date(value) {
@@ -422,7 +392,7 @@ function renderIdea() {
 
   renderAssumptions(idea, constraint);
   renderQuestion(next_question, blocking || [], constraint);
-  renderLedger(claims);
+  renderLedger(claims, state.brief);
   renderGates(gates);
   renderBriefTab();
 }
@@ -617,46 +587,6 @@ async function decideAssumption(assumptionId, status) {
 
 /* ------------------------------------------------------------------ ledger */
 
-function renderLedger(claims) {
-  const box = clear($("#tab-ledger"));
-  if (!claims.length) {
-    box.append(el("p", { class: "hint", text: "No claim recorded. A claim without a source would be a guess; it is shown in the margin instead." }));
-    return;
-  }
-  for (const claim of claims) {
-    const sources = el("div", { class: "claim-sources" });
-    for (const source of claim.sources || []) {
-      const href = safeUrl(source.url);
-      if (href) {
-        sources.append(el("a", {
-          href,
-          target: "_blank",
-          rel: "noreferrer noopener",
-          text: source.title || source.kind,
-        }));
-      } else {
-        sources.append(el("span", { text: `${source.kind} · ${source.url}` }));
-      }
-    }
-    if ((claim.sources || []).length === 0) {
-      sources.append(el("span", { text: "no source" }));
-    }
-    box.append(
-      el("div", { class: "claim" },
-        el("span", { class: "claim-status", dataset: { status: claim.status }, text: claim.status }),
-        el("div", {},
-          el("p", { text: claim.text }),
-          sources,
-          (claim.contradictions || []).length
-            ? el("p", { class: "hint", text: `${claim.contradictions.length} contradiction(s) recorded` })
-            : null,
-        ),
-        el("span", { class: "claim-conf" }, num(claim.confidence), el("small", { text: ` ${claim.confidence_basis || ""}` })),
-      ),
-    );
-  }
-}
-
 /* ------------------------------------------------------------------ gates */
 
 function renderGates(gates) {
@@ -739,77 +669,13 @@ function renderBriefTab() {
     );
     return;
   }
-  renderBrief(brief, box);
-}
-
-function renderBrief(brief, box) {
-  const article = el("div", { class: "brief" });
-  article.append(el("p", { class: "brief-one-liner", text: brief.one_liner }));
-  article.append(
-    el("section", {}, el("h3", { text: "Problem" }), el("p", { text: brief.problem.text })),
-    el("section", {}, el("h3", { text: "Approach" }), el("p", { text: brief.approach.text })),
-  );
-  if (brief.evidence.length) {
-    article.append(
-      el("section", {}, el("h3", { text: "Evidence" }),
-        el("ul", {}, ...brief.evidence.map((item) => el("li", { text: item }))),
-      ),
-    );
-  }
-  if (brief.risks.length) {
-    const table = el("table", { class: "brief-table" });
-    table.append(el("thead", {}, el("tr", {},
-      el("th", { text: "risk" }),
-      el("th", { text: "trigger" }),
-      el("th", { text: "fallback" }),
-    )));
-    const body = el("tbody");
-    for (const risk of brief.risks) {
-      body.append(el("tr", {},
-        el("td", { text: risk.risk }),
-        el("td", { text: risk.trigger }),
-        el("td", { text: risk.fallback }),
-      ));
-    }
-    table.append(body);
-    article.append(el("section", {}, el("h3", { text: "Risks" }), table));
-  }
-  if (brief.unknowns.length) {
-    article.append(
-      el("section", {}, el("h3", { text: "Unknowns" }),
-        el("ul", {}, ...brief.unknowns.map((item) => el("li", { text: item }))),
-      ),
-    );
-  }
-  if (brief.next_steps.length) {
-    article.append(
-      el("section", {}, el("h3", { text: "Next steps" }),
-        el("ul", {}, ...brief.next_steps.map((item) => el("li", { text: item }))),
-      ),
-    );
-  }
-  if (brief.validators?.length) {
-    const validators = el("div", { class: "validators" });
-    for (const validator of brief.validators) {
-      validators.append(el("span", {
-        class: "validator",
-        dataset: { status: validator.status },
-        text: `${validator.name} ${validator.status}`,
-      }));
-    }
-    article.append(el("section", {}, el("h3", { text: "Validators" }), validators));
-  }
-
-  const markdown = briefMarkdown(brief);
-  const actions = el("div", { class: "brief-actions" });
-  actions.append(
-    el("button", { type: "button", class: "primary", text: "Markdown", onclick: () => download(`${slug(brief.one_liner)}.md`, markdown, "text/markdown") }),
-    el("button", { type: "button", text: "JSON", onclick: () => download(`${slug(brief.one_liner)}.json`, JSON.stringify(brief, null, 2), "application/json") }),
-    el("button", { type: "button", text: "Print", onclick: () => window.print() }),
-    el("button", { type: "button", text: "Recompile", onclick: compileBrief }),
-  );
-  article.append(actions);
-  box.append(article);
+  renderBrief(brief, box, {
+    markdown: (value) => briefMarkdown(value),
+    download,
+    slug,
+    print: () => window.print(),
+    recompile: compileBrief,
+  });
 }
 
 function briefMarkdown(brief) {

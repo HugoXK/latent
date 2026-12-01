@@ -24,6 +24,14 @@ test("UI: static document, assets and a real 404", async () => {
     assert.equal(js.statusCode, 200);
     assert.match(String(js.headers["content-type"]), /javascript/);
 
+    // The renderers are a module the page imports; without this route the console
+    // white-screens, so the asset is part of the acceptance surface.
+    const render = await app.inject({ method: "GET", url: "/assets/lib/render.js" });
+    assert.equal(render.statusCode, 200);
+    assert.match(String(render.headers["content-type"]), /javascript/);
+    assert.match(render.body, /createRenderers/);
+    assert.match(index.body, /id="ledger-counts"/);
+
     const css = await app.inject({ method: "GET", url: "/assets/style.css" });
     assert.equal(css.statusCode, 200);
     assert.match(String(css.headers["content-type"]), /text\/css/);

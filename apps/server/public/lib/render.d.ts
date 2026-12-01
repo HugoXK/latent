@@ -1,0 +1,14 @@
+/* Types for the console renderers. The module is plain ESM served to the browser;
+   this declaration only exists so `tsc --noEmit` can type the node test that
+   imports it. It is not served: STATIC_ROUTES lists assets one by one. */
+
+export interface Renderers {
+  el(tag: string, attrs?: Record<string, unknown>, ...children: unknown[]): any;
+  clear(node: any): any;
+  safeUrl(value: unknown): string | null;
+  num(value: unknown, digits?: number): string;
+  renderLedger(claims: any[], brief?: any): void;
+  renderBrief(brief: any, box: any, actions?: Record<string, any>): void;
+}
+
+export function createRenderers(doc?: any): Renderers;

@@ -10,6 +10,10 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
 
 ### Added
 
+- The claim ledger shows the evidence behind each claim (`verified_at`, `verifier`,
+  per-source `url`/`title`/`span`/`snapshot_hash`), lists contradictions one by one,
+  and counts `N claims · M unknowns`; renderers move to
+  `apps/server/public/lib/render.js` so they are testable without a browser.
 - Information-gain interviewer: `ConstraintState`, a 10-question iGEM bank with a
   blocking set, `nextQuestion` / `blockingQuestions` / `isReadyForVerification`,
   and a `constraint_states` table in the store.

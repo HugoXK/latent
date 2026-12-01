@@ -390,6 +390,45 @@ a { color: var(--grease); }
 .claim-sources a { color: var(--graphite); text-decoration: underline; text-underline-offset: 2px; }
 .claim-conf { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 13px; color: var(--graphite); }
 
+/* Evidence, spelled out. A claim is only as good as the span and snapshot a
+   reader can check, so the block is collapsed by default (native <details>:
+   Enter/Space work without script) and every field gets a label. */
+.claim-evidence { margin-top: 6px; }
+.claim-evidence > summary {
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--graphite);
+  cursor: pointer;
+  width: max-content;
+}
+.claim-evidence > summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.claim-evidence p { font-family: var(--mono); font-size: 9.5px; line-height: 1.5; }
+.claim-verified { margin: 6px 0 0; display: grid; gap: 2px; }
+.claim-source-list { margin-top: 6px; display: grid; gap: 8px; }
+.claim-source { border-left: 1px solid var(--rule); padding-left: 8px; display: grid; gap: 1px; }
+.claim-source-head { margin: 0 0 2px; word-break: break-all; }
+.claim-field { margin: 0; display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 6px; }
+.claim-label {
+  font-size: 8.5px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--graphite);
+}
+.claim-link-blocked { color: var(--grease); }
+.claim-contradictions-title { margin: 8px 0 0; color: var(--grease); }
+.claim-counts {
+  margin: 10px 0 0;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: .06em;
+  color: var(--graphite);
+}
+.claim-unknowns { margin-top: 18px; border-top: 1px solid var(--rule); padding-top: 10px; }
+.claim-unknowns h3 { margin: 0 0 4px; }
+.claim-unknowns ul { margin: 0; padding-left: 16px; font-family: var(--mono); font-size: 10px; }
+
 /* ------------------------------------------------------------------ gates */
 
 .gate {
