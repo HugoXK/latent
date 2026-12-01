@@ -131,8 +131,11 @@ the frozen gate engine, the same analysis `0025-review-gate-tilde-fence.md` used
   direction is fail-closed (the material never scores) and the close rule is
   unchanged; removing the asymmetry means changing the close rule, which is a
   separate decision. A second case: a list item interrupted by a lazy continuation
-  line (a paragraph line outdented past the content column) pops the item, which can
-  make a following four-space line code rather than content — again fail-closed.
+  line (a paragraph line outdented past the content column) pops the item, so its
+  following four-space line is read as code at the margin and a margin `Verdict:`
+  scores — the accepting direction, not fail-closed. GFM reaches the same `PASS`
+  because the fence ends with its containing block: the answer agrees, the route
+  differs. `test_review_gate_container_outdent.py` pins this and the control.
 - **Rollback.** One function and one helper in one file, plus a new test file, an
   ADR and a changelog fragment. Reverting restores `dbcb344c` behaviour, including
   the false red, which is strictly safer than a false PASS. No schema, no data, no

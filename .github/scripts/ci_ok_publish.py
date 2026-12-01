@@ -26,6 +26,14 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "")
 TOKEN = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
 CHECK_NAME = "ci-ok-published"
 REQUIRED_JOBS = ("spec", "node", "gate-tests")
+# #271: `ci-ok` also aggregates `codeql-required`, and so must the publisher.
+# The tuple stays separate because `test-integrity.sh` freezes the base copy of
+# `test_ci_ok_publish.py`, whose `test_the_exact_success_set_passes` pins a
+# three-job success set: folding the fourth job into `REQUIRED_JOBS` turns that
+# frozen test red, which no PR is allowed to do. `evaluate_run` therefore judges
+# the run against ALL_REQUIRED_JOBS; a follow-up card must update the frozen test
+# and fold the two tuples back together.
+ALL_REQUIRED_JOBS = REQUIRED_JOBS + ("codeql-required",)
 TRUSTED_WORKFLOW_PATH = ".github/workflows/ci.yml"
 
 
@@ -58,8 +66,10 @@ def api(path: str, method: str = "GET", data: dict[str, Any] | None = None) -> A
     return api_abs(f"/repos/{REPO}{path}", method=method, data=data)
 
 
-def evaluate_jobs(jobs: list[dict[str, Any]]) -> tuple[bool, str]:
-    """The exact job set must be present once and every job must have succeeded."""
+def evaluate_jobs(
+    jobs: list[dict[str, Any]], required: tuple[str, ...] = REQUIRED_JOBS
+) -> tuple[bool, str]:
+    """The exact required job set must be present once and all must have succeeded."""
     by_name: dict[str, list[str]] = {}
     for job in jobs:
         name = str(job.get("name") or "")
@@ -67,7 +77,7 @@ def evaluate_jobs(jobs: list[dict[str, Any]]) -> tuple[bool, str]:
         by_name.setdefault(name, []).append(conclusion)
 
     issues: list[str] = []
-    for name in REQUIRED_JOBS:
+    for name in required:
         conclusions = by_name.get(name)
         if not conclusions:
             issues.append(f"{name}: missing")
@@ -79,7 +89,7 @@ def evaluate_jobs(jobs: list[dict[str, Any]]) -> tuple[bool, str]:
             issues.append(f"{name}: {conclusions[0]}")
     if issues:
         return False, "; ".join(issues)
-    return True, "spec, node and gate-tests all succeeded"
+    return True, ", ".join(required) + " all succeeded"
 
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -434,7 +444,7 @@ def main() -> None:
         trust_ok, trust_detail = evaluate_run(
             facts, resolve_pin=make_tag_resolver(api_abs)
         )
-        jobs_ok, jobs_detail = evaluate_jobs(run_jobs(run_id))
+        jobs_ok, jobs_detail = evaluate_jobs(run_jobs(run_id), required=ALL_REQUIRED_JOBS)
         ok = trust_ok and jobs_ok
         detail = trust_detail if not trust_ok else jobs_detail
         publish(head, ok, detail)

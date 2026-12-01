@@ -141,21 +141,71 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: bash .github/scripts/gate-tests.sh "$BASE_SHA"
 
+  # Require the `CodeQL` check-run for this pull request head. The codeql
+  # workflow is separate, so its result cannot be a `needs:` dependency; the
+  # script reads the check-run the API attaches to the head sha (ADR 0031).
+  codeql-required:
+    name: codeql-required
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - name: Checkout the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          path: base
+      - name: Checkout the head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: head
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Require a successful CodeQL check-run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+        run: |
+          script="base/.github/scripts/codeql_required.py"
+          if [ ! -f "$script" ]; then
+            echo "bootstrap: base has no $script; using the head copy"
+            script="head/.github/scripts/codeql_required.py"
+          fi
+          python3 "$script"
+
   # Bootstrap aggregate: branch protection still requires this `ci-ok` context.
   # ci-ok-publish.yml publishes the trusted `ci-ok-published` context; once
   # protection requires that name, a follow-up PR retires this job.
+  # The aggregator uses a fixed list in ci_ok.py, not this job's `env:` block, so
+  # a job deleted from `needs` is reported as missing instead of silently green.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [spec, node, gate-tests]
+    needs: [spec, node, gate-tests, codeql-required]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Checkout the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          path: base
+      - name: Checkout the head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: head
       - name: Every required job passed
         env:
-          SPEC: ${{ needs.spec.result }}
-          NODE: ${{ needs.node.result }}
-          GATE_TESTS: ${{ needs.gate-tests.result }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "spec=$SPEC node=$NODE gate-tests=$GATE_TESTS"
-          [ "$SPEC" = success ] && [ "$NODE" = success ] && [ "$GATE_TESTS" = success ]
+          script="base/.github/scripts/ci_ok.py"
+          if [ ! -f "$script" ]; then
+            echo "bootstrap: base has no $script; using the head copy"
+            script="head/.github/scripts/ci_ok.py"
+          fi
+          python3 "$script"
