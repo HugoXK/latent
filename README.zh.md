@@ -37,6 +37,7 @@
 - [五个原语](#五个原语)
 - [它如何工作](#它如何工作)
 - [快速开始](#快速开始)
+- [接触印相](#接触印相)
 - [设计原则](#设计原则)
 - [垂直场景](#垂直场景)
 - [已有工作与证据](#已有工作与证据)
@@ -212,6 +213,27 @@ pnpm latent develop <fragment-id>
 3. [docs/prior-art.md](docs/prior-art.md) —— 已有工作，以及为什么不一样。
 4. [docs/vertical-igem.md](docs/vertical-igem.md) —— 第一个端到端垂直场景。
 5. [docs/roadmap.md](docs/roadmap.md) —— 接下来做什么，怎么判定。
+
+## 接触印相
+
+`apps/server/public/` 是一个无需构建的控制台，由 API 进程直接提供。规范路径是
+`/ui`，`/` 是别名：
+
+```sh
+pnpm dev
+# 打开 http://127.0.0.1:4310/
+```
+
+它的比喻是一张接触印相：每个碎片是底片条上的一格，选中一格打开的是单个想法的
+工作台，而不是一墙卡片。工作台给出三个复原版本、假设台账、带置信依据的 claim
+台账、gate 栈，以及那个最能消除不确定性的下一个问题。回答通过约束路由写回，
+所以这张纸记录的是做过的决定，而不是现有什么的仪表盘。
+
+所有请求都走文档里的 `/v1` 路由——`fragments`、`ideas`，以及包含 `brief` 和
+`next_question` 的 idea bundle。页面发送 `default-src 'self'`，不从别处加载字体
+或脚本，键盘可完整操作，在 375 px 下依然可用，并尊重
+`prefers-reduced-motion`。它不在服务端存任何东西，也不持有 token：API 仍是
+回环工具。
 
 ## 设计原则
 

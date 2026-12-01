@@ -3,7 +3,7 @@
   "info": {
     "title": "Latent local API",
     "version": "0.2.0-alpha.1",
-    "description": "The local, loopback-only API, describing the twelve operations this server serves today. It has no authentication yet: token scopes, bearer auth and the 401/403 responses are a target tracked in #164. Five further operations from the priors stack (priors, calibration, outcome capture, outcome listing and constraint undo) are tracked in #262. The canonical object schemas live in data/schemas/ and are referenced below.",
+    "description": "The local, loopback-only API, describing the fourteen operations this server serves today. It has no authentication yet: token scopes, bearer auth and the 401/403 responses are a target tracked in #164. Five further operations from the priors stack (priors, calibration, outcome capture, outcome listing and constraint undo) are tracked in #262. The canonical object schemas live in data/schemas/ and are referenced below.",
     "license": {
       "name": "Apache-2.0"
     }
@@ -268,6 +268,56 @@
       }
     },
     "/v1/fragments": {
+      "get": {
+        "tags": [
+          "fragments"
+        ],
+        "operationId": "listFragments",
+        "summary": "List the fragments a contact sheet can show",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fragments, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_cursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Fragment"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "fragments"
@@ -350,6 +400,75 @@
       }
     },
     "/v1/ideas": {
+      "get": {
+        "tags": [
+          "ideas"
+        ],
+        "operationId": "listIdeas",
+        "summary": "List developed ideas for the contact sheet",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "fragment",
+                "developed",
+                "incubating",
+                "verifying",
+                "viable",
+                "parked",
+                "killed",
+                "briefed",
+                "learned"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ideas, most recently updated first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_cursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Idea"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "ideas"

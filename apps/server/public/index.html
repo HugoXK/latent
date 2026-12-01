@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Latent — develop an idea</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<a class="skip" href="#stage">Skip to the stage</a>
+
+<header class="top">
+  <div class="brand">
+    <span class="wordmark">latent</span>
+    <span class="cn">显影</span>
+  </div>
+  <p class="tagline">Don’t generate. Develop.</p>
+  <div class="top-actions">
+    <button type="button" class="quiet" id="access-toggle" aria-expanded="false" aria-controls="access">Access</button>
+    <button type="button" class="primary" id="capture-toggle" aria-expanded="false" aria-controls="capture">Capture a fragment</button>
+  </div>
+</header>
+
+<section class="access" id="access" hidden aria-labelledby="access-title">
+  <h2 id="access-title">Local access</h2>
+  <p>The API may require a bearer token. Same-origin deployments inject it; local use needs one paste. It is kept in this tab and never written into the page.</p>
+  <form id="token-form">
+    <label for="token">Bearer token</label>
+    <div class="row">
+      <input id="token" type="password" autocomplete="off" spellcheck="false">
+      <button type="submit" class="primary">Use token</button>
+      <button type="button" class="quiet" id="token-clear">Clear</button>
+    </div>
+    <label class="check"><input type="checkbox" id="token-remember"> Remember on this device</label>
+  </form>
+</section>
+
+<section class="capture" id="capture" hidden aria-labelledby="capture-title">
+  <p class="kicker">New frame</p>
+  <h2 id="capture-title">A half-thought is enough.</h2>
+  <form id="capture-form">
+    <label class="sr-only" for="fragment-text">Fragment</label>
+    <textarea id="fragment-text" rows="3" placeholder="soil microbial biosensor for heavy metals in urban gardens" spellcheck="true"></textarea>
+    <div class="capture-row">
+      <label>privacy
+        <select id="privacy">
+          <option value="private">private</option>
+          <option value="team">team</option>
+          <option value="public">public</option>
+        </select>
+      </label>
+      <label>team BSL
+        <select id="bsl">
+          <option value="">unspecified</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+        </select>
+      </label>
+      <button type="submit" class="primary" id="develop">Develop</button>
+    </div>
+    <p class="note" id="capture-note" role="status" aria-live="polite"></p>
+  </form>
+</section>
+
+<nav class="sheet" aria-label="Contact sheet">
+  <ol class="frames" id="frames"></ol>
+  <p class="sheet-empty" id="sheet-empty" hidden>
+    No frames yet. A fragment is the first exposure; select one and press Develop.
+    Try <button type="button" class="example" data-example="soil microbial biosensor for heavy metals in urban gardens">a biosensor</button>,
+    <button type="button" class="example" data-example="a low-cost air quality network run by a school">a school network</button>, or
+    <button type="button" class="example" data-example="an open protocol for sharing negative lab results">an open protocol</button>.
+  </p>
+</nav>
+
+<main class="stage" id="stage" tabindex="-1">
+  <p class="note" id="stage-status" role="status" aria-live="polite"></p>
+  <section class="stage-empty" id="stage-empty">
+    <p class="kicker">The darkroom</p>
+    <h1>Select a frame to develop it.</h1>
+    <p>A frame is a fragment or an idea. The stage shows one at a time; the margin keeps the guesses visible instead of hiding them in a prompt.</p>
+  </section>
+
+  <article class="fragment-view" id="fragment-view" hidden>
+    <p class="kicker" id="fragment-code"></p>
+    <h1>Fragment</h1>
+    <blockquote id="fragment-text-view"></blockquote>
+    <dl class="meta" id="fragment-meta"></dl>
+    <button type="button" class="primary" id="develop-fragment">Develop this fragment</button>
+    <p class="note" id="fragment-note" role="status" aria-live="polite"></p>
+  </article>
+
+  <article class="idea" id="idea" hidden>
+    <header class="idea-head">
+      <p class="kicker" id="frame-code"></p>
+      <h1 id="idea-title"></h1>
+      <p class="one-liner" id="idea-one-liner"></p>
+      <div class="idea-meta" id="idea-meta"></div>
+    </header>
+
+    <div class="stage-grid">
+      <section class="hypotheses" aria-labelledby="hypotheses-title">
+        <h2 id="hypotheses-title">Exposures</h2>
+        <p class="hint">Each reconstruction carries its own confidence. None of them is the idea by default.</p>
+        <ol id="hypotheses"></ol>
+      </section>
+
+      <aside class="margin" aria-labelledby="margin-title">
+        <h2 id="margin-title">Margin</h2>
+        <p class="hint">Guesses are written here until a person confirms or refutes them.</p>
+        <div id="assumptions"></div>
+        <section class="question" id="question" aria-live="polite"></section>
+      </aside>
+    </div>
+
+    <nav class="tabs" aria-label="Idea detail">
+      <button type="button" data-tab="ledger" aria-current="page">Ledger</button>
+      <button type="button" data-tab="gates">Gates</button>
+      <button type="button" data-tab="brief">Brief</button>
+    </nav>
+
+    <section class="tab-panel" id="tab-ledger" aria-label="Claim ledger"></section>
+    <section class="tab-panel" id="tab-gates" aria-label="Gate board" hidden></section>
+    <section class="tab-panel" id="tab-brief" aria-label="Brief" hidden></section>
+  </article>
+</main>
+
+<footer class="colophon">
+  <p>Latent reconstructs, shows what it guessed, and compiles a brief. It does not invent a fact to fill a gap.</p>
+</footer>
+
+<script type="module" src="/assets/app.js"></script>
+</body>
+</html>

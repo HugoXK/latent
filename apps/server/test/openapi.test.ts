@@ -66,6 +66,12 @@ function actualRoutes(app: ReturnType<typeof buildServer>): string[] {
     segments.length = depth + 1;
     if (!methods) continue;
     const path = normalizePath(segments.slice(0, depth + 1).join(""));
+    // The no-build console is HTML and static assets served by the same
+    // process. It is a browser entry, not a JSON API operation, so it stays
+    // out of the OpenAPI contract while the route tree is the source of truth
+    // for every /v1 operation below.
+    if (/^\/(?:index\.html|ui(?:\/|$)|assets\/|favicon\.svg$)/.test(path)) continue;
+    if (path === "/") continue;
     for (const method of methods.split(",").map((item) => item.trim())) {
       if (method === "" || method === "HEAD") continue;
       routes.push(`${method.toLowerCase()} ${path}`);

@@ -180,6 +180,16 @@ export class Store {
     return parse<Fragment>(row);
   }
 
+  listFragments(limit = 200): Fragment[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT data FROM fragments WHERE deleted_at IS NULL
+         ORDER BY captured_at DESC, id DESC LIMIT ?`,
+      )
+      .all(limit) as Row[];
+    return rows.map((r) => JSON.parse(r.data) as Fragment);
+  }
+
   // --- ideas ---------------------------------------------------------------
 
   putIdea(idea: Idea): void {

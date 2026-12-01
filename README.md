@@ -49,6 +49,7 @@ person or an agent.
 - [Five primitives](#five-primitives)
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
+- [The contact sheet](#the-contact-sheet)
 - [Design principles](#design-principles)
 - [Verticals](#verticals)
 - [Prior art and evidence](#prior-art-and-evidence)
@@ -262,6 +263,31 @@ Read the spec in this order:
 3. [docs/prior-art.md](docs/prior-art.md) — what exists, and why this is different.
 4. [docs/vertical-igem.md](docs/vertical-igem.md) — the first end-to-end vertical.
 5. [docs/roadmap.md](docs/roadmap.md) — what ships next and how it is judged.
+
+## The contact sheet
+
+`apps/server/public/` ships a no-build console served by the API process. `/ui`
+is the canonical path and `/` is an alias:
+
+```sh
+pnpm dev
+# open http://127.0.0.1:4310/
+```
+
+The metaphor is a contact sheet: every fragment is a frame on the strip, and
+selecting one opens a single-idea workbench rather than a grid of cards. The
+workbench shows the three reconstructions, the assumption ledger, the claim
+ledger with its confidence basis, the gate stack, and the next question that
+would collapse the most uncertainty. Answers are written back through the
+constraint route, so the sheet is a record of what was decided, not a dashboard
+of what exists.
+
+Every request goes to the documented `/v1` routes — `fragments`, `ideas` and the
+idea bundle including `brief` and `next_question`. The page sets
+`default-src 'self'`, loads no fonts or scripts from anywhere else, is
+keyboard-navigable, and stays usable at 375 px with `prefers-reduced-motion`
+respected. It stores nothing server-side and holds no token: the API remains a
+loopback tool.
 
 ## Design principles
 
