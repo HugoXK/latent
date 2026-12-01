@@ -43,3 +43,26 @@ pairwise comparison; report disagreement; do not ship a single judge as truth.
 Fledge's lesson: optimise for the artifact a reviewer needs (one PR), not the demo.
 For Latent the artifact is one brief or spec, with its provenance. **Constraint:**
 no feature ships without a named artifact and a validator.
+
+## 2026-11-30 — A merged gate test is immutable; its fixtures are not a census
+
+`gate-tests.sh:15` runs `test-integrity.sh` before every gate-test run, and
+`test-integrity.sh:16-20` fails any pull request whose head differs from the base
+at a `test_*.py` — a one-character correction included. So a gate test freezes the
+moment it merges, even when it is demonstrably incomplete:
+`.github/scripts/test_written_by_contract.py:52` has no `"Latent Dev 2"` entry
+while merged PR bodies carry at least four bare `Written-by: Latent Dev 2` lines
+(`#233` 04:30:09Z, `#235` 05:06:08Z, `#245` 07:40:52Z, `#255` 08:24:47Z) and eight
+decorated ones (`(Developer)` in `#99 #110 #114 #122 #142 #144 #147`, `(HugoXK)` in
+`#261`), and adding the value is the change that makes the PR red. The population
+moves while it is being counted: `#255` opened at 08:02:55Z and its body was edited
+at 08:05:50Z. The census is not recoverable from the tree either: at `a6745e6f`,
+`main`'s 85 commit messages carry 6 `Written-by:` lines, while the tuple's own
+docstring counts 33 occurrences across merged pull requests on 2026-11-30 — the
+complete source is the GitHub PR API, which a gate test may not call, and a
+checked-in copy would be the same unregenerable list one level down.
+The ruling on attribution itself is `docs/decisions/0026-review-policy-authors.md:19`;
+the tuple is "not validated", not "fixed here". **Constraint:** do not read a
+gate-test fixture as an exhaustive census, and do not put a completeness claim on a
+tuple you cannot regenerate — a correction belongs in a later base, never in the PR
+that needs it.
