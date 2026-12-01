@@ -1,0 +1,620 @@
+import { BiosafetyError } from "./biosafety.js";
+import { compileBrief as compileBriefDocument } from "./compiler.js";
+import {
+  ConstraintError,
+  answerConstraint as applyConstraintAnswer,
+  blockingQuestions,
+  createConstraintState,
+  findQuestion,
+  nextQuestion as selectNextQuestion,
+  questionKind,
+} from "./constraints.js";
+import type { ConstraintState, QuestionDefinition } from "./constraints.js";
+import { develop as developIdea } from "./develop.js";
+import { verifyEvidence } from "./evidence.js";
+import { decideGate as applyGateDecision } from "./gates.js";
+import { newId } from "./ids.js";
+import { developEdges } from "./memory.js";
+import type { Reconstructor } from "./ports.js";
+import { transition } from "./state.js";
+import type {
+  Brief,
+  Claim,
+  Fragment,
+  Gate,
+  GateStatus,
+  Idea,
+  IdeaStatus,
+  MemoryEdge,
+  Privacy,
+} from "./types.js";
+import type { VerticalPack } from "./vertical.js";
+import { DeterministicClaimVerifier } from "./verifier.js";
+
+/**
+ * The subset of `@latent/store` the use cases need. It is declared here so
+ * `@latent/core` stays free of a dependency on the concrete store; a `Store`
+ * instance satisfies it structurally.
+ */
+export interface ApplicationStore {
+  putFragment(fragment: Fragment): void;
+  getFragment(id: string): Fragment | null;
+  putIdea(idea: Idea): void;
+  getIdea(id: string): Idea | null;
+  putClaims(ideaId: string, claims: Claim[]): void;
+  listClaims(ideaId: string): Claim[];
+  putGates(ideaId: string, gates: Gate[]): void;
+  listGates(ideaId: string): Gate[];
+  putBrief(brief: Brief): void;
+  getBriefByIdea(ideaId: string): Brief | null;
+  putConstraintState(ideaId: string, state: ConstraintState): void;
+  getConstraintState(ideaId: string): ConstraintState | null;
+  putEdge(edge: MemoryEdge): void;
+  appendEvent(type: string, subject: string, data?: unknown, at?: string): string;
+  listFragments(limit?: number): Fragment[];
+  listIdeas(status?: IdeaStatus): Idea[];
+  counts(): ApplicationCounts;
+}
+
+export interface ListIdeasOptions {
+  status?: IdeaStatus;
+  limit?: number;
+}
+
+export interface ListIdeasView {
+  items: Idea[];
+}
+
+export interface ApplicationCounts {
+  fragments: number;
+  ideas: number;
+  claims: number;
+  gates: number;
+  briefs: number;
+  constraints: number;
+}
+
+export type NotFoundKind = "fragment" | "idea" | "assumption" | "gate" | "brief";
+
+/** A lookup miss at the service boundary; the caller maps it to 404 / exit 2. */
+export class ApplicationNotFoundError extends Error {
+  readonly kind: NotFoundKind;
+  readonly id: string;
+
+  constructor(kind: NotFoundKind, id: string, message?: string) {
+    super(message ?? `${kind} not found: ${id}`);
+    this.name = "ApplicationNotFoundError";
+    this.kind = kind;
+    this.id = id;
+  }
+}
+
+/** An invalid use-case argument; the caller maps it to 400 / exit 1. */
+export class ApplicationValidationError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "ApplicationValidationError";
+    this.code = code;
+  }
+}
+
+export interface ApplicationOptions {
+  store: ApplicationStore;
+  reconstructor: Reconstructor;
+  vertical: VerticalPack;
+  /** Injectable clock so a test can pin every timestamp in one use case. */
+  clock?: () => string;
+}
+
+export interface CaptureOptions {
+  privacy?: Privacy;
+  source?: string;
+  at?: string;
+}
+
+export interface DevelopOptions {
+  teamBsl?: number;
+}
+
+export type GateDecisionInput = "pass" | "fail" | "unknown" | "waive";
+
+export interface DecideAssumptionOptions {
+  refute?: boolean;
+}
+
+export interface DecideAssumptionsOptions extends DecideAssumptionOptions {
+  all: true;
+}
+
+export interface DecideGateOptions {
+  reason?: string | null;
+}
+
+export interface ConstraintAnswerView {
+  idea_id: string;
+  variable: string;
+  value: unknown;
+  state: ConstraintState;
+  blocking: string[];
+  question: QuestionDefinition | null;
+}
+
+export interface ConstraintView {
+  idea_id: string;
+  state: ConstraintState;
+  ready: boolean;
+  blocking: string[];
+  question: QuestionDefinition | null;
+}
+
+export interface IdeaView {
+  idea: Idea;
+  claims: Claim[];
+  gates: Gate[];
+  brief: Brief | null;
+  constraint: ConstraintState;
+  blocking: string[];
+  next_question: QuestionDefinition | null;
+}
+
+export interface Application {
+  capture(text: string, options?: CaptureOptions): Fragment;
+  develop(fragmentId: string, options?: DevelopOptions): Promise<{
+    idea: Idea;
+    claims: Claim[];
+    gates: Gate[];
+    constraint: ConstraintState;
+  }>;
+  answerConstraint(
+    ideaId: string,
+    variable: string,
+    value: unknown,
+    confidence?: number,
+  ): ConstraintAnswerView;
+  decideAssumption(
+    ideaId: string,
+    assumptionId: string,
+    options?: DecideAssumptionOptions,
+  ): Idea;
+  decideAssumptions(ideaId: string, options: DecideAssumptionsOptions): Idea;
+  decideGate(
+    ideaId: string,
+    gateId: string,
+    status: string,
+    options?: DecideGateOptions,
+  ): Gate;
+  decideGates(
+    ideaId: string,
+    status: string,
+    options?: DecideGateOptions,
+  ): Gate[];
+  compileBrief(ideaId: string): Promise<Brief>;
+  getIdeaView(ideaId: string): IdeaView;
+  getBriefView(ideaId: string): Brief | null;
+  nextQuestion(ideaId: string): ConstraintView;
+  listFragments(limit?: number): Fragment[];
+  listIdeas(options?: ListIdeasOptions): Idea[];
+  counts(): ApplicationCounts;
+}
+
+function normalizeSingle(
+  question: QuestionDefinition,
+  value: unknown,
+): unknown {
+  if (typeof value === "string") {
+    const byValue = question.options.find((o) => String(o.value) === value);
+    if (byValue) return byValue.value;
+    const byLabel = question.options.find(
+      (o) => o.label.toLowerCase() === value.toLowerCase(),
+    );
+    if (byLabel) return byLabel.value;
+  }
+  return value;
+}
+
+function normalizeAnswer(
+  question: QuestionDefinition | null,
+  value: unknown,
+): unknown {
+  if (!question) return value;
+  const kind = questionKind(question);
+  if (kind === "text") return value;
+  if (kind === "multi") {
+    const raw = Array.isArray(value)
+      ? value
+      : typeof value === "string"
+        ? value.split(",")
+        : [value];
+    return raw.map((item) => normalizeSingle(question, item));
+  }
+  return normalizeSingle(question, value);
+}
+
+function parseGateStatus(status: string): GateStatus {
+  if (status === "waive") return "waived";
+  if (
+    status === "pass" ||
+    status === "fail" ||
+    status === "unknown" ||
+    status === "waived"
+  ) {
+    return status;
+  }
+  throw new ApplicationValidationError(
+    "INVALID_GATE_STATUS",
+    "gate status must be pass, fail, unknown or waive",
+  );
+}
+
+export function createApplication(options: ApplicationOptions): Application {
+  const { store, reconstructor, vertical } = options;
+  const now = (): string => options.clock?.() ?? new Date().toISOString();
+
+  function requireIdea(ideaId: string): Idea {
+    const idea = store.getIdea(ideaId);
+    if (!idea) throw new ApplicationNotFoundError("idea", ideaId);
+    return idea;
+  }
+
+  function constraintFor(idea: Idea, at: string): ConstraintState {
+    return (
+      store.getConstraintState(idea.id) ??
+      createConstraintState(idea.vertical ?? vertical.id, vertical.questions, at)
+    );
+  }
+
+  function applyAssumptionDecision(
+    idea: Idea,
+    all: boolean,
+    target: string | undefined,
+    refute: boolean,
+    at: string,
+  ): Idea {
+    if (!all) {
+      if (!target) {
+        throw new ApplicationValidationError(
+          "INVALID_ASSUMPTION_TARGET",
+          "missing assumption id",
+        );
+      }
+      if (!idea.assumptions.some((a) => a.id === target)) {
+        throw new ApplicationNotFoundError("assumption", target);
+      }
+    }
+    const status = refute ? "refuted" : "confirmed";
+    const updated: Idea = {
+      ...idea,
+      assumptions: idea.assumptions.map((a) =>
+        all || a.id === target ? { ...a, status, decided_by: "human" } : a,
+      ),
+      updated_at: at,
+      version: idea.version + 1,
+    };
+    store.putIdea(updated);
+    store.appendEvent(
+      "assumption.decided",
+      idea.id,
+      all
+        ? { all: true, status, decided_by: "human" }
+        : { assumption_id: target, status, decided_by: "human" },
+      at,
+    );
+    return updated;
+  }
+
+  return {
+    capture(text: string, captureOptions: CaptureOptions = {}): Fragment {
+      const content = text.trim();
+      if (!content) {
+        throw new ApplicationValidationError(
+          "INVALID_FRAGMENT",
+          "content is required",
+        );
+      }
+      const at = captureOptions.at ?? now();
+      const fragment: Fragment = {
+        id: newId("frg"),
+        captured_at: at,
+        kind: "text",
+        content,
+        privacy: captureOptions.privacy ?? "private",
+        source: captureOptions.source ?? "cli",
+        schema_version: "1.0.0",
+      };
+      store.putFragment(fragment);
+      store.appendEvent(
+        "fragment.captured",
+        fragment.id,
+        { kind: fragment.kind },
+        at,
+      );
+      return fragment;
+    },
+
+    async develop(fragmentId: string, developOptions: DevelopOptions = {}) {
+      const fragment = store.getFragment(fragmentId);
+      if (!fragment) throw new ApplicationNotFoundError("fragment", fragmentId);
+      const at = now();
+      let result;
+      try {
+        result = await developIdea({
+          fragment,
+          vertical,
+          reconstructor,
+          team_bsl: developOptions.teamBsl,
+          now: at,
+        });
+      } catch (error) {
+        if (error instanceof BiosafetyError) {
+          store.appendEvent(
+            "biosafety.refused",
+            fragment.id,
+            { category: error.verdict.category, bsl: error.verdict.bsl },
+            at,
+          );
+        }
+        throw error;
+      }
+      store.putIdea(result.idea);
+      store.putClaims(result.idea.id, result.claims);
+      store.putGates(result.idea.id, result.gates);
+      store.putConstraintState(result.idea.id, result.constraint);
+      for (const edge of developEdges({
+        idea: result.idea,
+        fragmentId: fragment.id,
+        now: at,
+      })) {
+        store.putEdge(edge);
+      }
+      store.appendEvent(
+        "idea.developed",
+        result.idea.id,
+        { fragment_id: fragment.id, gates: result.gates.length },
+        at,
+      );
+      return result;
+    },
+
+    answerConstraint(
+      ideaId: string,
+      variable: string,
+      value: unknown,
+      confidence = 1,
+    ): ConstraintAnswerView {
+      const idea = requireIdea(ideaId);
+      if (confidence < 0 || confidence > 1) {
+        throw new ApplicationValidationError(
+          "INVALID_CONFIDENCE",
+          "confidence must be between 0 and 1",
+        );
+      }
+      const at = now();
+      const state = constraintFor(idea, at);
+      const question = findQuestion(vertical.questions, variable);
+      const normalized = normalizeAnswer(question, value);
+      const updated = applyConstraintAnswer(
+        state,
+        vertical.questions,
+        variable,
+        normalized,
+        confidence,
+      );
+      store.putConstraintState(idea.id, updated);
+      store.appendEvent(
+        "constraint.answered",
+        idea.id,
+        { variable },
+        at,
+      );
+      return {
+        idea_id: idea.id,
+        variable,
+        value: normalized,
+        state: updated,
+        blocking: blockingQuestions(updated, vertical.questions).map(
+          (q) => q.variable,
+        ),
+        question: selectNextQuestion(updated, vertical.questions),
+      };
+    },
+
+    decideAssumption(
+      ideaId: string,
+      assumptionId: string,
+      decideOptions: DecideAssumptionOptions = {},
+    ): Idea {
+      return applyAssumptionDecision(
+        requireIdea(ideaId),
+        false,
+        assumptionId,
+        decideOptions.refute === true,
+        now(),
+      );
+    },
+
+    decideAssumptions(
+      ideaId: string,
+      decideOptions: DecideAssumptionsOptions,
+    ): Idea {
+      if (decideOptions.all !== true) {
+        throw new ApplicationValidationError(
+          "INVALID_ASSUMPTION_TARGET",
+          "--all is required to decide every assumption",
+        );
+      }
+      return applyAssumptionDecision(
+        requireIdea(ideaId),
+        true,
+        undefined,
+        decideOptions.refute === true,
+        now(),
+      );
+    },
+
+    decideGate(
+      ideaId: string,
+      gateId: string,
+      status: string,
+      decideOptions: DecideGateOptions = {},
+    ): Gate {
+      const idea = requireIdea(ideaId);
+      const gates = store.listGates(idea.id);
+      const gate = gates.find((g) => g.id === gateId);
+      if (!gate) throw new ApplicationNotFoundError("gate", gateId);
+      const decided = applyGateDecision(
+        gate,
+        parseGateStatus(status),
+        "human",
+        decideOptions.reason ?? null,
+        now(),
+      );
+      store.putGates(
+        idea.id,
+        gates.map((g) => (g.id === gateId ? decided : g)),
+      );
+      store.appendEvent(
+        "gate.decided",
+        idea.id,
+        {
+          gate_id: gateId,
+          status: decided.status,
+          decided_by: "human",
+        },
+        now(),
+      );
+      return decided;
+    },
+
+    decideGates(
+      ideaId: string,
+      status: string,
+      decideOptions: DecideGateOptions = {},
+    ): Gate[] {
+      const idea = requireIdea(ideaId);
+      const decidedStatus = parseGateStatus(status);
+      const reason = decideOptions.reason ?? null;
+      const gates = store
+        .listGates(idea.id)
+        .map((gate) =>
+          applyGateDecision(gate, decidedStatus, "human", reason, now()),
+        );
+      store.putGates(idea.id, gates);
+      store.appendEvent(
+        "gate.decided",
+        idea.id,
+        {
+          all: true,
+          status: decidedStatus,
+          decided_by: "human",
+          ...(reason === null ? {} : { reason }),
+        },
+        now(),
+      );
+      return gates;
+    },
+
+    async compileBrief(ideaId: string): Promise<Brief> {
+      const idea = requireIdea(ideaId);
+      const at = now();
+      // Verification is not caller-switchable: a brief is only built from claims
+      // the deterministic verifier has just seen. It is offline and takes
+      // milliseconds, and AGENTS.md rule 2 makes `verified` a property of the
+      // evidence, not of a flag.
+      const report = await verifyEvidence(store.listClaims(idea.id), {
+        verifier: new DeterministicClaimVerifier(),
+        now: at,
+      });
+      const claims = report.claims;
+      store.putClaims(idea.id, claims);
+      store.appendEvent(
+        "claims.verified",
+        idea.id,
+        { claims: claims.length },
+        at,
+      );
+      const gates = store.listGates(idea.id);
+
+      const constraint = store.getConstraintState(idea.id);
+      if (constraint) {
+        const blocking = blockingQuestions(constraint, vertical.questions);
+        if (blocking.length > 0) {
+          throw new ConstraintError(blocking.map((q) => q.variable));
+        }
+      }
+
+      let next = idea;
+      if (next.status === "developed") next = transition(next, "verifying", at);
+      if (next.status === "verifying") next = transition(next, "viable", at);
+      if (next.status === "viable") next = transition(next, "briefed", at);
+
+      const brief = compileBriefDocument({ idea: next, claims, gates, now: at });
+      const saved: Idea = { ...next, brief_ref: brief.id };
+      store.putBrief(brief);
+      store.putIdea(saved);
+      store.appendEvent(
+        "brief.compiled",
+        idea.id,
+        { brief_id: brief.id },
+        at,
+      );
+      return brief;
+    },
+
+    getIdeaView(ideaId: string): IdeaView {
+      const idea = requireIdea(ideaId);
+      const constraint = constraintFor(idea, now());
+      return {
+        idea,
+        claims: store.listClaims(idea.id),
+        gates: store.listGates(idea.id),
+        brief: store.getBriefByIdea(idea.id),
+        constraint,
+        blocking: blockingQuestions(constraint, vertical.questions).map(
+          (q) => q.variable,
+        ),
+        next_question: selectNextQuestion(constraint, vertical.questions),
+      };
+    },
+
+    getBriefView(ideaId: string): Brief | null {
+      return store.getBriefByIdea(ideaId);
+    },
+
+    nextQuestion(ideaId: string): ConstraintView {
+      const idea = requireIdea(ideaId);
+      const state = constraintFor(idea, now());
+      const blocking = blockingQuestions(state, vertical.questions).map(
+        (q) => q.variable,
+      );
+      return {
+        idea_id: idea.id,
+        state,
+        ready: blocking.length === 0,
+        blocking,
+        question: selectNextQuestion(state, vertical.questions),
+      };
+    },
+
+    listFragments(limit = 50): Fragment[] {
+      return store.listFragments(limit);
+    },
+
+    listIdeas(options: ListIdeasOptions = {}): Idea[] {
+      const { status, limit = 50 } = options;
+      return store
+        .listIdeas(status)
+        .sort((a, b) =>
+          String(b.updated_at ?? b.created_at ?? "").localeCompare(
+            String(a.updated_at ?? a.created_at ?? ""),
+          ),
+        )
+        .slice(0, limit);
+    },
+
+    counts(): ApplicationCounts {
+      return store.counts();
+    },
+  };
+}

@@ -252,7 +252,7 @@ latent answer <idea-id> <variable> <value>  # answer a blocking constraint
 latent constraints <idea-id> [--json]       # state, blocking set, next question
 latent confirm <idea-id> <assumption-id> | --all [--refute]
 latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."]
-latent brief <idea-id> [--format md|json|html] [--verify]
+latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent spec <idea-id> [--format md|json]
 latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent show <id>

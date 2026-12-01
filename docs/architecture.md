@@ -116,6 +116,22 @@ viable ──outcome──► learned
 
 ## Components
 
+### Application service
+
+`packages/core/src/application.ts` is the one place a use case is sequenced. It
+takes a store (a structural port, satisfied by `@latent/store`), a reconstructor,
+a vertical pack and an optional clock, and exposes `capture`, `develop`,
+`answerConstraint`, `decideAssumption(s)`, `decideGate(s)`, `compileBrief`,
+`getIdeaView`, `getBriefView`, `nextQuestion`, `listFragments`, `listIdeas` and
+`counts`.
+
+It orchestrates; it does not rule. Ordering (a blocking question before a brief),
+the `decided_by: "human"` stamp and the event append live here, while the ledger,
+the verifiers, the gate engine and the promotion rule stay in their own modules.
+A lookup miss is `ApplicationNotFoundError` (exit 2 / `404`), a bad argument is
+`ApplicationValidationError` (exit 1 / `400` with a stable `code`); the CLI and
+the API map those two kinds and nothing else. See ADR 0032.
+
 ### Capture
 
 Accepts text, voice, image, link and sketch. It normalises to a `Fragment` with

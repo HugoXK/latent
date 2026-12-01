@@ -1,0 +1,451 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  ApplicationNotFoundError,
+  ApplicationValidationError,
+  BriefValidationError,
+  createApplication,
+} from "../src/index.js";
+import type {
+  ApplicationCounts,
+  ApplicationStore,
+  Brief,
+  Claim,
+  ConstraintState,
+  Fragment,
+  Gate,
+  Idea,
+  IdeaStatus,
+  MemoryEdge,
+  Reconstructor,
+  VerticalPack,
+} from "../src/index.js";
+
+const pack: VerticalPack = {
+  id: "test",
+  name: "Test vertical",
+  variables: ["lab.bsl"],
+  questions: [
+    {
+      id: "q.bsl",
+      variable: "lab.bsl",
+      prompt: "Which BSL?",
+      blocking: true,
+      options: [
+        { value: 1, label: "BSL-1", prior: 0.5 },
+        { value: 2, label: "BSL-2", prior: 0.5 },
+      ],
+    },
+  ],
+  gates: [
+    {
+      key: "gate.feasible",
+      name: "Feasible",
+      criteria: "the chain fits the calendar",
+      falsifier: "it does not fit",
+      fallback: "reduce_scope",
+      hard: true,
+    },
+  ],
+  briefTemplate: "brief",
+};
+
+/** The narrowest store that satisfies the port; every use case is pinned by it. */
+function memoryStore(): ApplicationStore & {
+  events: string[];
+  stamps: { type: string; subject: string; at: string | undefined }[];
+} {
+  const fragments = new Map<string, Fragment>();
+  const ideas = new Map<string, Idea>();
+  const claims = new Map<string, Claim[]>();
+  const gates = new Map<string, Gate[]>();
+  const briefs = new Map<string, Brief>();
+  const constraints = new Map<string, ConstraintState>();
+  const events: string[] = [];
+  const stamps: { type: string; subject: string; at: string | undefined }[] = [];
+  return {
+    events,
+    stamps,
+    putFragment: (f) => void fragments.set(f.id, f),
+    getFragment: (id) => fragments.get(id) ?? null,
+    putIdea: (i) => void ideas.set(i.id, i),
+    getIdea: (id) => ideas.get(id) ?? null,
+    putClaims: (id, c) => void claims.set(id, c),
+    listClaims: (id) => claims.get(id) ?? [],
+    putGates: (id, g) => void gates.set(id, g),
+    listGates: (id) => gates.get(id) ?? [],
+    putBrief: (b) => void briefs.set(b.idea_id, b),
+    getBriefByIdea: (id) => briefs.get(id) ?? null,
+    putConstraintState: (id, s) => void constraints.set(id, s),
+    getConstraintState: (id) => constraints.get(id) ?? null,
+    putEdge: (edge: MemoryEdge) => void edge,
+    appendEvent(type, subject, _data, at) {
+      events.push(`${type}:${subject}`);
+      stamps.push({ type, subject, at });
+      return `evt_${events.length}`;
+    },
+    listFragments: (limit = 200) => [...fragments.values()].slice(0, limit),
+    listIdeas: (status?: IdeaStatus) =>
+      [...ideas.values()].filter((i) => (status ? i.status === status : true)),
+    counts(): ApplicationCounts {
+      return {
+        fragments: fragments.size,
+        ideas: ideas.size,
+        claims: [...claims.values()].reduce((n, c) => n + c.length, 0),
+        gates: [...gates.values()].reduce((n, g) => n + g.length, 0),
+        briefs: briefs.size,
+        constraints: constraints.size,
+      };
+    },
+  };
+}
+
+function reconstructor(): Reconstructor {
+  return {
+    async reconstruct() {
+      return {
+        title: "Arsenic biosensor",
+        one_liner: "A soil biosensor for arsenic",
+        hypotheses: [
+          {
+            variant: "conservative",
+            statement: "use an existing chassis",
+            confidence: 0.4,
+            confidence_basis: "C",
+          },
+          {
+            variant: "ambitious",
+            statement: "build a new chassis",
+            confidence: 0.3,
+            confidence_basis: "C",
+          },
+          {
+            variant: "cross_domain",
+            statement: "borrow a field assay",
+            confidence: 0.2,
+            confidence_basis: "C",
+          },
+        ],
+        assumptions: [],
+        claims: [],
+        open_questions: [],
+      };
+    },
+  };
+}
+
+const at = "2026-12-01T00:00:00Z";
+
+function service() {
+  const store = memoryStore();
+  const app = createApplication({
+    store,
+    reconstructor: reconstructor(),
+    vertical: pack,
+    clock: () => at,
+  });
+  return { store, app };
+}
+
+test("capture trims the text, stamps the clock and records one event", () => {
+  const { store, app } = service();
+  const fragment = app.capture("  a soil biosensor  ");
+  assert.equal(fragment.content, "a soil biosensor");
+  assert.equal(fragment.captured_at, at);
+  assert.equal(fragment.privacy, "private");
+  assert.deepEqual(store.events, [`fragment.captured:${fragment.id}`]);
+});
+
+test("capture refuses blank content with a validation error", () => {
+  const { app } = service();
+  assert.throws(
+    () => app.capture("   "),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError && error.code === "INVALID_FRAGMENT",
+  );
+});
+
+test("develop persists the idea, its claims, gates and constraint state", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const result = await app.develop(fragment.id);
+  assert.equal(result.idea.status, "developed");
+  assert.equal(store.getIdea(result.idea.id)?.id, result.idea.id);
+  assert.equal(store.listClaims(result.idea.id).length, result.claims.length);
+  assert.equal(store.listGates(result.idea.id).length, result.gates.length);
+  assert.ok(store.getConstraintState(result.idea.id));
+});
+
+test("a missing fragment is a not-found error at the service boundary", async () => {
+  const { app } = service();
+  await assert.rejects(
+    () => app.develop("frg_missing"),
+    (error: unknown) =>
+      error instanceof ApplicationNotFoundError &&
+      error.kind === "fragment" &&
+      error.id === "frg_missing",
+  );
+});
+
+test("an answer normalises a label and reports the remaining blocking variable", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const view = app.answerConstraint(idea.id, "lab.bsl", "BSL-2");
+  assert.equal(view.value, 2);
+  assert.deepEqual(view.blocking, []);
+  assert.equal(view.question, null);
+});
+
+test("a confidence outside 0..1 is rejected before the state changes", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  assert.throws(
+    () => app.answerConstraint(idea.id, "lab.bsl", 1, 1.5),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError &&
+      error.code === "INVALID_CONFIDENCE",
+  );
+  assert.equal(store.events.filter((e) => e.startsWith("constraint.answered")).length, 0);
+});
+
+test("an unknown gate status is a validation error, not a silent pass", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const gate = app.getIdeaView(idea.id).gates[0]!;
+  assert.throws(
+    () => app.decideGate(idea.id, gate.id, "ok"),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError &&
+      error.code === "INVALID_GATE_STATUS",
+  );
+});
+
+test("deciding a gate records a human decision and appends one event", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const gate = app.getIdeaView(idea.id).gates[0]!;
+  const decided = app.decideGate(idea.id, gate.id, "pass", { reason: "fits" });
+  assert.equal(decided.status, "pass");
+  assert.equal(decided.decided_by, "human");
+  assert.equal(decided.reason, "fits");
+  assert.equal(
+    store.events.filter((e) => e === `gate.decided:${idea.id}`).length,
+    1,
+  );
+});
+
+test("a missing gate is a not-found error naming the gate", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  assert.throws(
+    () => app.decideGate(idea.id, "gate_nope", "pass"),
+    (error: unknown) =>
+      error instanceof ApplicationNotFoundError &&
+      error.kind === "gate" &&
+      error.id === "gate_nope",
+  );
+});
+
+test("decideGates with --all decides every gate and forwards the reason", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const decided = app.decideGates(idea.id, "waive", { reason: "out of scope" });
+  assert.ok(decided.length > 0);
+  assert.ok(decided.every((g) => g.status === "waived"));
+  assert.ok(decided.every((g) => g.reason === "out of scope"));
+});
+
+test("decideGates --all waive without a reason is refused, as one gate is", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  assert.throws(() => app.decideGates(idea.id, "waive"), /needs a reason/);
+});
+
+test("the brief cannot compile while a blocking question is open", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  await assert.rejects(
+    () => app.compileBrief(idea.id),
+    (error: unknown) =>
+      error instanceof Error && error.name === "ConstraintError",
+  );
+});
+
+test("the whole use case chain ends in one brief and one idea view", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  const brief = await app.compileBrief(idea.id);
+  assert.equal(brief.idea_id, idea.id);
+  assert.equal(app.getBriefView(idea.id)?.id, brief.id);
+  const view = app.getIdeaView(idea.id);
+  assert.equal(view.idea.status, "briefed");
+  assert.equal(view.brief?.id, brief.id);
+  assert.deepEqual(view.blocking, []);
+  assert.equal(view.next_question, null);
+  assert.deepEqual(app.counts(), {
+    fragments: 1,
+    ideas: 1,
+    claims: view.claims.length,
+    gates: view.gates.length,
+    briefs: 1,
+    constraints: 1,
+  });
+});
+
+test("nextQuestion on a missing idea is a not-found error", () => {
+  const { app } = service();
+  assert.throws(
+    () => app.nextQuestion("idea_missing"),
+    (error: unknown) =>
+      error instanceof ApplicationNotFoundError && error.kind === "idea",
+  );
+});
+
+test("listFragments caps at the limit and listIdeas filters by status", async () => {
+  const { store, app } = service();
+  const first = app.capture("arsenic in soil");
+  const second = app.capture("cadmium in water");
+  const { idea } = await app.develop(first.id);
+  assert.deepEqual(
+    app.listFragments(1).map((f) => f.id),
+    [first.id],
+  );
+  assert.equal(app.listFragments().length, 2);
+  assert.deepEqual(
+    app.listIdeas({ status: "developed" }).map((i) => i.id),
+    [idea.id],
+  );
+  assert.deepEqual(app.listIdeas({ status: "viable" }), []);
+  await app.develop(second.id);
+  assert.equal(app.listIdeas().length, 2);
+  assert.equal(app.listIdeas({ limit: 1 }).length, 1);
+  assert.equal(store.events.length > 0, true);
+});
+
+test("listIdeas puts the most recently updated idea first", async () => {
+  const { store, app } = service();
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  store.putIdea({ ...idea, id: "idea_old", updated_at: "2026-01-01T00:00:00.000Z" });
+  store.putIdea({ ...idea, id: "idea_new", updated_at: "2026-02-01T00:00:00.000Z" });
+  const ids = app.listIdeas().map((i) => i.id);
+  assert.ok(ids.indexOf("idea_new") < ids.indexOf("idea_old"));
+});
+
+test("compileBrief verifies the evidence, whether or not the caller asks", async () => {
+  const { store, app } = service();
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  const recorded = store.listClaims(idea.id);
+  const brief = await app.compileBrief(idea.id);
+  assert.equal(brief.idea_id, idea.id);
+  assert.equal(
+    store.events.some((e) => e === `claims.verified:${idea.id}`),
+    true,
+  );
+  const verified = store.listClaims(idea.id);
+  assert.equal(verified.length, recorded.length);
+  for (const claim of verified) {
+    assert.ok(
+      ["verified", "unsupported", "contradicted", "inferred"].includes(
+        claim.status,
+      ),
+      claim.status,
+    );
+  }
+  const again = await app.compileBrief(idea.id);
+  assert.deepEqual(
+    store.listClaims(idea.id).map((c) => c.status),
+    verified.map((c) => c.status),
+  );
+  assert.equal(again.idea_id, idea.id);
+});
+
+test("compileBrief refuses a fabricated span instead of trusting the ledger status", async () => {
+  // The probe Latent Security wrote: a claim that says `verified` while its own
+  // span does not support it. A compile path that merely calls the verifier, or
+  // one whose verifier silently became a no-op, would leave the status inside
+  // the accepted set and still compile. This half is what makes the fix a
+  // security fix rather than a wiring change.
+  const { store, app } = service();
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  const fabricated: Claim = {
+    id: "clm_probe0001",
+    text: "the chassis grows at 45 degrees in arsenic soil",
+    status: "verified",
+    confidence: 0.9,
+    confidence_basis: "A",
+    sources: [
+      {
+        kind: "paper",
+        url: "https://example.org/paper",
+        accessed_at: at,
+        span: "the sample was frozen at minus twenty",
+      },
+    ],
+    verified_at: at,
+    verifier: "made-up-v1",
+  };
+  store.putClaims(idea.id, [fabricated]);
+  await assert.rejects(
+    () => app.compileBrief(idea.id),
+    (error: unknown) =>
+      error instanceof BriefValidationError &&
+      error.issues.some(
+        (issue) =>
+          issue.startsWith("UNSUPPORTED_CLAIMS:") &&
+          issue.includes(fabricated.id),
+      ),
+  );
+  assert.equal(store.listClaims(idea.id)[0]?.status, "unsupported");
+  assert.equal(app.getBriefView(idea.id), null);
+});
+
+test("one compile chain stamps every event with the injected clock", async () => {
+  // Review 6125527488 (B2). `claims.verified` was the only appendEvent call in
+  // application.ts with no clock argument, so the real store fell back to wall
+  // time (packages/store/src/index.ts:564-568) while every sibling event carried
+  // the injected clock; Store.listEvents orders by `at` (:588), so the
+  // verification could list after the brief.compiled it causes, which
+  // contradicts ADR 0032:39-41. This fake records the fourth argument, which is
+  // what the real store orders by, and the order assertion is that consequence.
+  const { store, app } = service();
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  app.decideAssumptions(idea.id, { all: true });
+  await app.compileBrief(idea.id);
+  assert.ok(store.stamps.length >= 3);
+  for (const event of store.stamps) {
+    assert.equal(
+      event.at,
+      at,
+      `${event.type} was not stamped by the injected clock`,
+    );
+  }
+  const ordered = [...store.stamps].sort((left, right) => {
+    const a = left.at ?? "";
+    const b = right.at ?? "";
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  const verifiedAt = ordered.findIndex((e) => e.type === "claims.verified");
+  const compiledAt = ordered.findIndex((e) => e.type === "brief.compiled");
+  assert.ok(verifiedAt >= 0 && compiledAt >= 0);
+  assert.ok(
+    verifiedAt < compiledAt,
+    "claims.verified lists after the brief.compiled it causes",
+  );
+});
