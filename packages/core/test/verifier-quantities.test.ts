@@ -268,7 +268,7 @@ test("A8: a factor the extractor cannot parse fails closed instead of agreeing o
   assert.match(result.reason, /^UNIT_NOT_COMPARABLE:/, result.reason);
 });
 
-test("A9: a range fails closed instead of judging one endpoint", async () => {
+test("A9: an unread endpoint fails the span closed instead of supporting on the read one", async () => {
   const verifier = new DeterministicClaimVerifier({ now: () => NOW });
   const result = await verifier.verify(
     claimWith("the titer reached 1\u201320 ng/mL in the culture", [
@@ -281,6 +281,35 @@ test("A9: a range fails closed instead of judging one endpoint", async () => {
     `a range must not be support: ${result.reason}`,
   );
   assert.match(result.reason, /^UNIT_NOT_COMPARABLE:/, result.reason);
+});
+
+test("A13: a range's verdict follows the parsed endpoint, and the spelling decides what is parsed", async () => {
+  // The compact form parses only its second endpoint: a contradicting claim
+  // mismatches on that endpoint, and a matching claim falls through to the
+  // unread first number. A spelled-out range parses both numbers.
+  const compact = async (text: string) =>
+    new DeterministicClaimVerifier({ now: () => NOW }).verify(
+      claimWith(text, ["the titer reached 10\u201320 ng/mL in the culture"]),
+    );
+
+  const contradicting = await compact(
+    "the titer reached 10 ng/mL in the culture",
+  );
+  assert.equal(contradicting.supported, false, contradicting.reason);
+  assert.match(contradicting.reason, /^NUMERIC_MISMATCH:/, contradicting.reason);
+
+  const matching = await compact("the titer reached 20 ng/mL in the culture");
+  assert.equal(matching.supported, false, matching.reason);
+  assert.match(matching.reason, /^UNIT_NOT_COMPARABLE:/, matching.reason);
+
+  const spelled = await new DeterministicClaimVerifier({
+    now: () => NOW,
+  }).verify(
+    claimWith("the titer reached 20 ng/mL in the culture", [
+      "the titer reached 10 to 20 ng/mL in the culture",
+    ]),
+  );
+  assert.equal(spelled.supported, true, spelled.reason);
 });
 
 test("A10: a date is inconclusive, not a contradiction", async () => {

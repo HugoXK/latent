@@ -58,11 +58,11 @@ citation is a release blocker, so both gaps are defects, not polish.
    parsed both quantities and cannot compare them, so the span **vetoes** with
    `UNIT_NOT_COMPARABLE` — `37 °C` against `300 K` is a contradiction, because
    `300 K` is `26.85 °C`. The exception is a numeral the extractor cannot read
-   at all (a date, an en-dash range, a factor): that is undecidable, not a
-   contradiction, and it is `fail` rather than `veto` (see 4). No temperature-
-   scale conversion is implemented; an offset guessed wrongly would let `30 °C`
-   support `86 °F`, which is the fabricated-evidence door this gate exists to
-   close.
+   at all (a date, the unread endpoint of an en-dash range, a factor): that is
+   undecidable, not a contradiction, and it is `fail` rather than `veto` (see
+   4). No temperature-scale conversion is implemented; an offset guessed wrongly
+   would let `30 °C` support `86 °F`, which is the fabricated-evidence door this
+   gate exists to close.
 4. **Every span is judged in one fixed order, and one contradiction vetoes.**
    `allSpans()` replaces `firstSpan()` in the deterministic verifier. Within a
    span the order is: prose overlap (too few terms is silent: it neither supports
@@ -118,9 +118,36 @@ citation is a release blocker, so both gaps are defects, not polish.
   decorative.
 - **Use a third-party unit library for ranges, word numbers (`ten ng/mL`) and
   interval arithmetic.** Out of scope: a new dependency, and the card is a
-  verifier tightening, not a units rewrite. A range fails closed rather than
-  being judged on one endpoint: `10–20 ng/mL` leaves the first endpoint
-  unparsed, and an unparsed digit is `UNIT_NOT_COMPARABLE`, never support.
+  verifier tightening, not a units rewrite. Whether a range can support a claim
+  depends on which endpoints the extractor can read, and the spelling decides
+  what is left unread: the extractor reads `<number><unit>` pairs, so compact
+  `10–20 ng/mL` yields only `20 ng/mL`, while a readable endpoint that differs
+  still vetoes.
+  The comparison is narrower than "every parsed pair": a pair counts only when
+  `normalizeQuantity` resolves its unit to the same base unit as the claim's
+  (`comparable()` at `packages/core/src/verifier-quantities.ts:91-105`, kept in
+  `normalized` at `:129-133`); a counted pair whose value differs vetoes as
+  `NUMERIC_MISMATCH` or `UNIT_MISMATCH`, and a pair that resolves to a different
+  base unit is not counted either — it is only reached by the literal same-unit
+  fallback below. So a claim of `10 ng/mL` or `15 ng/mL` against compact
+  `10–20 ng/mL` is `NUMERIC_MISMATCH` (span says `20 ng/mL`), and a claim of
+  `20 ng/mL` has no counted pair to contradict it. A pair whose unit does not
+  resolve — the extractor reads `10 to` as
+  value `10` with unit `to` — has a null base and is left out of the normalized
+  comparison entirely, so `10 to 20 ng/mL` supports a claim of `20 ng/mL`: the
+  `10 to` pair never reaches the comparison, it is not "compared and found
+  equal". Only when the claim's quantity has no normalized match does the gate
+  fall back to a literal same-unit compare, and otherwise return
+  `UNIT_NOT_COMPARABLE` (`:150-163`). The compact form's
+  `UNIT_NOT_COMPARABLE` for a `20 ng/mL` claim is a different check: the
+  leftover bare `10` fails the span closed in the unparsed-numeral branch
+  (`packages/core/src/verifier.ts:243-250`, Decision 4's ordering), and a
+  `fail` is not a veto. Spelled-out `10 ng/mL to 20 ng/mL` parses both
+  endpoints, so one of them contradicts a claim at either endpoint. The rule
+  is therefore neither "ranges fail closed" nor "one endpoint is read":
+  counted pairs are compared and a differing one vetoes, a dropped pair does
+  not speak, and an unread numeral fails the span closed only when no counted
+  pair contradicted the claim (Decision 4, pinned by A13).
 - **`10 mg/mL` versus `10 ug/mL`: `UNIT_MISMATCH` (A4) or `UNIT_NOT_COMPARABLE`
   (A5b)?** The issue lists both. Taken as `UNIT_MISMATCH`: both units normalize
   to `g/L`, so the gate *can* compare them and the difference is real; declaring
