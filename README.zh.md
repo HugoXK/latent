@@ -299,7 +299,7 @@ pnpm dev
 | `docs/replay-plan.md` | 回放计划：样例、种子与评分 |
 | `docs/decisions/` | 架构决策记录 |
 | `data/schemas/` | 五个原语的 JSON Schema 2020-12 |
-| `packages/core/` | 状态机、台账、闸门、编译器、端口 |
+| `packages/core/` | 状态机、台账、闸门、编译器、端口，以及 CLI 与 API 共用的应用服务 |
 | `packages/store/` | SQLite 存储（`node:sqlite`）、事件、计数 |
 | `packages/adapters/` | 确定性复原器与离线 fake |
 | `packages/vertical-igem/` | 作为运行时数据的 iGEM pack |

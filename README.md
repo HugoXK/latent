@@ -379,7 +379,7 @@ and fixtures live in [`data/replay/`](data/replay/); validate a case with
 | `docs/examples/igem-brief.md` | A worked one-page iGEM brief (illustrative numbers), checked by `packages/vertical-igem/src/brief-doc.ts` |
 | `docs/decisions/` | Architecture decision records |
 | `data/schemas/` | JSON Schema 2020-12 for the five primitives |
-| `packages/core/` | State machine, ledger, gates, compiler, ports |
+| `packages/core/` | State machine, ledger, gates, compiler, ports, the application service the CLI and the API both call |
 | `packages/store/` | SQLite store (`node:sqlite`), events, counts |
 | `packages/adapters/` | Deterministic reconstructor and offline fakes |
 | `packages/vertical-igem/` | The iGEM pack as runtime data |
