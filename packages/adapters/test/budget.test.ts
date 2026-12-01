@@ -477,6 +477,46 @@ test("a cap without unit prices is refused at configuration time", () => {
   );
 });
 
+test("a cap without a budget guard is refused at configuration time", () => {
+  assert.throws(
+    () =>
+      make(async () => reply(valid), {
+        jobCapCny: 10,
+        prices: { inputPer1kCny: 1, outputPer1kCny: 1 },
+      }),
+    (error: unknown) =>
+      error instanceof Error &&
+      /LATENT_JOB_BUDGET_CNY|LATENT_DAILY_BUDGET_CNY/.test(error.message) &&
+      /wiring\.budget/.test(error.message),
+    "a cap with no guard can never fire, so it must not construct",
+  );
+  assert.throws(
+    () =>
+      make(async () => reply(valid), {
+        dailyCapCny: 10,
+        prices: { inputPer1kCny: 1, outputPer1kCny: 1 },
+      }),
+    /wiring\.budget/,
+  );
+  assert.throws(
+    () =>
+      reconstructorFromEnv(
+        {
+          LATENT_RECONSTRUCTOR: "model",
+          LATENT_MODEL_BASE_URL: "https://example.test/v1",
+          LATENT_MODEL_API_KEY: "test-key",
+          LATENT_MODEL_NAME: "test-model",
+          LATENT_JOB_BUDGET_CNY: "0.5",
+          LATENT_PRICE_INPUT_CNY_PER_1K: "1",
+          LATENT_PRICE_OUTPUT_CNY_PER_1K: "1",
+        } as NodeJS.ProcessEnv,
+        {},
+      ),
+    /wiring\.budget/,
+    "the env factory must refuse a cap whose guard the embedder never wired",
+  );
+});
+
 test("a rejected response is metered, so rejected calls cannot bypass the cap", async () => {
   const store = new FakeUsageStore();
   let calls = 0;

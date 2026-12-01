@@ -706,6 +706,17 @@ export class ModelReconstructor implements Reconstructor {
         "a spend cap needs both unit prices (LATENT_PRICE_INPUT_CNY_PER_1K and LATENT_PRICE_OUTPUT_CNY_PER_1K); refusing a cap that cannot be enforced",
       );
     }
+    // A cap is only a cap when something counts what was spent. Without a
+    // guard `#reserve` returns before any check, so the same ceiling would be
+    // silently inert — the same class as a cap with no prices.
+    if (
+      (options.jobCapCny !== undefined || options.dailyCapCny !== undefined) &&
+      options.budget === undefined
+    ) {
+      throw new Error(
+        "a spend cap needs a budget guard: pass `budget` to ModelReconstructor, or `wiring.budget` through reconstructorFromEnv(), when LATENT_JOB_BUDGET_CNY or LATENT_DAILY_BUDGET_CNY is set; refusing a cap that cannot be enforced",
+      );
+    }
     this.#clock = options.clock ?? (() => new Date());
     this.#fetch = options.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
   }
@@ -752,8 +763,10 @@ export class ModelReconstructor implements Reconstructor {
     return this.#serialize(async () => {
       const requested = this.#estimate(prompt);
       const guard = this.#budget;
-      // No cap to check, but the estimate still prices the row when the
-      // provider omits `usage`, so it is returned rather than dropped.
+      // A guard is present whenever a cap is, because the constructor refuses
+      // a cap without one. Without either, there is nothing to check, but the
+      // estimate still prices the row when the provider omits `usage`, so it is
+      // returned rather than dropped.
       if (!guard) return requested;
       const reserved = this.#reservedCny;
       if (this.#jobCapCny !== undefined) {
