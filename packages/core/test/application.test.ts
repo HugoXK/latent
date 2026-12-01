@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   ApplicationNotFoundError,
   ApplicationValidationError,
+  BriefValidationError,
   createApplication,
 } from "../src/index.js";
 import type {
@@ -363,4 +364,46 @@ test("compileBrief verifies the evidence, whether or not the caller asks", async
     verified.map((c) => c.status),
   );
   assert.equal(again.idea_id, idea.id);
+});
+
+test("compileBrief refuses a fabricated span instead of trusting the ledger status", async () => {
+  // The probe Latent Security wrote: a claim that says `verified` while its own
+  // span does not support it. A compile path that merely calls the verifier, or
+  // one whose verifier silently became a no-op, would leave the status inside
+  // the accepted set and still compile. This half is what makes the fix a
+  // security fix rather than a wiring change.
+  const { store, app } = service();
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  const fabricated: Claim = {
+    id: "clm_probe0001",
+    text: "the chassis grows at 45 degrees in arsenic soil",
+    status: "verified",
+    confidence: 0.9,
+    confidence_basis: "A",
+    sources: [
+      {
+        kind: "paper",
+        url: "https://example.org/paper",
+        accessed_at: at,
+        span: "the sample was frozen at minus twenty",
+      },
+    ],
+    verified_at: at,
+    verifier: "made-up-v1",
+  };
+  store.putClaims(idea.id, [fabricated]);
+  await assert.rejects(
+    () => app.compileBrief(idea.id),
+    (error: unknown) =>
+      error instanceof BriefValidationError &&
+      error.issues.some(
+        (issue) =>
+          issue.startsWith("UNSUPPORTED_CLAIMS:") &&
+          issue.includes(fabricated.id),
+      ),
+  );
+  assert.equal(store.listClaims(idea.id)[0]?.status, "unsupported");
+  assert.equal(app.getBriefView(idea.id), null);
 });
