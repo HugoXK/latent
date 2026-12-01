@@ -309,9 +309,11 @@ The matching test is `apps/cli/test/cli.test.ts` › *`--json` is a per-command
 contract and failures stay plain text*: it runs `capture`, `develop`,
 `ledger export` and `constraints` successfully, the blocked `brief`/`spec`
 exit-3 plain-text form and the missing-id text form, and asserts the forms it
-exercises. The other failure paths above, and a table row naming a command the
-suite does not run, are review-checked rather than test-enforced (#186 covers
-the unification of the error envelope).
+exercises. The remaining failure paths above are review-checked rather than
+test-enforced, with one exception: the develop row's biosafety envelope, which
+`apps/cli/test/cli.test.ts:251-295` pins (`:269` the JSON code, `:289` the plain
+`BIOSAFETY_BLOCKED: select_agent` form). A table row naming a command the suite
+does not run is review-checked too.
 
 ### Biosafety refusals
 

@@ -346,11 +346,11 @@ test("memory search defaults to unscoped and only scopes with --owner", () => {
 });
 
 // `--json` is a per-command promise, not a global one (#153). A command that
-// answers JSON prints a parseable document; a refused or blocked run reports a
-// plain-text reason on stderr with an empty stdout. This test pins the four
-// success envelopes below, the blocked brief/spec form and the missing-id text
-// form. docs/api.md carries the same table, but the rest of its failure column
-// and its row set are review-checked, not test-enforced.
+// answers JSON prints one parseable document; a refusal writes plain text on
+// stderr with empty stdout. This test pins the four success envelopes, the
+// blocked brief/spec exit-3 form, the missing-id form and the develop row's
+// biosafety envelope (`:251-295`). docs/api.md carries the same table; its
+// other failure paths and row set are review-checked, not test-enforced.
 test("--json is a per-command contract and failures stay plain text", () => {
   try {
     const captured = run([
