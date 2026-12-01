@@ -1,12 +1,12 @@
 # 0037 — The hard gate and the verified span are schema rules
 
-- Status: accepted (T2; Lead ruling `7322183923`; owner approval not required at
-  this tier, and this ADR is the record the T2 rule asks for)
+- Status: accepted (T3; owner approval at this head, recorded in the PR
+  conversation, Chief delegated)
 - Date: 2026-12-02
 - Owner: HugoXK
 - Issue: #163
-- Decision owner: HugoXK (repository owner), ruling delegated to the Lead in
-  `7322183923`
+- Decision owner: HugoXK (repository owner), tier ruled by the Lead on the
+  frozen-path axis
 - Note on numbering: `0036-contradicted-claim-blocks-brief.md` landed with
   `#161`/`#306` at `2f424378` before this card branched, so the next free number
   was `0037`.
@@ -112,18 +112,24 @@ derived from it rather than deleted.**
   span, or a hard gate decided by a model. Both were legal before and are
   refused now, which is the point; the blast radius is every `assertValid`
   write site, and the tests pin each one.
-- Tier: the diff is `data/schemas/`, `packages/core/src/schema.ts`,
-  `packages/core/src/ledger.ts` (projection only), tests, fixtures and docs. It
-  does not touch the promotion rule or the `decided_by` publish semantics, so it
-  is **T2** under `AGENTS.md`'s table and Lead ruling `7322183923`. If a reviewer
-  computes T3 from the diff, the merge stops for the owner approval row; this ADR
-  does not claim a tier the reviewer must accept.
-- **Frozen path: yes.** `packages/core/src/ledger.ts` is a frozen path under
-  `AGENTS.md` rule 5. This diff removes duplicated rule text from it and changes
-  no ledger judgement: `blocksBrief`, `validateLedger` and the five codes keep
-  their meaning, and the projection reads the same rules from the schema. The
-  frozen-path sentence is here on purpose — the change is inside the list, not
-  beside it.
+- Tier: **T3**, ruled by the Lead on the frozen-path axis. The diff edits two
+  frozen surfaces — `data/schemas/gate.schema.json` and
+  `data/schemas/claim.schema.json` (the `allOf` if/then entries), and
+  `packages/core/src/ledger.ts`, which is the frozen ledger that the gate and
+  claim judgement reaches (`validateClaim` → `validateLedger` → `blocksBrief` →
+  `compiler.ts:57` / `spec.ts:100`). A T3 change merges only on green CI, a PASS
+  at the tip and a recorded owner approval at the same head, and the approval is
+  written at the head that merges rather than cited here: a comment id in this
+  file would be a new commit, which moves the head and voids the approval it
+  names. The merge record carries the id.
+- **Frozen path: yes.** The frozen surfaces are `data/schemas/gate.schema.json`
+  and `data/schemas/claim.schema.json` — the `allOf` if/then rules that a store
+  write now rejects — and `packages/core/src/ledger.ts`, where `validateClaim`
+  becomes a projection of them. This diff changes no ledger judgement:
+  `blocksBrief`, `validateLedger` and the five codes keep their meaning, and the
+  rules move from hand-written predicates into the schema they were describing.
+  That is a change inside the frozen list, not beside it, which is why the tier
+  is T3 and the approval is required.
 - Rollback is `git revert <sha>`: the schemas, `schemaErrors`, the projection and
   the fixtures go back together, and the tests that pin the new behaviour fail
   with the revert, which is the signal rather than a silent regression.
