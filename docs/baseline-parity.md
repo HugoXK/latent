@@ -92,8 +92,10 @@ No axis is `main-only` and none is `neither`.
 How `9d660676` was determined to be the v0.3 tip, and how the counts in #151 relate.
 
 1. **Single-parent walk.** Starting at `9d660676` and following `.parents[0]` with
-   `gh api repos/HugoXK/latent/commits/<sha>`, all 38 commits examined have exactly
-   one parent; there is no merge commit on this line. The walk leaves the line at
+   `gh api repos/HugoXK/latent/commits/<sha>`, all 33 commits examined have exactly
+   one parent; there is no merge commit on this line. "Examined" counts the 32
+   commits `compare/6b5370cf...9d660676` reports as `ahead` plus the fork point
+   `6b5370cf` the walk visits last. The walk leaves the line at that fork point,
    `6b5370cf` (`ci: review gate and PR checks`).
 2. **`6b5370cf` is on `main`.** `gh api repos/HugoXK/latent/compare/dbcb344c...6b5370cf`
    returns `status=behind, ahead=0, behind=50` — i.e. the v0.3 line was forked from
@@ -124,10 +126,13 @@ How `9d660676` was determined to be the v0.3 tip, and how the counts in #151 rel
    non-snapshot commits, **19 are linked to merged PRs** (`/commits/<sha>/pulls`)
    and **5 landed directly** on the integration branch with no linked PR:
    `b682ff1a`, `1ffdb9c6`, `66d94eb4`, `8232626d`, `e488136f`. The 19 line up one
-   for one: each of the 19 merged PRs resolves to exactly one commit on the line,
-   and the 5 direct commits never had a PR. So the commit side reads 24 = 19 + 5
-   and the PR side reads 24 = 19 merged + 5 closed, with the same 19 on both sides
-   and a different 5.
+   for one through that `/commits/<sha>/pulls` lookup: each of the 19 merged PRs
+   resolves to exactly one commit on the line, and the 5 direct commits never had a
+   PR. They do not line up through `merge_commit_sha`: the line was rebuilt, so
+   18 of the 19 merge commits are not on it, and the one that is (`#91`'s) sits
+   there only because it is the line's tip `9d660676`. So the commit side reads
+   24 = 19 + 5 and the PR side reads 24 = 19 merged + 5 closed, with the same 19
+   on both sides and a different 5.
 5. **The local `34cdc8d` cannot be evidence.** `gh api
    repos/HugoXK/latent/commits/34cdc8d` returns `422 No commit found for SHA:
    34cdc8d` (measured 2026-11-30). It exists only in the Owner's local clone, so
@@ -137,11 +142,11 @@ How `9d660676` was determined to be the v0.3 tip, and how the counts in #151 rel
 ## Re-verify
 
 One command re-reads every row of the matrix; `MISSING` is the `404` case. Both
-refs are pins, not moving tips: `commits/main` has moved twice since the Matrix was
-measured (`eb12d201` from #246 when the matrix was reviewed, `1ce8c1f7` from #245
-while this fix was written), and reading a moving tip would compare rows measured
-against two different trees. To re-pin, set `MAIN` to the sha the Matrix names and
-expect the `main` column to move with it.
+refs are pins, not moving tips: the Matrix is measured against `main` at
+`dbcb344c`, and as of 2026-12-01 `commits/main` reads `dbdd6498`
+(`compare/dbcb344c...dbdd6498` → `ahead=23`). Reading the moving tip instead would
+compare rows measured against two different trees. To re-pin, set `MAIN` to the
+sha the Matrix names and expect the `main` column to move with it.
 
 ```sh
 blob() {  # $1 = path, $2 = ref; prints the blob sha or MISSING
