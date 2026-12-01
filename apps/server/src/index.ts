@@ -281,10 +281,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.post("/v1/ideas/:id/brief", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = req.body as { verify_evidence?: boolean } | null;
-    const brief = await service.compileBrief(id, {
-      verifyEvidence: body?.verify_evidence === true,
-    });
+    const brief = await service.compileBrief(id);
     return reply.code(201).send(brief);
   });
 

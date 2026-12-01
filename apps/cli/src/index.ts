@@ -33,6 +33,8 @@ import { reconstructorFromEnv } from "@latent/adapters";
 import { Store } from "@latent/store";
 import { igem } from "@latent/vertical-igem";
 
+// "verify" is still accepted so existing invocations parse; `brief` verifies the
+// evidence unconditionally, so the flag no longer changes the result.
 const BOOLEAN_FLAGS = new Set(["all", "json", "refute", "help", "mark", "verify"]);
 
 interface Parsed {
@@ -186,7 +188,7 @@ Usage:
   latent confirm <idea-id> --all [--refute]   confirm/refute every assumption (human)
   latent decide <idea-id> --all <status>      decide every gate (human)
   latent decide <idea-id> <gate-id> <status>  decide one gate (human)
-  latent brief <idea-id> [--format md|json|html] [--verify]  compile a brief (fails if blocked)
+  latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked)
   latent spec <idea-id> [--format md|json]            compile an implementation spec
   latent ledger export <idea-id> [--format jsonl|md]   export the claim ledger
   latent eval validate <file>                 validate a replay case
@@ -365,9 +367,7 @@ async function main(): Promise<number> {
       case "brief": {
         const ideaId = positionals[0];
         if (!ideaId) throw new CliError("missing idea id", 1);
-        const brief = await app.compileBrief(ideaId, {
-          verifyEvidence: flags.verify === true,
-        });
+        const brief = await app.compileBrief(ideaId);
 
         if (flags.format === "json") {
           print(brief);

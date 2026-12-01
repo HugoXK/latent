@@ -132,10 +132,6 @@ export interface DecideGateOptions {
   reason?: string | null;
 }
 
-export interface CompileBriefOptions {
-  verifyEvidence?: boolean;
-}
-
 export interface ConstraintAnswerView {
   idea_id: string;
   variable: string;
@@ -194,7 +190,7 @@ export interface Application {
     status: string,
     options?: DecideGateOptions,
   ): Gate[];
-  compileBrief(ideaId: string, options?: CompileBriefOptions): Promise<Brief>;
+  compileBrief(ideaId: string): Promise<Brief>;
   getIdeaView(ideaId: string): IdeaView;
   getBriefView(ideaId: string): Brief | null;
   nextQuestion(ideaId: string): ConstraintView;
@@ -519,23 +515,21 @@ export function createApplication(options: ApplicationOptions): Application {
       return gates;
     },
 
-    async compileBrief(
-      ideaId: string,
-      briefOptions: CompileBriefOptions = {},
-    ): Promise<Brief> {
+    async compileBrief(ideaId: string): Promise<Brief> {
       const idea = requireIdea(ideaId);
       const at = now();
-      let claims = store.listClaims(idea.id);
+      // Verification is not caller-switchable: a brief is only built from claims
+      // the deterministic verifier has just seen. It is offline and takes
+      // milliseconds, and AGENTS.md rule 2 makes `verified` a property of the
+      // evidence, not of a flag.
+      const report = await verifyEvidence(store.listClaims(idea.id), {
+        verifier: new DeterministicClaimVerifier(),
+        now: at,
+      });
+      const claims = report.claims;
+      store.putClaims(idea.id, claims);
+      store.appendEvent("claims.verified", idea.id, { claims: claims.length });
       const gates = store.listGates(idea.id);
-
-      if (briefOptions.verifyEvidence === true) {
-        const report = await verifyEvidence(claims, {
-          verifier: new DeterministicClaimVerifier(),
-          now: at,
-        });
-        claims = report.claims;
-        store.putClaims(idea.id, claims);
-      }
 
       const constraint = store.getConstraintState(idea.id);
       if (constraint) {

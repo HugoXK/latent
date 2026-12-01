@@ -46,7 +46,14 @@ duplicated was the *orchestration* of those pieces.
    limit })` exist so the UI's two list endpoints (`#289`) do not reach past the
    service into the store; the ordering the route used to apply inline (most
    recently updated first) now lives here, with a test.
-6. `decideGates(ideaId, status, { reason })` forwards the reason to each gate, so
+6. `compileBrief` verifies the evidence itself, unconditionally, before it
+   compiles: the deterministic verifier is offline and costs milliseconds, and a
+   brief that skips it would let the caller decide whether a claim is `verified`.
+   `AGENTS.md` rule 2 makes that a property of the evidence, not of a flag. The
+   CLI keeps accepting `--verify` so existing invocations do not break, and it no
+   longer changes what happens; the API gained no `verify_evidence` field, so the
+   wire contract matches the one `main` already published.
+7. `decideGates(ideaId, status, { reason })` forwards the reason to each gate, so
    `latent decide <id> --all waive --reason ...` keeps working; without a reason
    the gate engine still refuses a waiver.
 

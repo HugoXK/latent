@@ -320,7 +320,7 @@ test("listFragments caps at the limit and listIdeas filters by status", async ()
     [idea.id],
   );
   assert.deepEqual(app.listIdeas({ status: "viable" }), []);
-  const other = await app.develop(second.id);
+  await app.develop(second.id);
   assert.equal(app.listIdeas().length, 2);
   assert.equal(app.listIdeas({ limit: 1 }).length, 1);
   assert.equal(store.events.length > 0, true);
@@ -333,4 +333,34 @@ test("listIdeas puts the most recently updated idea first", async () => {
   store.putIdea({ ...idea, id: "idea_new", updated_at: "2026-02-01T00:00:00.000Z" });
   const ids = app.listIdeas().map((i) => i.id);
   assert.ok(ids.indexOf("idea_new") < ids.indexOf("idea_old"));
+});
+
+test("compileBrief verifies the evidence, whether or not the caller asks", async () => {
+  const { store, app } = service();
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  const recorded = store.listClaims(idea.id);
+  const brief = await app.compileBrief(idea.id);
+  assert.equal(brief.idea_id, idea.id);
+  assert.equal(
+    store.events.some((e) => e === `claims.verified:${idea.id}`),
+    true,
+  );
+  const verified = store.listClaims(idea.id);
+  assert.equal(verified.length, recorded.length);
+  for (const claim of verified) {
+    assert.ok(
+      ["verified", "unsupported", "contradicted", "inferred"].includes(
+        claim.status,
+      ),
+      claim.status,
+    );
+  }
+  const again = await app.compileBrief(idea.id);
+  assert.deepEqual(
+    store.listClaims(idea.id).map((c) => c.status),
+    verified.map((c) => c.status),
+  );
+  assert.equal(again.idea_id, idea.id);
 });
