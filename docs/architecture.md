@@ -178,12 +178,21 @@ hypothesis it records:
 It runs a **diversity pass**: multiple personas, a cross-domain analogy, and an
 adversarial critic. The output is a candidate set, not a single answer.
 
-A model adapter (`ModelReconstructor`) implements the same port. It enforces a
-strict JSON contract: exactly three variants, non-empty assumptions and claims,
-claims only `inferred`/`unknown`, and `confidence_basis: "C"`. A model is not a
-source; a `verified` claim is rejected and repaired once. There is no silent
-fallback to the template. See
-[decisions/0006-model-adapter.md](decisions/0006-model-adapter.md).
+A model adapter (`ModelReconstructor`) implements the same port. Before the
+response is parsed it must validate against the canonical wire contract
+[`data/schemas/reconstruct-output.schema.json`](../data/schemas/reconstruct-output.schema.json)
+(Ajv, Draft 2020-12): exactly three hypotheses, one per variant; 1..20
+assumptions and 1..50 claims; at most 20 open questions; `title` ≤ 200 and
+`one_liner` ≤ 400 characters; hypothesis `statement` ≤ 2000, assumption
+`statement` ≤ 1000, claim `text` ≤ 2000, question ≤ 500 and `variable` ≤ 200
+characters; `confidence` and `expected_information_gain` in `[0, 1]`;
+`confidence_basis: "C"`; claims only `inferred`/`unknown`. Every level is
+`additionalProperties: false`, so an unknown field is a rejection the model is
+asked to repair, not a value silently dropped. A model is not a source; a
+`verified` claim is rejected and repaired once. There is no silent fallback to
+the template. See
+[decisions/0006-model-adapter.md](decisions/0006-model-adapter.md) and
+[decisions/0034-reconstruct-output-schema.md](decisions/0034-reconstruct-output-schema.md).
 
 Before `reconstruct()` runs, `develop()` passes the fragment text and string
 constraint values through the biosafety classifier on the shared path. Every

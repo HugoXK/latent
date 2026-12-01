@@ -1,0 +1,49 @@
+{
+  "title": "Soil biosensor for heavy metals",
+  "one_liner": "A whole-cell reporter that turns a soil heavy-metal concentration into a measurable readout.",
+  "hypotheses": [
+    {
+      "variant": "conservative",
+      "statement": "Use a characterised whole-cell arsenic reporter and keep the readout in the plate reader the lab already has.",
+      "confidence": 0.42,
+      "confidence_basis": "C"
+    },
+    {
+      "variant": "ambitious",
+      "statement": "Move the sensing circuit into a soil-native host so the device works without sample preparation.",
+      "confidence": 0.28,
+      "confidence_basis": "C"
+    },
+    {
+      "variant": "cross_domain",
+      "statement": "Borrow the electrochemical readout used in water-quality sensors and adapt it to the soil matrix.",
+      "confidence": 0.22,
+      "confidence_basis": "C"
+    }
+  ],
+  "assumptions": [
+    {
+      "statement": "The readout can be made quantitative with a dose response.",
+      "risk": "high"
+    },
+    {
+      "statement": "The host strain is within the team's BSL clearance.",
+      "risk": "low"
+    }
+  ],
+  "claims": [
+    {
+      "text": "The readout, host and sample matrix are not yet confirmed.",
+      "status": "unknown",
+      "confidence": 0.2,
+      "confidence_basis": "C"
+    }
+  ],
+  "open_questions": [
+    {
+      "question": "What is the one measurable number that decides success?",
+      "expected_information_gain": 0.72,
+      "variable": "success.metric"
+    }
+  ]
+}

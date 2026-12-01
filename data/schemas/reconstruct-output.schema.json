@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latent.dev/schemas/reconstruct-output.schema.json",
+  "title": "ReconstructOutput",
+  "description": "The wire contract a model reconstruction must satisfy before it is parsed. The caps are contract values, not performance tuning: change them here and the code follows.",
+  "type": "object",
+  "required": [
+    "title",
+    "one_liner",
+    "hypotheses",
+    "assumptions",
+    "claims",
+    "open_questions"
+  ],
+  "properties": {
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "one_liner": { "type": "string", "minLength": 1, "maxLength": 400 },
+    "hypotheses": {
+      "type": "array",
+      "description": "Exactly one hypothesis per variant, three total.",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "$ref": "#/$defs/hypothesis" }
+    },
+    "assumptions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": { "$ref": "#/$defs/assumption" }
+    },
+    "claims": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "items": { "$ref": "#/$defs/claim" }
+    },
+    "open_questions": {
+      "type": "array",
+      "maxItems": 20,
+      "items": { "$ref": "#/$defs/question" }
+    }
+  },
+  "$defs": {
+    "hypothesis": {
+      "type": "object",
+      "required": ["variant", "statement", "confidence", "confidence_basis"],
+      "properties": {
+        "variant": { "enum": ["conservative", "ambitious", "cross_domain"] },
+        "statement": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "confidence_basis": { "const": "C" }
+      },
+      "additionalProperties": false
+    },
+    "assumption": {
+      "type": "object",
+      "required": ["statement", "risk"],
+      "properties": {
+        "statement": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "risk": { "enum": ["low", "medium", "high"] }
+      },
+      "additionalProperties": false
+    },
+    "claim": {
+      "type": "object",
+      "required": ["text", "status", "confidence", "confidence_basis"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "status": { "enum": ["inferred", "unknown"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "confidence_basis": { "const": "C" }
+      },
+      "additionalProperties": false
+    },
+    "question": {
+      "type": "object",
+      "required": ["question", "expected_information_gain"],
+      "properties": {
+        "question": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "expected_information_gain": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "variable": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

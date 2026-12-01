@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { stripCodeFences } from "@latent/core";
+import {
+  SchemaValidationError,
+  assertValid,
+  stripCodeFences,
+} from "@latent/core";
 import type {
   ClaimStatus,
   ConfidenceBasis,
@@ -329,7 +333,7 @@ function confidence(value: unknown, field: string): number {
   return n;
 }
 
-function modelBasis(value: unknown, field: string): ConfidenceBasis {
+function modelBasis(value: unknown, field: string): "C" {
   if (typeof value !== "string" || !BASES.includes(value as ConfidenceBasis)) {
     throw new ModelOutputError(`${field} must be one of ${BASES.join(", ")}`);
   }
@@ -341,13 +345,16 @@ function modelBasis(value: unknown, field: string): ConfidenceBasis {
   return "C";
 }
 
-function modelClaimStatus(value: unknown, field: string): ClaimStatus {
+function modelClaimStatus(
+  value: unknown,
+  field: string,
+): "inferred" | "unknown" {
   if (typeof value !== "string" || !CLAIM_STATUSES.includes(value as ClaimStatus)) {
     throw new ModelOutputError(
       `${field} must be "inferred" or "unknown"; a model cannot verify a claim`,
     );
   }
-  return value as ClaimStatus;
+  return value as "inferred" | "unknown";
 }
 
 function parseOutput(value: unknown): ReconstructOutput {
@@ -373,12 +380,10 @@ function parseOutput(value: unknown): ReconstructOutput {
       ),
     };
   });
-  const found = new Set(hypotheses.map((h) => h.variant));
-  for (const variant of VARIANTS) {
-    if (!found.has(variant)) {
-      throw new ModelOutputError(`hypotheses must include the ${variant} variant`);
-    }
-  }
+  // Exactly three variants, one of each. The old `new Set(...)` check only
+  // asked whether all three appeared somewhere, so a fourth duplicate
+  // `conservative` passed (#181). Counting names the duplicate.
+  assertVariantSet(hypotheses.map((hypothesis) => hypothesis.variant));
 
   const assumptions = reqArray(root.assumptions, "assumptions").map((raw, i) => {
     const a = reqRecord(raw, `assumptions[${i}]`);
@@ -440,12 +445,78 @@ function parseOutput(value: unknown): ReconstructOutput {
   };
 }
 
+function assertVariantSet(variants: HypothesisVariant[]): void {
+  const counts = new Map<HypothesisVariant, number>();
+  for (const variant of variants) {
+    const next = (counts.get(variant) ?? 0) + 1;
+    counts.set(variant, next);
+    if (next > 1) {
+      throw new ModelOutputError(`duplicate variant ${variant}`);
+    }
+  }
+  for (const variant of VARIANTS) {
+    if (!counts.has(variant)) {
+      throw new ModelOutputError(`hypotheses must include the ${variant} variant`);
+    }
+  }
+  if (variants.length !== 3) {
+    throw new ModelOutputError(
+      "hypotheses must contain exactly 3 entries, one per variant",
+    );
+  }
+}
+
+/**
+ * Run the variant rules before the schema: `maxItems`/`minItems` would
+ * otherwise turn "duplicate variant conservative" and "must include the
+ * cross_domain variant" into generic array-size errors. Shapes the schema can
+ * describe (a non-array, a non-string variant) are left to it, so its instance
+ * paths stay authoritative.
+ */
+function checkVariantSet(value: unknown): void {
+  if (!isRecord(value) || !Array.isArray(value.hypotheses)) return;
+  const variants: HypothesisVariant[] = [];
+  for (const raw of value.hypotheses) {
+    if (!isRecord(raw) || typeof raw.variant !== "string") return;
+    if (!VARIANTS.includes(raw.variant as HypothesisVariant)) return;
+    variants.push(raw.variant as HypothesisVariant);
+  }
+  assertVariantSet(variants);
+}
+
+const SCHEMA_ERRORS_SHOWN = 4;
+const SCHEMA_MESSAGE_LIMIT = 300;
+
+/**
+ * Name the failing paths, never the model's text: the output can contain
+ * private content and the message travels into retry prompts and logs.
+ */
+function wireContractMessage(error: SchemaValidationError): string {
+  const detail = error.errors
+    .slice(0, SCHEMA_ERRORS_SHOWN)
+    .map((item) => `${item.instancePath || "/"} ${item.message ?? "is invalid"}`)
+    .join("; ");
+  return `model output does not match the wire contract: ${detail}`.slice(
+    0,
+    SCHEMA_MESSAGE_LIMIT,
+  );
+}
+
 function parseContent(content: string): ReconstructOutput {
   let value: unknown;
   try {
     value = JSON.parse(stripCodeFences(content)) as unknown;
   } catch {
     throw new ModelOutputError("response is not valid JSON");
+  }
+  checkVariantSet(value);
+  try {
+    assertValid("reconstructOutput", value);
+  } catch (error) {
+    if (error instanceof SchemaValidationError) {
+      throw new ModelOutputError(wireContractMessage(error));
+    }
+    throw error;
   }
   return parseOutput(value);
 }

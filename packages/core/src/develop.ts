@@ -85,7 +85,10 @@ export async function develop(input: DevelopInput): Promise<DevelopResult> {
     statement: h.statement,
     confidence: h.confidence,
     confidence_basis: h.confidence_basis,
-    assumption_ids: h.assumption_ids ?? assumptions.map((a) => a.id),
+    // The wire contract carries no assumption identifiers (#181). The old
+    // `??` branch here was dead: no adapter filled it, so every hypothesis was
+    // linked to every assumption — a relation nobody decided. Linking a
+    // hypothesis to specific assumptions is a separate card.
     claim_ids: [] as string[],
   }));
 

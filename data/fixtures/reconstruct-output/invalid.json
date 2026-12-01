@@ -1,0 +1,45 @@
+{
+  "title": "Soil biosensor for heavy metals",
+  "one_liner": "A fourth hypothesis smuggled into a three-variant contract.",
+  "hypotheses": [
+    {
+      "variant": "conservative",
+      "statement": "Keep the mechanism and the readout.",
+      "confidence": 0.42,
+      "confidence_basis": "C"
+    },
+    {
+      "variant": "conservative",
+      "statement": "A duplicate variant: the contract allows exactly one per variant.",
+      "confidence": 0.3,
+      "confidence_basis": "C"
+    },
+    {
+      "variant": "cross_domain",
+      "statement": "Borrow an electrochemical readout.",
+      "confidence": 0.22,
+      "confidence_basis": "C"
+    },
+    {
+      "variant": "conservative",
+      "statement": "Keep the mechanism and the readout.",
+      "confidence": 0.42,
+      "confidence_basis": "C"
+    }
+  ],
+  "assumptions": [
+    {
+      "statement": "The readout can be made quantitative.",
+      "risk": "high"
+    }
+  ],
+  "claims": [
+    {
+      "text": "The host is not yet confirmed.",
+      "status": "unknown",
+      "confidence": 0.2,
+      "confidence_basis": "C"
+    }
+  ],
+  "open_questions": []
+}
