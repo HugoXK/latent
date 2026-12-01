@@ -8,6 +8,7 @@ export type IdPrefix =
   | "brf"
   | "spec"
   | "evt"
+  | "use"
   | "edg";
 
 export function newId(prefix: IdPrefix): string {

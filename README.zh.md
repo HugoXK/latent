@@ -206,6 +206,27 @@ pnpm latent develop <fragment-id>
 
 适配器强制严格契约：三个 variant、假设与 claim 非空、claim 只能是 `inferred`/`unknown`、`confidence_basis` 只能是 `"C"`。模型给出 `verified` 会被拒绝并要求修复一次；第二次失败就停止任务，不会静默回退到模板。模型不是来源；只有真实来源支持时，台账才会升级 claim。
 
+### 花费上限
+
+模型调用要花钱，所以适配器在发送前先估价，调用被接受后记录实际花费：
+
+| 变量 | 含义 | 默认 |
+|---|---|---|
+| `LATENT_MAX_TOKENS` | 每次调用作为 `max_tokens` 发送的输出上限 | `2048` |
+| `LATENT_JOB_BUDGET_CNY` | 单个 job 的硬上限（默认为一个 fragment id；调用方可传 `jobId`） | 未设置：不设上限 |
+| `LATENT_DAILY_BUDGET_CNY` | 每个 UTC 自然日的硬上限 | 未设置：不设上限 |
+| `LATENT_PRICE_INPUT_CNY_PER_1K` | 每 1000 输入 token 的单价 | 未设置：记为 `usage.unpriced` |
+| `LATENT_PRICE_OUTPUT_CNY_PER_1K` | 每 1000 输出 token 的单价 | 未设置：记为 `usage.unpriced` |
+
+估价 = `max_tokens` 按输出单价 + prompt 按每 4 字符 1 token 计；在请求发出**之前**
+同时检查 job 上限与当日上限，超限会记 `budget.exceeded` 事件并抛
+`BUDGET_EXCEEDED`。被接受的调用追加一行 `model_usage`（token 数与 CNY 花费），
+CLI 与 API 可按 job、按日查询。只设置一个单价属于配置错误；两个都不设置时仍然
+记录 token，但 `cost_cny: 0` 并记 `usage.unpriced` 事件——空账本不会被伪装成免费。
+`finish_reason: "length"` 视为 `MODEL_OUTPUT_TRUNCATED`：不解析、不落库半截 JSON，
+并记 `model.truncated` 事件。要批准一次超预算的运行，调高上限后重跑；没有让模型
+自己决定花钱的 flag。
+
 建议按这个顺序读规格：
 
 1. [docs/vision.md](docs/vision.md) —— 问题与论点。

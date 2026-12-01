@@ -14,7 +14,11 @@ import {
   createApplication,
 } from "@latent/core";
 import type { IdeaStatus, Privacy } from "@latent/core";
-import { TemplateReconstructor, reconstructorFromEnv } from "@latent/adapters";
+import {
+  BudgetExceededError,
+  TemplateReconstructor,
+  reconstructorFromEnv,
+} from "@latent/adapters";
 import { Store } from "@latent/store";
 import { igem } from "@latent/vertical-igem";
 import type { Reconstructor } from "@latent/core";
@@ -338,6 +342,21 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         error: { code: error.code, message: error.message },
       });
     }
+    if (error instanceof BudgetExceededError) {
+      // Same envelope as every other refusal; the cap is not a new exit path,
+      // it is a 4xx the caller retries after raising LATENT_*_BUDGET_CNY.
+      return reply.code(409).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          details: {
+            limit: error.limit,
+            requested_cny: error.requestedCny,
+            cap_cny: error.capCny,
+          },
+        },
+      });
+    }
     if (error instanceof TransitionError) {
       return reply.code(409).send({ error: { code: error.code, message: error.message } });
     }
@@ -370,7 +389,11 @@ if (isMain) {
   const app = buildServer({
     store,
     logger: true,
-    reconstructor: reconstructorFromEnv(),
+    reconstructor: reconstructorFromEnv(process.env, {
+      meter: store,
+      events: store,
+      budget: store,
+    }),
   });
   const port = Number(process.env.LATENT_PORT ?? 4310);
   app

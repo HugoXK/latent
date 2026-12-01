@@ -256,6 +256,31 @@ claim is rejected and repaired once; a second failure stops the job. There is no
 silent fallback to the template. A model is not a source; the ledger upgrades a
 claim only when a real source supports it.
 
+### Spend limits
+
+A model call costs money, so the adapter prices it before sending it and records
+what it actually cost:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `LATENT_MAX_TOKENS` | Output ceiling sent as `max_tokens` on every call | `2048` |
+| `LATENT_JOB_BUDGET_CNY` | Hard cap per job (a job is one fragment id unless the caller passes `jobId`) | unset: no cap |
+| `LATENT_DAILY_BUDGET_CNY` | Hard cap per UTC day | unset: no cap |
+| `LATENT_PRICE_INPUT_CNY_PER_1K` | Input price per 1,000 tokens | unset: calls are `usage.unpriced` |
+| `LATENT_PRICE_OUTPUT_CNY_PER_1K` | Output price per 1,000 tokens | unset: calls are `usage.unpriced` |
+
+The estimate is `max_tokens` at the output price plus the prompt at four
+characters per token, and it is checked against both caps **before** the request
+leaves the machine; a refusal records a `budget.exceeded` event and throws
+`BUDGET_EXCEEDED`. An accepted call appends one `model_usage` row with the token
+counts and the CNY cost, which `latent` and the API query by job and by day.
+Setting one price but not the other is a configuration error; setting neither
+records the tokens with `cost_cny: 0` and a `usage.unpriced` event, so an empty
+ledger never looks like a free one. `finish_reason: "length"` is a
+`MODEL_OUTPUT_TRUNCATED` refusal: no half JSON is parsed or stored, and a
+`model.truncated` event is recorded. To approve an over-budget run, raise the
+cap and rerun; there is no flag that spends on the model's behalf.
+
 Read the spec in this order:
 
 1. [docs/vision.md](docs/vision.md) — the problem and the thesis.

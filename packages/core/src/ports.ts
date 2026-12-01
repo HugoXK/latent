@@ -7,6 +7,12 @@ export interface ReconstructInput {
   verticalId: string;
   constraints?: ConstraintState;
   now?: string;
+  /**
+   * Spend is accounted per job. Callers that run several reconstructions for
+   * one unit of work pass the same id so a cap applies across them; when it is
+   * absent the fragment id identifies the job.
+   */
+  jobId?: string;
 }
 
 // The wire contract comes from the canonical schema
@@ -48,6 +54,42 @@ export interface SearchProvider {
 export interface AgentRuntime {
   schedule(job: { id: string; kind: string; payload: unknown }): Promise<{ ref: string }>;
   cancel(ref: string): Promise<void>;
+}
+
+/**
+ * One model call, priced. `cost_cny` is what the call was charged at the
+ * configured unit prices; zero means unpriced, not free (`usage.unpriced`).
+ */
+export interface UsageRecord {
+  job_id: string;
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_cny: number;
+  at: string;
+}
+
+export interface UsageTotals {
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_cny: number;
+}
+
+export interface UsageQuery {
+  jobId?: string;
+  /** UTC calendar day, `YYYY-MM-DD`, matching the `at` prefix. */
+  day?: string;
+}
+
+export interface UsageMeter {
+  record(usage: UsageRecord): void | Promise<void>;
+  totals(query?: UsageQuery): UsageTotals | Promise<UsageTotals>;
+}
+
+/** The subset of the store the adapter needs to leave an audit trail. */
+export interface EventSink {
+  appendEvent(type: string, subject: string, data?: unknown, at?: string): string;
 }
 
 export interface Calibrator {

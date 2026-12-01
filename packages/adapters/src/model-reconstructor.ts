@@ -10,10 +10,14 @@ import {
 import type {
   ClaimStatus,
   ConfidenceBasis,
+  EventSink,
   HypothesisVariant,
   ReconstructInput,
   ReconstructOutput,
   Reconstructor,
+  UsageMeter,
+  UsageQuery,
+  UsageTotals,
 } from "@latent/core";
 
 export type FetchLike = (
@@ -256,6 +260,20 @@ export function writeModelReplayFixture(input: RecordModelFixtureInput): string 
   return path;
 }
 
+/** What the budget check needs: CNY already spent for a job or UTC day. */
+export interface BudgetGuard {
+  spent(query: UsageQuery): number | Promise<number>;
+}
+
+/**
+ * CNY per 1,000 tokens. Both sides are required: a half-configured price list
+ * would price one direction at an invented zero.
+ */
+export interface UsagePrices {
+  inputPer1kCny: number;
+  outputPer1kCny: number;
+}
+
 export interface ModelReconstructorOptions {
   baseUrl: string;
   apiKey: string;
@@ -263,6 +281,25 @@ export interface ModelReconstructorOptions {
   temperature?: number;
   timeoutMs?: number;
   jsonMode?: boolean;
+  /**
+   * Ceiling on the tokens the model may generate. Bounded output is what makes
+   * the pre-call estimate meaningful; the default is 2048.
+   */
+  maxTokens?: number;
+  /** Where a priced call is appended; without it nothing is accounted. */
+  meter?: UsageMeter;
+  /** Where `budget.exceeded`, `model.truncated` and `usage.unpriced` go. */
+  events?: EventSink;
+  /** Reads spend back for the hard caps below. */
+  budget?: BudgetGuard;
+  /** Refuse a call whose estimate would take a job past this. */
+  jobCapCny?: number;
+  /** Refuse a call whose estimate would take the UTC day past this. */
+  dailyCapCny?: number;
+  /** Unit prices; omitted means `usage.unpriced`, never a silent zero cost. */
+  prices?: UsagePrices;
+  /** Injectable for the UTC day boundary; defaults to the wall clock. */
+  clock?: () => Date;
   /**
    * Refuse private fragments unless this is explicitly true. The default is
    * false: a private thought must not leave the machine just because a model
@@ -283,6 +320,26 @@ export class ModelReconstructionError extends Error {
 }
 
 class ModelOutputError extends Error {}
+
+export class BudgetExceededError extends Error {
+  readonly code = "BUDGET_EXCEEDED";
+  readonly limit: "job" | "day";
+  readonly requestedCny: number;
+  readonly capCny: number;
+
+  constructor(limit: "job" | "day", requestedCny: number, capCny: number) {
+    super(
+      `refusing the call: ${limit} budget ${capCny} CNY would be exceeded (estimate ${requestedCny} CNY)`,
+    );
+    this.name = "BudgetExceededError";
+    this.limit = limit;
+    this.requestedCny = requestedCny;
+    this.capCny = capCny;
+  }
+}
+
+const DEFAULT_MAX_TOKENS = 2048;
+const CHARS_PER_TOKEN = 4;
 
 const VARIANTS: HypothesisVariant[] = [
   "conservative",
@@ -582,6 +639,12 @@ function trimTrailingSlashes(value: string): string {
   return end === value.length ? value : value.slice(0, end);
 }
 
+interface ModelCall {
+  content: string;
+  promptTokens: number;
+  completionTokens: number;
+}
+
 export class ModelReconstructor implements Reconstructor {
   readonly #baseUrl: string;
   readonly #apiKey: string;
@@ -590,6 +653,14 @@ export class ModelReconstructor implements Reconstructor {
   readonly #timeoutMs: number;
   readonly #jsonMode: boolean;
   readonly #allowPrivate: boolean;
+  readonly #maxTokens: number;
+  readonly #meter: UsageMeter | undefined;
+  readonly #events: EventSink | undefined;
+  readonly #budget: BudgetGuard | undefined;
+  readonly #jobCapCny: number | undefined;
+  readonly #dailyCapCny: number | undefined;
+  readonly #prices: UsagePrices | undefined;
+  readonly #clock: () => Date;
   readonly #fetch: FetchLike;
 
   constructor(options: ModelReconstructorOptions) {
@@ -603,7 +674,103 @@ export class ModelReconstructor implements Reconstructor {
     this.#timeoutMs = options.timeoutMs ?? 30_000;
     this.#jsonMode = options.jsonMode ?? true;
     this.#allowPrivate = options.allowPrivate ?? false;
+    this.#maxTokens = Math.max(1, Math.floor(options.maxTokens ?? DEFAULT_MAX_TOKENS));
+    this.#meter = options.meter;
+    this.#events = options.events;
+    this.#budget = options.budget;
+    this.#jobCapCny = options.jobCapCny;
+    this.#dailyCapCny = options.dailyCapCny;
+    this.#prices = options.prices;
+    this.#clock = options.clock ?? (() => new Date());
     this.#fetch = options.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
+  }
+
+  /**
+   * What this call may cost before it is made, at the configured unit prices:
+   * the full output allowance plus the prompt at four characters per token.
+   * Without prices there is nothing to estimate and nothing a cap can protect,
+   * so the estimate is zero and the caps cannot fire.
+   */
+  #estimate(prompt: string): number {
+    const prices = this.#prices;
+    if (!prices) return 0;
+    const promptTokens = Math.ceil(prompt.length / CHARS_PER_TOKEN);
+    return (
+      (this.#maxTokens / 1000) * prices.outputPer1kCny +
+      (promptTokens / 1000) * prices.inputPer1kCny
+    );
+  }
+
+  /**
+   * Refuse before the request leaves the machine. The equal case is allowed:
+   * a ceiling is a ceiling, not a strict inequality. Both caps are checked so
+   * a job cannot slip under the day cap alone.
+   */
+  async #assertBudget(prompt: string, jobId: string): Promise<void> {
+    const guard = this.#budget;
+    if (!guard) return;
+    const requested = this.#estimate(prompt);
+    if (this.#jobCapCny !== undefined) {
+      const spent = await guard.spent({ jobId });
+      if (spent + requested > this.#jobCapCny) {
+        this.#refuse("job", jobId, requested, spent, this.#jobCapCny);
+      }
+    }
+    if (this.#dailyCapCny !== undefined) {
+      const day = this.#clock().toISOString().slice(0, 10);
+      const spent = await guard.spent({ day });
+      if (spent + requested > this.#dailyCapCny) {
+        this.#refuse("day", jobId, requested, spent, this.#dailyCapCny);
+      }
+    }
+  }
+
+  #refuse(
+    limit: "job" | "day",
+    jobId: string,
+    requested: number,
+    spent: number,
+    cap: number,
+  ): never {
+    this.#events?.appendEvent("budget.exceeded", jobId, {
+      limit,
+      requested_cny: roundCny(requested),
+      spent_cny: roundCny(spent),
+      cap_cny: cap,
+    });
+    throw new BudgetExceededError(limit, requested, cap);
+  }
+
+  /**
+   * Record what the accepted call actually cost, after the schema accepted the
+   * output: a rejected response is a retry, not a stored result. A price list
+   * that is absent marks the row `usage.unpriced` — a zero here is "unknown
+   * cost", never "accounted".
+   */
+  async #recordUsage(call: ModelCall, jobId: string): Promise<void> {
+    const meter = this.#meter;
+    if (!meter) return;
+    const prices = this.#prices;
+    const cost = prices
+      ? (call.promptTokens / 1000) * prices.inputPer1kCny +
+        (call.completionTokens / 1000) * prices.outputPer1kCny
+      : 0;
+    const at = this.#clock().toISOString();
+    await meter.record({
+      job_id: jobId,
+      model: this.#model,
+      prompt_tokens: call.promptTokens,
+      completion_tokens: call.completionTokens,
+      cost_cny: roundCny(cost),
+      at,
+    });
+    if (!prices) {
+      this.#events?.appendEvent("usage.unpriced", jobId, {
+        model: this.#model,
+        prompt_tokens: call.promptTokens,
+        completion_tokens: call.completionTokens,
+      });
+    }
   }
 
   async reconstruct(input: ReconstructInput): Promise<ReconstructOutput> {
@@ -614,18 +781,22 @@ export class ModelReconstructor implements Reconstructor {
       );
     }
     const prompt = buildPrompt(input);
+    const jobId = input.jobId ?? input.fragment.id;
     let lastError: unknown = null;
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const content = await this.#call(
+      const userPrompt =
         attempt === 0
           ? prompt
           : `${prompt}\n\nYour previous response was invalid: ${
               lastError instanceof Error ? lastError.message : String(lastError)
-            }\nReturn valid JSON only.`,
-      );
+            }\nReturn valid JSON only.`;
+      await this.#assertBudget(userPrompt, jobId);
+      const call = await this.#call(userPrompt, jobId);
       try {
-        return parseContent(content);
+        const output = parseContent(call.content);
+        await this.#recordUsage(call, jobId);
+        return output;
       } catch (error) {
         lastError = error;
       }
@@ -639,7 +810,7 @@ export class ModelReconstructor implements Reconstructor {
     );
   }
 
-  async #call(userPrompt: string): Promise<string> {
+  async #call(userPrompt: string, jobId: string): Promise<ModelCall> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.#timeoutMs);
     try {
@@ -652,6 +823,7 @@ export class ModelReconstructor implements Reconstructor {
         body: JSON.stringify({
           model: this.#model,
           temperature: this.#temperature,
+          max_tokens: this.#maxTokens,
           ...(this.#jsonMode ? { response_format: { type: "json_object" } } : {}),
           messages: [
             {
@@ -674,20 +846,48 @@ export class ModelReconstructor implements Reconstructor {
       }
 
       const data = (await response.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
+        choices?: Array<{
+          message?: { content?: string };
+          finish_reason?: string;
+        }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
-      const content = data.choices?.[0]?.message?.content;
+      const choice = data.choices?.[0];
+      // `length` means the model was cut off at max_tokens. The payload is a
+      // fragment of JSON, so it is refused before parsing: a half object must
+      // never be stored as a reconstruction.
+      if (choice?.finish_reason === "length") {
+        this.#events?.appendEvent("model.truncated", jobId, {
+          model: this.#model,
+          max_tokens: this.#maxTokens,
+        });
+        throw new ModelReconstructionError(
+          "MODEL_OUTPUT_TRUNCATED",
+          `model output hit max_tokens (${this.#maxTokens}); raise LATENT_MAX_TOKENS or shorten the fragment`,
+        );
+      }
+      const content = choice?.message?.content;
       if (typeof content !== "string" || content.trim() === "") {
         throw new ModelReconstructionError(
           "MODEL_EMPTY_RESPONSE",
           "model returned no content",
         );
       }
-      return content;
+      return {
+        content,
+        promptTokens: Math.max(0, Math.floor(data.usage?.prompt_tokens ?? 0)),
+        completionTokens: Math.max(
+          0,
+          Math.floor(data.usage?.completion_tokens ?? 0),
+        ),
+      };
     } finally {
       clearTimeout(timer);
     }
   }
 }
 
-
+/** Money is compared and stored at micro-CNY; float noise is not a price. */
+function roundCny(value: number): number {
+  return Number(value.toFixed(6));
+}
