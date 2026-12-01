@@ -154,6 +154,11 @@ function chassis(text: string): Set<string> {
   return found;
 }
 
+// support: the span supports the claim. veto: the span contradicts it.
+// fail: the span cannot decide either way (a numeral the extractor cannot
+// parse, or no quantity where the claim states one); it is inconclusive and
+// never counts as evidence against a claim another span supports. neutral: the
+// span shares too few of the claim's terms to say anything.
 type SpanVerdict = "support" | "veto" | "fail" | "neutral";
 
 interface SpanAssessment {
@@ -215,11 +220,15 @@ function assessSpan(claimText: string, span: string): SpanAssessment {
       };
     }
   }
-  // A digit the extractor could not parse (a range, a factor, a bare number) is
-  // not a prose difference: it fails closed rather than agreeing on words.
+  // A digit the extractor could not parse (a range, a factor, a date, a bare
+  // number) is not a prose difference, and it is not evidence against the claim
+  // either: it is inconclusive. The span cannot support the claim, so on its own
+  // it leaves the claim unsupported; it must never turn an otherwise supported
+  // claim into CONTRADICTED_BY_SPAN, because "2026-12-01" and "10-fold" are not
+  // contradictions of anything.
   if (hasUnparsedNumerals(claimText) || hasUnparsedNumerals(span)) {
     return {
-      kind: "veto",
+      kind: "fail",
       reason:
         "UNIT_NOT_COMPARABLE: a numeral the quantity extractor cannot parse",
       span,

@@ -283,6 +283,28 @@ test("A9: a range fails closed instead of judging one endpoint", async () => {
   assert.match(result.reason, /^UNIT_NOT_COMPARABLE:/, result.reason);
 });
 
+test("A10: a date is inconclusive, not a contradiction", async () => {
+  // A date leaves a bare digit ("2026-12-01"), so the extractor cannot claim it.
+  // That must fail closed, not become evidence against an otherwise supported
+  // claim: a span that merely carries a date is not a contradiction.
+  const withSupport = await verify("the culture reached 10 ng/mL", [
+    "the culture reached 10 ng/mL",
+    "on 2026-12-01 the culture reached 10 ng/mL",
+  ]);
+  assert.equal(
+    withSupport.supported,
+    true,
+    `a dated span must not veto support: ${withSupport.reason}`,
+  );
+
+  // Alone the same span is inconclusive: unsupported, not contradicted.
+  const alone = await verify("the culture reached 10 ng/mL", [
+    "on 2026-12-01 the culture reached 10 ng/mL",
+  ]);
+  assert.equal(alone.supported, false);
+  assert.match(alone.reason, /^UNIT_NOT_COMPARABLE:/, alone.reason);
+});
+
 test("D1: 200 fixed-seed rounds agree on equivalents and reject orders of magnitude", async () => {
   const outcomes = await propertyRun(162);
   assert.equal(outcomes.length > 200, true);
