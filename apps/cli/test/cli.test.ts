@@ -344,3 +344,103 @@ test("memory search defaults to unscoped and only scopes with --owner", () => {
     "--owner scopes to that owner's graph, and this node has no edge",
   );
 });
+
+// `--json` is a per-command promise, not a global one (#153). Six of the
+// commands print a parseable document; the rest never ask for JSON, and a
+// refused or blocked run reports a plain-text reason on stderr with an empty
+// stdout. docs/api.md carries the same table, so this test fails the day the two
+// drift apart in either direction.
+test("--json is a per-command contract and failures stay plain text", () => {
+  try {
+    const captured = run([
+      "capture",
+      "json contract heavy metal biosensor",
+      "--json",
+    ]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragment = JSON.parse(captured.stdout) as {
+      id: string;
+      status: string;
+    };
+    assert.equal(fragment.status, "captured");
+    assert.match(fragment.id, /^frg_/);
+
+    const developed = run(["develop", fragment.id, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const idea = JSON.parse(developed.stdout) as {
+      id: string;
+      blocking: string[];
+    };
+    assert.match(idea.id, /^idea_/);
+    assert.ok(Array.isArray(idea.blocking), "develop --json lists the blockers");
+
+    // `brief` is the column-blocked case below; `constraints` and `ledger export`
+    // are the two commands that answer in JSON on a fresh idea.
+    const constraints = run(["constraints", idea.id, "--json"]);
+    assert.equal(constraints.status, 0, constraints.stderr);
+    const constraintBody = JSON.parse(constraints.stdout) as { idea_id: string };
+    assert.equal(constraintBody.idea_id, idea.id);
+
+    const ledger = run(["ledger", "export", idea.id, "--json"]);
+    assert.equal(ledger.status, 0, ledger.stderr);
+    const claims = ledger.stdout
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as { id: string });
+    assert.ok(claims.length > 0, "a fresh idea still exports its claims");
+    for (const claim of claims) {
+      assert.match(claim.id, /^clm_/, `ledger export is JSON Lines: ${claim}`);
+    }
+
+    // A blocked compile is a domain outcome, not a transport error: exit 3, no
+    // stdout, a plain-text reason on stderr. No JSON envelope is invented for it.
+    const brief = run(["brief", idea.id, "--format", "json"]);
+    assert.equal(brief.status, 3, brief.stderr);
+    assert.equal(brief.stdout, "", "a blocked brief writes nothing to stdout");
+    assert.match(brief.stderr, /^blocking constraints:\n/);
+    assert.equal(
+      brief.stderr.trimStart().startsWith("{"),
+      false,
+      `a blocked brief is not a JSON envelope: ${brief.stderr}`,
+    );
+
+    const spec = run(["spec", idea.id, "--format", "json"]);
+    assert.equal(spec.status, 3, spec.stderr);
+    assert.equal(spec.stdout, "", "a blocked spec writes nothing to stdout");
+    assert.match(spec.stderr, /^spec blocked:\n/);
+    assert.equal(
+      spec.stderr.trimStart().startsWith("{"),
+      false,
+      `a blocked spec is not a JSON envelope: ${spec.stderr}`,
+    );
+
+    // A lookup miss stays plain text at exit 2, `--json` or not; the only command
+    // that answers an error in JSON today is a biosafety refusal (#186).
+    const missingIdea = run(["show", "idea_nope", "--json"]);
+    assert.equal(missingIdea.status, 2, missingIdea.stderr);
+    assert.equal(missingIdea.stdout, "");
+    assert.match(missingIdea.stderr, /^idea not found: idea_nope\n?$/);
+
+    const missingFragment = run(["develop", "frg_nope", "--json"]);
+    assert.equal(missingFragment.status, 2, missingFragment.stderr);
+    assert.equal(missingFragment.stdout, "");
+    assert.match(missingFragment.stderr, /^fragment not found: frg_nope\n?$/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a missing idea or fragment exits 2, not 1", () => {
+  try {
+    const missingIdea = run(["show", "idea_nope"]);
+    assert.equal(missingIdea.status, 2, missingIdea.stderr);
+    assert.match(missingIdea.stderr, /idea not found: idea_nope/);
+
+    const missingFragment = run(["develop", "frg_nope"]);
+    assert.equal(missingFragment.status, 2, missingFragment.stderr);
+    assert.match(missingFragment.stderr, /fragment not found: frg_nope/);
+  } finally {
+    cleanup();
+  }
+});

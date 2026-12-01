@@ -8,6 +8,8 @@ import { Store } from "@latent/store";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const SPEC_PATH = join(ROOT, "openapi/latent.openapi.json");
+const ROOT_PACKAGE = join(ROOT, "package.json");
+const SERVER_PACKAGE = join(ROOT, "apps/server/package.json");
 
 interface Operation {
   operationId?: string;
@@ -24,6 +26,7 @@ interface Operation {
 }
 
 interface Spec {
+  info: { version: string };
   openapi: string;
   security?: unknown[];
   components: {
@@ -98,6 +101,25 @@ function localRefs(value: unknown): string[] {
   walk(value);
   return refs;
 }
+
+// The spec's `info.version` is what a client reports as the server's version, so it
+// must be the version the packages actually ship. A literal in the spec drifts
+// silently the day `package.json` moves, and no route or schema test notices (#153).
+test("the spec's info.version is the shipped package version", () => {
+  const specVersion = spec().info.version;
+  const rootVersion = JSON.parse(readFileSync(ROOT_PACKAGE, "utf8")).version as string;
+  const serverVersion = JSON.parse(readFileSync(SERVER_PACKAGE, "utf8")).version as string;
+  assert.equal(
+    specVersion,
+    rootVersion,
+    "openapi/latent.openapi.json must carry the root package.json version",
+  );
+  assert.equal(
+    serverVersion,
+    rootVersion,
+    "apps/server/package.json must carry the root package.json version",
+  );
+});
 
 test("the OpenAPI 3.1 spec matches the Fastify routes", async () => {
   const store = new Store(":memory:");

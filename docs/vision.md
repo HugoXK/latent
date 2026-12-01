@@ -117,8 +117,8 @@ check on the candidate set.
 ### 6. Local-first and private
 
 Thoughts are sensitive. Default to local storage and the user's own model keys.
-Encrypt at rest, redact logs, and make export a first-class feature. A hosted
-version is optional.
+Encryption at rest (#168) and log redaction (#205) are requirements, not shipped
+yet. Make export a first-class feature. A hosted version is optional.
 
 ### 7. Ports, not dependencies
 
