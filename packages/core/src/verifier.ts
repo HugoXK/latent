@@ -5,6 +5,7 @@ import type { Claim } from "./types.js";
 import {
   compareClaimToSpan,
   extractQuantities,
+  hasUnparsedNumerals,
   stripQuantities,
 } from "./verifier-quantities.js";
 
@@ -213,6 +214,16 @@ function assessSpan(claimText: string, span: string): SpanAssessment {
         span,
       };
     }
+  }
+  // A digit the extractor could not parse (a range, a factor, a bare number) is
+  // not a prose difference: it fails closed rather than agreeing on words.
+  if (hasUnparsedNumerals(claimText) || hasUnparsedNumerals(span)) {
+    return {
+      kind: "veto",
+      reason:
+        "UNIT_NOT_COMPARABLE: a numeral the quantity extractor cannot parse",
+      span,
+    };
   }
   // The quantity gate: numbers and units are a judgement, not decoration.
   // Equivalent values across units stay support; anything the gate cannot

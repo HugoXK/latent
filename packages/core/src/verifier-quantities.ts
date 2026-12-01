@@ -67,6 +67,16 @@ export function stripQuantities(text: string): string {
   return text.replace(QUANTITY_PATTERN, " ");
 }
 
+/**
+ * True when a text carries a digit the quantity extractor did not claim: a range
+ * ("10–20 ng/mL" leaves the first endpoint bare), a factor ("10-fold"), or a bare
+ * number. Such text fails closed; it must never reach the word gate, which drops
+ * short tokens and would compare "10-fold" to "2-fold" as support.
+ */
+export function hasUnparsedNumerals(text: string): boolean {
+  return /\d/.test(stripQuantities(text));
+}
+
 function sameValue(left: number, right: number): boolean {
   const scale = Math.max(1, Math.abs(left), Math.abs(right));
   return Math.abs(left - right) <= 1e-9 * scale;

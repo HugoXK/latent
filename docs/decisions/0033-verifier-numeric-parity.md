@@ -101,7 +101,9 @@ citation is a release blocker, so both gaps are defects, not polish.
   decorative.
 - **Use a third-party unit library for ranges, word numbers (`ten ng/mL`) and
   interval arithmetic.** Out of scope: a new dependency, and the card is a
-  verifier tightening, not a units rewrite. Ranges are not judged.
+  verifier tightening, not a units rewrite. A range fails closed rather than
+  being judged on one endpoint: `10–20 ng/mL` leaves the first endpoint
+  unparsed, and an unparsed digit is `UNIT_NOT_COMPARABLE`, never support.
 - **`10 mg/mL` versus `10 ug/mL`: `UNIT_MISMATCH` (A4) or `UNIT_NOT_COMPARABLE`
   (A5b)?** The issue lists both. Taken as `UNIT_MISMATCH`: both units normalize
   to `g/L`, so the gate *can* compare them and the difference is real; declaring
