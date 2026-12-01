@@ -58,12 +58,11 @@ citation is a release blocker, so both gaps are defects, not polish.
    parsed both quantities and cannot compare them, so the span **vetoes** with
    `UNIT_NOT_COMPARABLE` — `37 °C` against `300 K` is a contradiction, because
    `300 K` is `26.85 °C`. The exception is a numeral the extractor cannot read
-   at all (a date, the unread endpoint of an en-dash range, a factor): that
-   is undecidable, not a
-   contradiction, and it is `fail` rather than `veto` (see 4). No temperature-
-   scale conversion is implemented; an offset guessed wrongly would let `30 °C`
-   support `86 °F`, which is the fabricated-evidence door this gate exists to
-   close.
+   at all (a date, the unread endpoint of an en-dash range, a factor): that is
+   undecidable, not a contradiction, and it is `fail` rather than `veto` (see
+   4). No temperature-scale conversion is implemented; an offset guessed wrongly
+   would let `30 °C` support `86 °F`, which is the fabricated-evidence door this
+   gate exists to close.
 4. **Every span is judged in one fixed order, and one contradiction vetoes.**
    `allSpans()` replaces `firstSpan()` in the deterministic verifier. Within a
    span the order is: prose overlap (too few terms is silent: it neither supports
@@ -119,9 +118,11 @@ citation is a release blocker, so both gaps are defects, not polish.
   decorative.
 - **Use a third-party unit library for ranges, word numbers (`ten ng/mL`) and
   interval arithmetic.** Out of scope: a new dependency, and the card is a
-  verifier tightening, not a units rewrite. A range is not judged on one
-  endpoint, and the spelling decides what is left unread: the extractor reads
-  `<number><unit>` pairs, so compact `10–20 ng/mL` yields only `20 ng/mL`.
+  verifier tightening, not a units rewrite. Whether a range can support a claim
+  depends on which endpoints the extractor can read, and the spelling decides
+  what is left unread: the extractor reads `<number><unit>` pairs, so compact
+  `10–20 ng/mL` yields only `20 ng/mL`, while a readable endpoint that differs
+  still vetoes.
   The comparison is narrower than "every parsed pair": a pair counts only when
   `normalizeQuantity` resolves its unit to the same base unit as the claim's
   (`comparable()` at `packages/core/src/verifier-quantities.ts:91-105`, kept in

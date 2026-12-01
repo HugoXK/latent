@@ -268,7 +268,7 @@ test("A8: a factor the extractor cannot parse fails closed instead of agreeing o
   assert.match(result.reason, /^UNIT_NOT_COMPARABLE:/, result.reason);
 });
 
-test("A9: a range fails closed instead of judging one endpoint", async () => {
+test("A9: an unread endpoint fails the span closed instead of supporting on the read one", async () => {
   const verifier = new DeterministicClaimVerifier({ now: () => NOW });
   const result = await verifier.verify(
     claimWith("the titer reached 1\u201320 ng/mL in the culture", [
