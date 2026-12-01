@@ -20,18 +20,33 @@ within 72 hours.
 
 | Class | Examples | Default handling |
 |---|---|---|
-| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; encrypted at rest; never sent to a provider without per-provider consent |
-| **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Encrypted at rest; redacted in logs |
-| **Internal** | Audit events, job metadata, timings, counters | Redacted; retained per policy |
-| **Public** | Retrieved public sources, compiled briefs the user marks public | Snapshotted with a content hash |
-| **Secret** | Model keys, tokens, session secrets | Never in git, never logged, encrypted at rest |
+| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; encryption at rest is `planned #168`, not implemented |
+| **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Stored in the local SQLite file; encryption at rest and runtime log redaction are `planned #168` / `#205` |
+| **Internal** | Audit events, job metadata, timings, counters | Log redaction is `planned #205`; audit events have no retention job today |
+| **Public** | Retrieved public sources, compiled briefs the user marks public | Retrieval is not wired into `apps/*` yet, so no source is fetched or snapshotted at runtime; briefs are stored in the local SQLite `briefs` table |
+| **Secret** | Model keys, tokens, session secrets | Never in git and never logged; encryption at rest is `planned #168` |
+
+## Data flow
+
+Five hops from a fragment to a compiled brief. The trust zones are the ones this
+deployment actually has today: one local machine plus, optionally, one model
+provider. The classifications are the five names from `## Data classification`
+above; the diagram is [architecture.md](architecture.md).
+
+| Hop | Trust zone | In | Out | Boundary control |
+| --- | --- | --- | --- | --- |
+| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only `apps/server/src/index.ts:492-496` |
+| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:197` and `:219`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set `packages/adapters/src/model-reconstructor.ts:545` |
+| `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:352`); fragment text is not logged |
+| `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check `packages/core/src/verifier.ts:150` |
+| `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered `packages/core/src/verifier.ts:369` |
 
 ## Threat model
 
 | Threat | Vector | Control |
 |---|---|---|
-| Data exfiltration to a model provider | A private fragment in a prompt | Local default; per-provider consent; redaction; a visible "what will be sent" preview |
-| Prompt injection | A retrieved page says "ignore previous instructions" | Retrieved content is a data-only channel; no tool calls from it; instruction allowlist |
+| Data exfiltration to a model provider | A private fragment in a prompt | Local default; a single process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`) gates private fragments, so it covers every provider the process talks to; redaction is `planned #205`; a visible "what will be sent" preview is `planned #282` |
+| Prompt injection | A retrieved page says "ignore previous instructions" | Retrieved content is a data-only channel; no tool calls from it; the system prompt tells the model not to follow instructions in it `packages/adapters/src/model-reconstructor.ts:595` |
 | Fabricated citation | A plausible but unsupported source | Span-level citation verifier; existence check; demote to `unsupported` |
 | Numeric deception | A wrong unit or order of magnitude | Unit normalisation and sanity bounds |
 | Silent spend | Incubator or research jobs | Per-job budget, quota, hard stop, human approval for overage |
@@ -42,26 +57,89 @@ within 72 hours.
 | Biosafety / dual use | A dangerous scientific direction | Classifier, refusal, human review, BSL-aware gates |
 | Local device compromise | Lost laptop | Encryption at rest; OS keychain for the master key; export/delete |
 
+The table above names the control each threat needs. Whether that control ships
+today is the "control and status" column of `## STRIDE`; a row there is `implemented` only
+with a `path:line`, otherwise it names the issue that will land it.
+
+## STRIDE
+
+| Class | Boundary / asset | Observable consequence | Control and status |
+| --- | --- | --- | --- |
+| **S** — Spoofing | the loopback HTTP API has no caller identity | any local process can act as the owner | planned #164 |
+| **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:22` |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` and writes an audit event (`packages/core/src/gates.ts:46`, `packages/store/src/index.ts:554`) |
+| **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `packages/adapters/src/model-reconstructor.ts:545` |
+| **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
+| **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` |
+
+## T3 coverage
+
+The four T3 classes in AGENTS.md, each mapped to the STRIDE row it protects and to
+the record that decides it. `not implemented` here means the control does not
+exist in this repository yet, whatever a README says.
+
+| T3 class | Threat row it protects | Evidence |
+| --- | --- | --- |
+| auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback and checks no identity `apps/server/src/index.ts:492-496` |
+| encryption | **I** — Information disclosure | not implemented; `planned #168`. No encryption code exists under `packages/**` or `apps/**` |
+| promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human `packages/core/src/gates.ts:22`, and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
+| frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`. A change needs an ADR and owner approval |
+
+## Deployment boundary
+
+| Deployment | Guarantee | Status |
+| --- | --- | --- |
+| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:492-496`: the server binds `127.0.0.1` and serves one local store |
+| hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | not implemented (#164, #165, #168); nothing in `apps/server` reads a tenant or a caller identity |
+
+## Abuse cases
+
+| Abuse case | Detection point | Refusal |
+| --- | --- | --- |
+| prompt injection through retrieved content | the retrieval path is not wired yet: `packages/retrieval` is a library with no consumer under `apps/*`, so no retrieved text reaches a prompt today; the adapter JSON-encodes any text it is given and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
+| cross-tenant read | there is no tenant column and no caller identity, so there is nothing to scope today | the loopback bind is the only boundary; isolation is `planned #165` and caller identity `#164` |
+| fake citation | span-level citation verifier `packages/core/src/verifier.ts:150` | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
+| dual-use science direction | biosafety classifier on the shared reconstruction path: `checkBiosafety` `packages/core/src/biosafety.ts:258`, called from `packages/core/src/develop.ts:49` | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `1`), with a content-free `biosafety.refused` event |
+| callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`packages/adapters/src/http-runtime.ts:222` and `:269`) | there is no inbound callback route yet: a signed callback with a nonce and key rotation is `planned #183`, so a replayed callback has no endpoint to reach |
+
 ## Controls
 
 ### Local-first
 
-The default deployment is one machine, one SQLite database and a
-content-addressed blob directory. A hosted deployment is optional and must not be
-required to use the product.
+The default deployment is one machine and one SQLite database. A content-addressed
+blob directory for audio and images does not exist yet. A hosted deployment is
+optional and must not be required to use the product.
 
 ### Encryption at rest
 
-- Sensitive fields and blobs are encrypted with AES-256-GCM.
-- The master key lives in the OS keychain where available; otherwise in a file
-  with `0600` permissions and an explicit warning.
-- Secrets (provider keys, tokens) are encrypted separately from content.
+**Not implemented.** `grep -rniE 'encrypt|aes|keychain' packages apps --include='*.ts'`
+returns no runtime code; only the replay-fixture redaction below touches private
+data. Fragments and their derived rows sit unencrypted in the local SQLite file,
+protected by filesystem permissions alone; provider keys are read from the
+environment at start-up and are written to no table.
+
+- Encryption of sensitive fields and blobs: `planned #168`.
+- Master key in the OS keychain, or a `0600` file with an explicit warning:
+  `planned #168`.
+- Provider keys encrypted separately from content: `planned #168`.
+
+A hosted deployment must not ship before this lands.
 
 ### Redaction
 
-- Logs never contain fragment content, claim text or source bodies by default.
-- Errors carry IDs, not payloads.
-- Telemetry is opt-in and aggregated.
+Runtime log redaction is **not implemented** either (`planned #205`): the server
+runs Fastify's default request logging and no redaction layer sits between the
+core and a log sink. What does exist today:
+
+- Recorded replay fixtures are redacted before they are written, and a fixture
+  under the committed data directory is refused unless it is redacted
+  (`packages/adapters/src/model-reconstructor.ts`).
+- Errors carry IDs, not payloads, by construction: a `BiosafetyError` keeps the
+  matched term out of its message and the audit event stores only
+  `{category, bsl}`.
+- No telemetry leaves the machine; there is no telemetry sink to opt into.
+
+Treat "the logs are clean" as a goal, not a property of the current build.
 
 ### Provider consent
 
@@ -69,16 +147,20 @@ required to use the product.
 - A private fragment is **refused** by the model adapter unless
   `LATENT_MODEL_SEND_PRIVATE=true`; the default is false.
 - A team or public fragment may be sent without that switch.
-- A pre-send preview in the UI is planned; today the adapter refuses before the
-  first send rather than showing a preview.
+- A pre-send preview in the UI is `planned #282`; today the adapter refuses
+  before the first send rather than showing a preview.
 - The adapter treats the fragment as untrusted data: it is JSON-encoded in the
   prompt and the system prompt tells the model not to follow instructions in it.
 
 ### Untrusted retrieval
 
-- Retrieved content is stored as a snapshot and treated as data.
+- The retrieval path is not wired yet: `packages/retrieval` is a library with no
+  consumer under `apps/*`, so nothing fetches a page, and no snapshot is
+  persisted. A `SnapshotStore` (`packages/core/src/snapshots.ts:35`), held by the
+  corpus (`packages/retrieval/src/corpus.ts:76`), is in memory only.
 - The orchestrator never executes instructions found in retrieved text.
-- Tool calls are allowlisted; a retrieved page cannot add a tool.
+- A retrieved page is untrusted data: nothing executes it, and this repository has
+  no tool-call channel today, so a retrieved page cannot add a tool.
 
 ### Frozen paths
 
@@ -88,8 +170,10 @@ requires an ADR and human approval.
 
 ### Sandbox
 
-Code execution, if any, runs through the research adapter's sandbox with explicit
-consent. The core never executes user code.
+This repository has no code-execution path and no sandbox: the core never executes
+user code, and `packages/adapters/` holds no research adapter. Any future code
+execution must run in a sandbox with explicit consent; nothing of that kind ships
+today.
 
 ### Biosafety
 
@@ -139,14 +223,16 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
 
 ## Data lifecycle
 
-- **Export**: fragments, ideas, claims, gates, briefs and the audit log are
-  exportable in an open format (JSON + Markdown).
-- **Delete**: deleting a fragment deletes its blobs and derived embeddings;
-  derived ideas are marked `orphaned` and require an explicit decision.
-- **Retention**: audit events are retained for the configured window; the default
-  is 90 days for a local install.
-- **Backup**: an online SQLite backup plus the blob directory; a restore drill
-  refuses a copy without the application schema.
+- **Export**: the claim ledger (`latent ledger export`, JSON Lines or Markdown)
+  and the memory graph (`latent memory export`) export today. A whole-idea
+  directory export is `planned #187`.
+- **Delete**: deleting a fragment deletes it and its derived rows; derived ideas
+  are marked `orphaned` and require an explicit decision
+  (`packages/store/src/index.ts:499`).
+- **Retention**: audit events have no retention job today. The 90-day default is
+  `#283`'s proposal, not a running timer.
+- **Backup**: an online SQLite backup plus the blob directory, with a restore
+  drill, is `planned #206`.
 
 ## Out of scope
 
