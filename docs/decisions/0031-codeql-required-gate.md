@@ -1,8 +1,9 @@
 # 0031 — A new CodeQL high/error alert fails `ci-ok` through a `codeql-required` job
 
 - Status: accepted — merged as `05bb1a284b13c6dc5d43766e3dd0de93222809f7` at
-  2026-12-01T04:03:34Z at head `606d2f26e854511722d44ed1cfa5098540211195` (T2:
-  two seats, a PASS at the tip)
+  2026-12-01T04:03:34Z at head `606d2f26e854511722d44ed1cfa5098540211195`. The T2
+  gate reads green CI, the PASS at that tip (review `6124871814`,
+  2026-12-01T03:59:05Z), and this ADR
 - Date: 2026-12-01
 - Context issue: #271
 - Risk tier: **T2**. It changes the required-check aggregator and adds a gate job;
