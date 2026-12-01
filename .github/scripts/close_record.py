@@ -98,20 +98,38 @@ def visible_lines(body: str):
                 in_comment = False
             continue
         if fence is not None:
-            marker = FENCE_RE.match(raw)
-            if marker:
-                run = marker.group("marker")
-                # A tab is a four-space indent; measure the column after
-                # expandtabs so `\t~~~` counts as content, not as a close.
-                indent = len(marker.group("indent").expandtabs(4))
-                if (
-                    run[0] == fence[0]
-                    and len(run) >= fence[1]
-                    and indent - fence[2] <= 3
-                    and not marker.group("info").strip()
-                ):
-                    fence = None
-            continue
+            stripped = raw.lstrip(" \t")
+            if not stripped:
+                # A blank line is fence content: it ends neither the item nor the
+                # fence (ADR 0029 Decision 1).
+                continue
+            indent = len(raw[: len(raw) - len(stripped)].expandtabs(4))
+            # The item that held the fence can still end *inside* the fence: a
+            # non-blank line outdented past its content column ends the item, and
+            # the fence it opened goes with it. Without this the fence branch's
+            # `continue` skipped the container maintenance below forever, so an
+            # unclosed item fence swallowed the rest of the body (#270). No item
+            # marker is read here: fenced content is literal, so no new item opens.
+            while columns and indent < columns[-1]:
+                columns.pop()
+            if fence[2] and (not columns or columns[-1] < fence[2]):
+                # The container ended, so the fence ended with it. Fall through:
+                # this line is prose in the enclosing context.
+                fence = None
+            else:
+                marker = FENCE_RE.match(raw)
+                if marker:
+                    run = marker.group("marker")
+                    # A tab is a four-space indent; measure the column after
+                    # expandtabs so `\t~~~` counts as content, not as a close.
+                    if (
+                        run[0] == fence[0]
+                        and len(run) >= fence[1]
+                        and indent - fence[2] <= 3
+                        and not marker.group("info").strip()
+                    ):
+                        fence = None
+                continue
         # Track the enclosing list items before reading this line's own marker: a
         # non-blank line outdented past an item's content column ends that item,
         # and a fence opened inside one is bounded by its content column. Blank
@@ -230,6 +248,14 @@ def evaluate(facts: dict[str, Any]) -> dict[str, Any]:
     Returns `{"action", "issues", "record", "reason"}` where action is `post`
     (write the four lines), `hold` (no record; label `record-pending`) or
     `ignore` (nothing to do).
+
+    A caller that passes no `targets` falls back to `closing_issues()` on the body,
+    and that scan can over-read: a closing keyword in a blockquote or another
+    non-closing context is still counted, because the scanner reconstructs the
+    renderer instead of asking it. The fallback is a reading, not the authority —
+    `main()` narrows it with `verified_targets(scanned, closed)` against the closing
+    references GitHub itself reports, so an over-read here cannot write a record for
+    a card that was never closed.
     """
     if not facts.get("merged"):
         return {"action": "ignore", "issues": [], "record": None, "reason": "not merged"}

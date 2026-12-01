@@ -12,7 +12,13 @@ DIR=".github/scripts"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-bash "$DIR/test-integrity.sh" "$BASE" "$DIR"
+integrity_out="$(bash "$DIR/test-integrity.sh" "$BASE" "$DIR")"
+printf '%s\n' "$integrity_out"
+# A registered correction is a base test whose pinned expectation the renderer
+# contradicts; `test-integrity.sh` has already checked that the registration names
+# an existing ADR citing the issue. Those paths run from the head copy below,
+# because the base copy asserts the conclusion the correction exists to fix (#270).
+corrections="$(printf '%s\n' "$integrity_out" | sed -n 's/^correction: //p')"
 
 # Tests that read a repository file (release.yml, data/schemas/*) must not resolve
 # it relative to __file__: in base mode they run from a flat temp dir.
@@ -51,6 +57,14 @@ if [ "$found" -eq 1 ]; then
     if ! git cat-file -e "$BASE:$DIR/$name" 2>/dev/null; then
       cp "$path" "$TMP/"
     fi
+  done
+  # Registered corrections run from the head copy: the base copy pins an
+  # expectation the renderer contradicts, and the registration is what justifies
+  # the difference (validated by test-integrity.sh above, never assumed here).
+  for path in $corrections; do
+    [ -e "$path" ] || continue
+    cp "$path" "$TMP/$(basename "$path")"
+    echo "correction: running the head copy of $(basename "$path")"
   done
   # Base-branch test code against head scripts. Anti-weakening is the base copy
   # of the tests plus test-integrity.sh, not which ci.yml they read.
