@@ -419,3 +419,23 @@ writes to a user repository.
 - A removed or renamed field bumps the major version.
 - Schema versions are independent of API versions; the `$id` carries the schema
   version.
+
+## Web console assets
+
+The console is one page, `apps/server/public/index.html`, served by the API itself.
+There is no build step and no third-party import: `app.js` imports the renderers
+relatively, and each file below is listed one by one in `STATIC_ROUTES` — a file
+that is not listed 404s.
+
+| Path | File | Type |
+|---|---|---|
+| `/`, `/ui` | `index.html` | `text/html; charset=utf-8` |
+| `/assets/app.js` | `app.js` | `text/javascript; charset=utf-8` |
+| `/assets/lib/render.js` | `lib/render.js` | `text/javascript; charset=utf-8` |
+| `/assets/style.css` | `style.css` | `text/css; charset=utf-8` |
+| `/assets/favicon.svg` | `favicon.svg` | `image/svg+xml` |
+
+`lib/render.js` exports `createRenderers(doc)`, which returns `el`, `clear`,
+`safeUrl`, `num`, `renderLedger` and `renderBrief`. The document is a parameter so
+`apps/server/test/render.test.ts` can pass a fake one; `lib/render.d.ts` types the
+import for `tsc` and is not served.
