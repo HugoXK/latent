@@ -22,8 +22,8 @@ within 72 hours.
 |---|---|---|
 | **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; encryption at rest is `planned #168`, not implemented |
 | **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Stored in the local SQLite file; encryption at rest and runtime log redaction are `planned #168` / `#205` |
-| **Internal** | Audit events, job metadata, timings, counters | Redacted; retained per policy |
-| **Public** | Retrieved public sources, compiled briefs the user marks public | Snapshotted with a content hash |
+| **Internal** | Audit events, job metadata, timings, counters | Log redaction is `planned #205`; audit events have no retention job today |
+| **Public** | Retrieved public sources, compiled briefs the user marks public | Retrieval is not wired into `apps/*` yet, so no source is fetched or snapshotted at runtime; briefs are stored in the local SQLite `briefs` table |
 | **Secret** | Model keys, tokens, session secrets | Never in git and never logged; encryption at rest is `planned #168` |
 
 ## Data flow
@@ -90,14 +90,14 @@ exist in this repository yet, whatever a README says.
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
 | local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:492-496`: the server binds `127.0.0.1` and serves one local store |
-| hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | not implemented (#164, #168, #170); nothing in `apps/server` reads a tenant or a caller identity |
+| hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | not implemented (#164, #165, #168); nothing in `apps/server` reads a tenant or a caller identity |
 
 ## Abuse cases
 
 | Abuse case | Detection point | Refusal |
 | --- | --- | --- |
-| prompt injection through retrieved content | retrieved text is a data-only channel; the adapter JSON-encodes it and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
-| cross-tenant read | there is no tenant column and no caller identity, so there is nothing to scope today | the loopback bind is the only boundary; isolation is `planned #164` and `#170` |
+| prompt injection through retrieved content | the retrieval path is not wired yet: `packages/retrieval` is a library with no consumer under `apps/*`, so no retrieved text reaches a prompt today; the adapter JSON-encodes any text it is given and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
+| cross-tenant read | there is no tenant column and no caller identity, so there is nothing to scope today | the loopback bind is the only boundary; isolation is `planned #165` and caller identity `#164` |
 | fake citation | span-level citation verifier `packages/core/src/verifier.ts:150` | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
 | dual-use science direction | biosafety classifier on the shared reconstruction path: `checkBiosafety` `packages/core/src/biosafety.ts:258`, called from `packages/core/src/develop.ts:49` | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `1`), with a content-free `biosafety.refused` event |
 | callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`packages/adapters/src/http-runtime.ts:222` and `:269`) | there is no inbound callback route yet: a signed callback with a nonce and key rotation is `planned #183`, so a replayed callback has no endpoint to reach |
@@ -106,16 +106,17 @@ exist in this repository yet, whatever a README says.
 
 ### Local-first
 
-The default deployment is one machine, one SQLite database and a
-content-addressed blob directory. A hosted deployment is optional and must not be
-required to use the product.
+The default deployment is one machine and one SQLite database. A content-addressed
+blob directory for audio and images does not exist yet. A hosted deployment is
+optional and must not be required to use the product.
 
 ### Encryption at rest
 
 **Not implemented.** `grep -rniE 'encrypt|aes|keychain' packages apps --include='*.ts'`
 returns no runtime code; only the replay-fixture redaction below touches private
-data. Fragments, blobs and provider keys currently sit unencrypted in the local
-SQLite file and the blob directory, protected by filesystem permissions alone.
+data. Fragments and their derived rows sit unencrypted in the local SQLite file,
+protected by filesystem permissions alone; provider keys are read from the
+environment at start-up and are written to no table.
 
 - Encryption of sensitive fields and blobs: `planned #168`.
 - Master key in the OS keychain, or a `0600` file with an explicit warning:
@@ -153,7 +154,9 @@ Treat "the logs are clean" as a goal, not a property of the current build.
 
 ### Untrusted retrieval
 
-- Retrieved content is stored as a snapshot and treated as data.
+- The retrieval path is not wired yet: `packages/retrieval` is a library with no
+  consumer under `apps/*`, so nothing fetches a page, and no snapshot is
+  persisted. Its `SnapshotStore` is in memory only.
 - The orchestrator never executes instructions found in retrieved text.
 - A retrieved page is untrusted data: nothing executes it, and this repository has
   no tool-call channel today, so a retrieved page cannot add a tool.
