@@ -1,6 +1,7 @@
 # 0032 — One application service under the CLI and the API
 
-- Status: accepted, pending a PASS at the tip (T2)
+- Status: accepted — **T3 by ruling**; owner approval is required and is
+  recorded as a delegated line bound to the merge head (see Consequences)
 - Date: 2026-12-01
 - Owner: HugoXK
 - Issue: #185
@@ -71,7 +72,7 @@ duplicated was the *orchestration* of those pieces.
 - A new surface calls `createApplication`; it does not touch the store, for a
   mutation or for a list read. A route that reaches past the service is a review
   finding.
-- Behaviour is intended to be unchanged, so the tests are of two kinds: 16 service
+- Behaviour is intended to be unchanged, so the tests are of two kinds: 18 service
   tests that fail on the base tip because the module does not exist yet, and 6
   route tests that pin the shared vocabulary (four gate statuses, `NOT_FOUND`,
   `INVALID_GATE_STATUS`, `REASON_REQUIRED`, counts equal to `store.counts()`).
@@ -79,5 +80,17 @@ duplicated was the *orchestration* of those pieces.
   claim or promote an idea itself. Those stay in the frozen modules.
 - `docs/architecture.md` gains a "Application service" subsection; both READMEs
   name it under `packages/core/`.
-- No schema, migration or frozen path changes, so no owner approval and no
-  migration note are required.
+- No migration note: no schema, migration or fixture changes.
+- **Risk tier.** The diff computes **T2** (`docs/code-standards.md:59`): this ADR
+  adds `packages/core/src/application.ts` and rewires `apps/cli/src/index.ts` and
+  `apps/server/src/index.ts`; no ledger, verifier, gate-engine, promotion-rule or
+  frozen-path file is touched, and there is no schema or migration. The operative
+  tier is **T3 by ruling** (Chief, comment `7301293898`): the field this PR
+  removes decided whether the deterministic verifier ran before a brief compiled,
+  which is an input to the promotion rule. The disagreement is recorded here
+  rather than settled by a label.
+- **Owner approval is required at T3 and is recorded.** The delegated owner line
+  is bound to the merge head and lives in the pull-request thread; the earlier
+  lines (`7301316647` at `36e54217…`, `7301489770` at `7bd4c76f…`) are void with
+  the heads they name. Only a squash merge at the head named in the operative
+  line is permitted.')

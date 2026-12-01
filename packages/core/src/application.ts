@@ -528,7 +528,12 @@ export function createApplication(options: ApplicationOptions): Application {
       });
       const claims = report.claims;
       store.putClaims(idea.id, claims);
-      store.appendEvent("claims.verified", idea.id, { claims: claims.length });
+      store.appendEvent(
+        "claims.verified",
+        idea.id,
+        { claims: claims.length },
+        at,
+      );
       const gates = store.listGates(idea.id);
 
       const constraint = store.getConstraintState(idea.id);

@@ -51,7 +51,10 @@ const pack: VerticalPack = {
 };
 
 /** The narrowest store that satisfies the port; every use case is pinned by it. */
-function memoryStore(): ApplicationStore & { events: string[] } {
+function memoryStore(): ApplicationStore & {
+  events: string[];
+  stamps: { type: string; subject: string; at: string | undefined }[];
+} {
   const fragments = new Map<string, Fragment>();
   const ideas = new Map<string, Idea>();
   const claims = new Map<string, Claim[]>();
@@ -59,8 +62,10 @@ function memoryStore(): ApplicationStore & { events: string[] } {
   const briefs = new Map<string, Brief>();
   const constraints = new Map<string, ConstraintState>();
   const events: string[] = [];
+  const stamps: { type: string; subject: string; at: string | undefined }[] = [];
   return {
     events,
+    stamps,
     putFragment: (f) => void fragments.set(f.id, f),
     getFragment: (id) => fragments.get(id) ?? null,
     putIdea: (i) => void ideas.set(i.id, i),
@@ -74,8 +79,9 @@ function memoryStore(): ApplicationStore & { events: string[] } {
     putConstraintState: (id, s) => void constraints.set(id, s),
     getConstraintState: (id) => constraints.get(id) ?? null,
     putEdge: (edge: MemoryEdge) => void edge,
-    appendEvent(type, subject) {
+    appendEvent(type, subject, _data, at) {
       events.push(`${type}:${subject}`);
+      stamps.push({ type, subject, at });
       return `evt_${events.length}`;
     },
     listFragments: (limit = 200) => [...fragments.values()].slice(0, limit),
@@ -406,4 +412,40 @@ test("compileBrief refuses a fabricated span instead of trusting the ledger stat
   );
   assert.equal(store.listClaims(idea.id)[0]?.status, "unsupported");
   assert.equal(app.getBriefView(idea.id), null);
+});
+
+test("one compile chain stamps every event with the injected clock", async () => {
+  // Review 6125527488 (B2). `claims.verified` was the only appendEvent call in
+  // application.ts with no clock argument, so the real store fell back to wall
+  // time (packages/store/src/index.ts:564-568) while every sibling event carried
+  // the injected clock; Store.listEvents orders by `at` (:588), so the
+  // verification could list after the brief.compiled it causes, which
+  // contradicts ADR 0032:39-41. This fake records the fourth argument, which is
+  // what the real store orders by, and the order assertion is that consequence.
+  const { store, app } = service();
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  app.decideAssumptions(idea.id, { all: true });
+  await app.compileBrief(idea.id);
+  assert.ok(store.stamps.length >= 3);
+  for (const event of store.stamps) {
+    assert.equal(
+      event.at,
+      at,
+      `${event.type} was not stamped by the injected clock`,
+    );
+  }
+  const ordered = [...store.stamps].sort((left, right) => {
+    const a = left.at ?? "";
+    const b = right.at ?? "";
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  const verifiedAt = ordered.findIndex((e) => e.type === "claims.verified");
+  const compiledAt = ordered.findIndex((e) => e.type === "brief.compiled");
+  assert.ok(verifiedAt >= 0 && compiledAt >= 0);
+  assert.ok(
+    verifiedAt < compiledAt,
+    "claims.verified lists after the brief.compiled it causes",
+  );
 });
