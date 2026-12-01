@@ -280,7 +280,7 @@ export function enforcementProblem(
 
 /** Escape a table cell: the ledger is rendered into markdown without surprises. */
 function cell(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, " ");
 }
 
 /** The generated document. `docs/invariants.md` must equal this byte for byte. */

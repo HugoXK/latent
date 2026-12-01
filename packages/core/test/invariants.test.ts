@@ -192,6 +192,20 @@ test("docs/invariants.md is the ledger, line for line", () => {
   );
 });
 
+test("a statement is escaped before it reaches the table cell", () => {
+  const base = INVARIANTS[0];
+  assert.ok(base, "the ledger is not empty");
+  const rendered = renderInvariantsDoc([
+    { ...base, id: "escaped", statement: "a|b\\c\nd" },
+  ]);
+  const row = rendered.split("\n").find((line) => line.startsWith("| `escaped`"));
+  assert.ok(row, "the injected row was rendered");
+  assert.ok(
+    row.endsWith("| a\\|b\\\\c d |"),
+    `backslash, pipe and newline must be escaped for the cell, got ${JSON.stringify(row)}`,
+  );
+});
+
 test("the fuzz seed is reproducible and covers the required shapes", () => {
   const first = digestList(SEED, "core");
   const second = digestList(SEED, "core");
