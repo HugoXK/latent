@@ -66,15 +66,21 @@ citation is a release blocker, so both gaps are defects, not polish.
 4. **Every span is judged in one fixed order, and one contradiction vetoes.**
    `allSpans()` replaces `firstSpan()` in the deterministic verifier. Within a
    span the order is: prose overlap (too few terms is silent: it neither supports
-   nor vetoes), polarity, chassis, the quantity gate, then the unparsed-numeral
-   check. The quantity gate runs **before** the unparsed check because an extra
-   digit is not a licence to ignore a parsed one: a span that carries a date
-   *and* a quantity that contradicts the claim is still a contradiction
-   (`10 ng/mL` against `on 2026-12-01 … 1000 ng/mL` vetoes with
-   `NUMERIC_MISMATCH`).
-   `NUMERIC_MISMATCH`, `UNIT_MISMATCH` and a parsed-but-incomparable
-   `UNIT_NOT_COMPARABLE` veto; a numeral the extractor cannot parse, or a claim
-   quantity the span omits (`NUMERIC_MISSING_IN_SPAN`), fails that span closed.
+   nor vetoes), polarity, chassis, the quantity gate's `NUMERIC_MISMATCH` and
+   `UNIT_MISMATCH` vetoes, then the unparsed-numeral check, then
+   `NUMERIC_MISSING_IN_SPAN`, and only after those the remaining
+   parsed-but-incomparable `UNIT_NOT_COMPARABLE` veto. The quantity gate runs
+   **before** the unparsed check because an extra digit is not a licence to ignore
+   a parsed one: a span that carries a date *and* a quantity that contradicts the
+   claim is still a contradiction (`10 ng/mL` against `on 2026-12-01 … 1000 ng/mL`
+   vetoes with `NUMERIC_MISMATCH`).
+   So `NUMERIC_MISMATCH` and `UNIT_MISMATCH` veto even when the same span also
+   carries an unread numeral; a numeral the extractor cannot parse, or a claim
+   quantity the span omits (`NUMERIC_MISSING_IN_SPAN`), fails that span closed
+   when no such mismatch fired; and a parsed-but-incomparable
+   `UNIT_NOT_COMPARABLE` vetoes only when nothing on either side was left
+   unparsed. Both fails are `fail`, so neither can demote a veto or unsupport a
+   claim another span supports.
    If any span supports and any span vetoes, the claim is `supported: false` and
    `reason` starts with `CONTRADICTED_BY_SPAN:`; `span_hash` is the vetoing
    span's hash. A supporting span plus a silent or failed span stays supported.
@@ -130,14 +136,17 @@ citation is a release blocker, so both gaps are defects, not polish.
   claim, whose span carries the same value; no multi-span claim anywhere under
   `data/`), so `data/fixtures/claim/valid.json` verifies unchanged.
 - A numeral the extractor cannot read (a date such as `2026-12-01`, an en-dash
-  range `10–20 ng/mL`, a factor `10-fold`, a bare number) fails its span closed:
-  no support and no veto, so it cannot neutralize a contradiction another span
-  states. One residual is measured rather than hidden: on the **claim** side the
-  extractor reads the day of a date as a quantity (`on 2026-12-01 the culture
-  reached 10 ng/mL` yields `01 the` plus the real quantity), so a dated claim
-  makes the unparsed check fire and the span fail closed instead of vetoing.
-  That direction is fail-closed — it can demote, never fabricate support — and
-  the extractor is a separate card, not this gate.
+  range `10–20 ng/mL`, a factor `10-fold`, a bare number) fails its span closed
+  when the gate has no parsed verdict for that span: no support and no veto, so
+  it cannot neutralize a contradiction another span states. A span that also
+  states a parsed quantity contradicting the claim still vetoes — an unread
+  numeral does not demote a veto the gate already reached (Decision 4). One
+  residual is measured rather than hidden: on the **claim** side the extractor
+  reads the day of a date as a quantity (`on 2026-12-01 the culture reached
+  10 ng/mL` yields `01 the` plus the real quantity), so a dated claim makes the
+  unparsed check fire and the span fail closed instead of vetoing. That
+  direction is fail-closed — it can demote, never fabricate support — and the
+  extractor is a separate card, not this gate.
 - Determinism is preserved: no model call, no clock read in the gate, no
   randomness. A fixed-seed property test (`mulberry32(162)`, 200 rounds) asserts
   equivalents support and orders of magnitude do not, and the same seed
