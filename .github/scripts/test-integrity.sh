@@ -8,9 +8,12 @@
 # the real renderer contradicts (measured, not argued) cannot be fixed without
 # touching a base test, so the head may register that single path in the
 # corrections file. The registration is only honoured when it also names an ADR
-# that exists at the head and cites the issue as `#<number>` — the correction is
-# then reviewable as a decision, not as a silent weakening. A deletion is never a
-# correction.
+# that exists at the head, cites the issue as `#<number>`, and names the corrected
+# file — the correction is then reviewable as a decision about this test, not as a
+# silent weakening through a general ADR that never discusses it. A deletion is
+# never a correction, and this channel is not an independent approver: the
+# registration ships in the pull request it authorises, so the control is the T2
+# review plus the ADR, which is exactly why the conditions are mechanical.
 #
 # usage: test-integrity.sh <base-sha-or-ref> [scripts-dir]
 set -euo pipefail
@@ -20,9 +23,9 @@ DIR="${2:-.github/scripts}"
 CORRECTIONS="${CORRECTIONS_FILE:-.github/agent/test-corrections.txt}"
 status=0
 
-# True when `path` is a registered correction: a matching line whose ADR exists
-# and cites the issue number. Any malformed or unverifiable line is ignored, so
-# the caller reports the ordinary weakening failure.
+# True when `path` is a registered correction: a matching line whose ADR exists,
+# cites the issue number, and names this test file. Any malformed or unverifiable
+# line is ignored, so the caller reports the ordinary weakening failure.
 correction_for() {
   local path="$1" cpath cadr cissue _
   [ -f "$CORRECTIONS" ] || return 1
@@ -35,6 +38,9 @@ correction_for() {
     # The issue must be cited as `#<number>`, so a correction cannot be claimed
     # by an ADR that merely mentions the number in prose or in a date.
     grep -qE "(^|[^0-9])#${cissue}([^0-9]|$)" "$cadr" || continue
+    # The ADR must name the file it authorises, so a registration cannot point at
+    # a general decision that cites the issue but never discusses this test.
+    grep -qF -- "${path##*/}" "$cadr" || continue
     return 0
   done <"$CORRECTIONS"
   return 1

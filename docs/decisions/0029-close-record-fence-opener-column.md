@@ -178,6 +178,14 @@ rule), so owner approval beyond the ADR review is not required — the same anal
   edits a base gate test, and that guard must not be relaxed in general. So the
   correction is registered in `.github/agent/test-corrections.txt`, and
   `test-integrity.sh` honours a registered path only when the ADR it names exists
-  at the head and cites the issue as `#270`. A deletion is never a correction, and
-  an unregistered edit, a missing ADR or an ADR that does not cite the issue all
-  still fail. `test_test_integrity_corrections.py` pins those cases.
+  at the head, cites the issue as `#270`, and names the corrected file. A deletion
+  is never a correction, and an unregistered edit, a missing ADR, an ADR that does
+  not cite the issue, or one that never names the test all still fail.
+  `test_test_integrity_corrections.py` pins those cases.
+- Residual risk: the registration is written by the very pull request it
+  authorises. Nothing in `test-integrity.sh` requires an independent approver, so
+  this channel is not a proof that the gate cannot be weakened; it is a requirement
+  that any weakening be declared here, cited to an issue, and specific to one file.
+  The only independent controls are the T2 review and this ADR — a line in
+  `test-corrections.txt` declares a weakening, it does not clear one, and no future
+  reader should treat it as approval on its own.

@@ -3,14 +3,22 @@
 `test-integrity.sh` fails a pull request that edits or deletes a base gate test,
 which is what keeps a PR from weakening its own gate. A renderer-corrected
 assertion is the one case where a base test legitimately changes, so the channel
-added for `#270` is a registration file plus three conditions: the path is listed,
-the ADR it names exists at the head, and that ADR cites the issue as `#<number>`.
+added for `#270` is a registration file plus four conditions: the path is listed,
+the ADR it names exists at the head, that ADR cites the issue as `#<number>`, and
+that ADR names the corrected file. The last condition is what stops a registration
+pointing at a general decision that mentions the issue but never discusses the test
+it authorises — a "decision record" that records no decision about this file.
 
 These cases drive the guard against synthetic repositories. They are the negative
 matrix the card requires: an unregistered edit fails, a registered edit whose ADR
-is missing fails, one whose ADR does not cite the issue fails, and a deletion
-fails even when registered — a correction may change an assertion, never remove a
-test.
+is missing fails, one whose ADR does not cite the issue fails, one whose ADR cites
+the issue but never names the corrected file fails, and a deletion fails even when
+registered — a correction may change an assertion, never remove a test.
+
+The channel is not a proof that a correction is right. The registration is written
+by the pull request it authorises, so the only independent control is the T2 review
+plus the ADR the registration names; these cases pin that a weakening must at least
+be declared, cited and specific to a file.
 """
 
 from __future__ import annotations
@@ -55,6 +63,22 @@ def write(repo: str, relative: str, text: str) -> None:
         handle.write(text)
 
 
+def adr_text(
+    file_name: str | None = TEST_FILE, issue: str | None = ISSUE
+) -> str:
+    """An ADR body with the two fields the guard reads, each independently absent.
+
+    A case omits one field so exactly one condition can fail; a case that omitted
+    both would still be red but would not say which check it pins.
+    """
+    lines = ["# 9999 — sample correction"]
+    if issue is not None:
+        lines.append(f"- Issue: #{issue}")
+    if file_name is not None:
+        lines.append(f"- File: {file_name}")
+    return "\n".join(lines) + "\n"
+
+
 class CorrectionChannelTest(unittest.TestCase):
     def setUp(self) -> None:
         self.repo = tempfile.mkdtemp()
@@ -96,7 +120,7 @@ class CorrectionChannelTest(unittest.TestCase):
     ) -> None:
         self.weaken()
         self.register(f"{TEST_FILE} {ADR} {ISSUE}")
-        write(self.repo, ADR, f"# 9999 — sample\n\n- Issue: #{ISSUE}\n")
+        write(self.repo, ADR, adr_text())
         result = self.run_guard()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("registered correction", result.stdout)
@@ -120,7 +144,26 @@ class CorrectionChannelTest(unittest.TestCase):
     def test_a_registered_edit_whose_adr_does_not_cite_the_issue_fails(self) -> None:
         self.weaken()
         self.register(f"{TEST_FILE} {ADR} {ISSUE}")
-        write(self.repo, ADR, "# 9999 — sample\n\n- Issue: none\n")
+        write(self.repo, ADR, adr_text(issue=None))
+        result = self.run_guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must not be weakened", result.stderr)
+
+    def test_a_registered_edit_whose_adr_does_not_name_the_file_fails(self) -> None:
+        # A general ADR can cite the issue and still say nothing about the test it
+        # authorises — a "decision record" with no decision about this file.
+        self.weaken()
+        self.register(f"{TEST_FILE} {ADR} {ISSUE}")
+        write(self.repo, ADR, adr_text(file_name=None))
+        result = self.run_guard()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("must not be weakened", result.stderr)
+
+    def test_a_registered_edit_whose_adr_names_another_file_fails(self) -> None:
+        # Naming some test is not naming this one; the guard checks the basename.
+        self.weaken()
+        self.register(f"{TEST_FILE} {ADR} {ISSUE}")
+        write(self.repo, ADR, adr_text(file_name=OTHER_TEST))
         result = self.run_guard()
         self.assertEqual(result.returncode, 1)
         self.assertIn("must not be weakened", result.stderr)
@@ -128,14 +171,14 @@ class CorrectionChannelTest(unittest.TestCase):
     def test_a_registration_without_an_issue_number_fails(self) -> None:
         self.weaken()
         self.register(f"{TEST_FILE} {ADR}")
-        write(self.repo, ADR, f"# 9999 — sample\n\n- Issue: #{ISSUE}\n")
+        write(self.repo, ADR, adr_text())
         result = self.run_guard()
         self.assertEqual(result.returncode, 1)
 
     def test_a_registration_for_another_path_does_not_cover_this_one(self) -> None:
         self.weaken()
         self.register(f"{OTHER_TEST} {ADR} {ISSUE}")
-        write(self.repo, ADR, f"# 9999 — sample\n\n- Issue: #{ISSUE}\n")
+        write(self.repo, ADR, adr_text(file_name=OTHER_TEST))
         result = self.run_guard()
         self.assertEqual(result.returncode, 1)
         self.assertIn("must not be weakened", result.stderr)
@@ -144,7 +187,7 @@ class CorrectionChannelTest(unittest.TestCase):
         # A correction changes an assertion; it never removes a test.
         os.remove(os.path.join(self.repo, TEST_FILE))
         self.register(f"{TEST_FILE} {ADR} {ISSUE}")
-        write(self.repo, ADR, f"# 9999 — sample\n\n- Issue: #{ISSUE}\n")
+        write(self.repo, ADR, adr_text())
         result = self.run_guard()
         self.assertEqual(result.returncode, 1)
         self.assertIn("is deleted at the head", result.stderr)
@@ -159,7 +202,7 @@ class CorrectionChannelTest(unittest.TestCase):
             + "\n\n"
             + f"{TEST_FILE} {ADR} {ISSUE}\n",
         )
-        write(self.repo, ADR, f"# 9999 — sample\n\n- Issue: #{ISSUE}\n")
+        write(self.repo, ADR, adr_text())
         result = self.run_guard()
         self.assertEqual(result.returncode, 0, result.stderr)
 

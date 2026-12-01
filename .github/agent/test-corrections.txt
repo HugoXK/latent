@@ -5,9 +5,14 @@
 # `.github/scripts/test_*.py`. That rule is what stops a PR from weakening its own
 # gate, so it must not be relaxed in general. A correction is the narrow exception:
 # it is allowed only when the path is listed here, the ADR file exists at the head,
-# and that ADR cites the issue as `#<number>`. Anything else still fails.
+# that ADR cites the issue as `#<number>`, and that ADR names this test file.
+# Anything else still fails.
 #
 # A deletion is never a correction: a test that exists on the base must exist at the
 # head. Only an assertion the renderer contradicts may be corrected, and the ADR
 # amendment has to say why.
+#
+# This file is not an independent approver. It ships in the same pull request as the
+# edited test, so its only controls are the T2 review and the ADR named on the line;
+# registering a correction declares a weakening, it does not clear one.
 .github/scripts/test_close_record_fence_indent.py docs/decisions/0029-close-record-fence-opener-column.md 270

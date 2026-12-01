@@ -16,8 +16,9 @@ integrity_out="$(bash "$DIR/test-integrity.sh" "$BASE" "$DIR")"
 printf '%s\n' "$integrity_out"
 # A registered correction is a base test whose pinned expectation the renderer
 # contradicts; `test-integrity.sh` has already checked that the registration names
-# an existing ADR citing the issue. Those paths run from the head copy below,
-# because the base copy asserts the conclusion the correction exists to fix (#270).
+# an existing ADR that cites the issue and names the test. Those paths run from the
+# head copy below, because the base copy asserts the conclusion the correction
+# exists to fix (#270).
 corrections="$(printf '%s\n' "$integrity_out" | sed -n 's/^correction: //p')"
 
 # Tests that read a repository file (release.yml, data/schemas/*) must not resolve
