@@ -129,19 +129,20 @@ test("a missing rejection test is reported as `missing test <id>@<entry>`", () =
 
 test("the registry itself has no gap", () => {
   assert.deepEqual(missingTests(INVARIANTS, coveredKeys()), []);
-  // Flipping a pending row to enforced without its rejection tests is red: the
-  // pin only satisfies `@pending`, so the per-entry demands fire.
+  // Flipping a still-pending row to enforced without its rejection tests is
+  // red: the pin only satisfies `@pending`, so the per-entry demands fire.
+  const pendingRow = INVARIANTS.find((invariant) => invariant.status !== "enforced");
+  assert.ok(pendingRow, "at least one row is still pending, or this proof is moot");
   const promoted = INVARIANTS.map((invariant) =>
-    invariant.id === "contradiction"
+    invariant.id === pendingRow.id
       ? { ...invariant, status: "enforced" as const }
       : invariant,
   );
   const gaps = missingTests(promoted, coveredKeys());
-  assert.deepEqual(gaps, [
-    "missing test contradiction@core",
-    "missing test contradiction@server",
-    "missing test contradiction@cli",
-  ]);
+  assert.deepEqual(
+    gaps,
+    pendingRow.entries.map((entry) => `missing test ${pendingRow.id}@${entry}`),
+  );
 });
 
 test("every enforced row rejects at every entry it names", async (t) => {

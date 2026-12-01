@@ -26,6 +26,7 @@ import {
   GateError,
   SchemaValidationError,
   SpecValidationError,
+  compileBrief,
   compileSpec,
   createApplication,
   decideGate,
@@ -81,6 +82,14 @@ function verifiedWithoutSpan(): Claim {
 
 function verifiedWithSpan(): Claim {
   return claim({ status: "verified", sources: [source()] });
+}
+
+/** A claim a source contradicts: it names the contradiction and must block. */
+function contradictedClaim(): Claim {
+  return claim({
+    status: "contradicted",
+    contradictions: [source({ url: "https://example.invalid/contradiction" })],
+  });
 }
 
 function gate(overrides: Partial<Gate> = {}): Gate {
@@ -425,6 +434,87 @@ export const REJECTIONS: Readonly<
     },
   },
 
+  contradiction: {
+    core: async () => {
+      const blocked = contradictedClaim();
+      const gates = [gate({ status: "pass", decided_by: "human" })];
+      const input = { idea: idea(), claims: [blocked], gates, now: AT };
+      // The statement names both surfaces: the brief (`compileBrief`) and the
+      // spec (`compileSpec`), and `spec.ts:100` reaches the same judgement.
+      for (const compile of [compileBrief, compileSpec]) {
+        assert.throws(
+          () => compile(input),
+          (error: unknown) =>
+            (error instanceof BriefValidationError ||
+              error instanceof SpecValidationError) &&
+            /CONTRADICTED_CLAIMS/.test(error.message) &&
+            error.message.includes("clm_invariant1"),
+          `${compile.name} must refuse a contradicted claim with its own code`,
+        );
+      }
+      // Control: the same claim, supported rather than contradicted, compiles.
+      const clean = verifiedWithSpan();
+      for (const compile of [compileBrief, compileSpec]) {
+        assert.doesNotThrow(() =>
+          compile({ idea: idea(), claims: [clean], gates, now: AT }),
+        );
+      }
+    },
+
+    server: async () => {
+      const store = new Store(":memory:");
+      const app = buildServer({ store });
+      try {
+        const seeded = await seedDecidedIdea(store);
+        // Control first: the seeded idea compiles.
+        const clean = await app.inject({
+          method: "POST",
+          url: `/v1/ideas/${seeded.ideaId}/brief`,
+        });
+        assert.equal(clean.statusCode, 201, clean.body);
+        appendClaim(store, seeded.ideaId, contradictedClaim());
+        const blocked = await app.inject({
+          method: "POST",
+          url: `/v1/ideas/${seeded.ideaId}/brief`,
+        });
+        assert.equal(blocked.statusCode, 422, blocked.body);
+        const body = blocked.json() as {
+          error?: { code?: string; message?: string; details?: string[] };
+        };
+        assert.equal(body.error?.code, "BRIEF_VALIDATION_FAILED");
+        const details = JSON.stringify(body.error?.details ?? []);
+        assert.match(details, /CONTRADICTED_CLAIMS/);
+        assert.match(details, /clm_invariant1/);
+      } finally {
+        await app.close();
+        store.close();
+      }
+    },
+
+    cli: async () => {
+      const place = scratch();
+      const store = new Store(place.dbPath);
+      try {
+        const seeded = await seedDecidedIdea(store);
+        // Control first: the idea compiles.
+        const clean = runCliSync(["brief", seeded.ideaId], place.dbPath);
+        assert.equal(clean.status, 0, clean.stderr);
+        appendClaim(store, seeded.ideaId, contradictedClaim());
+        store.close();
+        const blocked = runCliSync(["brief", seeded.ideaId], place.dbPath);
+        assert.equal(
+          blocked.status,
+          3,
+          `a contradicted claim must block the brief: ${blocked.stderr}`,
+        );
+        assert.equal(blocked.stdout, "", "a blocked brief writes nothing to stdout");
+        assert.match(blocked.stderr, /CONTRADICTED_CLAIMS: clm_/);
+      } finally {
+        place.cleanup();
+      }
+    },
+  },
+
   "schema-shape": {
     core: async () => {
       assert.equal(isValid("claim", claim()), true);
@@ -547,28 +637,8 @@ export const FEATURE_TESTS: Readonly<Record<string, Rejection>> = {
     }
   },
 
-  // pending:#161 (W1-04) closes this: a contradicted claim must block the brief.
-  contradiction: async () => {
-    const contradicted = claim({
-      status: "contradicted",
-      contradictions: [source({ url: "https://example.invalid/contradiction" })],
-    });
-    const report = await verifyEvidence([contradicted], {
-      verifier: new DeterministicClaimVerifier(),
-      now: AT,
-    });
-    // No contradiction provider is wired into the brief today, so the claim is
-    // compiled as evidence instead of blocking it.
-    assert.doesNotThrow(() =>
-      compileSpec({
-        idea: idea(),
-        claims: report.claims,
-        gates: [gate({ status: "pass", decided_by: "human" })],
-        now: AT,
-      }),
-    );
-  },
-
+  // pending:#161 (W1-04) closed this: the row is enforced above, and its
+  // rejection drivers live in REJECTIONS.contradiction.
   // pending:#165 (W2-02) closes this: omitting the owner must not cross tenants.
   "owner-scope": async () => {
     const store = new Store(":memory:");

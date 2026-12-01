@@ -112,12 +112,14 @@ export const INVARIANTS: readonly Invariant[] = [
       "A claim contradicted by a source blocks the brief and the spec, and the refusal names the contradiction instead of downgrading it to a risk note.",
     enforcement: {
       guard: "packages/core/src/ledger.ts:71",
-      guardNeedle: '"unsupported"',
-      caller: "packages/core/src/compiler.ts:49",
-      callerNeedle: "filter(blocksBrief)",
+      guardNeedle: '"contradicted"',
+      caller: "packages/core/src/compiler.ts:57",
+      callerNeedle: "contradictedClaims(input.claims)",
     },
-    // #161 (W1-04) widens blocksBrief to contradicted claims.
-    status: "pending:#161",
+    // #161 (W1-04) widened `blocksBrief` and landed in 2f424378; the spec
+    // reaches the same judgement at `packages/core/src/spec.ts:100`, and the
+    // core driver asserts both surfaces.
+    status: "enforced",
     entries: ["core", "server", "cli"],
   },
   {
