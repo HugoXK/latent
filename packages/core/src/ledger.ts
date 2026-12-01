@@ -68,7 +68,7 @@ export function validateLedger(claims: Claim[]): ClaimIssue[] {
 }
 
 export function blocksBrief(claim: Claim): boolean {
-  return claim.status === "unsupported";
+  return claim.status === "unsupported" || claim.status === "contradicted";
 }
 
 export function contradictedClaims(claims: Claim[]): Claim[] {

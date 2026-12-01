@@ -114,3 +114,94 @@ test("API: fragment -> idea -> decide -> brief", async () => {
     store.close();
   }
 });
+
+test("API: a contradicted claim blocks the brief with its own code", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store });
+  try {
+    const fragmentRes = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "soil biosensor for heavy metals" },
+    });
+    const fragment = fragmentRes.json() as { id: string };
+    const ideaRes = await app.inject({
+      method: "POST",
+      url: "/v1/ideas",
+      payload: { fragment_id: fragment.id, vertical: "igem" },
+    });
+    const body = ideaRes.json() as {
+      idea: { id: string; assumptions: Array<{ id: string }> };
+      gates: Array<{ id: string }>;
+    };
+
+    const answers: Array<[string, number | string]> = [
+      ["lab.bsl", 1],
+      ["lab.readers", "plate_reader"],
+      ["time.summer_weeks", 6],
+      ["success.metric", "detection_limit"],
+    ];
+    for (const [variable, value] of answers) {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/ideas/${body.idea.id}/constraints/answer`,
+        payload: { variable, value },
+      });
+      assert.equal(res.statusCode, 200);
+    }
+    for (const assumption of body.idea.assumptions) {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/ideas/${body.idea.id}/assumptions/${assumption.id}/decide`,
+        payload: { status: "confirmed" },
+      });
+      assert.equal(res.statusCode, 200);
+    }
+    for (const gate of body.gates) {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/ideas/${body.idea.id}/gates/${gate.id}/decide`,
+        payload: { status: "pass", reason: "test" },
+      });
+      assert.equal(res.statusCode, 200);
+    }
+
+    store.putClaims(body.idea.id, [
+      {
+        id: "clm_probe0003",
+        text: "the chassis grows at 45 degrees in arsenic soil",
+        status: "contradicted",
+        confidence: 0.9,
+        confidence_basis: "A",
+        sources: [],
+        contradictions: [
+          {
+            kind: "paper",
+            url: "https://example.org/contradiction",
+            span: "the chassis does not grow at 45 degrees",
+            accessed_at: "2026-12-01T00:00:00Z",
+          },
+        ],
+        verifier: "contradiction-v1",
+        verified_at: "2026-12-01T00:00:00Z",
+      },
+    ]);
+
+    const briefRes = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${body.idea.id}/brief`,
+    });
+    assert.equal(briefRes.statusCode, 422);
+    const failure = briefRes.json() as {
+      error: { code: string; details: string[] };
+    };
+    assert.equal(failure.error.code, "BRIEF_VALIDATION_FAILED");
+    assert.ok(
+      failure.error.details.includes("CONTRADICTED_CLAIMS: clm_probe0003"),
+      failure.error.details.join("; "),
+    );
+  } finally {
+    await app.close();
+    store.close();
+  }
+});

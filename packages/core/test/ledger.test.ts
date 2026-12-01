@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { blocksBrief, validateClaim, validateLedger } from "../src/index.js";
+import {
+  applyContradictions,
+  blocksBrief,
+  validateClaim,
+  validateLedger,
+} from "../src/index.js";
 import type { Claim } from "../src/index.js";
 
 function claim(overrides: Partial<Claim> = {}): Claim {
@@ -65,4 +70,28 @@ test("unsupported claims block a brief", () => {
   assert.equal(blocksBrief(claim({ status: "unsupported" })), true);
   assert.equal(blocksBrief(claim({ status: "unknown" })), false);
   assert.equal(validateLedger([claim({ status: "unsupported" })]).length, 0);
+});
+
+const CONTRADICTION = {
+  kind: "paper" as const,
+  url: "https://example.org/contradiction",
+  span: "the chassis does not grow at 45 degrees in arsenic soil",
+  accessed_at: "2026-11-25T00:00:00Z",
+};
+
+test("a contradicted claim blocks a brief", () => {
+  assert.equal(
+    blocksBrief(
+      claim({ status: "contradicted", contradictions: [CONTRADICTION] }),
+    ),
+    true,
+  );
+});
+
+test("contradiction cannot launder an unsupported claim", () => {
+  const unsupported = claim({ status: "unsupported" });
+  assert.equal(blocksBrief(unsupported), true);
+  const relabelled = applyContradictions(unsupported, [CONTRADICTION]);
+  assert.equal(relabelled.status, "contradicted");
+  assert.equal(blocksBrief(relabelled), true);
 });

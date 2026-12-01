@@ -1,6 +1,6 @@
 import { blockingGates } from "./gates.js";
 import { newId } from "./ids.js";
-import { blocksBrief, validateLedger } from "./ledger.js";
+import { contradictedClaims, validateLedger } from "./ledger.js";
 import type {
   AssumptionStatus,
   Claim,
@@ -78,8 +78,9 @@ export interface CompileSpecInput {
 
 /**
  * The implementation-facing artifact. It is stricter than the brief: a spec
- * that a coding agent cannot implement is a defect, so unsupported claims,
- * unknown hard gates and open high-risk assumptions block it.
+ * that a coding agent cannot implement is a defect, so unsupported and
+ * contradicted claims, unknown hard gates and open high-risk assumptions block
+ * it.
  */
 export function compileSpec(input: CompileSpecInput): Spec {
   const issues: string[] = [];
@@ -88,10 +89,18 @@ export function compileSpec(input: CompileSpecInput): Spec {
       (issue) => `${issue.code}: ${issue.message}`,
     ),
   );
-  const blockedClaims = input.claims.filter(blocksBrief);
-  if (blockedClaims.length > 0) {
+  const unsupportedClaims = input.claims.filter(
+    (claim) => claim.status === "unsupported",
+  );
+  if (unsupportedClaims.length > 0) {
     issues.push(
-      `UNSUPPORTED_CLAIMS: ${blockedClaims.map((claim) => claim.id).join(", ")}`,
+      `UNSUPPORTED_CLAIMS: ${unsupportedClaims.map((claim) => claim.id).join(", ")}`,
+    );
+  }
+  const contradicted = contradictedClaims(input.claims);
+  if (contradicted.length > 0) {
+    issues.push(
+      `CONTRADICTED_CLAIMS: ${contradicted.map((claim) => claim.id).join(", ")}`,
     );
   }
   const blockedGates = blockingGates(input.gates);
