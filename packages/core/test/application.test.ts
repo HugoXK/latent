@@ -1,0 +1,336 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  ApplicationNotFoundError,
+  ApplicationValidationError,
+  createApplication,
+} from "../src/index.js";
+import type {
+  ApplicationCounts,
+  ApplicationStore,
+  Brief,
+  Claim,
+  ConstraintState,
+  Fragment,
+  Gate,
+  Idea,
+  IdeaStatus,
+  MemoryEdge,
+  Reconstructor,
+  VerticalPack,
+} from "../src/index.js";
+
+const pack: VerticalPack = {
+  id: "test",
+  name: "Test vertical",
+  variables: ["lab.bsl"],
+  questions: [
+    {
+      id: "q.bsl",
+      variable: "lab.bsl",
+      prompt: "Which BSL?",
+      blocking: true,
+      options: [
+        { value: 1, label: "BSL-1", prior: 0.5 },
+        { value: 2, label: "BSL-2", prior: 0.5 },
+      ],
+    },
+  ],
+  gates: [
+    {
+      key: "gate.feasible",
+      name: "Feasible",
+      criteria: "the chain fits the calendar",
+      falsifier: "it does not fit",
+      fallback: "reduce_scope",
+      hard: true,
+    },
+  ],
+  briefTemplate: "brief",
+};
+
+/** The narrowest store that satisfies the port; every use case is pinned by it. */
+function memoryStore(): ApplicationStore & { events: string[] } {
+  const fragments = new Map<string, Fragment>();
+  const ideas = new Map<string, Idea>();
+  const claims = new Map<string, Claim[]>();
+  const gates = new Map<string, Gate[]>();
+  const briefs = new Map<string, Brief>();
+  const constraints = new Map<string, ConstraintState>();
+  const events: string[] = [];
+  return {
+    events,
+    putFragment: (f) => void fragments.set(f.id, f),
+    getFragment: (id) => fragments.get(id) ?? null,
+    putIdea: (i) => void ideas.set(i.id, i),
+    getIdea: (id) => ideas.get(id) ?? null,
+    putClaims: (id, c) => void claims.set(id, c),
+    listClaims: (id) => claims.get(id) ?? [],
+    putGates: (id, g) => void gates.set(id, g),
+    listGates: (id) => gates.get(id) ?? [],
+    putBrief: (b) => void briefs.set(b.idea_id, b),
+    getBriefByIdea: (id) => briefs.get(id) ?? null,
+    putConstraintState: (id, s) => void constraints.set(id, s),
+    getConstraintState: (id) => constraints.get(id) ?? null,
+    putEdge: (edge: MemoryEdge) => void edge,
+    appendEvent(type, subject) {
+      events.push(`${type}:${subject}`);
+      return `evt_${events.length}`;
+    },
+    listFragments: (limit = 200) => [...fragments.values()].slice(0, limit),
+    listIdeas: (status?: IdeaStatus) =>
+      [...ideas.values()].filter((i) => (status ? i.status === status : true)),
+    counts(): ApplicationCounts {
+      return {
+        fragments: fragments.size,
+        ideas: ideas.size,
+        claims: [...claims.values()].reduce((n, c) => n + c.length, 0),
+        gates: [...gates.values()].reduce((n, g) => n + g.length, 0),
+        briefs: briefs.size,
+        constraints: constraints.size,
+      };
+    },
+  };
+}
+
+function reconstructor(): Reconstructor {
+  return {
+    async reconstruct() {
+      return {
+        title: "Arsenic biosensor",
+        one_liner: "A soil biosensor for arsenic",
+        hypotheses: [
+          {
+            variant: "conservative",
+            statement: "use an existing chassis",
+            confidence: 0.4,
+            confidence_basis: "C",
+          },
+          {
+            variant: "ambitious",
+            statement: "build a new chassis",
+            confidence: 0.3,
+            confidence_basis: "C",
+          },
+          {
+            variant: "cross_domain",
+            statement: "borrow a field assay",
+            confidence: 0.2,
+            confidence_basis: "C",
+          },
+        ],
+        assumptions: [],
+        claims: [],
+        open_questions: [],
+      };
+    },
+  };
+}
+
+const at = "2026-12-01T00:00:00Z";
+
+function service() {
+  const store = memoryStore();
+  const app = createApplication({
+    store,
+    reconstructor: reconstructor(),
+    vertical: pack,
+    clock: () => at,
+  });
+  return { store, app };
+}
+
+test("capture trims the text, stamps the clock and records one event", () => {
+  const { store, app } = service();
+  const fragment = app.capture("  a soil biosensor  ");
+  assert.equal(fragment.content, "a soil biosensor");
+  assert.equal(fragment.captured_at, at);
+  assert.equal(fragment.privacy, "private");
+  assert.deepEqual(store.events, [`fragment.captured:${fragment.id}`]);
+});
+
+test("capture refuses blank content with a validation error", () => {
+  const { app } = service();
+  assert.throws(
+    () => app.capture("   "),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError && error.code === "INVALID_FRAGMENT",
+  );
+});
+
+test("develop persists the idea, its claims, gates and constraint state", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const result = await app.develop(fragment.id);
+  assert.equal(result.idea.status, "developed");
+  assert.equal(store.getIdea(result.idea.id)?.id, result.idea.id);
+  assert.equal(store.listClaims(result.idea.id).length, result.claims.length);
+  assert.equal(store.listGates(result.idea.id).length, result.gates.length);
+  assert.ok(store.getConstraintState(result.idea.id));
+});
+
+test("a missing fragment is a not-found error at the service boundary", async () => {
+  const { app } = service();
+  await assert.rejects(
+    () => app.develop("frg_missing"),
+    (error: unknown) =>
+      error instanceof ApplicationNotFoundError &&
+      error.kind === "fragment" &&
+      error.id === "frg_missing",
+  );
+});
+
+test("an answer normalises a label and reports the remaining blocking variable", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const view = app.answerConstraint(idea.id, "lab.bsl", "BSL-2");
+  assert.equal(view.value, 2);
+  assert.deepEqual(view.blocking, []);
+  assert.equal(view.question, null);
+});
+
+test("a confidence outside 0..1 is rejected before the state changes", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  assert.throws(
+    () => app.answerConstraint(idea.id, "lab.bsl", 1, 1.5),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError &&
+      error.code === "INVALID_CONFIDENCE",
+  );
+  assert.equal(store.events.filter((e) => e.startsWith("constraint.answered")).length, 0);
+});
+
+test("an unknown gate status is a validation error, not a silent pass", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const gate = app.getIdeaView(idea.id).gates[0]!;
+  assert.throws(
+    () => app.decideGate(idea.id, gate.id, "ok"),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError &&
+      error.code === "INVALID_GATE_STATUS",
+  );
+});
+
+test("deciding a gate records a human decision and appends one event", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const gate = app.getIdeaView(idea.id).gates[0]!;
+  const decided = app.decideGate(idea.id, gate.id, "pass", { reason: "fits" });
+  assert.equal(decided.status, "pass");
+  assert.equal(decided.decided_by, "human");
+  assert.equal(decided.reason, "fits");
+  assert.equal(
+    store.events.filter((e) => e === `gate.decided:${idea.id}`).length,
+    1,
+  );
+});
+
+test("a missing gate is a not-found error naming the gate", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  assert.throws(
+    () => app.decideGate(idea.id, "gate_nope", "pass"),
+    (error: unknown) =>
+      error instanceof ApplicationNotFoundError &&
+      error.kind === "gate" &&
+      error.id === "gate_nope",
+  );
+});
+
+test("decideGates with --all decides every gate and forwards the reason", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const decided = app.decideGates(idea.id, "waive", { reason: "out of scope" });
+  assert.ok(decided.length > 0);
+  assert.ok(decided.every((g) => g.status === "waived"));
+  assert.ok(decided.every((g) => g.reason === "out of scope"));
+});
+
+test("decideGates --all waive without a reason is refused, as one gate is", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  assert.throws(() => app.decideGates(idea.id, "waive"), /needs a reason/);
+});
+
+test("the brief cannot compile while a blocking question is open", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  await assert.rejects(
+    () => app.compileBrief(idea.id),
+    (error: unknown) =>
+      error instanceof Error && error.name === "ConstraintError",
+  );
+});
+
+test("the whole use case chain ends in one brief and one idea view", async () => {
+  const { app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  const brief = await app.compileBrief(idea.id);
+  assert.equal(brief.idea_id, idea.id);
+  assert.equal(app.getBriefView(idea.id)?.id, brief.id);
+  const view = app.getIdeaView(idea.id);
+  assert.equal(view.idea.status, "briefed");
+  assert.equal(view.brief?.id, brief.id);
+  assert.deepEqual(view.blocking, []);
+  assert.equal(view.next_question, null);
+  assert.deepEqual(app.counts(), {
+    fragments: 1,
+    ideas: 1,
+    claims: view.claims.length,
+    gates: view.gates.length,
+    briefs: 1,
+    constraints: 1,
+  });
+});
+
+test("nextQuestion on a missing idea is a not-found error", () => {
+  const { app } = service();
+  assert.throws(
+    () => app.nextQuestion("idea_missing"),
+    (error: unknown) =>
+      error instanceof ApplicationNotFoundError && error.kind === "idea",
+  );
+});
+
+test("listFragments caps at the limit and listIdeas filters by status", async () => {
+  const { store, app } = service();
+  const first = app.capture("arsenic in soil");
+  const second = app.capture("cadmium in water");
+  const { idea } = await app.develop(first.id);
+  assert.deepEqual(
+    app.listFragments(1).map((f) => f.id),
+    [first.id],
+  );
+  assert.equal(app.listFragments().length, 2);
+  assert.deepEqual(
+    app.listIdeas({ status: "developed" }).map((i) => i.id),
+    [idea.id],
+  );
+  assert.deepEqual(app.listIdeas({ status: "viable" }), []);
+  const other = await app.develop(second.id);
+  assert.equal(app.listIdeas().length, 2);
+  assert.equal(app.listIdeas({ limit: 1 }).length, 1);
+  assert.equal(store.events.length > 0, true);
+});
+
+test("listIdeas puts the most recently updated idea first", async () => {
+  const { store, app } = service();
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  store.putIdea({ ...idea, id: "idea_old", updated_at: "2026-01-01T00:00:00.000Z" });
+  store.putIdea({ ...idea, id: "idea_new", updated_at: "2026-02-01T00:00:00.000Z" });
+  const ids = app.listIdeas().map((i) => i.id);
+  assert.ok(ids.indexOf("idea_new") < ids.indexOf("idea_old"));
+});

@@ -3,31 +3,17 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import {
+  ApplicationNotFoundError,
+  ApplicationValidationError,
   BiosafetyError,
   BriefValidationError,
   ConstraintAnswerError,
+  ConstraintError,
   GateError,
   TransitionError,
-  answerConstraint,
-  blockingQuestions,
-  compileBrief,
-  createConstraintState,
-  decideGate,
-  develop,
-  developEdges,
-  findQuestion,
-  newId,
-  nextQuestion,
-  questionKind,
-  transition,
+  createApplication,
 } from "@latent/core";
-import type {
-  AssumptionStatus,
-  Fragment,
-  Idea,
-  IdeaStatus,
-  QuestionDefinition,
-} from "@latent/core";
+import type { IdeaStatus, Privacy } from "@latent/core";
 import { TemplateReconstructor, reconstructorFromEnv } from "@latent/adapters";
 import { Store } from "@latent/store";
 import { igem } from "@latent/vertical-igem";
@@ -87,46 +73,14 @@ function limitFrom(raw: unknown, fallback: number, max = 200): number {
   return Math.min(Math.max(value, 1), max);
 }
 
-function normalizeSingle(
-  question: QuestionDefinition,
-  value: unknown,
-): unknown {
-  if (typeof value === "string") {
-    const byValue = question.options.find((o) => String(o.value) === value);
-    if (byValue) return byValue.value;
-    const byLabel = question.options.find(
-      (o) => o.label.toLowerCase() === value.toLowerCase(),
-    );
-    if (byLabel) return byLabel.value;
-  }
-  return value;
-}
-
-function normalizeAnswer(
-  question: QuestionDefinition | null,
-  value: unknown,
-): unknown {
-  if (!question) return value;
-  const kind = questionKind(question);
-  if (kind === "text") return value;
-  if (kind === "multi") {
-    const raw = Array.isArray(value)
-      ? value
-      : typeof value === "string"
-        ? value.split(",")
-        : [value];
-    return raw.map((item) => normalizeSingle(question, item));
-  }
-  return normalizeSingle(question, value);
-}
-
 export function buildServer(options: ServerOptions): FastifyInstance {
   const app = Fastify({ logger: options.logger ?? false });
   const { store } = options;
   const reconstructor = options.reconstructor ?? new TemplateReconstructor();
+  const service = createApplication({ store, reconstructor, vertical: igem });
 
   app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
-  app.get("/readyz", async () => ({ status: "ok", counts: store.counts() }));
+  app.get("/readyz", async () => ({ status: "ok", counts: service.counts() }));
 
   app.get("/", async (_req, reply) => serveStatic(reply, "index.html"));
   app.get("/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
@@ -143,8 +97,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/v1/fragments", async (req) => {
     const query = req.query as { limit?: string };
-    const items = store.listFragments(limitFrom(query.limit, 50));
-    return { items, next_cursor: null };
+    return { items: service.listFragments(limitFrom(query.limit, 50)), next_cursor: null };
   });
 
   app.get("/v1/ideas", async (req) => {
@@ -152,15 +105,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const status = IDEA_STATUSES.includes(query.status as IdeaStatus)
       ? (query.status as IdeaStatus)
       : undefined;
-    const items = store
-      .listIdeas(status)
-      .sort((a, b) =>
-        String(b.updated_at ?? b.created_at ?? "").localeCompare(
-          String(a.updated_at ?? a.created_at ?? ""),
-        ),
-      )
-      .slice(0, limitFrom(query.limit, 50));
-    return { items, next_cursor: null };
+    return {
+      items: service.listIdeas({ status, limit: limitFrom(query.limit, 50) }),
+      next_cursor: null,
+    };
   });
 
   app.post("/v1/fragments", async (req, reply) => {
@@ -172,21 +120,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         .code(400)
         .send({ error: { code: "INVALID_FRAGMENT", message: "content is required" } });
     }
-    const privacy =
+    const privacy: Privacy =
       body.privacy === "team" || body.privacy === "public"
         ? body.privacy
         : "private";
-    const fragment: Fragment = {
-      id: newId("frg"),
-      captured_at: new Date().toISOString(),
-      kind: "text",
-      content: body.content,
-      privacy,
-      source: "api",
-      schema_version: "1.0.0",
-    };
-    store.putFragment(fragment);
-    store.appendEvent("fragment.captured", fragment.id, { kind: fragment.kind });
+    const fragment = service.capture(body.content, { privacy, source: "api" });
     return reply.code(201).send(fragment);
   });
 
@@ -218,35 +156,21 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         error: { code: "INVALID_BSL", message: "bsl must be an integer from 1 to 4" },
       });
     }
-    const fragment = store.getFragment(body.fragment_id);
-    if (!fragment) {
-      return reply.code(404).send({
-        error: {
-          code: "NOT_FOUND",
-          message: `fragment not found: ${body.fragment_id}`,
-        },
-      });
-    }
     const vertical = body.vertical ?? igem.id;
     if (vertical !== igem.id) {
       return reply.code(400).send({
         error: { code: "UNKNOWN_VERTICAL", message: `unknown vertical: ${vertical}` },
       });
     }
-    let result;
     try {
-      result = await develop({
-        fragment,
-        vertical: igem,
-        reconstructor,
-        team_bsl: body.bsl,
+      const result = await service.develop(body.fragment_id, {
+        teamBsl: body.bsl,
       });
+      return reply
+        .code(201)
+        .send({ idea: result.idea, claims: result.claims, gates: result.gates });
     } catch (error) {
       if (error instanceof BiosafetyError) {
-        store.appendEvent("biosafety.refused", fragment.id, {
-          category: error.verdict.category,
-          bsl: error.verdict.bsl,
-        });
         return reply.code(422).send({
           error: {
             code: error.code,
@@ -260,65 +184,29 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
       throw error;
     }
-    store.putIdea(result.idea);
-    store.putClaims(result.idea.id, result.claims);
-    store.putGates(result.idea.id, result.gates);
-    store.putConstraintState(result.idea.id, result.constraint);
-    for (const edge of developEdges({
-      idea: result.idea,
-      fragmentId: fragment.id,
-    })) {
-      store.putEdge(edge);
-    }
-    store.appendEvent("idea.developed", result.idea.id, {
-      fragment_id: fragment.id,
-    });
-    return reply
-      .code(201)
-      .send({ idea: result.idea, claims: result.claims, gates: result.gates });
   });
 
-  app.get("/v1/ideas/:id", async (req, reply) => {
+  app.get("/v1/ideas/:id", async (req) => {
     const { id } = req.params as { id: string };
-    const idea = store.getIdea(id);
-    if (!idea) {
-      return reply
-        .code(404)
-        .send({ error: { code: "NOT_FOUND", message: `idea not found: ${id}` } });
-    }
-    const constraint =
-      store.getConstraintState(id) ??
-      createConstraintState(idea.vertical ?? igem.id, igem.questions);
+    const view = service.getIdeaView(id);
     return {
-      idea,
-      claims: store.listClaims(id),
-      gates: store.listGates(id),
-      brief: store.getBriefByIdea(id),
-      constraint,
-      blocking: blockingQuestions(constraint, igem.questions).map(
-        (q) => q.variable,
-      ),
-      next_question: nextQuestion(constraint, igem.questions),
+      idea: view.idea,
+      claims: view.claims,
+      gates: view.gates,
+      brief: view.brief,
+      constraint: view.constraint,
+      blocking: view.blocking,
+      next_question: view.next_question,
     };
   });
 
-  app.get("/v1/ideas/:id/constraints", async (req, reply) => {
+  app.get("/v1/ideas/:id/constraints", async (req) => {
     const { id } = req.params as { id: string };
-    const idea = store.getIdea(id);
-    if (!idea) {
-      return reply
-        .code(404)
-        .send({ error: { code: "NOT_FOUND", message: `idea not found: ${id}` } });
-    }
-    const constraint =
-      store.getConstraintState(id) ??
-      createConstraintState(idea.vertical ?? igem.id, igem.questions);
+    const view = service.nextQuestion(id);
     return {
-      constraint,
-      blocking: blockingQuestions(constraint, igem.questions).map(
-        (q) => q.variable,
-      ),
-      next_question: nextQuestion(constraint, igem.questions),
+      constraint: view.state,
+      blocking: view.blocking,
+      next_question: view.question,
     };
   });
 
@@ -327,12 +215,6 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const body = req.body as
       | { variable?: string; value?: unknown; confidence?: number }
       | null;
-    const idea = store.getIdea(id);
-    if (!idea) {
-      return reply
-        .code(404)
-        .send({ error: { code: "NOT_FOUND", message: `idea not found: ${id}` } });
-    }
     if (!body?.variable || body.value === undefined) {
       return reply.code(400).send({
         error: {
@@ -342,34 +224,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
     }
     const confidence = body.confidence ?? 1;
-    if (confidence < 0 || confidence > 1) {
-      return reply.code(400).send({
-        error: {
-          code: "INVALID_CONFIDENCE",
-          message: "confidence must be between 0 and 1",
-        },
-      });
-    }
-    const state =
-      store.getConstraintState(id) ??
-      createConstraintState(idea.vertical ?? igem.id, igem.questions);
-    const question = findQuestion(igem.questions, body.variable);
-    const value = normalizeAnswer(question, body.value);
-    const updated = answerConstraint(
-      state,
-      igem.questions,
+    const view = service.answerConstraint(
+      id,
       body.variable,
-      value,
+      body.value,
       confidence,
     );
-    store.putConstraintState(id, updated);
-    store.appendEvent("constraint.answered", id, { variable: body.variable });
     return {
-      constraint: updated,
-      blocking: blockingQuestions(updated, igem.questions).map(
-        (q) => q.variable,
-      ),
-      next_question: nextQuestion(updated, igem.questions),
+      constraint: view.state,
+      blocking: view.blocking,
+      next_question: view.question,
     };
   });
 
@@ -379,12 +243,6 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       assumptionId: string;
     };
     const body = req.body as { status?: string } | null;
-    const idea = store.getIdea(id);
-    if (!idea) {
-      return reply
-        .code(404)
-        .send({ error: { code: "NOT_FOUND", message: `idea not found: ${id}` } });
-    }
     const status = body?.status;
     if (status !== "confirmed" && status !== "refuted") {
       return reply.code(400).send({
@@ -394,49 +252,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         },
       });
     }
-    if (!idea.assumptions.some((a) => a.id === assumptionId)) {
-      return reply.code(404).send({
-        error: {
-          code: "NOT_FOUND",
-          message: `assumption not found: ${assumptionId}`,
-        },
-      });
-    }
-    const saved: Idea = {
-      ...idea,
-      assumptions: idea.assumptions.map((a) =>
-        a.id === assumptionId
-          ? { ...a, status: status as AssumptionStatus, decided_by: "human" }
-          : a,
-      ),
-      version: idea.version + 1,
-      updated_at: new Date().toISOString(),
-    };
-    store.putIdea(saved);
-    store.appendEvent("assumption.decided", id, {
-      assumption_id: assumptionId,
-      status,
-      decided_by: "human",
+    return service.decideAssumption(id, assumptionId, {
+      refute: status === "refuted",
     });
-    return saved;
   });
 
   app.post("/v1/ideas/:id/gates/:gateId/decide", async (req, reply) => {
     const { id, gateId } = req.params as { id: string; gateId: string };
     const body = req.body as { status?: string; reason?: string } | null;
-    const idea = store.getIdea(id);
-    if (!idea) {
-      return reply
-        .code(404)
-        .send({ error: { code: "NOT_FOUND", message: `idea not found: ${id}` } });
-    }
-    const gates = store.listGates(id);
-    const gate = gates.find((g) => g.id === gateId);
-    if (!gate) {
-      return reply
-        .code(404)
-        .send({ error: { code: "NOT_FOUND", message: `gate not found: ${gateId}` } });
-    }
     const status = body?.status;
     if (
       status !== "pass" &&
@@ -451,65 +274,23 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         },
       });
     }
-    const decided = decideGate(
-      gate,
-      status === "waive" ? "waived" : status,
-      "human",
-      body?.reason ?? null,
-    );
-    store.putGates(
-      id,
-      gates.map((g) => (g.id === gateId ? decided : g)),
-    );
-    store.appendEvent("gate.decided", id, {
-      gate_id: gateId,
-      status: decided.status,
-      decided_by: "human",
+    return service.decideGate(id, gateId, status, {
+      reason: body?.reason ?? null,
     });
-    return decided;
   });
 
   app.post("/v1/ideas/:id/brief", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const idea = store.getIdea(id);
-    if (!idea) {
-      return reply
-        .code(404)
-        .send({ error: { code: "NOT_FOUND", message: `idea not found: ${id}` } });
-    }
-    const claims = store.listClaims(id);
-    const gates = store.listGates(id);
-
-    const constraint = store.getConstraintState(id);
-    const blocking = constraint
-      ? blockingQuestions(constraint, igem.questions)
-      : [];
-    if (blocking.length > 0) {
-      return reply.code(409).send({
-        error: {
-          code: "BLOCKING_CONSTRAINTS",
-          message: "Answer the blocking constraints first.",
-          details: blocking.map((q) => q.variable),
-        },
-      });
-    }
-
-    let next = idea;
-    if (next.status === "developed") next = transition(next, "verifying");
-    if (next.status === "verifying") next = transition(next, "viable");
-    if (next.status === "viable") next = transition(next, "briefed");
-
-    const brief = compileBrief({ idea: next, claims, gates });
-    const saved: Idea = { ...next, brief_ref: brief.id };
-    store.putBrief(brief);
-    store.putIdea(saved);
-    store.appendEvent("brief.compiled", id, { brief_id: brief.id });
+    const body = req.body as { verify_evidence?: boolean } | null;
+    const brief = await service.compileBrief(id, {
+      verifyEvidence: body?.verify_evidence === true,
+    });
     return reply.code(201).send(brief);
   });
 
   app.get("/v1/ideas/:id/brief", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const brief = store.getBriefByIdea(id);
+    const brief = service.getBriefView(id);
     if (!brief) {
       return reply.code(404).send({
         error: { code: "NOT_FOUND", message: `brief not found for idea: ${id}` },
@@ -535,6 +316,25 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           message: error.message,
           details: { variable: error.variable },
         },
+      });
+    }
+    if (error instanceof ConstraintError) {
+      return reply.code(409).send({
+        error: {
+          code: "BLOCKING_CONSTRAINTS",
+          message: "Answer the blocking constraints first.",
+          details: error.variables,
+        },
+      });
+    }
+    if (error instanceof ApplicationNotFoundError) {
+      return reply.code(404).send({
+        error: { code: "NOT_FOUND", message: error.message },
+      });
+    }
+    if (error instanceof ApplicationValidationError) {
+      return reply.code(400).send({
+        error: { code: error.code, message: error.message },
       });
     }
     if (error instanceof TransitionError) {

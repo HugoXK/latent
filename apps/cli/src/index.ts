@@ -2,6 +2,8 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import {
+  ApplicationNotFoundError,
+  ApplicationValidationError,
   BiosafetyError,
   BriefValidationError,
   ConstraintAnswerError,
@@ -9,32 +11,18 @@ import {
   SpecValidationError,
   GateError,
   TransitionError,
-  answerConstraint,
-  blockingQuestions,
-  compileBrief,
+  createApplication,
   compileSpec,
-  createConstraintState,
-  decideGate,
-  develop,
-  developEdges,
+  exportBriefHtml,
   findQuestion,
   questionKind,
-  newId,
-  nextQuestion,
-  DeterministicClaimVerifier,
   renderBriefMarkdown,
-  exportBriefHtml,
   renderReplayMarkdown,
   renderSpecMarkdown,
   runReplayCase,
-  transition,
   validateReplayCase,
-  verifyEvidence,
 } from "@latent/core";
 import type {
-  AssumptionStatus,
-  Fragment,
-  GateStatus,
   Claim,
   Idea,
   MemoryNodeType,
@@ -127,13 +115,6 @@ function requireIdea(store: Store, id: string | undefined): Idea {
   const idea = store.getIdea(id);
   if (!idea) throw new CliError(`idea not found: ${id}`, 2);
   return idea;
-}
-
-function parseGateStatus(value: string | true | undefined): GateStatus {
-  if (value === "pass" || value === "fail" || value === "unknown" || value === "waive") {
-    return value === "waive" ? "waived" : value;
-  }
-  throw new CliError("gate status must be pass, fail, unknown or waive", 1);
 }
 
 function nodeTypeFromId(id: string): MemoryNodeType {
@@ -235,23 +216,14 @@ async function main(): Promise<number> {
 
   const store = openStore();
   const reconstructor = reconstructorFromEnv();
+  const app = createApplication({ store, reconstructor, vertical: igem });
 
   try {
     switch (command) {
       case "capture": {
         const content = positionals.join(" ").trim();
         if (!content) throw new CliError("usage: latent capture <text>", 1);
-        const fragment: Fragment = {
-          id: newId("frg"),
-          captured_at: new Date().toISOString(),
-          kind: "text",
-          content,
-          privacy: "private",
-          source: "cli",
-          schema_version: "1.0.0",
-        };
-        store.putFragment(fragment);
-        store.appendEvent("fragment.captured", fragment.id, { kind: fragment.kind });
+        const fragment = app.capture(content, { source: "cli" });
         print({ id: fragment.id, status: "captured" });
         return 0;
       }
@@ -259,8 +231,6 @@ async function main(): Promise<number> {
       case "develop": {
         const fragmentId = positionals[0];
         if (!fragmentId) throw new CliError("usage: latent develop <fragment-id>", 1);
-        const fragment = store.getFragment(fragmentId);
-        if (!fragment) throw new CliError(`fragment not found: ${fragmentId}`, 2);
         let teamBsl: number | undefined;
         if (flags.bsl !== undefined) {
           teamBsl = Number(flags.bsl);
@@ -268,38 +238,8 @@ async function main(): Promise<number> {
             throw new CliError("--bsl must be an integer from 1 to 4", 1);
           }
         }
-        let result;
-        try {
-          result = await develop({
-            fragment,
-            vertical: igem,
-            reconstructor,
-            team_bsl: teamBsl,
-          });
-        } catch (error) {
-          if (error instanceof BiosafetyError) {
-            store.appendEvent("biosafety.refused", fragment.id, {
-              category: error.verdict.category,
-              bsl: error.verdict.bsl,
-            });
-          }
-          throw error;
-        }
-        store.putIdea(result.idea);
-        store.putClaims(result.idea.id, result.claims);
-        store.putGates(result.idea.id, result.gates);
-        store.putConstraintState(result.idea.id, result.constraint);
-        for (const edge of developEdges({
-          idea: result.idea,
-          fragmentId: fragment.id,
-        })) {
-          store.putEdge(edge);
-        }
-        store.appendEvent("idea.developed", result.idea.id, {
-          fragment_id: fragment.id,
-          gates: result.gates.length,
-        });
-        const first = nextQuestion(result.constraint, igem.questions);
+        const result = await app.develop(fragmentId, { teamBsl });
+        const first = app.nextQuestion(result.idea.id).question;
         print({
           id: result.idea.id,
           status: result.idea.status,
@@ -322,34 +262,18 @@ async function main(): Promise<number> {
 
       case "confirm": {
         const ideaId = positionals[0];
-        const idea = requireIdea(store, ideaId);
-        const status: AssumptionStatus = flags.refute ? "refuted" : "confirmed";
+        if (!ideaId) throw new CliError("missing idea id", 1);
+        const refute = flags.refute === true;
         const all = flags.all === true;
         const target = positionals[1];
 
         if (!all && !target) {
           throw new CliError("usage: latent confirm <idea-id> <assumption-id> | --all", 1);
         }
-        if (!all && !idea.assumptions.some((a) => a.id === target)) {
-          throw new CliError(`assumption not found: ${target ?? ""}`, 2);
-        }
 
-        const updated: Idea = {
-          ...idea,
-          assumptions: idea.assumptions.map((a) =>
-            all || a.id === target
-              ? { ...a, status, decided_by: "human" }
-              : a,
-          ),
-          updated_at: new Date().toISOString(),
-          version: idea.version + 1,
-        };
-        store.putIdea(updated);
-        store.appendEvent("assumption.decided", idea.id, {
-          all,
-          status,
-          decided_by: "human",
-        });
+        const updated: Idea = all
+          ? app.decideAssumptions(ideaId, { refute, all: true })
+          : app.decideAssumption(ideaId, target as string, { refute });
         if (all) {
           console.error(
             "warning: every assumption was confirmed by a human without new evidence; this is recorded in the audit log.",
@@ -367,29 +291,21 @@ async function main(): Promise<number> {
 
       case "decide": {
         const ideaId = positionals[0];
-        const idea = requireIdea(store, ideaId);
-        const gates = store.listGates(idea.id);
+        if (!ideaId) throw new CliError("missing idea id", 1);
         const all = flags.all === true;
-        const status = parseGateStatus(positionals[all ? 1 : 2]);
         const gateId = all ? null : positionals[1];
+        const rawStatus = positionals[all ? 1 : 2] ?? "";
         const reason = typeof flags.reason === "string" ? flags.reason : null;
 
         if (!all && !gateId) {
           throw new CliError("usage: latent decide <idea-id> <gate-id> <status>", 1);
         }
 
-        const updated = gates.map((gate) => {
-          if (!all && gate.id !== gateId) return gate;
-          return decideGate(gate, status, "human", reason);
-        });
-        store.putGates(idea.id, updated);
-        store.appendEvent("gate.decided", idea.id, {
-          all,
-          status,
-          decided_by: "human",
-        });
+        const updated = all
+          ? app.decideGates(ideaId, rawStatus, { reason })
+          : [app.decideGate(ideaId, gateId as string, rawStatus, { reason })];
         print({
-          id: idea.id,
+          id: ideaId,
           gates: updated.map((g) => ({
             id: g.id,
             name: g.name,
@@ -401,24 +317,19 @@ async function main(): Promise<number> {
       }
 
       case "ask": {
-        const idea = requireIdea(store, positionals[0]);
-        const state =
-          store.getConstraintState(idea.id) ??
-          createConstraintState(idea.vertical ?? "igem", igem.questions);
-        const blocking = blockingQuestions(state, igem.questions).map(
-          (q) => q.variable,
-        );
+        const view = app.nextQuestion(positionals[0] ?? "");
         print({
-          idea_id: idea.id,
-          ready: blocking.length === 0,
-          blocking,
-          question: nextQuestion(state, igem.questions),
+          idea_id: view.idea_id,
+          ready: view.ready,
+          blocking: view.blocking,
+          question: view.question,
         });
         return 0;
       }
 
       case "answer": {
-        const idea = requireIdea(store, positionals[0]);
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("missing idea id", 1);
         const variable = positionals[1];
         const raws = positionals.slice(2);
         if (!variable || raws.length === 0) {
@@ -427,74 +338,36 @@ async function main(): Promise<number> {
             1,
           );
         }
-        const state =
-          store.getConstraintState(idea.id) ??
-          createConstraintState(idea.vertical ?? "igem", igem.questions);
         const question = findQuestion(igem.questions, variable);
         const value = parseAnswerValues(question, raws);
-        const updated = answerConstraint(state, igem.questions, variable, value, 1);
-        store.putConstraintState(idea.id, updated);
-        store.appendEvent("constraint.answered", idea.id, { variable });
+        const view = app.answerConstraint(ideaId, variable, value, 1);
         print({
-          idea_id: idea.id,
-          variable,
-          value,
-          blocking: blockingQuestions(updated, igem.questions).map(
-            (q) => q.variable,
-          ),
-          next_question: nextQuestion(updated, igem.questions),
+          idea_id: view.idea_id,
+          variable: view.variable,
+          value: view.value,
+          blocking: view.blocking,
+          next_question: view.question,
         });
         return 0;
       }
 
       case "constraints": {
-        const idea = requireIdea(store, positionals[0]);
-        const state =
-          store.getConstraintState(idea.id) ??
-          createConstraintState(idea.vertical ?? "igem", igem.questions);
+        const view = app.nextQuestion(positionals[0] ?? "");
         print({
-          idea_id: idea.id,
-          state,
-          blocking: blockingQuestions(state, igem.questions).map(
-            (q) => q.variable,
-          ),
-          next_question: nextQuestion(state, igem.questions),
+          idea_id: view.idea_id,
+          state: view.state,
+          blocking: view.blocking,
+          next_question: view.question,
         });
         return 0;
       }
 
       case "brief": {
         const ideaId = positionals[0];
-        const idea = requireIdea(store, ideaId);
-        let claims = store.listClaims(idea.id);
-        const gates = store.listGates(idea.id);
-
-        if (flags.verify === true) {
-          const report = await verifyEvidence(claims, {
-            verifier: new DeterministicClaimVerifier(),
-          });
-          claims = report.claims;
-          store.putClaims(idea.id, claims);
-        }
-
-        const constraint = store.getConstraintState(idea.id);
-        if (constraint) {
-          const blocking = blockingQuestions(constraint, igem.questions);
-          if (blocking.length > 0) {
-            throw new ConstraintError(blocking.map((q) => q.variable));
-          }
-        }
-
-        let next = idea;
-        if (next.status === "developed") next = transition(next, "verifying");
-        if (next.status === "verifying") next = transition(next, "viable");
-        if (next.status === "viable") next = transition(next, "briefed");
-
-        const brief = compileBrief({ idea: next, claims, gates });
-        const saved: Idea = { ...next, brief_ref: brief.id };
-        store.putBrief(brief);
-        store.putIdea(saved);
-        store.appendEvent("brief.compiled", idea.id, { brief_id: brief.id });
+        if (!ideaId) throw new CliError("missing idea id", 1);
+        const brief = await app.compileBrief(ideaId, {
+          verifyEvidence: flags.verify === true,
+        });
 
         if (flags.format === "json") {
           print(brief);
@@ -722,6 +595,14 @@ main()
       } else {
         console.error(`${error.code}: ${error.verdict.category}`);
       }
+      process.exit(1);
+    }
+    if (error instanceof ApplicationNotFoundError) {
+      console.error(error.message);
+      process.exit(2);
+    }
+    if (error instanceof ApplicationValidationError) {
+      console.error(error.message);
       process.exit(1);
     }
     if (error instanceof CliError) {
