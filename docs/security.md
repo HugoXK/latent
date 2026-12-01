@@ -36,17 +36,17 @@ above; the diagram is [architecture.md](architecture.md).
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
 | `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only `apps/server/src/index.ts:492-496` |
-| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:197` and `:219`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set `packages/adapters/src/model-reconstructor.ts:545` |
-| `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:352`); fragment text is not logged |
-| `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check `packages/core/src/verifier.ts:150` |
-| `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered `packages/core/src/verifier.ts:369` |
+| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:197` and `:219`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set `packages/adapters/src/model-reconstructor.ts:539` |
+| `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:353`); fragment text is not logged |
+| `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check `packages/core/src/verifier.ts:151` |
+| `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered `packages/core/src/verifier.ts:366` |
 
 ## Threat model
 
 | Threat | Vector | Control |
 |---|---|---|
 | Data exfiltration to a model provider | A private fragment in a prompt | Local default; a single process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`) gates every private fragment the process sends to a model provider today; redaction is `planned #205`; a visible "what will be sent" preview is `planned #282` |
-| Prompt injection | A retrieved page says "ignore previous instructions" | Retrieved content is a data-only channel; no tool calls from it; the system prompt tells the model not to follow instructions in it `packages/adapters/src/model-reconstructor.ts:595` |
+| Prompt injection | A retrieved page says "ignore previous instructions" | Retrieved content is a data-only channel; no tool calls from it; the system prompt tells the model not to follow instructions in it `packages/adapters/src/model-reconstructor.ts:589` |
 | Fabricated citation | A plausible but unsupported source | Span-level citation verifier; existence check; demote to `unsupported` |
 | Numeric deception | A wrong unit or order of magnitude | Unit normalisation and sanity bounds |
 | Silent spend | Incubator or research jobs | Per-job budget, quota, hard stop, human approval for overage |
@@ -68,7 +68,7 @@ with a `path:line`, otherwise it names the issue that will land it.
 | **S** — Spoofing | the loopback HTTP API has no caller identity | any local process can act as the owner | planned #164 |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:22` |
 | **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` and writes an audit event (`packages/core/src/gates.ts:46`, `apps/server/src/index.ts:382`, `apps/cli/src/index.ts:386`) |
-| **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `packages/adapters/src/model-reconstructor.ts:545` |
+| **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `packages/adapters/src/model-reconstructor.ts:539` |
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` |
 
@@ -98,7 +98,7 @@ exist in this repository yet, whatever a README says.
 | --- | --- | --- |
 | prompt injection through retrieved content | the retrieval path is not wired yet: `packages/retrieval` is a library with no consumer under `apps/*`, so no retrieved text reaches a prompt today; the adapter JSON-encodes any text it is given and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
 | cross-tenant read | there is no tenant column and no caller identity, so there is nothing to scope today | the loopback bind is the only boundary; isolation is `planned #165` and caller identity `#164` |
-| fake citation | span-level citation verifier `packages/core/src/verifier.ts:150` | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
+| fake citation | span-level citation verifier `packages/core/src/verifier.ts:151` | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
 | dual-use science direction | biosafety classifier on the shared reconstruction path: `checkBiosafety` `packages/core/src/biosafety.ts:258`, called from `packages/core/src/develop.ts:49` | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `1`), with a content-free `biosafety.refused` event |
 | callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`packages/adapters/src/http-runtime.ts:222` and `:269`) | there is no inbound callback route yet: a signed callback with a nonce and key rotation is `planned #183`, so a replayed callback has no endpoint to reach |
 
