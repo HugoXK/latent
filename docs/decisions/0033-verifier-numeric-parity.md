@@ -1,9 +1,20 @@
 # 0033 — Numbers and units are a verifier judgement, and one contradicting span vetoes
 
-- Status: accepted (T2; a PASS at the tip is the gate)
+- Status: accepted (T3 on the frozen-path axis; a PASS at the tip **and** the
+  owner approval recorded at that tip are the gates)
 - Date: 2026-12-01
 - Owner: HugoXK
 - Issue: #162
+- Decision owner: HugoXK (repository owner), signed through the delegated
+  sprint authority recorded in the PR's `Owner approval — <head sha>` comment;
+  the author does not sign it.
+- Risk tier: **T3**. The card was triaged `risk:T2`, and
+  `docs/code-standards.md:63` lists the verifier under T2, but `:64` makes "a
+  frozen path" T3, `:93` freezes the verifiers, and `AGENTS.md:58-60` requires
+  owner approval for a change to one. This change adds a veto path inside
+  `packages/core/src/verifier.ts`, so the conservative reading — the one ADR
+  `0030` took for the same file — is T3. Nothing in the diff changes the tier
+  downwards: no schema, no migration, but a real widening of what can veto.
 - Numbering: the issue names `0031`, but `0031` is `#288`'s
   `0031-codeql-required-gate.md` and `0032` is `#185`'s application service
   layer, both on `main`; this decision takes the next free number.
@@ -115,6 +126,18 @@ citation is a release blocker, so both gaps are defects, not polish.
   modelled.
 
 ## Risk and rollback
+
+**Frozen path.** This change touches `packages/core/src/verifier.ts`, a frozen
+path (`AGENTS.md:58-60`, `docs/code-standards.md:93`), because a span can now
+veto a claim that words alone used to support. It therefore requires the
+repository owner's approval in addition to the PASS at the tip
+(`docs/code-standards.md:64`, `:124-127`); that approval is recorded as an
+`Owner approval — <head sha> — by <signer> (delegated)` comment at the PR tip,
+and no author or reviewer signs it. The `It is not a frozen path …` sentence on
+`docs/code-standards.md:121` does not apply and is deliberately not used: the
+file is the verifier. It does not touch the ledger, the gate engine or the
+promotion rule, and it cannot manufacture support — no new acceptance invents a
+span, and every veto cites the span hash it read.
 
 Risk is a tighter accept set: a claim that used to pass on words alone can now
 fail on a number the span does not carry. That is a false negative by design,
