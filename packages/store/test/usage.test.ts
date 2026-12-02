@@ -15,7 +15,7 @@ const fragment: Fragment = {
   privacy: "team",
 };
 
-test("a new database is at schema version 5", () => {
+test("a new database is at schema version 6", () => {
   const store = new Store(":memory:");
   try {
     assert.equal(store.schemaVersion(), 6);

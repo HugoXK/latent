@@ -75,10 +75,16 @@ export interface UsageRecord {
   /**
    * The host the call reached, never the full URL: a URL can carry a query
    * string and a key. Absent on a record written before #180, which the store
-   * backfills as `unknown`.
+   * backfills as `unknown`. `Store.record()` rejects a value that is empty or
+   * contains `/`, `?`, `#`, `@` or whitespace, so a URL cannot be stored here
+   * by accident.
    */
   provider_host?: string;
-  /** The sampling seed sent with the request; absent means it was not recorded. */
+  /**
+   * The sampling seed sent with the request; absent means it was not recorded.
+   * `Store.record()` rejects a non-integer, since a fractional seed cannot be
+   * the seed the provider was sent.
+   */
   seed?: number | null;
 }
 

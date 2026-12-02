@@ -76,7 +76,8 @@ ALTER TABLE model_usage ADD COLUMN seed INTEGER;
 `PRAGMA user_version` moves 5 → 6. Old rows read back as `'unknown'` and `NULL`:
 a request nobody recorded an identity for is not retroactively assigned one.
 `Store.listModelUsage()` returns the rows with the columns typed, in `at, id`
-order, under the same `day` / `since` / `limit` filter as the summary.
+order, under the same `jobId` / `day` filter the summary uses (`UsageQuery` has
+no `since` or `limit` today, and this change does not add them).
 
 ## Alternatives
 
@@ -97,9 +98,12 @@ order, under the same `day` / `since` / `limit` filter as the summary.
 - A replay recorded before this decision still works; it simply makes no identity
   claim, and the fixture says so.
 - A caller who wants a reproducible run sets `LATENT_MODEL_SEED` and gets the same
-  body twice; `latent model usage` can now answer "which host, which seed".
+  body twice. The columns make "which host, which seed" answerable; no CLI
+  command reads them yet, so that answer needs its own card.
 - `model_usage` grows two columns; the schema version moves, so the migration
   tests that pin `schemaVersion()` and the v4 shape move with it.
+- `Store.record()` refuses a host-shaped-URL, an empty host and a non-integer
+  seed, so the column contract is enforced rather than only documented.
 - The seed is visible in the request body, so it appears in a fixture's key
   material. It is a sampling parameter, not a secret.
 

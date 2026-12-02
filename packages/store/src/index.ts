@@ -128,7 +128,7 @@ const MIGRATIONS: string[] = [
   MEMORY_SCHEMA,
   USAGE_SCHEMA,
   USAGE_OUTCOME_SCHEMA,
-  USAGE_PROVIDER_SCHEMA, // #159 adds the outbox migration at the end of the module
+  // #180's provider columns are registered after the outbox, at the module end.
 ];
 
 type Row = { data: string };
@@ -612,6 +612,24 @@ export class Store {
    * update of history.
    */
   record(usage: UsageRecord): void {
+    // A type is not a runtime check: a URL-shaped host or a fractional seed
+    // would be stored as an identity claim the row cannot back, so the store
+    // refuses it rather than persisting it (#334 review, port contract).
+    if (usage.provider_host !== undefined) {
+      const host = usage.provider_host;
+      if (host.trim() === "" || /[/?#@\s]/.test(host)) {
+        throw new TypeError(
+          `provider_host must be a host, not a URL or a query: got ${JSON.stringify(host)}`,
+        );
+      }
+    }
+    if (
+      usage.seed !== undefined &&
+      usage.seed !== null &&
+      !Number.isInteger(usage.seed)
+    ) {
+      throw new TypeError(`seed must be a whole number, got ${usage.seed}`);
+    }
     const id = newId("use");
     this.#db
       .prepare(
@@ -1199,6 +1217,12 @@ CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox(delivered_at, created_at
 // line numbers in this file, and a migration constant inserted above them would
 // shift every pin for a change that is not about them.
 MIGRATIONS[MIGRATIONS.length] = OUTBOX_SCHEMA;
+
+// #180's columns are migration 5 -> 6, so they are registered after the outbox
+// (5) rather than in the literal array above: a migration inserted *before* the
+// outbox would be skipped by every database that already migrated to 5, and the
+// usage write would then fail on a column that never got added.
+MIGRATIONS[MIGRATIONS.length] = USAGE_PROVIDER_SCHEMA;
 
 /** One outbox row, returned by `drainOutbox()`. */
 export interface OutboxDelivery {
