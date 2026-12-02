@@ -1,0 +1,11 @@
+{
+  "id": "gate_fixhard01",
+  "name": "measurable readout",
+  "criteria": "A dose response with a dynamic range.",
+  "falsifier": "No response above 2x background.",
+  "controls": [],
+  "evidence": [],
+  "fallback": "change_readout",
+  "status": "pass",
+  "decided_by": "model"
+}

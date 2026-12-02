@@ -1,5 +1,8 @@
 import { BiosafetyError } from "./biosafety.js";
-import { compileBrief as compileBriefDocument } from "./compiler.js";
+import {
+  BriefValidationError,
+  compileBrief as compileBriefDocument,
+} from "./compiler.js";
 import {
   ConstraintError,
   answerConstraint as applyConstraintAnswer,
@@ -12,6 +15,7 @@ import {
 import type { ConstraintState, QuestionDefinition } from "./constraints.js";
 import { develop as developIdea } from "./develop.js";
 import { verifyEvidence } from "./evidence.js";
+import { validateLedger } from "./ledger.js";
 import { decideGate as applyGateDecision } from "./gates.js";
 import { newId } from "./ids.js";
 import { developEdges } from "./memory.js";
@@ -527,6 +531,17 @@ export function createApplication(options: ApplicationOptions): Application {
         now: at,
       });
       const claims = report.claims;
+      // Read-old, refuse-new, and this is where the boundary closes: a store may
+      // still hold a legacy row the schema refuses (ADR 0037), but compiling a
+      // brief writes the claims back. Refuse with the compiler's typed error so
+      // the route answers 422 and the CLI exits 3, instead of letting
+      // `putClaims` throw a schema error that surfaces as a 500.
+      const ledgerIssues = validateLedger(claims);
+      if (ledgerIssues.length > 0) {
+        throw new BriefValidationError(
+          ledgerIssues.map((issue) => `${issue.code}: ${issue.message}`),
+        );
+      }
       store.putClaims(idea.id, claims);
       store.appendEvent(
         "claims.verified",

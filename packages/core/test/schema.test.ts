@@ -1,10 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   SchemaValidationError,
   assertValid,
   isValid,
 } from "../src/index.js";
+
+function fixture(path: string): unknown {
+  return JSON.parse(
+    readFileSync(
+      fileURLToPath(new URL(`../../../data/fixtures/${path}`, import.meta.url)),
+      "utf8",
+    ),
+  ) as unknown;
+}
 
 test("a valid fragment passes runtime schema validation", () => {
   const fragment = {
@@ -206,6 +217,87 @@ test("a non-scalar unmet dependency expected is rejected", () => {
     assert.doesNotThrow(
       () => assertValid("constraint", withExpected(value)),
       `expected ${JSON.stringify(value)} is a scalar and must be accepted`,
+    );
+  }
+});
+
+// The gate rule is prose in `hard.description` until the schema enforces it:
+// `status: "pass"` on a hard gate is a human decision, and absent `hard` means
+// hard (`default: true`). A soft gate may be model-decided; that is the bound.
+test("hard gate: a pass decided by a model is refused by the schema", () => {
+  for (const path of [
+    "gate/invalid-hard-gate-pass-model.json",
+    "gate/invalid-hard-gate-absent-model.json",
+  ]) {
+    assert.throws(
+      () => assertValid("gate", fixture(path)),
+      (error: unknown) =>
+        error instanceof SchemaValidationError &&
+        error.schema === "gate" &&
+        error.errors.some(
+          (issue) => issue.keyword === "if" && issue.schemaPath === "#/allOf/0/if",
+        ),
+      `${path} must be refused by the gate rule`,
+    );
+  }
+
+  for (const path of [
+    "gate/valid-hard-gate-human.json",
+    "gate/valid-soft-gate-model.json",
+  ]) {
+    assert.doesNotThrow(
+      () => assertValid("gate", fixture(path)),
+      `${path} must still validate`,
+    );
+  }
+
+  // The rule is about pass and waived, not about an undecided gate: an unknown
+  // hard gate may still be decided by a rule.
+  const unknown = {
+    ...(fixture("gate/valid-hard-gate-human.json") as Record<string, unknown>),
+    status: "unknown",
+    decided_by: "rule",
+  };
+  assert.doesNotThrow(() => assertValid("gate", unknown));
+
+  const waivedByModel = {
+    ...(fixture("gate/valid-hard-gate-human.json") as Record<string, unknown>),
+    status: "waived",
+    decided_by: "model",
+  };
+  assert.throws(
+    () => assertValid("gate", waivedByModel),
+    SchemaValidationError,
+    "a waived hard gate is also a human decision",
+  );
+});
+
+// "Verified" means a source span supports it (AGENTS rule 2). A URL is not
+// evidence, and a blank span is not a span.
+test("verified span: a verified claim needs a non-blank source span", () => {
+  for (const path of [
+    "claim/invalid-verified-null-span.json",
+    "claim/invalid-verified-blank-span.json",
+  ]) {
+    assert.throws(
+      () => assertValid("claim", fixture(path)),
+      (error: unknown) =>
+        error instanceof SchemaValidationError &&
+        error.schema === "claim" &&
+        error.errors.some(
+          (issue) => issue.keyword === "if" && issue.schemaPath === "#/allOf/0/if",
+        ),
+      `${path} must be refused by the verified-span rule`,
+    );
+  }
+
+  for (const path of [
+    "claim/valid-verified-with-span.json",
+    "claim/valid-inferred-null-span.json",
+  ]) {
+    assert.doesNotThrow(
+      () => assertValid("claim", fixture(path)),
+      `${path} must still validate: only verified claims owe a span`,
     );
   }
 });

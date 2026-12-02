@@ -53,5 +53,18 @@
     "decided_at": { "type": ["string", "null"], "format": "date-time" },
     "schema_version": { "const": "1.0.0" }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "enum": ["pass", "waived"] } },
+        "required": ["status"],
+        "anyOf": [
+          { "required": ["hard"], "properties": { "hard": { "const": true } } },
+          { "not": { "required": ["hard"] } }
+        ]
+      },
+      "then": { "properties": { "decided_by": { "const": "human" } } }
+    }
+  ],
   "additionalProperties": false
 }

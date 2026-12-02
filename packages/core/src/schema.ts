@@ -90,3 +90,13 @@ export function assertValid(schema: SchemaName, value: unknown): void {
 export function isValid(schema: SchemaName, value: unknown): boolean {
   return validators[schema](value) as boolean;
 }
+
+/**
+ * The raw Ajv errors for a value, and `[]` when it validates. A caller that
+ * needs to project one rule out of the schema (the ledger does) maps
+ * `schemaPath` rather than growing a second implementation of the rule.
+ */
+export function schemaErrors(schema: SchemaName, value: unknown): ErrorObject[] {
+  const validate = validators[schema];
+  return validate(value) ? [] : (validate.errors ?? []);
+}

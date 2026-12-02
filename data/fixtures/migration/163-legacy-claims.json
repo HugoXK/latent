@@ -1,0 +1,51 @@
+[
+  {
+    "id": "clm_legacy00000001",
+    "text": "The limit of detection is 10 ng/mL.",
+    "value": 10,
+    "unit": "ng/mL",
+    "status": "verified",
+    "confidence": 0.8,
+    "confidence_basis": "A",
+    "sources": [
+      {
+        "kind": "paper",
+        "url": "https://example.org/paper",
+        "title": "A characterised whole-cell reporter",
+        "span": null,
+        "accessed_at": "2026-12-01T00:00:00Z"
+      }
+    ],
+    "verified_at": "2026-11-20T00:00:00Z",
+    "verifier": "legacy",
+    "schema_version": "1.0.0"
+  },
+  {
+    "id": "clm_legacy00000002",
+    "text": "A legacy row with a whitespace-only span.",
+    "status": "verified",
+    "confidence": 0.7,
+    "confidence_basis": "B",
+    "sources": [
+      {
+        "kind": "paper",
+        "url": "https://example.org/paper",
+        "title": "A characterised whole-cell reporter",
+        "span": "   ",
+        "accessed_at": "2026-12-01T00:00:00Z"
+      }
+    ],
+    "schema_version": "1.0.0"
+  },
+  {
+    "id": "clm_legacy00000003",
+    "text": "A legacy numeric row with no unit.",
+    "value": 42,
+    "unit": null,
+    "status": "inferred",
+    "confidence": 0.3,
+    "confidence_basis": "C",
+    "sources": [],
+    "schema_version": "1.0.0"
+  }
+]
