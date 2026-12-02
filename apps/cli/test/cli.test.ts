@@ -661,3 +661,51 @@ test("the --json table lists exactly the commands the envelope test pins (#280)"
     `docs/api.md promises a --json form that nothing pins: ${unpinned.join(", ")}`,
   );
 });
+
+test("the parser: `=` values, `--`, `-h` and a global flag before the command", () => {
+  try {
+    // `--flag=value` is one token, and a boolean accepts an explicit value.
+    const equals = run(["audit", "retention", "--json=true"]);
+    assert.equal(equals.status, 0, equals.stderr);
+    assert.equal(
+      (JSON.parse(equals.stdout) as { window_days: number }).window_days,
+      90,
+    );
+    const explicitFalse = run(["audit", "retention", "--json=false"]);
+    assert.equal(explicitFalse.status, 0, explicitFalse.stderr);
+
+    // `--` ends flag parsing: the next token is text even though it looks like
+    // a flag, and `capture` without text would have been a usage error.
+    const dashed = run(["capture", "--", "--json"]);
+    assert.equal(dashed.status, 0, dashed.stderr);
+    const dashedId = (JSON.parse(dashed.stdout) as { id: string }).id;
+    const shown = run(["show", dashedId]);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.equal((JSON.parse(shown.stdout) as { content: string }).content, "--json");
+
+    // `-h` and `--help` are the same thing, and a global flag may precede the
+    // command: `latent --json show …` used to be "unknown command: --json".
+    const shortHelp = run(["-h"]);
+    assert.equal(shortHelp.status, 0, shortHelp.stderr);
+    assert.match(shortHelp.stdout, /^latent — /);
+    const longHelp = run(["--help"]);
+    assert.equal(longHelp.status, 0, longHelp.stderr);
+    const globalFirst = run(["--json", "show", dashedId]);
+    assert.equal(globalFirst.status, 0, globalFirst.stderr);
+    assert.equal((JSON.parse(globalFirst.stdout) as { id: string }).id, dashedId);
+
+    // A flag the command does not declare is refused, not swallowed: `--bsl`
+    // belongs to `develop`, and a typo must not leave the operator believing
+    // the command they typed is the one that ran.
+    const wrongFlag = run(["capture", "hi", "--bsl", "1"]);
+    assert.equal(wrongFlag.status, 1, wrongFlag.stderr);
+    assert.match(wrongFlag.stderr, /unknown flag: --bsl/);
+    const shortOption = run(["capture", "hi", "-x"]);
+    assert.equal(shortOption.status, 1, shortOption.stderr);
+    assert.match(shortOption.stderr, /unknown option: -x/);
+    const emptyFlag = run(["capture", "hi", "--=x"]);
+    assert.equal(emptyFlag.status, 1, emptyFlag.stderr);
+  } finally {
+    cleanup();
+  }
+});

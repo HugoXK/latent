@@ -47,9 +47,49 @@ const BOOLEAN_FLAGS = new Set([
   "include-evidence",
 ]);
 
+// `--json` and `--help` are accepted before the command as well as after it.
+const GLOBAL_FLAGS: readonly string[] = ["json", "help"];
+
+/**
+ * The flags each command declares, keyed by the name the command line reports.
+ * A command missing from this table declares no flags beyond the globals, so a
+ * typo (`--dry-runn`, `--bsl` on `capture`) is a refusal instead of a flag that
+ * is silently swallowed.
+ */
+const COMMAND_FLAGS: Record<string, readonly string[]> = {
+  capture: [],
+  develop: ["bsl"],
+  confirm: ["all", "refute"],
+  decide: ["all", "reason"],
+  ask: [],
+  answer: [],
+  constraints: [],
+  brief: ["format", "verify"],
+  spec: ["format"],
+  ledger: [],
+  "ledger export": ["format"],
+  show: [],
+  eval: [],
+  "eval validate": [],
+  "eval replay": ["format"],
+  memory: [],
+  "memory search": ["owner"],
+  "memory connect": ["owner", "depth"],
+  "memory export": ["owner"],
+  "memory delete": ["owner", "mark"],
+  audit: [],
+  "audit retention": [],
+  "audit purge": ["dry-run", "yes", "include-evidence"],
+  help: [],
+};
+
+// A command whose second word is a subcommand: `memory search` and `memory`
+// share one dispatch case, so the flag table needs both names.
+const GROUPED_COMMANDS = new Set(["memory", "eval", "ledger", "audit"]);
+
 interface Parsed {
   positionals: string[];
-  flags: Record<string, string | true>;
+  flags: Record<string, string | boolean>;
 }
 
 // Set once the command line is parsed, so the top-level error handler can emit
@@ -58,24 +98,58 @@ let jsonOutput = false;
 
 function parseArgs(args: string[]): Parsed {
   const positionals: string[] = [];
-  const flags: Record<string, string | true> = {};
+  const flags: Record<string, string | boolean> = {};
+  let literal = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === undefined) continue;
+    if (literal) {
+      // After `--` nothing is a flag: `capture -- --json` stores the two dashes.
+      positionals.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      literal = true;
+      continue;
+    }
+    if (arg === "-h") {
+      flags.help = true;
+      continue;
+    }
     if (arg.startsWith("--")) {
-      const key = arg.slice(2);
+      const body = arg.slice(2);
+      const at = body.indexOf("=");
+      const key = at === -1 ? body : body.slice(0, at);
+      if (key === "") {
+        throw new CliError('empty flag name\nrun "latent help"', 1);
+      }
+      if (at !== -1) {
+        const value = body.slice(at + 1);
+        if (!BOOLEAN_FLAGS.has(key)) {
+          flags[key] = value;
+          continue;
+        }
+        if (value !== "true" && value !== "false") {
+          throw new CliError(`--${key} takes true or false, got "${value}"`, 1);
+        }
+        flags[key] = value === "true";
+        continue;
+      }
       if (BOOLEAN_FLAGS.has(key)) {
         flags[key] = true;
         continue;
       }
       const next = args[i + 1];
-      if (next !== undefined && !next.startsWith("--")) {
+      if (next !== undefined && !next.startsWith("--") && next !== "-h") {
         flags[key] = next;
         i += 1;
       } else {
         flags[key] = true;
       }
       continue;
+    }
+    if (arg.startsWith("-") && arg !== "-") {
+      throw new CliError(`unknown option: ${arg}\nrun "latent help"`, 1);
     }
     positionals.push(arg);
   }
@@ -103,20 +177,28 @@ function print(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
 }
 
+function commandLabel(command: string, positionals: string[]): string {
+  if (!GROUPED_COMMANDS.has(command)) return command;
+  const sub = positionals[0];
+  return sub === undefined ? command : `${command} ${sub}`;
+}
+
 /**
- * Rejects any flag a command does not declare. `parseArgs` accepts every `--x`
- * (and swallows the next token as its value when `x` is not a known boolean), so
- * without this a typo like `--dyr-run` would be silently dropped, and a command
- * that deletes for real would act while the operator believed otherwise.
+ * Rejects any flag the command does not declare. `parseArgs` accepts every `--x`
+ * (and swallows the next token as its value), so without this a typo like
+ * `--dyr-run` would be silently dropped, and a command that deletes for real
+ * would act while the operator believed otherwise.
  */
-function rejectUnknownFlags(
-  flags: Record<string, string | true>,
-  allowed: readonly string[],
-  usage: string,
+function validateFlags(
+  label: string,
+  flags: Record<string, string | boolean>,
 ): void {
+  const base = label.split(" ")[0] ?? label;
+  const declared = COMMAND_FLAGS[label] ?? COMMAND_FLAGS[base] ?? [];
   for (const key of Object.keys(flags)) {
-    if (!allowed.includes(key)) {
-      throw new CliError(`unknown flag: --${key}\n${usage}`, 1);
+    if (GLOBAL_FLAGS.includes(key)) continue;
+    if (!declared.includes(key)) {
+      throw new CliError(`unknown flag: --${key}\nrun "latent help"`, 1);
     }
   }
 }
@@ -231,6 +313,11 @@ Usage:
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
+Global flags (accepted before or after the command):
+  --json            print one JSON envelope on stdout; a refusal is an envelope on stderr
+  -h, --help        print this text and exit 0
+  --                stop flag parsing; everything after it is positional
+
 Status: pass | fail | unknown | waive
 
 Environment:
@@ -239,14 +326,17 @@ Environment:
 `;
 
 async function main(): Promise<number> {
-  const [command, ...rest] = process.argv.slice(2);
-  const { positionals, flags } = parseArgs(rest);
+  const parsed = parseArgs(process.argv.slice(2));
+  const [command, ...positionals] = parsed.positionals;
+  const { flags } = parsed;
   jsonOutput = flags.json === true;
 
-  if (!command || command === "help" || flags.help) {
+  if (!command || command === "help" || flags.help === true) {
     console.log(HELP);
     return 0;
   }
+
+  validateFlags(commandLabel(command, positionals), flags);
 
   const store = openStore();
   // One object is the meter, the event sink and the budget guard: the same
@@ -583,7 +673,6 @@ async function main(): Promise<number> {
         const { windowDays, configured } = auditRetentionDays(process.env);
         if (sub === "retention") {
           const usage = "usage: latent audit retention [--json]";
-          rejectUnknownFlags(flags, ["json"], usage);
           if (positionals.length > 1) {
             throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`, 1);
           }
@@ -595,7 +684,6 @@ async function main(): Promise<number> {
         if (sub === "purge") {
           const usage =
             "usage: latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]";
-          rejectUnknownFlags(flags, ["dry-run", "yes", "include-evidence", "json"], usage);
           if (positionals.length > 1) {
             throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`, 1);
           }
