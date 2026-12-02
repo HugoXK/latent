@@ -786,38 +786,59 @@ export class Store {
    * transaction, so a row can never be handed out twice. Delivery itself is the
    * caller's job; this card deliberately ships no worker (#159).
    */
+  /**
+   * Hand out one batch of undelivered rows. It deliberately does **not** mark
+   * them delivered: delivery happens after this returns, so a process that dies
+   * in between must see the row again rather than lose it. Call `ackOutbox()`
+   * once the batch really left (#159).
+   *
+   * The trade is at-least-once: a caller that never acks drains the same rows
+   * again. That is visible, and it is the safer failure.
+   */
   drainOutbox(limit = 100): OutboxDelivery[] {
     if (!Number.isInteger(limit) || limit < 0) {
       throw new RangeError(`limit must be a non-negative integer: ${String(limit)}`);
     }
+    const rows = this.#db
+      .prepare(
+        `SELECT id, event_id, type, subject, payload, created_at FROM outbox
+         WHERE delivered_at IS NULL ORDER BY created_at, id LIMIT ?`,
+      )
+      .all(limit) as Array<{
+      id: string;
+      event_id: string;
+      type: string;
+      subject: string;
+      payload: string;
+      created_at: string;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      event_id: row.event_id,
+      type: row.type,
+      subject: row.subject,
+      payload: JSON.parse(row.payload) as unknown,
+      created_at: row.created_at,
+    }));
+  }
+
+  /**
+   * Mark a delivered batch as sent, in one transaction. Ids that were already
+   * marked, or never existed, are counted out of the return value instead of
+   * throwing: a retried ack must not fail the process that just delivered.
+   */
+  ackOutbox(ids: readonly string[], at = new Date().toISOString()): number {
+    if (ids.length === 0) return 0;
     return this.transaction(() => {
-      const rows = this.#db
-        .prepare(
-          `SELECT id, event_id, type, subject, payload, created_at FROM outbox
-           WHERE delivered_at IS NULL ORDER BY created_at, id LIMIT ?`,
-        )
-        .all(limit) as Array<{
-        id: string;
-        event_id: string;
-        type: string;
-        subject: string;
-        payload: string;
-        created_at: string;
-      }>;
-      if (rows.length === 0) return [];
-      const at = new Date().toISOString();
       const mark = this.#db.prepare(
         "UPDATE outbox SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL",
       );
-      for (const row of rows) mark.run(at, row.id);
-      return rows.map((row) => ({
-        id: row.id,
-        event_id: row.event_id,
-        type: row.type,
-        subject: row.subject,
-        payload: JSON.parse(row.payload) as unknown,
-        created_at: row.created_at,
-      }));
+      let marked = 0;
+      for (const id of ids) {
+        const result = mark.run(at, id);
+        marked += Number(result.changes ?? 0);
+      }
+      return marked;
     });
   }
 
@@ -848,6 +869,16 @@ export class Store {
     OPEN_TRANSACTIONS.add(this);
     try {
       const result = fn();
+      // `() => T` infers `T = Promise<...>` for an async callback, and then the
+      // COMMIT below would fire before the body writes, putting them outside the
+      // lock. Refuse it instead of committing an empty transaction.
+      if (result instanceof Promise) {
+        const error = new Error(
+          "transaction() does not accept an async callback: await before the write block",
+        ) as Error & { code: string };
+        error.code = "STORE_TX_ASYNC";
+        throw error;
+      }
       this.#db.exec("COMMIT");
       return result;
     } catch (error) {

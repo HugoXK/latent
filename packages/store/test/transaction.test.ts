@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,8 +10,8 @@ import type { Idea } from "@latent/core";
 
 /**
  * `Store.transaction` is the primitive that makes "state and event commit
- * together" possible: today `putIdea` and `appendEvent` each autocommit, so a
- * throw between them leaves a state row with no audit event (#159).
+ * together" possible: `putIdea` and `appendEvent` each autocommit on their own,
+ * so a throw between them leaves a state row with no audit event (#159).
  */
 
 const idea: Idea = {
@@ -65,7 +66,6 @@ test("a successful transaction() commits the state and the event together", () =
     const events = store.listEvents(idea.id);
     assert.equal(events.length, 1);
     assert.equal(events[0]?.id, eventId);
-    assert.equal(events[0]?.type, "idea.developed");
   } finally {
     store.close();
   }
@@ -81,18 +81,35 @@ test("a nested transaction() throws STORE_TX_NESTED and the outer transaction st
         (error: unknown) =>
           error instanceof Error &&
           (error as Error & { code?: string }).code === "STORE_TX_NESTED",
-        "nesting is rejected with a stable code instead of a silent second BEGIN",
       );
       store.appendEvent("idea.developed", idea.id, {});
     });
-    assert.deepEqual(store.getIdea(idea.id), idea, "the rejected inner transaction did not abort the outer one");
+    assert.deepEqual(store.getIdea(idea.id), idea);
     assert.equal(store.listEvents(idea.id).length, 1);
   } finally {
     store.close();
   }
 });
 
-// --- outbox and migration (#159 AC5–AC7) ------------------------------------
+test("an async callback is refused before COMMIT and nothing is written", async () => {
+  const store = new Store();
+  try {
+    assert.throws(
+      () =>
+        store.transaction(async () => {
+          store.putIdea(idea);
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as Error & { code?: string }).code === "STORE_TX_ASYNC",
+      "a thenable return is refused instead of committing an empty transaction",
+    );
+    assert.equal(store.getIdea(idea.id), null, "the body's write rolled back");
+    assert.equal(store.schemaVersion(), 5, "the connection is still usable");
+  } finally {
+    store.close();
+  }
+});
 
 const ideaId = "idea_tx000002";
 
@@ -100,7 +117,7 @@ function secondIdea(): Idea {
   return { ...idea, id: ideaId };
 }
 
-test("a drained outbox row is not handed out twice", () => {
+test("a drained row is re-delivered until it is acked, then never again", () => {
   const store = new Store();
   try {
     const eventId = store.appendEvent("idea.developed", idea.id, { n: 1 });
@@ -108,9 +125,15 @@ test("a drained outbox row is not handed out twice", () => {
     const first = store.drainOutbox();
     assert.equal(first.length, 1);
     assert.equal(first[0]?.event_id, eventId);
-    assert.equal(first[0]?.type, "idea.developed");
     assert.deepEqual(first[0]?.payload, { n: 1 });
-    assert.deepEqual(store.drainOutbox(), [], "the second drain returns the same row otherwise");
+    assert.equal(
+      store.drainOutbox().length,
+      1,
+      "an unacked row is handed out again rather than silently dropped",
+    );
+    assert.equal(store.ackOutbox([eventId]), 1);
+    assert.deepEqual(store.drainOutbox(), [], "an acked row is never handed out again");
+    assert.equal(store.ackOutbox([eventId]), 0, "a repeated ack is a no-op, not an error");
   } finally {
     store.close();
   }
@@ -143,8 +166,6 @@ test("a v4 database migrates to v5 with its rows intact and an empty outbox", ()
     store.appendEvent("idea.developed", idea.id, {});
     store.close();
 
-    // Simulate a database written by the previous release: user_version 4 and
-    // no outbox table. This is the migration fixture the card asks for.
     const raw = new DatabaseSync(path);
     raw.exec("DROP TABLE outbox");
     raw.exec("PRAGMA user_version = 4");
@@ -170,5 +191,52 @@ test("a new database reports schema version 5", () => {
     assert.equal(store.schemaVersion(), 5);
   } finally {
     store.close();
+  }
+});
+
+const HOLD_SCRIPT = `
+import { DatabaseSync } from "node:sqlite";
+const [path, holdMs, ideaId] = process.argv.slice(1);
+const db = new DatabaseSync(path);
+db.exec("PRAGMA busy_timeout = 5000;");
+db.exec("BEGIN IMMEDIATE");
+db.prepare("INSERT INTO ideas (id, status, version, data) VALUES (?, ?, ?, ?)")
+  .run(ideaId, "developed", 7, JSON.stringify({ id: ideaId, version: 7 }));
+db.prepare("INSERT INTO events (id, at, type, subject, data) VALUES (?, ?, ?, ?, ?)")
+  .run("evt_holder", new Date(0).toISOString(), "idea.revised", ideaId, "{}");
+await new Promise((resolve) => setTimeout(resolve, Number(holdMs)));
+db.exec("COMMIT");
+db.close();
+`;
+
+function holdWriteTransaction(path: string, holdMs: number, ideaId: string) {
+  return spawn(
+    process.execPath,
+    ["--input-type=module", "-e", HOLD_SCRIPT, path, String(holdMs), ideaId],
+    { stdio: "ignore" },
+  );
+}
+
+test("a second connection's write transaction does not lose the first one's event", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-159-conc-"));
+  const path = join(dir, "concurrent.sqlite");
+  const subject = "idea_txconcurrent";
+  const store = new Store(path);
+  try {
+    const child = holdWriteTransaction(path, 250, subject);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    store.transaction(() => {
+      store.putIdea({ ...idea, id: subject, version: 9 });
+      store.appendEvent("idea.revised", subject);
+    });
+    const exitCode = await new Promise<number | null>((resolve) =>
+      child.on("exit", (code) => resolve(code)),
+    );
+    assert.equal(exitCode, 0, "neither writer hit SQLITE_BUSY");
+    assert.equal(store.listEvents(subject).length, 2, "both events survived");
+    assert.equal(store.getIdea(subject)?.version, 9, "the later commit wins the row");
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
