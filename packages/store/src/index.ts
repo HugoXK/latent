@@ -720,6 +720,10 @@ export class Store {
    */
   auditRetention(options: { windowDays?: number; configured?: boolean } = {}): AuditRetentionReport {
     const windowDays = options.windowDays ?? AUDIT_RETENTION_DAYS_DEFAULT;
+    // `auditCutoff` owns the window's whole validity contract, so a window this
+    // store would refuse to purge with is refused here as well, not only where
+    // the environment value is parsed (#283).
+    const cutoff = auditCutoff(windowDays);
     const purgeable = purgeableTypes(false);
     // `retained_types` is what this store actually holds and a purge would never
     // select — including event types nobody put on either list, which are retained
@@ -734,7 +738,7 @@ export class Store {
       window_days: windowDays,
       configured: options.configured === true,
       purge: "off",
-      cutoff: auditCutoff(windowDays),
+      cutoff,
       purgeable_types: purgeable,
       retained_types: present.filter((type) => !purgeable.includes(type)),
       evidence_types: [...EVIDENCE_EVENT_TYPES],
@@ -744,6 +748,13 @@ export class Store {
   /**
    * Rows that a purge would delete right now: older than `before`, and of a type
    * the allowlist covers. Read-only.
+   *
+   * `at` is caller-supplied text and the column is TEXT, so comparing it to the
+   * cutoff as strings would order instants by their spelling: an event at
+   * `2026-09-02T22:00:00.000-05:00` is an hour *after* a
+   * `2026-09-03T00:00:00.000Z` cutoff and sorts before it. `julianday()` compares
+   * moments; an `at` it cannot parse yields NULL, which does not match `<`, so a
+   * malformed timestamp is retained rather than purged (fail-closed).
    */
   listPurgeable(options: { before: string; includeEvidence?: boolean }): AuditPurgeRow[] {
     const types = purgeableTypes(options.includeEvidence === true);
@@ -751,10 +762,73 @@ export class Store {
     return this.#db
       .prepare(
         `SELECT id, at, type, subject FROM events
-         WHERE at < ? AND type IN (${placeholders})
+         WHERE julianday(at) < julianday(?) AND type IN (${placeholders})
          ORDER BY at, id`,
       )
       .all(options.before, ...types) as unknown as AuditPurgeRow[];
+  }
+
+  /**
+   * Delete the events a purge selects and the outbox copy of each, in one
+   * `transaction()`: a deleted event and the payload that proved it go together
+   * or not at all. No foreign key cascades, so the delivery row is deleted
+   * explicitly — by `event_id`, the column that means "the event this payload
+   * proves", because `outbox.id = event_id` is only `enqueueOutbox()`'s
+   * convention and the schema declares the two columns independently.
+   * `delivered_at` is not consulted, because an acked row describes a purged
+   * event no less than a pending one (#283).
+   *
+   * `dryRun` reports the same selection and deletes nothing. This is the only
+   * destructive path in the store: nothing calls it on open, and no timer or
+   * daemon exists, so a window never expires by itself.
+   */
+  purgeAuditEvents(
+    options: { windowDays?: number; dryRun?: boolean; includeEvidence?: boolean } = {},
+  ): AuditPurgeReport {
+    const windowDays = options.windowDays ?? AUDIT_RETENTION_DAYS_DEFAULT;
+    const includeEvidence = options.includeEvidence === true;
+    const dryRun = options.dryRun === true;
+    const cutoff = auditCutoff(windowDays);
+    const purgeable = purgeableTypes(includeEvidence);
+    // Report the store as it is at call time, before any delete moves it.
+    const present = (
+      this.#db.prepare("SELECT DISTINCT type FROM events ORDER BY type").all() as unknown as {
+        type: string;
+      }[]
+    ).map((row) => row.type);
+    const rows = this.listPurgeable({ before: cutoff, includeEvidence });
+    const byType: Record<string, number> = {};
+    for (const row of rows) {
+      byType[row.type] = (byType[row.type] ?? 0) + 1;
+    }
+    let deleted = 0;
+    if (!dryRun && rows.length > 0) {
+      const ids = rows.map((row) => row.id);
+      const placeholders = ids.map(() => "?").join(", ");
+      this.transaction(() => {
+        // The payload first, then the row it describes. Both are inside the
+        // transaction, so a crash between them cannot leave one without the
+        // other, and a rolled-back purge leaves neither gone.
+        this.#db
+          .prepare(`DELETE FROM outbox WHERE event_id IN (${placeholders})`)
+          .run(...ids);
+        const result = this.#db
+          .prepare(`DELETE FROM events WHERE id IN (${placeholders})`)
+          .run(...ids);
+        deleted = Number(result.changes ?? 0);
+      });
+    }
+    return {
+      window_days: windowDays,
+      cutoff,
+      dry_run: dryRun,
+      include_evidence: includeEvidence,
+      by_type: byType,
+      would_delete: rows.length,
+      deleted,
+      purgeable_types: purgeable,
+      retained_types: present.filter((type) => !purgeable.includes(type)),
+    };
   }
 
   /**
@@ -928,16 +1002,16 @@ const OPEN_TRANSACTIONS = new WeakSet<Store>();
  * timer" — this card is where that number is proposed and implemented, so the doc
  * sentence only becomes true once this lands.
  *
- * Nothing purges by itself at this commit: no timer, no startup hook. The
- * destructive path lands in the next commit on this branch.
+ * Nothing purges by itself: no timer, no startup hook. `Store.purgeAuditEvents`
+ * is the only destructive path, and it runs only when a caller asks.
  */
 export const AUDIT_RETENTION_DAYS_DEFAULT = 90;
 
 /**
  * The largest window a caller may configure. Beyond this the cutoff arithmetic
  * leaves the `Date` range and `auditCutoff` would throw a bare `RangeError`
- * instead of an `AuditRetentionError`, so the bound is enforced where the value
- * enters, not where it is used.
+ * instead of an `AuditRetentionError`, so the bound is enforced both where an
+ * environment value enters and where a cutoff is computed.
  */
 export const AUDIT_RETENTION_DAYS_MAX = 36500;
 
@@ -1022,11 +1096,20 @@ export function auditRetentionDays(
   return { windowDays: parsed, configured: true };
 }
 
-/** The instant before which an event counts as past the window. */
+/**
+ * The instant before which an event counts as past the window.
+ *
+ * This is the one place the window is validated, so every entry point that
+ * accepts a caller-supplied `windowDays` — `Store.auditRetention`,
+ * `Store.purgeAuditEvents` and the CLI — refuses the same values with the same
+ * error. Enforcing the maximum here, not only where the environment value is
+ * parsed, keeps a too-large window from surfacing later as a bare `RangeError`
+ * from `toISOString` (#283).
+ */
 export function auditCutoff(windowDays: number, now: number = Date.now()): string {
-  if (!Number.isFinite(windowDays) || windowDays <= 0) {
+  if (!Number.isInteger(windowDays) || windowDays <= 0 || windowDays > AUDIT_RETENTION_DAYS_MAX) {
     throw new AuditRetentionError(
-      `audit retention window must be a positive number of days, got ${String(windowDays)}`,
+      `audit retention window must be a positive whole number of days, at most ${AUDIT_RETENTION_DAYS_MAX}, got ${String(windowDays)}`,
     );
   }
   return new Date(now - windowDays * 24 * 60 * 60 * 1000).toISOString();

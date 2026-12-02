@@ -181,3 +181,35 @@ test("the cutoff is exactly one window before now", () => {
   assert.equal(auditCutoff(1, NOW), "2026-12-01T00:00:00.000Z");
   assert.throws(() => auditCutoff(0), AuditRetentionError);
 });
+
+// Defect at 0a21ee0a: `auditRetentionDays` applies `AUDIT_RETENTION_DAYS_MAX` to
+// the env value, but the store-level entry points do not: 36501 is silently
+// accepted and 1e12 surfaces a bare `RangeError` from `toISOString`.
+test("auditRetention and auditCutoff refuse a window above AUDIT_RETENTION_DAYS_MAX", () => {
+  const store = new Store(":memory:");
+  try {
+    for (const windowDays of [AUDIT_RETENTION_DAYS_MAX + 1, 1e12]) {
+      assert.throws(
+        () => store.auditRetention({ windowDays }),
+        (error: unknown) =>
+          error instanceof AuditRetentionError && /36500/.test((error as Error).message),
+        `auditRetention({ windowDays: ${windowDays} }) must throw AuditRetentionError naming the maximum`,
+      );
+      assert.throws(
+        () => auditCutoff(windowDays),
+        (error: unknown) => error instanceof AuditRetentionError,
+        `auditCutoff(${windowDays}) must throw AuditRetentionError, not a bare RangeError`,
+      );
+    }
+    // The boundary itself stays admissible.
+    const atMax = store.auditRetention({ windowDays: AUDIT_RETENTION_DAYS_MAX });
+    assert.equal(atMax.window_days, AUDIT_RETENTION_DAYS_MAX);
+    assert.ok(!Number.isNaN(Date.parse(atMax.cutoff)), "the max window still yields a valid cutoff");
+    assert.equal(
+      auditCutoff(AUDIT_RETENTION_DAYS_MAX, NOW),
+      new Date(NOW - AUDIT_RETENTION_DAYS_MAX * DAY).toISOString(),
+    );
+  } finally {
+    store.close();
+  }
+});
