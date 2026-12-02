@@ -13,5 +13,8 @@ a pin, and *the `--json` table lists exactly the commands the envelope test pins
 The twelve `implemented |` pins in the table were re-measured against this head
 (`apps/cli/src/index.ts:518/573/685/987/994/810/856/752/1005`,
 `apps/cli/test/cli.test.ts:647`, `apps/server/test/openapi.test.ts:150/118`);
-five of them were pointing at unrelated lines before this pass, including the
-two `apps/server/test/openapi.test.ts` pins that had been stale since #280.
+against the base this head sits on, `main@d15c374`, all twelve pointed at an
+unrelated line — the nine CLI pins had drifted with the parent,
+`apps/cli/test/cli.test.ts:496` named an unrelated assertion, and the two
+`apps/server/test/openapi.test.ts` pins (`:108`/`:124`) had been stale since
+`#280`.

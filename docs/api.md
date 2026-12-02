@@ -280,7 +280,7 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, a refused direction | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE` |
+| `1` | Validation error: a bad invocation, an unreadable case, a refused direction — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `INTERNAL` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
@@ -288,12 +288,22 @@ Exit codes:
 
 `0`, `1`, `2` and `3` are reachable. `4` and `5` have no code path: an auth or
 provider failure surfaces today as `1`, and the rows say so instead of listing a
-promise as if it shipped. The code → exit mapping lives in one table in
-`apps/cli/src/index.ts` (`EXIT_BY_CODE`); the reachable triples are pinned by
-`apps/cli/test/cli.test.ts` › *every command answers the same envelope, and a
-refusal is one too*. `2` is still produced by `CliError(…, "NOT_FOUND")` rather
-than a literal `process.exit(2)`, so a `grep` for exit literals is not the
-contract — the test is.
+promise as if it shipped. `INTERNAL` is the fallback for an unexpected throw, not
+a usage error: it is reachable only when a command failed for a reason its own error
+types do not name, and the message carries that fault rather than accusing the
+command line.
+
+The code → exit mapping lives in one table in `apps/cli/src/index.ts`
+(`EXIT_BY_CODE`), and a command cannot invent an exit number. Only part of that
+table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
+`USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
+`BIOSAFETY_BLOCKED` and `FRAGMENT_IN_USE`, exit `2` for `NOT_FOUND`, and exit `3`
+for `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`. `INVALID_JSON`, `INVALID_ANSWER`,
+`INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED` are not driven by any test, so
+those rows rest on a read of `failureOf` and `EXIT_BY_CODE` rather than on a
+check: an edit that flipped one would keep `pnpm check` green. `2` is produced by
+`CliError(…, "NOT_FOUND")` rather than a literal `process.exit(2)`, so a `grep`
+for exit literals is not the contract — the mapping and the tests are.
 
 ### `--json` contract
 
@@ -341,7 +351,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |
 | `latent memory search <query> [--owner <id>] --json` | `data: {owner_id, hits}` | — |
 | `latent memory connect <from-id> <to-id> [--depth N] --json` | `data` is the connection explanation | — |
-| `latent memory export --owner <id> --json` | `data` is the owner's memory graph | — |
+| `latent memory export [--owner <id>] --json` | `data` is the owner's memory graph | — |
 | `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, reason, orphanedIdeas}` | a refusal is `FRAGMENT_IN_USE`, exit `1`, empty stdout |
 | `latent audit retention --json` | `data: {windowDays, configured, …}` | — |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |

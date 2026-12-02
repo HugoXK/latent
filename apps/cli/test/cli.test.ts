@@ -862,7 +862,8 @@ test("the --json table lists exactly the commands the envelope test pins (#280)"
   const documented: string[] = [];
   for (const row of rows) {
     const firstCell = row.split("|")[1]?.trim() ?? "";
-    const match = /^`latent\s+([a-z][a-z ]*?)(?:\s+<|\s+--|`)/.exec(firstCell);
+    // The first flag may be written as optional, e.g. `memory export [--owner <id>]`.
+    const match = /^`latent\s+([a-z][a-z ]*?)(?:\s+<|\s+\[?--|`)/.exec(firstCell);
     assert.ok(match?.[1], `a table row starts with a backticked command: ${row}`);
     documented.push(match[1].trim());
   }
