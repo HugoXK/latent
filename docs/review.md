@@ -30,8 +30,9 @@ The gate reads four channels and takes the **newest verdict at the head SHA**:
 3. **PR issue comment** — a comment by `HugoXK-bot` that contains the head SHA and
    `Verdict: PASS`.
 4. **Commit comment** — a comment by `HugoXK-bot` on the head commit whose body
-   contains `Verdict: PASS`. This is the current bot behaviour, and it is why the
-   gate also runs on a schedule: a commit comment does not trigger a workflow.
+   contains `Verdict: PASS`. `HugoXK-bot` has used this channel too and it stays
+   accepted; a commit comment does not trigger a workflow, which is why the gate
+   also runs on a schedule.
 
 A `REQUEST_CHANGES` at the same SHA blocks, even if an earlier PASS exists. The
 newest verdict wins. A new commit moves the head, so every PASS is tied to a tip:
@@ -102,16 +103,21 @@ gh pr merge <number> --squash --match-head-commit <head>
 ## The merged tip is frozen
 
 A merge is a squash commit on `main`, and that commit is never rewritten: the
-protection refuses force pushes, so the merged tip is the record. It cannot be
-re-reviewed, re-verdicted or corrected in place.
+protection refuses force pushes (per `.github/agent/required-checks.md`), so the
+merged tip is the record. It cannot be re-reviewed, re-verdicted or corrected in
+place.
 
 1. **A verdict that arrives after the merge is void.** The gate binds a verdict to
    a head SHA. Once that SHA is merged the verdict authorises nothing, and it is
    not evidence for the next pull request either.
-2. **A merged test cannot be corrected.** `test-integrity.sh` compares a test with
-   the version that merged. When a merged assertion is wrong, the correction is a
-   new test in a new pull request that pins the corrected behaviour; editing the
-   merged file is not an option (#252, `WRITTEN_BY_SEEN`).
+2. **A merged test is not corrected in place, and not without a registered
+   correction.** `test-integrity.sh` compares a test with the version that merged,
+   so editing the merged file is refused by default. The one way through is the
+   registered correction the script reads from `.github/agent/test-corrections.txt`
+   on `main`: an ADR plus an entry naming the test, the merged SHA and the
+   follow-up pull request. `#252` was a correction that was not registered, which
+   is why the guard refused it; it is not evidence that no correction channel
+   exists.
 3. **A correction is a new pull request with its own head and its own PASS.** A
    follow-up commit is not a channel: the same `ci-ok`, `pr-lint` and
    `review-gate` apply to it.
@@ -138,16 +144,18 @@ newest verdict at that SHA wins.
 
 ## The reviewer account
 
-`HugoXK-bot` was invited as a collaborator with **write** permission. Accept the
-invitation from the bot account (or let the bot service accept it). Without write
-access the bot can still comment on commits on a public repository, but it cannot
-submit a PR review.
+Review access is granted by the owner; an operator must not accept a write
+invitation on the reviewer's behalf. The collaborator write invitation
+`346189841` stays withdrawn — accepting it is an owner-only permission change
+(`#9`) — and `HugoXK-bot` does not need it to post a verdict: a PR issue comment
+(channel 3) works without collaborator write access. Without write access the bot
+can still comment on commits on a public repository, but it cannot submit a PR
+review (channel 1).
 
 The bot submits a **PR review** (`APPROVED` with `commit_id == head`, channel 1)
 and has also posted commit comments (channel 4). Both remain valid, and a commit
 comment is enough without a submitted review — the gate does not require the
 review, only a verdict bound to the head.
-change.
 
 ## Fork pull requests
 
