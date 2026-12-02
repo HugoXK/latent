@@ -129,6 +129,16 @@ test("an event at exactly the cutoff is not selected, and a second earlier is", 
       "2026-09-02T19:00:00-05:00",
     );
     const sameText = store.appendEvent("fragment.captured", "frg_same_text", {}, cutoff);
+    // The same instant written with an explicit `+00:00` offset: textually it is
+    // *smaller* than the `Z` cutoff ("+" sorts before "Z"), so a string compare
+    // would select it while `julianday()` does not. The `Z` row above cannot
+    // catch that (#283 debt D1).
+    const sameInstantOffset = store.appendEvent(
+      "fragment.captured",
+      "frg_same_instant_offset",
+      {},
+      "2026-09-03T00:00:00+00:00",
+    );
     const older = store.appendEvent(
       "fragment.captured",
       "frg_older",
@@ -143,6 +153,10 @@ test("an event at exactly the cutoff is not selected, and a second earlier is", 
       "an event at exactly the cutoff, written with an offset, was selected for deletion",
     );
     assert.ok(!selected.includes(sameText), "an event whose text equals the cutoff was selected");
+    assert.ok(
+      !selected.includes(sameInstantOffset),
+      "an event at exactly the cutoff, written with +00:00, was selected",
+    );
     assert.ok(selected.includes(older), "the control row one second older was not selected");
     store.close();
   } finally {
@@ -172,6 +186,46 @@ test("the purge keeps evidence-bearing types unless includeEvidence is set", () 
     assert.equal(withEvidence.deleted, 2, "includeEvidence deletes both evidence rows");
     assert.deepEqual(store.listEvents(), []);
     store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("purge deletes a delivery row by event_id even when the row's id differs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-purge-detached-"));
+  const path = join(dir, "purge.sqlite");
+  try {
+    const store = new Store(path);
+    const old = store.appendEvent("fragment.captured", "frg_detached", { n: 1 }, daysAgo(400));
+    store.close();
+    // The schema declares `id` and `event_id` independently; `outbox.id =
+    // event_id` is only `enqueueOutbox()`'s convention. A purge that matches the
+    // row's own `id` would leave this delivery row behind (#283 debt D3).
+    const raw = new DatabaseSync(path);
+    try {
+      raw
+        .prepare(
+          "INSERT INTO outbox (id, event_id, type, subject, payload, created_at, delivered_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run("ob_detached_id", old, "fragment.captured", "frg_detached", '{"n":1}', daysAgo(400), null);
+    } finally {
+      raw.close();
+    }
+    const reopening = new Store(path);
+    try {
+      assert.equal(reopening.purgeAuditEvents({ windowDays: 90 }).deleted, 1);
+    } finally {
+      reopening.close();
+    }
+    const after = new DatabaseSync(path);
+    try {
+      const left = after
+        .prepare("SELECT count(*) AS c FROM outbox WHERE event_id = ?")
+        .get(old) as unknown as { c: number };
+      assert.equal(left.c, 0, "the delivery row outlived its event because the purge matched on id");
+    } finally {
+      after.close();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

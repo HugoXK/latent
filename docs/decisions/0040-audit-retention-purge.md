@@ -25,13 +25,15 @@ reconstructed afterwards.
 
 1. **The window is validated once, at `auditCutoff()`.** A positive whole number
    of days, at most `AUDIT_RETENTION_DAYS_MAX` (36500). `Store.auditRetention()`,
-   `Store.purgeAuditEvents()` and the CLI all reach it through that function, so
-   they refuse the same values with the same `AuditRetentionError`, and 36500
-   itself stays a usable window. A too-large window would otherwise surface as a
-   bare `RangeError` out of the date arithmetic.
+   `Store.purgeAuditEvents()` and the CLI (`latent audit purge`, landed in this
+   change) all reach it through that function, so they refuse the same values with
+   the same `AuditRetentionError`, and 36500 itself stays a usable window. A
+   too-large window would otherwise surface as a bare `RangeError` out of the date
+   arithmetic.
 2. **Nothing purges on its own.** No timer, no startup hook, no daemon: the
    default window is a policy number, and deletion happens only when a caller
-   asks `Store.purgeAuditEvents()` (CLI: `latent audit purge`).
+   asks `Store.purgeAuditEvents()` and confirms it on the CLI: `latent audit purge
+   --yes`, with `--dry-run` as the look-first path that deletes nothing.
 3. **Two protection tables, not one.** `PURGEABLE_EVENT_TYPES` lists what may be
    deleted; `EVIDENCE_EVENT_TYPES` (`gate.decided`, `biosafety.refused`) is
    retained by default because a decision or a refusal rests on it, and is
@@ -75,8 +77,8 @@ reconstructed afterwards.
   purge against data whose loss is unacceptable.
 - The purge deletes with one `IN (?, …)` list, one SQL variable per row; a run
   over SQLite's variable ceiling (~32766) throws and the transaction rolls back
-  — fail-closed, and a chunked or subquery delete is the follow-up when the CLI
-  half lands.
+  — fail-closed, and a chunked or subquery delete is the follow-up when a store is
+  large enough to reach that ceiling.
 - `deleted` reports the event count; the outbox rows are not counted separately.
   A store whose two tables are already inconsistent would report a smaller
   number than it removed.

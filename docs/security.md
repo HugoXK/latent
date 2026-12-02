@@ -230,8 +230,13 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
 - **Delete**: deleting a fragment deletes it and its derived rows; derived ideas
   are marked `orphaned` and require an explicit decision
   (`packages/store/src/index.ts:499`).
-- **Retention**: audit events have no retention job today. `#283` proposes a
-  90-day default; no retention window is configured yet.
+- **Retention**: audit events expire on a 90-day window
+  (`LATENT_AUDIT_RETENTION_DAYS`, default 90, at most 36500). Nothing purges on
+  its own: `latent audit purge` deletes the events past the window and the outbox
+  row of each, in one transaction. `--dry-run` reports the selection and deletes
+  nothing; a real purge needs `--yes`; `gate.decided` and `biosafety.refused` are
+  kept unless `--include-evidence`. A purge is a logical delete, not an at-rest
+  erasure (ADR 0040).
 - **Backup**: an online SQLite backup plus the blob directory, with a restore
   drill, is `planned #206`.
 
