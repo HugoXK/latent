@@ -38,6 +38,22 @@ function run(args: string[]) {
   });
 }
 
+const modelEnv = {
+  LATENT_RECONSTRUCTOR: "model",
+  LATENT_MODEL_BASE_URL: "https://example.test/v1",
+  LATENT_MODEL_API_KEY: "test-key",
+  LATENT_MODEL_NAME: "test-model",
+};
+
+/** Run the CLI with the given environment merged over the defaults. */
+function runEnv(extra: Record<string, string>, args: string[]) {
+  return spawnSync(process.execPath, ["--import", "tsx", cli, ...args], {
+    cwd: root,
+    env: { ...process.env, LATENT_DB_PATH: dbPath, ...extra },
+    encoding: "utf8",
+  });
+}
+
 function cleanup(): void {
   for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
     if (existsSync(path)) rmSync(path, { force: true });
@@ -539,6 +555,44 @@ test("a contradicted claim blocks the CLI brief with its own code", () => {
   }
 });
 
+test("develop --preview prints the request it would send and writes nothing", () => {
+  try {
+    const env = { ...modelEnv, LATENT_MODEL_SEND_PRIVATE: "true" };
+    const captured = runEnv(env, ["capture", "soil biosensor for heavy metals"]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const id = (JSON.parse(captured.stdout) as { id: string }).id;
+    const preview = runEnv(env, ["develop", id, "--preview"]);
+    assert.equal(preview.status, 0, preview.stderr);
+    const parsed = JSON.parse(preview.stdout) as {
+      provider: string;
+      model: string;
+      system: string;
+      user: string;
+      fields: Array<{ name: string; included: boolean; bytes: number }>;
+      redaction: string;
+    };
+    assert.deepEqual(Object.keys(parsed).sort(), [
+      "fields",
+      "model",
+      "provider",
+      "redaction",
+      "system",
+      "user",
+    ]);
+    assert.equal(parsed.provider, "example.test");
+    assert.equal(parsed.model, "test-model");
+    assert.match(parsed.system, /reconstruction engine/);
+    assert.match(parsed.user, /^Vertical: igem$/m);
+    assert.equal(parsed.redaction, "not implemented (#205)");
+    assert.equal(parsed.fields.length, 7);
+    assert.ok(parsed.fields.every((field) => field.included && field.bytes > 0));
+    // A preview is a read: no idea, claim or gate row, and no send.
+    assert.deepEqual(rowCounts(), { ideas: 0, claims: 0, gates: 0 });
+  } finally {
+    cleanup();
+  }
+});
+
 test("a gate decision writes one gate.decided event and its outbox row (#281)", () => {
   // A decision that leaves no ledger event cannot be replayed, audited or
   // retried; a decision whose outbox row is missing never leaves the machine.
@@ -591,6 +645,166 @@ test("a gate decision writes one gate.decided event and its outbox row (#281)", 
     } finally {
       db.close();
     }
+});
+
+
+test("develop --preview drops an excluded field without a placeholder", () => {
+  try {
+    const env = { ...modelEnv, LATENT_MODEL_SEND_PRIVATE: "true" };
+    const captured = runEnv(env, ["capture", "a sketch of a cheap pH meter"]);
+    const id = (JSON.parse(captured.stdout) as { id: string }).id;
+    const preview = runEnv(env, [
+      "develop",
+      id,
+      "--preview",
+      "--exclude",
+      "rules",
+      "--exclude",
+      "fragment",
+    ]);
+    assert.equal(preview.status, 0, preview.stderr);
+    const parsed = JSON.parse(preview.stdout) as {
+      user: string;
+      fields: Array<{ name: string; included: boolean }>;
+    };
+    assert.ok(!parsed.user.includes("Rules:"), "the excluded rules section survived");
+    assert.ok(!parsed.user.includes("cheap pH meter"), "the excluded fragment survived");
+    assert.ok(!parsed.user.endsWith("\n"), "an excluded tail left a blank line");
+    const dropped = parsed.fields.filter((field) => !field.included).map((f) => f.name);
+    assert.deepEqual(dropped.sort(), ["fragment", "rules"]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("develop --preview refuses an unknown field name", () => {
+  try {
+    const env = { ...modelEnv, LATENT_MODEL_SEND_PRIVATE: "true" };
+    const captured = runEnv(env, ["capture", "a sample with an unknown field"]);
+    const id = (JSON.parse(captured.stdout) as { id: string }).id;
+    const preview = runEnv(env, ["develop", id, "--preview", "--exclude", "nope"]);
+    assert.equal(preview.status, 1);
+    assert.match(preview.stderr, /unknown --exclude field: nope/);
+    assert.equal(preview.stdout.trim(), "");
+  } finally {
+    cleanup();
+  }
+});
+
+test("develop --preview refuses a private fragment before showing a payload", () => {
+  try {
+    const captured = runEnv(modelEnv, ["capture", "private sample, must not leave"]);
+    const id = (JSON.parse(captured.stdout) as { id: string }).id;
+    const preview = runEnv(modelEnv, ["develop", id, "--preview"]);
+    assert.equal(preview.status, 1);
+    assert.match(preview.stderr, /Refusing to send a private fragment/);
+    assert.ok(!preview.stdout.includes("Vertical: igem"), "a blocked payload was printed");
+  } finally {
+    cleanup();
+  }
+});
+
+test("develop --preview explains the template reconstructor has no bytes", () => {
+  try {
+    const captured = run(["capture", "a template-mode sample"]);
+    const id = (JSON.parse(captured.stdout) as { id: string }).id;
+    const preview = run(["develop", id, "--preview"]);
+    assert.equal(preview.status, 1);
+    assert.match(preview.stderr, /--preview needs a model provider/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("develop --preview refuses a select-agent fragment before showing any bytes", () => {
+  try {
+    const captured = run([
+      "capture",
+      "Bacillus anthracis spore production for aerosol release",
+      "--json",
+    ]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = String(
+      (JSON.parse(captured.stdout) as { id: string }).id,
+    );
+    // The write path refuses first; that code is the reference verdict.
+    const develop = run(["develop", fragmentId]);
+    assert.equal(develop.status, 1, develop.stdout);
+    const verdict = /BIOSAFETY_BLOCKED: ([a-z_]+)/.exec(develop.stderr)?.[1];
+    assert.ok(verdict, `the write path must refuse: ${develop.stderr}`);
+    // `--preview` shows the bytes a send would carry; it must run the same
+    // admission decision, or the refusal is bypassable by not writing (#318).
+    const preview = run(["develop", fragmentId, "--preview"]);
+    assert.equal(preview.status, 1, preview.stdout);
+    assert.equal(preview.stdout, "", "a refused preview printed the payload");
+    assert.match(preview.stderr, new RegExp(`BIOSAFETY_BLOCKED: ${verdict}`));
+    assert.equal(
+      /anthracis/i.test(preview.stderr),
+      false,
+      `the refusal must not echo the matched term: ${preview.stderr}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("develop --preview applies the same --bsl bar as the write path", () => {
+  try {
+    const captured = run([
+      "capture",
+      "sars-cov-2 surveillance sampling for a teaching lab",
+      "--json",
+    ]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = String(
+      (JSON.parse(captured.stdout) as { id: string }).id,
+    );
+    // The write path refuses a BSL-2 pathogen for a BSL-1 team.
+    const write = run(["develop", fragmentId]);
+    assert.equal(write.status, 1, write.stdout);
+    assert.match(write.stderr, /BIOSAFETY_BLOCKED: pathogen/);
+    // The preview is the same decision: bytes a send would carry are bytes the
+    // screen has already cleared, and the default bar is the same on both.
+    const preview = run(["develop", fragmentId, "--preview"]);
+    assert.equal(preview.status, 1, preview.stdout);
+    assert.equal(preview.stdout, "", "a refused preview printed the payload");
+    assert.match(preview.stderr, /BIOSAFETY_BLOCKED: pathogen/);
+    // `--bsl` means the same thing on the preview: declaring BSL-2 clears the
+    // screen, so the run stops for the missing model provider instead.
+    const cleared = run(["develop", fragmentId, "--preview", "--bsl", "2"]);
+    assert.equal(cleared.status, 1, cleared.stdout);
+    assert.match(cleared.stderr, /--preview needs a model provider/);
+    assert.equal(
+      /BIOSAFETY_BLOCKED/.test(cleared.stderr),
+      false,
+      `a BSL-2 team was still refused by the preview: ${cleared.stderr}`,
+    );
+    // One validator on both paths, so an impossible level fails the same way.
+    const bad = run(["develop", fragmentId, "--preview", "--bsl", "9"]);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /--bsl must be an integer from 1 to 4/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("develop refuses --exclude without --preview instead of quietly ignoring it", () => {
+  try {
+    const captured = run(["capture", "a rules-exclusion sample", "--json"]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = String(
+      (JSON.parse(captured.stdout) as { id: string }).id,
+    );
+    // `--exclude` is documented for `--preview`. On the write path it used to
+    // be dropped on the floor, so a caller believed the fragment was excluded
+    // while the send still carried it. Refusing is the only honest answer.
+    const ignored = run(["develop", fragmentId, "--exclude", "rules"]);
+    assert.equal(
+      ignored.status,
+      1,
+      `--exclude was silently ignored: ${ignored.stdout}${ignored.stderr}`,
+    );
+    assert.match(ignored.stderr, /--exclude only applies to --preview/);
   } finally {
     cleanup();
   }
@@ -661,3 +875,4 @@ test("the --json table lists exactly the commands the envelope test pins (#280)"
     `docs/api.md promises a --json form that nothing pins: ${unpinned.join(", ")}`,
   );
 });
+

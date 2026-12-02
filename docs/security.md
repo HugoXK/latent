@@ -45,7 +45,7 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Threat | Vector | Control |
 |---|---|---|
-| Data exfiltration to a model provider | A private fragment in a prompt | Local default; a single process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`) gates every private fragment the process sends to a model provider today; redaction is `planned #205`; a visible "what will be sent" preview is `planned #282` |
+| Data exfiltration to a model provider | A private fragment in a prompt | Local default; a single process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`) gates every private fragment the process sends to a model provider today; redaction is `planned #205`; a visible "what will be sent" preview ships as `latent develop --preview`, passing the same biosafety screen (`screenBiosafety`, `packages/core/src/develop.ts`) and the same private-fragment refusal as a real send (#282) |
 | Prompt injection | A retrieved page says "ignore previous instructions" | Retrieved content is a data-only channel; no tool calls from it; the system prompt tells the model not to follow instructions in it `packages/adapters/src/model-reconstructor.ts:589` |
 | Fabricated citation | A plausible but unsupported source | Span-level citation verifier; existence check; demote to `unsupported` |
 | Numeric deception | A wrong unit or order of magnitude | Unit normalisation and sanity bounds |
@@ -147,8 +147,9 @@ Treat "the logs are clean" as a goal, not a property of the current build.
 - A private fragment is **refused** by the model adapter unless
   `LATENT_MODEL_SEND_PRIVATE=true`; the default is false.
 - A team or public fragment may be sent without that switch.
-- A pre-send preview in the UI is `planned #282`; today the adapter refuses
-  before the first send rather than showing a preview.
+- A pre-send preview ships in the CLI as `latent develop --preview`: it runs the
+  same biosafety screen and the same private-fragment refusal as a real send, and
+  writes no row; the UI surface is still `planned`.
 - The adapter treats the fragment as untrusted data: it is JSON-encoded in the
   prompt and the system prompt tells the model not to follow instructions in it.
 
