@@ -39,9 +39,9 @@ commit they were measured on. A later pull request may tighten one. Loosening on
 is a decision, and the pull request that does it states why.
 
 The current ceilings are absolute, not a multiple of one machine's p95. The same
-stage varies by more than 5× across the machines that run this bench — the
-`b480f8ed` run below measured `retrieval/1000` p50 at 7.3 ms, a reviewer measured
-37.6 ms p50 / 69.8 ms p95 for the same corpus on the same commit. A
+stage varies by more than 5× across the machines that run this bench — one
+recorded leg measured `retrieval/1000` p95 at 7.3 ms, a reviewer measured
+37.6 ms p50 / 69.8 ms p95 for the same corpus. A
 2×-of-local-p95 budget would therefore fail on runner noise rather than on a
 regression. The price is detection power: each ceiling is between about 6.5× and
 19× the slowest p95 measured so far — 6.5× for `develop`, 7.2× for
