@@ -60,7 +60,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/core/src/gates.ts:22",
       guardNeedle: 'by !== "human"',
-      caller: "packages/core/src/application.ts:470",
+      caller: "packages/core/src/application.ts:494",
       callerNeedle: "applyGateDecision(",
     },
     status: "enforced",
@@ -73,7 +73,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/core/src/verifier.ts:501",
       guardNeedle: "!result.supported",
-      caller: "packages/core/src/application.ts:529",
+      caller: "packages/core/src/application.ts:563",
       callerNeedle: "verifyEvidence(store.listClaims",
     },
     status: "enforced",

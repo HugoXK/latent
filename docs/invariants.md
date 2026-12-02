@@ -11,8 +11,8 @@ source at the line they name.
 
 | id | status | entries | guard | caller | statement |
 |---|---|---|---|---|---|
-| `hard-gate-human` | `enforced` | core, server, cli | `packages/core/src/gates.ts:22` | `packages/core/src/application.ts:470` | A hard gate is passed or waived only by a human; a model decision is refused with HUMAN_REQUIRED, and neither the API nor the CLI can name a non-human decider. |
-| `verified-span` | `enforced` | core, server, cli | `packages/core/src/verifier.ts:501` | `packages/core/src/application.ts:529` | A claim the verifier cannot support, including a `verified` claim with no source span, is demoted to `unsupported` and blocks the brief and the spec. |
+| `hard-gate-human` | `enforced` | core, server, cli | `packages/core/src/gates.ts:22` | `packages/core/src/application.ts:494` | A hard gate is passed or waived only by a human; a model decision is refused with HUMAN_REQUIRED, and neither the API nor the CLI can name a non-human decider. |
+| `verified-span` | `enforced` | core, server, cli | `packages/core/src/verifier.ts:501` | `packages/core/src/application.ts:563` | A claim the verifier cannot support, including a `verified` claim with no source span, is demoted to `unsupported` and blocks the brief and the spec. |
 | `schema-shape` | `enforced` | core, store, server, cli | `packages/core/src/schema.ts:83` | `packages/store/src/index.ts:227` | Every primitive is validated against the canonical JSON Schema before it is accepted or stored; an invalid shape is refused, never persisted. |
 | `promotion` | `pending:#158` | core, store | `packages/core/src/gates.ts:58` | `packages/core/src/state.ts:7` | Only a gate-backed promote() may move an idea to `viable`; a failed or unknown hard gate blocks promotion. |
 | `contradiction` | `enforced` | core, server, cli | `packages/core/src/ledger.ts:62` | `packages/core/src/compiler.ts:57` | A claim contradicted by a source blocks the brief and the spec, and the refusal names the contradiction instead of downgrading it to a risk note. |

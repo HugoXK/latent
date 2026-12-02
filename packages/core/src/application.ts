@@ -55,6 +55,20 @@ export interface ApplicationStore {
   getConstraintState(ideaId: string): ConstraintState | null;
   putEdge(edge: MemoryEdge): void;
   appendEvent(type: string, subject: string, data?: unknown, at?: string): string;
+  /**
+   * Run `fn` as one store transaction. Multi-step writes go inside it, and only
+   * after the last `await`: a transaction held across an `await` holds the
+   * SQLite write lock for the length of the network call (#159).
+   */
+  transaction<T>(fn: () => T): T;
+  /** Optional: record the event for delivery in the same transaction. */
+  enqueueOutbox?(
+    eventId: string,
+    type: string,
+    subject: string,
+    payload: unknown,
+    at?: string,
+  ): string;
   listFragments(limit?: number): Fragment[];
   listIdeas(status?: IdeaStatus): Idea[];
   counts(): ApplicationCounts;
@@ -361,23 +375,33 @@ export function createApplication(options: ApplicationOptions): Application {
         }
         throw error;
       }
-      store.putIdea(result.idea);
-      store.putClaims(result.idea.id, result.claims);
-      store.putGates(result.idea.id, result.gates);
-      store.putConstraintState(result.idea.id, result.constraint);
-      for (const edge of developEdges({
-        idea: result.idea,
-        fragmentId: fragment.id,
-        now: at,
-      })) {
-        store.putEdge(edge);
-      }
-      store.appendEvent(
-        "idea.developed",
-        result.idea.id,
-        { fragment_id: fragment.id, gates: result.gates.length },
-        at,
-      );
+      // Only the write block: the reconstructor above already awaited.
+      store.transaction(() => {
+        store.putIdea(result.idea);
+        store.putClaims(result.idea.id, result.claims);
+        store.putGates(result.idea.id, result.gates);
+        store.putConstraintState(result.idea.id, result.constraint);
+        for (const edge of developEdges({
+          idea: result.idea,
+          fragmentId: fragment.id,
+          now: at,
+        })) {
+          store.putEdge(edge);
+        }
+        const eventId = store.appendEvent(
+          "idea.developed",
+          result.idea.id,
+          { fragment_id: fragment.id, gates: result.gates.length },
+          at,
+        );
+        store.enqueueOutbox?.(
+          eventId,
+          "idea.developed",
+          result.idea.id,
+          { fragment_id: fragment.id },
+          at,
+        );
+      });
       return result;
     },
 
@@ -474,20 +498,30 @@ export function createApplication(options: ApplicationOptions): Application {
         decideOptions.reason ?? null,
         now(),
       );
-      store.putGates(
-        idea.id,
-        gates.map((g) => (g.id === gateId ? decided : g)),
-      );
-      store.appendEvent(
-        "gate.decided",
-        idea.id,
-        {
-          gate_id: gateId,
-          status: decided.status,
-          decided_by: "human",
-        },
-        now(),
-      );
+      store.transaction(() => {
+        store.putGates(
+          idea.id,
+          gates.map((g) => (g.id === gateId ? decided : g)),
+        );
+        const at = now();
+        const eventId = store.appendEvent(
+          "gate.decided",
+          idea.id,
+          {
+            gate_id: gateId,
+            status: decided.status,
+            decided_by: "human",
+          },
+          at,
+        );
+        store.enqueueOutbox?.(
+          eventId,
+          "gate.decided",
+          idea.id,
+          { gate_id: gateId, status: decided.status },
+          at,
+        );
+      });
       return decided;
     },
 
@@ -542,39 +576,50 @@ export function createApplication(options: ApplicationOptions): Application {
           ledgerIssues.map((issue) => `${issue.code}: ${issue.message}`),
         );
       }
-      store.putClaims(idea.id, claims);
-      store.appendEvent(
-        "claims.verified",
-        idea.id,
-        { claims: claims.length },
-        at,
-      );
-      const gates = store.listGates(idea.id);
+      // The verifier above already awaited; everything from here is sync and
+      // one transaction, so a throw at any write leaves no half-compiled brief.
+      return store.transaction(() => {
+        store.putClaims(idea.id, claims);
+        store.appendEvent(
+          "claims.verified",
+          idea.id,
+          { claims: claims.length },
+          at,
+        );
+        const gates = store.listGates(idea.id);
 
-      const constraint = store.getConstraintState(idea.id);
-      if (constraint) {
-        const blocking = blockingQuestions(constraint, vertical.questions);
-        if (blocking.length > 0) {
-          throw new ConstraintError(blocking.map((q) => q.variable));
+        const constraint = store.getConstraintState(idea.id);
+        if (constraint) {
+          const blocking = blockingQuestions(constraint, vertical.questions);
+          if (blocking.length > 0) {
+            throw new ConstraintError(blocking.map((q) => q.variable));
+          }
         }
-      }
 
-      let next = idea;
-      if (next.status === "developed") next = transition(next, "verifying", at);
-      if (next.status === "verifying") next = transition(next, "viable", at);
-      if (next.status === "viable") next = transition(next, "briefed", at);
+        let next = idea;
+        if (next.status === "developed") next = transition(next, "verifying", at);
+        if (next.status === "verifying") next = transition(next, "viable", at);
+        if (next.status === "viable") next = transition(next, "briefed", at);
 
-      const brief = compileBriefDocument({ idea: next, claims, gates, now: at });
-      const saved: Idea = { ...next, brief_ref: brief.id };
-      store.putBrief(brief);
-      store.putIdea(saved);
-      store.appendEvent(
-        "brief.compiled",
-        idea.id,
-        { brief_id: brief.id },
-        at,
-      );
-      return brief;
+        const brief = compileBriefDocument({ idea: next, claims, gates, now: at });
+        const saved: Idea = { ...next, brief_ref: brief.id };
+        store.putBrief(brief);
+        store.putIdea(saved);
+        const eventId = store.appendEvent(
+          "brief.compiled",
+          idea.id,
+          { brief_id: brief.id },
+          at,
+        );
+        store.enqueueOutbox?.(
+          eventId,
+          "brief.compiled",
+          idea.id,
+          { brief_id: brief.id },
+          at,
+        );
+        return brief;
+      });
     },
 
     getIdeaView(ideaId: string): IdeaView {
