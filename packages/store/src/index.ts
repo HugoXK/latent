@@ -757,7 +757,54 @@ export class Store {
       .all(options.before, ...types) as unknown as AuditPurgeRow[];
   }
 
+  /**
+   * Run `fn` as one `BEGIN IMMEDIATE` transaction: every write inside it
+   * commits together or not at all.
+   *
+   * The callback is synchronous on purpose. Wrapping an `await` in a
+   * transaction would hold the write lock across the network, so callers wrap
+   * only the write block that follows their `await` (#159).
+   *
+   * Nesting is rejected with `STORE_TX_NESTED` instead of opening a second
+   * transaction: SQLite would reject the second `BEGIN` anyway, but with a
+   * message that does not say which call was wrong.
+   *
+   * Appended after the retention read path so the `docs/invariants.md` line pins
+   * above it do not move.
+   */
+  transaction<T>(fn: () => T): T {
+    if (OPEN_TRANSACTIONS.has(this)) {
+      const error = new Error(
+        "transaction() is already open; nested transactions are not supported",
+      ) as Error & { code: string };
+      error.code = "STORE_TX_NESTED";
+      throw error;
+    }
+    this.#db.exec("BEGIN IMMEDIATE");
+    OPEN_TRANSACTIONS.add(this);
+    try {
+      const result = fn();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        this.#db.exec("ROLLBACK");
+      } catch {
+        // The caller's error is the one worth seeing; a failed rollback does
+        // not get to replace it.
+      }
+      throw error;
+    } finally {
+      OPEN_TRANSACTIONS.delete(this);
+    }
+  }
 }
+
+/**
+ * Stores with an open transaction. A module-level `WeakSet` rather than a class
+ * field, so that adding the primitive moves no line inside the class.
+ */
+const OPEN_TRANSACTIONS = new WeakSet<Store>();
 
 /**
  * The audit-event retention window, in days.

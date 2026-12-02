@@ -10,12 +10,20 @@ import type { Idea } from "@latent/core";
  */
 
 const idea: Idea = {
-  id: "idea_tx0001",
+  id: "idea_tx000001",
   version: 1,
   title: "an idea",
   one_liner: "o",
   status: "developed",
-  hypotheses: [],
+  hypotheses: [
+    {
+      id: "hyp_1",
+      variant: "conservative",
+      statement: "s",
+      confidence: 0.4,
+      confidence_basis: "C",
+    },
+  ],
   assumptions: [],
   claims: [],
   schema_version: "1.0.0",
