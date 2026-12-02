@@ -149,7 +149,8 @@ Treat "the logs are clean" as a goal, not a property of the current build.
 - A team or public fragment may be sent without that switch.
 - A pre-send preview ships in the CLI as `latent develop --preview`: it runs the
   same biosafety screen and the same private-fragment refusal as a real send, and
-  writes no row; the UI surface is still `planned`.
+  writes no row; the UI surface does not exist in this tree today, so nothing
+  here claims a front end for it.
 - The adapter treats the fragment as untrusted data: it is JSON-encoded in the
   prompt and the system prompt tells the model not to follow instructions in it.
 
