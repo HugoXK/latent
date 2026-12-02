@@ -35,6 +35,11 @@ export type FetchLike = (
   status: number;
   text(): Promise<string>;
   json(): Promise<unknown>;
+  /**
+   * Optional so an existing fake keeps typechecking. A real `Response` always
+   * has it, and a 429/503 carries `Retry-After` here.
+   */
+  headers?: { get(name: string): string | null };
 }>;
 
 export interface ModelReplayFixture {
@@ -303,6 +308,27 @@ export interface ModelReconstructorOptions {
   /** Injectable for the UTC day boundary; defaults to the wall clock. */
   clock?: () => Date;
   /**
+   * How many times a retryable failure (429, 5xx, network, timeout) is tried
+   * again within one request sequence before it is surfaced. The default is 2,
+   * so a sequence makes at most three requests; a `reconstruct()` that also
+   * re-asks after an unusable answer makes at most six.
+   */
+  maxRetries?: number;
+  /** First backoff in ms; doubled per attempt. The default is 200. */
+  retryBaseMs?: number;
+  /** Ceiling on any single backoff, `Retry-After` included. Default 30s. */
+  retryMaxMs?: number;
+  /**
+   * Total budget for one `reconstruct()`, retries and backoff included. When it
+   * runs out the call fails with `MODEL_TIMEOUT` instead of spending another
+   * single-request timeout.
+   */
+  deadlineMs?: number;
+  /** Injectable sleep, so a test does not spend the backoff in real time. */
+  sleepImpl?: (ms: number) => Promise<void>;
+  /** Injectable jitter source; a test passes `() => 0` for exact numbers. */
+  random?: () => number;
+  /**
    * Refuse private fragments unless this is explicitly true. The default is
    * false: a private thought must not leave the machine just because a model
    * was configured.
@@ -311,26 +337,60 @@ export interface ModelReconstructorOptions {
   fetchImpl?: FetchLike;
 }
 
-export class ModelReconstructionError extends Error {
-  readonly code: string;
+/**
+ * Every code a model call can fail with. The three output codes predate this
+ * union and keep their names; `MODEL_HTTP_ERROR` stays for a non-retryable 4xx
+ * so a caller that matched on it does not break silently.
+ */
+export type ModelErrorCode =
+  | "MODEL_HTTP_ERROR"
+  | "MODEL_RATE_LIMITED"
+  | "MODEL_TIMEOUT"
+  | "MODEL_UPSTREAM_5XX"
+  | "MODEL_AUTH"
+  | "MODEL_NETWORK"
+  | "MODEL_INVALID_OUTPUT"
+  | "MODEL_OUTPUT_TRUNCATED"
+  | "MODEL_EMPTY_RESPONSE"
+  | "MODEL_BUDGET_EXCEEDED"
+  | "PRIVATE_FRAGMENT_BLOCKED";
 
-  constructor(code: string, message: string) {
+/**
+ * Every model failure the adapter raises, so a caller can catch one type and
+ * switch on one `code` enum. `ModelReconstructionError` adds the transport
+ * detail; `BudgetExceededError` adds the caps it refused.
+ */
+export class ModelError extends Error {
+  readonly code: ModelErrorCode;
+
+  constructor(code: ModelErrorCode, message: string) {
     super(message);
-    this.name = "ModelReconstructionError";
+    this.name = "ModelError";
     this.code = code;
+  }
+}
+
+export class ModelReconstructionError extends ModelError {
+  /** From `Retry-After`, when the provider sent one; the retry loop honours it. */
+  readonly retryAfterMs: number | undefined;
+
+  constructor(code: ModelErrorCode, message: string, retryAfterMs?: number) {
+    super(code, message);
+    this.name = "ModelReconstructionError";
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
 class ModelOutputError extends Error {}
 
-export class BudgetExceededError extends Error {
-  readonly code = "BUDGET_EXCEEDED";
+export class BudgetExceededError extends ModelError {
   readonly limit: "job" | "day";
   readonly requestedCny: number;
   readonly capCny: number;
 
   constructor(limit: "job" | "day", requestedCny: number, capCny: number) {
     super(
+      "MODEL_BUDGET_EXCEEDED",
       `refusing the call: ${limit} budget ${capCny} CNY would be exceeded (estimate ${requestedCny} CNY)`,
     );
     this.name = "BudgetExceededError";
@@ -341,6 +401,72 @@ export class BudgetExceededError extends Error {
 }
 
 const DEFAULT_MAX_TOKENS = 2048;
+
+/**
+ * Codes the retry loop may repeat: the provider asked again, was briefly
+ * unavailable, or the request never landed. Everything else — a malformed
+ * request, a rejected key, a bad payload — would fail the same way again.
+ */
+const RETRYABLE_CODES: ReadonlySet<ModelErrorCode> = new Set<ModelErrorCode>([
+  "MODEL_RATE_LIMITED",
+  "MODEL_UPSTREAM_5XX",
+  "MODEL_NETWORK",
+  "MODEL_TIMEOUT",
+]);
+
+/**
+ * `Retry-After` is either a number of seconds or an HTTP date. Anything else,
+ * including a negative or non-finite value, counts as "no hint" so the
+ * computed backoff still applies.
+ */
+function parseRetryAfter(
+  raw: string | null,
+  now: number,
+): number | undefined {
+  if (raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === "") return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) ? seconds * 1000 : undefined;
+  }
+  const at = Date.parse(trimmed);
+  if (Number.isNaN(at)) return undefined;
+  return Math.max(0, at - now);
+}
+
+/**
+ * One place decides what an HTTP status means. 429 and 5xx are retryable,
+ * 401/403 is an auth fault worth naming, and every other status stays
+ * `MODEL_HTTP_ERROR` so a caller that already matched on it keeps working.
+ */
+function classifyHttpStatus(
+  status: number,
+  body: string,
+  headers: { get(name: string): string | null } | undefined,
+  now: number,
+): ModelReconstructionError {
+  const detail = `model returned HTTP ${status}: ${body.slice(0, 500)}`;
+  const retryAfterMs = parseRetryAfter(headers?.get("retry-after") ?? null, now);
+  if (status === 429) {
+    return new ModelReconstructionError(
+      "MODEL_RATE_LIMITED",
+      detail,
+      retryAfterMs,
+    );
+  }
+  if (status === 401 || status === 403) {
+    return new ModelReconstructionError("MODEL_AUTH", detail);
+  }
+  if (status >= 500 && status <= 599) {
+    return new ModelReconstructionError(
+      "MODEL_UPSTREAM_5XX",
+      detail,
+      retryAfterMs,
+    );
+  }
+  return new ModelReconstructionError("MODEL_HTTP_ERROR", detail);
+}
 
 /**
  * One shared system message. The estimate prices exactly the characters the
@@ -794,6 +920,12 @@ export class ModelReconstructor implements Reconstructor {
   readonly #prices: UsagePrices | undefined;
   readonly #clock: () => Date;
   readonly #fetch: FetchLike;
+  readonly #maxRetries: number;
+  readonly #retryBaseMs: number;
+  readonly #retryMaxMs: number;
+  readonly #deadlineMs: number | undefined;
+  readonly #sleep: (ms: number) => Promise<void>;
+  readonly #random: () => number;
   /** CNY reserved by calls that are priced but not yet recorded. */
   #reservedCny = 0;
   /** Tail of the read-check-reserve chain; only one caller decides at a time. */
@@ -840,6 +972,23 @@ export class ModelReconstructor implements Reconstructor {
     }
     this.#clock = options.clock ?? (() => new Date());
     this.#fetch = options.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
+    const retries = options.maxRetries ?? 2;
+    // `NaN` must not reach the loop: `attempt <= NaN` is false, so the loop would
+    // run zero times and throw a `MODEL_NETWORK` without making a request.
+    this.#maxRetries = Number.isFinite(retries)
+      ? Math.max(0, Math.floor(retries))
+      : 2;
+    this.#retryBaseMs = Math.max(0, Math.floor(options.retryBaseMs ?? 200));
+    this.#retryMaxMs = Math.max(0, Math.floor(options.retryMaxMs ?? 30_000));
+    this.#deadlineMs = options.deadlineMs === undefined
+      ? undefined
+      : Math.max(1, Math.floor(options.deadlineMs));
+    this.#sleep = options.sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.#random = options.random ?? Math.random;
+  }
+
+  #now(): number {
+    return this.#clock().getTime();
   }
 
   /**
@@ -983,6 +1132,11 @@ export class ModelReconstructor implements Reconstructor {
     const prompt = buildPrompt(input);
     const jobId = input.jobId ?? input.fragment.id;
     let lastError: unknown = null;
+    // One budget for the whole `reconstruct()`, including the retry after an
+    // invalid answer: a second call starts from what is left, not from a fresh
+    // deadline (review B2 on #333).
+    const deadlineAt =
+      this.#deadlineMs === undefined ? null : this.#now() + this.#deadlineMs;
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const userPrompt =
@@ -993,7 +1147,7 @@ export class ModelReconstructor implements Reconstructor {
             }\nReturn valid JSON only.`;
       const reserved = await this.#reserve(userPrompt, jobId);
       try {
-        const call = await this.#call(userPrompt);
+        const call = await this.#call(userPrompt, deadlineAt);
         // Every returned response is priced, not only the accepted ones: a
         // rejected or truncated call still costs money, so metering it is what
         // makes the cap bound spend rather than accepted spend.
@@ -1080,44 +1234,119 @@ export class ModelReconstructor implements Reconstructor {
     }
   }
 
-  async #call(userPrompt: string): Promise<ModelCall> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.#timeoutMs);
-    try {
-      const response = await this.#fetch(`${this.#baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${this.#apiKey}`,
-        },
-        body: JSON.stringify({
-          model: this.#model,
-          temperature: this.#temperature,
-          max_tokens: this.#maxTokens,
-          ...(this.#jsonMode ? { response_format: { type: "json_object" } } : {}),
-          messages: [
-            { role: "system", content: SYSTEM_MESSAGE },
-            { role: "user", content: userPrompt },
-          ],
-        }),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        const body = await response.text().catch(() => "");
+  /**
+   * One logical call with retries. `deadlineAt` is computed by the caller so a
+   * retry inside `reconstruct()` shares the budget instead of restarting it.
+   */
+  async #call(userPrompt: string, deadlineAt: number | null): Promise<ModelCall> {
+    let lastError: ModelReconstructionError | undefined;
+    for (let attempt = 0; attempt <= this.#maxRetries; attempt += 1) {
+      if (deadlineAt !== null && this.#now() >= deadlineAt) {
         throw new ModelReconstructionError(
-          "MODEL_HTTP_ERROR",
-          `model returned HTTP ${response.status}: ${body.slice(0, 500)}`,
+          "MODEL_TIMEOUT",
+          `model call spent its ${this.#deadlineMs}ms deadline after ${attempt} attempt(s)`,
+        );
+      }
+      try {
+        const call = await this.#attempt(userPrompt, deadlineAt);
+        return call;
+      } catch (error) {
+        if (!(error instanceof ModelReconstructionError)) throw error;
+        lastError = error;
+        if (!RETRYABLE_CODES.has(error.code) || attempt === this.#maxRetries) {
+          throw error;
+        }
+        const delay = this.#backoffFor(attempt, error);
+        if (deadlineAt !== null && this.#now() + delay >= deadlineAt) {
+          throw new ModelReconstructionError(
+            "MODEL_TIMEOUT",
+            `model call spent its ${this.#deadlineMs}ms deadline before retry ${attempt + 1}`,
+          );
+        }
+        await this.#sleep(delay);
+      }
+    }
+    throw lastError ?? new ModelReconstructionError("MODEL_NETWORK", "model call failed");
+  }
+
+  /** One request, bounded by the single-request timeout and the total deadline. */
+  async #attempt(userPrompt: string, deadlineAt: number | null): Promise<ModelCall> {
+    const controller = new AbortController();
+    const budget = deadlineAt === null
+      ? this.#timeoutMs
+      : Math.max(1, Math.min(this.#timeoutMs, deadlineAt - this.#now()));
+    const timer = setTimeout(() => controller.abort(), budget);
+    try {
+      let response: Awaited<ReturnType<FetchLike>>;
+      try {
+        response = await this.#fetch(`${this.#baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${this.#apiKey}`,
+          },
+          body: JSON.stringify({
+            model: this.#model,
+            temperature: this.#temperature,
+            max_tokens: this.#maxTokens,
+            ...(this.#jsonMode ? { response_format: { type: "json_object" } } : {}),
+            messages: [
+              { role: "system", content: SYSTEM_MESSAGE },
+              { role: "user", content: userPrompt },
+            ],
+          }),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (controller.signal.aborted) {
+          throw new ModelReconstructionError(
+            "MODEL_TIMEOUT",
+            `model request got no answer within ${budget}ms`,
+          );
+        }
+        throw new ModelReconstructionError(
+          "MODEL_NETWORK",
+          `model request failed: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
 
-      const data = (await response.json()) as {
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        throw classifyHttpStatus(response.status, body, response.headers, this.#now());
+      }
+
+      // The total budget is checked on the answer as well as before the request:
+      // a fake clock (and a provider that ignores the abort) can deliver a
+      // usable body past the deadline, and returning it would make the budget a
+      // per-request timeout with extra steps (#333 review B2).
+      if (deadlineAt !== null && this.#now() >= deadlineAt) {
+        throw new ModelReconstructionError(
+          "MODEL_TIMEOUT",
+          `model call spent its ${this.#deadlineMs}ms deadline`,
+        );
+      }
+
+      let data: {
         choices?: Array<{
           message?: { content?: string };
           finish_reason?: string;
         }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
+      try {
+        data = (await response.json()) as typeof data;
+      } catch (error) {
+        // A stalled body is bounded by the same timer as the request, so an
+        // abort here is a timeout; anything else is a malformed answer and is
+        // left to the caller as an empty response (#333 review N3).
+        if (controller.signal.aborted) {
+          throw new ModelReconstructionError(
+            "MODEL_TIMEOUT",
+            `model response body did not arrive within ${budget}ms`,
+          );
+        }
+        data = {};
+      }
       const choice = data.choices?.[0];
       const usage = data.usage;
       const content = choice?.message?.content;
@@ -1137,6 +1366,16 @@ export class ModelReconstructor implements Reconstructor {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** `Retry-After` wins over the computed backoff; jitter spreads a herd. */
+  #backoffFor(attempt: number, error: ModelReconstructionError): number {
+    if (error.retryAfterMs !== undefined) {
+      return Math.min(this.#retryMaxMs, Math.max(0, error.retryAfterMs));
+    }
+    const base = this.#retryBaseMs * 2 ** attempt;
+    const jittered = base + this.#random() * base * 0.5;
+    return Math.min(this.#retryMaxMs, Math.round(jittered));
   }
 }
 

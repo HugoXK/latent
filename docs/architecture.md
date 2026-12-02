@@ -194,6 +194,23 @@ the template. See
 [decisions/0006-model-adapter.md](decisions/0006-model-adapter.md) and
 [decisions/0034-reconstruct-output-schema.md](decisions/0034-reconstruct-output-schema.md).
 
+A model call is retried only when the provider or the network can be expected to
+answer differently: HTTP `429`, `5xx`, a dropped connection and a request that
+ran out of time are retried, up to `maxRetries` (default two) per request
+sequence with an exponential backoff that honours `Retry-After` (seconds or an
+HTTP date) and is capped by `retryMaxMs`; a `reconstruct()` that also re-asks
+after an unusable answer makes at most six requests with the default. A `400` or a `401` is not retried — the request or the key would
+fail again — and is surfaced as `MODEL_HTTP_ERROR` and `MODEL_AUTH`. One
+`reconstruct()` also has a total `deadlineMs` that covers the retries and the
+backoffs: when it runs out the call fails with `MODEL_TIMEOUT` instead of
+spending another single-request timeout. The deadline is measured once per
+`reconstruct()` and handed
+to every request, so the retry after an unusable answer starts from what is left
+of the budget rather than a fresh one, and a body that stalls after the headers
+is a `MODEL_TIMEOUT` rather than an empty answer. All of these raise `ModelError`
+with a `code` from one union, so a caller catches one type; the spend guard is
+the same family and refuses with `MODEL_BUDGET_EXCEEDED`.
+
 Before `reconstruct()` runs, `develop()` passes the fragment text and string
 constraint values through the biosafety classifier on the shared path. Every
 vertical goes through it — there is no pack flag — and a refusal raises a typed

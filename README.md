@@ -275,7 +275,7 @@ side of a BPE tokenizer, where a CJK character is about one token. The check and
 the reservation happen under one lock and in-flight calls count as reserved
 spend, so two overlapping calls cannot both slip under the same cap; the request
 is priced **before** it leaves the machine, and a refusal records a
-`budget.exceeded` event and throws `BUDGET_EXCEEDED`. Every priced response — accepted,
+`budget.exceeded` event and throws `MODEL_BUDGET_EXCEEDED`. Every priced response — accepted,
 rejected or truncated, because a refused parse still costs money — appends one
 `model_usage` row with the token counts, the CNY cost and an `outcome`, which
 `latent` and the API query by job and by day; the caps therefore bound spend, not

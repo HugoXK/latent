@@ -221,7 +221,7 @@ pnpm latent develop <fragment-id>
 估价 = `max_tokens` 按输出单价 + prompt 与 system message 的全部字符按每字符 1
 token 计（BPE 下偏保守：一个 CJK 字符约等于一个 token）。检查与预留放在同一把锁
 里，在途调用计入已预留花费，因此两个并发调用不会同时挤进同一个上限；请求在发出
-**之前**定价，超限会记 `budget.exceeded` 事件并抛 `BUDGET_EXCEEDED`。每一个有价的响应——无论被接受、被拒绝还是被截断，解析失败同样要花钱——都追加一行
+**之前**定价，超限会记 `budget.exceeded` 事件并抛 `MODEL_BUDGET_EXCEEDED`。每一个有价的响应——无论被接受、被拒绝还是被截断，解析失败同样要花钱——都追加一行
 `model_usage`（token 数、CNY 花费与 `outcome`），CLI 与 API 可按 job、按日查询；
 因此上限约束的是花费，而不是被接受的花费。
 只设置一个单价属于配置错误；只设上限却没有两个单价同样属于配置错误——无法执行的
