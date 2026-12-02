@@ -21,8 +21,10 @@ pnpm bench:baseline -- --json /tmp/baseline.json --samples 5
 The corpus and the inputs come from `LATENT_BENCH_SEED` (default `1`, and a
 value that is not a non-negative integer is refused), so two
 runs with the same seed produce the same `counts` (`model_calls`,
-`prompt_tokens`, `completion_tokens`, `fixture_bytes`). The template reconstructor
-makes no network call; no provider key is needed.
+`prompt_tokens`, `completion_tokens`, `fixture_bytes`). The benchmark makes no
+network call: the default template reconstructor never sends, and
+`LATENT_BENCH_OFFLINE=1` refuses `LATENT_RECONSTRUCTOR=model` outright instead of
+building a provider client and timing whatever the socket does.
 
 ## What is not decided here
 
@@ -35,3 +37,12 @@ budget.
 Budgets live in `packages/core/test/support/perf-budgets.ts` with the date and
 commit they were measured on. A later pull request may tighten one. Loosening one
 is a decision, and the pull request that does it states why.
+
+The current ceilings are absolute, not a multiple of one machine's p95. The same
+stage varies by more than 5× across the machines that run this bench — the
+`b480f8ed` run below measured `retrieval/1000` p50 at 7.3 ms, a reviewer measured
+37.6 ms p50 / 69.8 ms p95 for the same corpus on the same commit, and the macOS
+matrix leg is slower again. A 2×-of-local-p95 budget would therefore fail on
+runner noise rather than on a regression. The ceilings are sized to catch an
+order-of-magnitude regression on a shared runner; tightening one needs the
+variance measured on each leg first, which is why it is left to a later change.

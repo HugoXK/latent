@@ -93,6 +93,19 @@ async function main(): Promise<number> {
       `LATENT_BENCH_SEED is out of range: ${JSON.stringify(rawSeed)}`,
     );
   }
+  // #155 AC3: the baseline claims to be derived offline, so an offline run must
+  // refuse a reconstructor that would reach the network instead of silently
+  // building one and timing whatever the socket does.
+  const offlineFlag = (process.env.LATENT_BENCH_OFFLINE ?? "").trim();
+  const offline = offlineFlag !== "" && offlineFlag !== "0" && offlineFlag !== "false";
+  if (offline) {
+    const chosen = (process.env.LATENT_RECONSTRUCTOR ?? "").trim();
+    if (chosen !== "" && chosen !== "template" && chosen !== "replay") {
+      throw new Error(
+        `LATENT_BENCH_OFFLINE refuses LATENT_RECONSTRUCTOR=${chosen}: the benchmark must not make a model call`,
+      );
+    }
+  }
   const jsonPath = arg("--json") ?? "data/runtime/perf/baseline.json";
   const dir = mkdtempSync(join(tmpdir(), "latent-bench-"));
   const store = new Store(join(dir, "bench.sqlite"));
