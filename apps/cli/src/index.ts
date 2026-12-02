@@ -30,12 +30,19 @@ import type {
   ReplayCase,
 } from "@latent/core";
 import { reconstructorFromEnv } from "@latent/adapters";
-import { Store } from "@latent/store";
+import { Store, auditRetentionDays } from "@latent/store";
 import { igem } from "@latent/vertical-igem";
 
 // "verify" is still accepted so existing invocations parse; `brief` verifies the
 // evidence unconditionally, so the flag no longer changes the result.
-const BOOLEAN_FLAGS = new Set(["all", "json", "refute", "help", "mark", "verify"]);
+const BOOLEAN_FLAGS = new Set([
+  "all",
+  "json",
+  "refute",
+  "help",
+  "mark",
+  "verify",
+]);
 
 interface Parsed {
   positionals: string[];
@@ -91,6 +98,24 @@ function openStore(): Store {
 
 function print(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
+}
+
+/**
+ * Rejects any flag a command does not declare. `parseArgs` accepts every `--x`
+ * (and swallows the next token as its value when `x` is not a known boolean), so
+ * without this a typo like `--dyr-run` would be silently dropped, and a command
+ * that deletes for real would act while the operator believed otherwise.
+ */
+function rejectUnknownFlags(
+  flags: Record<string, string | true>,
+  allowed: readonly string[],
+  usage: string,
+): void {
+  for (const key of Object.keys(flags)) {
+    if (!allowed.includes(key)) {
+      throw new CliError(`unknown flag: --${key}\n${usage}`, 1);
+    }
+  }
 }
 
 function escapeTableCell(text: string): string {
@@ -197,6 +222,7 @@ Usage:
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
   latent memory export [--owner <id>]         export the owner's memory graph
   latent memory delete <fragment-id> [--mark] delete a fragment (blocks if referenced)
+  latent audit retention [--json]             report the audit-event retention window
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -204,6 +230,7 @@ Status: pass | fail | unknown | waive
 
 Environment:
   LATENT_DB_PATH   SQLite path (default: data/runtime/latent.sqlite)
+  LATENT_AUDIT_RETENTION_DAYS  audit-event window in days (default: 90)
 `;
 
 async function main(): Promise<number> {
@@ -542,6 +569,22 @@ async function main(): Promise<number> {
           return result.deleted ? 0 : 1;
         }
         throw new CliError("usage: latent memory <search|connect|export|delete>", 1);
+      }
+
+      case "audit": {
+        const sub = positionals[0];
+        // The window is read in one place (the store package) so the CLI cannot
+        // disagree with itself about what "90 days" means.
+        const { windowDays, configured } = auditRetentionDays(process.env);
+        if (sub === "retention") {
+          rejectUnknownFlags(flags, ["json"], "latent audit retention [--json]");
+          print(store.auditRetention({ windowDays, configured }));
+          return 0;
+        }
+        throw new CliError(
+          "usage: latent audit retention [--json]",
+          1,
+        );
       }
 
       default:
