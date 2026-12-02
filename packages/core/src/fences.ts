@@ -30,6 +30,20 @@ export function stripCodeFences(text: string): string {
   const trimmed = text.trim();
   if (trimmed === "") return trimmed;
 
+  // `#273`: a lone CR is a line ending to CommonMark, and the normalisation
+  // below reads it as one, so a fence that was a single line to its author
+  // reaches the scan as two or three lines. When the CR sat just before the
+  // closer, the scan then accepted a fake opener whose info string had eaten
+  // the first half of the body and returned `,"b":2}` — a silent half body,
+  // worse than failing closed. So a one-line backtick fence is read from the
+  // trimmed text *before* normalisation: there a lone CR is body whitespace
+  // wherever it falls. A one-line tilde fence stays unread (ADR `0030`), and
+  // text with a real LF line break still goes to the scan and fails closed.
+  if (trimmed[0] === "`" && !trimmed.includes("\n")) {
+    const oneLine = singleLineBody(trimmed);
+    if (oneLine !== null) return oneLine;
+  }
+
   // A reply from a Windows client or a proxy carries CRLF line endings, and base
   // `c4005b042` read those: `trim()` plus a `\s*` strip ate the CR. Normalising
   // before the scan keeps a legal reply legal instead of reporting it unparseable.
