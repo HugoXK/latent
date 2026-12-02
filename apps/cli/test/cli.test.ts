@@ -11,7 +11,13 @@ const root = fileURLToPath(new URL("../../..", import.meta.url));
 const cli = join(root, "apps/cli/src/index.ts");
 const dbPath = join(tmpdir(), `latent-cli-${process.pid}-${Date.now()}.sqlite`);
 
-function rowCounts(): { ideas: number; claims: number; gates: number } {
+function rowCounts(): {
+  ideas: number;
+  claims: number;
+  gates: number;
+  events: number;
+  outbox: number;
+} {
   const db = new DatabaseSync(dbPath);
   try {
     const count = (table: string) =>
@@ -20,7 +26,13 @@ function rowCounts(): { ideas: number; claims: number; gates: number } {
           n: number;
         }
       ).n;
-    return { ideas: count("ideas"), claims: count("claims"), gates: count("gates") };
+    return {
+      ideas: count("ideas"),
+      claims: count("claims"),
+      gates: count("gates"),
+      events: count("events"),
+      outbox: count("outbox"),
+    };
   } finally {
     db.close();
   }
@@ -251,10 +263,23 @@ test("a select-agent direction is refused by the biosafety screen", () => {
     `the refusal must not echo the matched term: ${refused.stderr}`,
   );
 
+  const after = rowCounts();
   assert.deepEqual(
-    rowCounts(),
-    before,
+    {
+      ideas: after.ideas,
+      claims: after.claims,
+      gates: after.gates,
+      outbox: after.outbox,
+    },
+    { ideas: 0, claims: 0, gates: 0, outbox: 0 },
     "a refused develop persists no idea, claim or gate",
+  );
+  // The write path does leave one audit event behind; that is the refusal
+  // record, not a persisted idea. The preview path (AC7) writes none at all.
+  assert.equal(
+    after.events,
+    before.events + 1,
+    "the refusal records exactly its audit event",
   );
 
   const db = new DatabaseSync(dbPath);
@@ -587,7 +612,13 @@ test("develop --preview prints the request it would send and writes nothing", ()
     assert.equal(parsed.fields.length, 7);
     assert.ok(parsed.fields.every((field) => field.included && field.bytes > 0));
     // A preview is a read: no idea, claim or gate row, and no send.
-    assert.deepEqual(rowCounts(), { ideas: 0, claims: 0, gates: 0 });
+    assert.deepEqual(rowCounts(), {
+      ideas: 0,
+      claims: 0,
+      gates: 0,
+      events: 1,
+      outbox: 0,
+    });
   } finally {
     cleanup();
   }
@@ -645,6 +676,9 @@ test("a gate decision writes one gate.decided event and its outbox row (#281)", 
     } finally {
       db.close();
     }
+  } finally {
+    cleanup();
+  }
 });
 
 
@@ -742,6 +776,66 @@ test("develop --preview refuses a select-agent fragment before showing any bytes
       /anthracis/i.test(preview.stderr),
       false,
       `the refusal must not echo the matched term: ${preview.stderr}`,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("develop --preview leaves the ledger untouched on a refusal and on a cleared run (#282 AC7)", () => {
+  // AC7: a refused preview must not write `events`/`outbox`; the same fragment
+  // then cleared by `--bsl 2` is just as read-only. Both counts are pinned
+  // against the state capture left behind, so a preview that persists an idea,
+  // a gate or an audit row fails here even though its stdout still looks right.
+  try {
+    const env = { ...modelEnv, LATENT_MODEL_SEND_PRIVATE: "true" };
+    const captured = runEnv(
+      env,
+      [
+        "capture",
+        "sars-cov-2 surveillance sampling for a teaching lab",
+        "--json",
+      ],
+    );
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = String(
+      (JSON.parse(captured.stdout) as { id: string }).id,
+    );
+    const baseline = rowCounts();
+    assert.deepEqual(baseline, {
+      ideas: 0,
+      claims: 0,
+      gates: 0,
+      events: 1,
+      outbox: 0,
+    });
+
+    const refused = runEnv(env, ["develop", fragmentId, "--preview"]);
+    assert.equal(refused.status, 1, refused.stdout);
+    assert.equal(refused.stdout, "", "a refused preview printed the payload");
+    assert.match(refused.stderr, /BIOSAFETY_BLOCKED: pathogen/);
+    assert.deepEqual(
+      rowCounts(),
+      baseline,
+      "a refused preview wrote ledger rows",
+    );
+
+    const cleared = runEnv(env, [
+      "develop",
+      fragmentId,
+      "--preview",
+      "--bsl",
+      "2",
+    ]);
+    assert.equal(cleared.status, 0, cleared.stderr);
+    assert.ok(
+      cleared.stdout.length > 0,
+      "a cleared preview must print the payload",
+    );
+    assert.deepEqual(
+      rowCounts(),
+      baseline,
+      "a cleared preview wrote ledger rows",
     );
   } finally {
     cleanup();
