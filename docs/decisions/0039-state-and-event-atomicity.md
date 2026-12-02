@@ -86,16 +86,19 @@ that has nothing to do with those rules.
   refuses the brief. That is the intent: a refused brief leaves no half-write.
 - Every wrapped site also enqueues its event (`idea.developed`, `gate.decided`,
   `brief.compiled`); a wrapped write without a delivery row would be an
-  inconsistency this card otherwise creates.
+  inconsistency this card otherwise creates. The three wrapped call sites ship in
+  `#314`, not in the store PR this record rides with.
 - A caller that opens a transaction and awaits inside it deadlocks other writers
-  until `busy_timeout`; the runtime check rejects it at `COMMIT`.
+  until `busy_timeout`; the callback is refused before `BEGIN` when it is an
+  `async` function, and after the return when it returns a thenable.
 
 ### Tier
 
 T2 — a `MIGRATIONS` entry under `packages/store/src/index.ts` raises
 `user_version` 4 → 5. Frozen paths: none touched — the ledger, the verifiers, the
-gate engine and the promotion rule are unchanged; the wrapped call sites in
-`packages/core/src/application.ts` pass no new argument to any of them. Owner
+gate engine and the promotion rule are unchanged; the transaction wrapper takes a
+callback and passes no new argument to any of them. The call sites that adopt it
+are `#314`'s diff, not this one. Owner
 approval beyond this ADR's review is therefore not required.
 
 ## Alternatives rejected

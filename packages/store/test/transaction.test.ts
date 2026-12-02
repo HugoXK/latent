@@ -91,21 +91,55 @@ test("a nested transaction() throws STORE_TX_NESTED and the outer transaction st
   }
 });
 
-test("an async callback is refused before COMMIT and nothing is written", async () => {
+test("an async callback is refused before it runs and nothing is written", async () => {
   const store = new Store();
   try {
+    let reachedAfterAwait = false;
     assert.throws(
       () =>
+        // @ts-expect-error - the Sync<T> pin refuses an async callback at compile time
         store.transaction(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          reachedAfterAwait = true;
           store.putIdea(idea);
+          store.appendEvent("idea.developed", idea.id, {});
         }),
       (error: unknown) =>
         error instanceof Error &&
         (error as Error & { code?: string }).code === "STORE_TX_ASYNC",
-      "a thenable return is refused instead of committing an empty transaction",
+      "an async callback is refused instead of committing an empty transaction",
     );
-    assert.equal(store.getIdea(idea.id), null, "the body's write rolled back");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(reachedAfterAwait, false, "the refused callback never resumed");
+    assert.equal(store.getIdea(idea.id), null, "the async body's write never happened");
+    assert.equal(store.listEvents(idea.id).length, 0, "no event was autocommitted");
     assert.equal(store.schemaVersion(), 5, "the connection is still usable");
+  } finally {
+    store.close();
+  }
+});
+
+test("a sync callback that returns a promise is refused, and work it already scheduled is not ours", async () => {
+  const store = new Store();
+  try {
+    assert.throws(
+      () =>
+        store.transaction(() =>
+          // @ts-expect-error - the Sync<T> pin refuses a returned promise at compile time
+          Promise.resolve().then(() => {
+            store.putIdea(idea);
+          }),
+        ),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as Error & { code?: string }).code === "STORE_TX_ASYNC",
+      "a returned thenable is refused rather than committed as an empty transaction",
+    );
+    // A microtask the callback scheduled itself still runs: no guard can unschedule
+    // it, so the contract is "refused", not "cancelled". The await case above is the
+    // one that must leave nothing behind, and the type pin stops it at compile time.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(store.schemaVersion(), 5, "the connection is still usable after the refusal");
   } finally {
     store.close();
   }

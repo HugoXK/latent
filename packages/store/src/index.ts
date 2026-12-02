@@ -782,11 +782,6 @@ export class Store {
   }
 
   /**
-   * Take one batch of undelivered rows and mark them delivered in the same
-   * transaction, so a row can never be handed out twice. Delivery itself is the
-   * caller's job; this card deliberately ships no worker (#159).
-   */
-  /**
    * Hand out one batch of undelivered rows. It deliberately does **not** mark
    * them delivered: delivery happens after this returns, so a process that dies
    * in between must see the row again rather than lose it. Call `ackOutbox()`
@@ -857,7 +852,17 @@ export class Store {
    * Appended after the retention read path so the `docs/invariants.md` line pins
    * above it do not move.
    */
-  transaction<T>(fn: () => T): T {
+  transaction<T>(fn: () => T & Sync<T>): T {
+    const shape = Object.prototype.toString.call(fn);
+    const constructorName = (fn as { constructor?: { name?: string } }).constructor?.name;
+    if (shape === "[object AsyncFunction]" || constructorName === "AsyncFunction") {
+      // Refused *before* BEGIN: an async callback suspends at its first await,
+      // so a check after fn() ran would roll back an empty transaction and let
+      // the continuation autocommit its writes outside the lock.
+      throw storeTxError(
+        "transaction() does not accept an async callback: await before the write block",
+      );
+    }
     if (OPEN_TRANSACTIONS.has(this)) {
       const error = new Error(
         "transaction() is already open; nested transactions are not supported",
@@ -873,11 +878,9 @@ export class Store {
       // COMMIT below would fire before the body writes, putting them outside the
       // lock. Refuse it instead of committing an empty transaction.
       if (result instanceof Promise) {
-        const error = new Error(
-          "transaction() does not accept an async callback: await before the write block",
-        ) as Error & { code: string };
-        error.code = "STORE_TX_ASYNC";
-        throw error;
+        throw storeTxError(
+          "transaction() does not accept a promise-returning callback: await before the write block",
+        );
       }
       this.#db.exec("COMMIT");
       return result;
@@ -1054,4 +1057,17 @@ export interface OutboxDelivery {
   subject: string;
   payload: unknown;
   created_at: string;
+}
+
+/**
+ * The type-level half of the async refusal: a callback that returns a pending
+ * value does not satisfy `Sync<T>`, so a TS caller fails `tsc` instead of
+ * failing at runtime. The runtime check stays, because JS callers exist.
+ */
+export type Sync<T> = T extends Promise<unknown> ? never : T;
+
+function storeTxError(message: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string };
+  error.code = "STORE_TX_ASYNC";
+  return error;
 }
