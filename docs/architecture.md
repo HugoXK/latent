@@ -203,8 +203,12 @@ after an unusable answer makes at most six requests with the default. A `400` or
 fail again — and is surfaced as `MODEL_HTTP_ERROR` and `MODEL_AUTH`. One
 `reconstruct()` also has a total `deadlineMs` that covers the retries and the
 backoffs: when it runs out the call fails with `MODEL_TIMEOUT` instead of
-spending another single-request timeout. The deadline is measured once per
-`reconstruct()` and handed
+spending another single-request timeout. After `breakerThreshold` consecutive
+retryable failures (default five) a circuit breaker opens for
+`breakerCooldownMs`: calls fail with `MODEL_CIRCUIT_OPEN` without spending a
+request, and the first call after the cooldown probes the provider again. A
+client error does not count toward the breaker, so a bad request cannot silence
+a healthy provider. The deadline is measured once per `reconstruct()` and handed
 to every request, so the retry after an unusable answer starts from what is left
 of the budget rather than a fresh one, and a body that stalls after the headers
 is a `MODEL_TIMEOUT` rather than an empty answer. All of these raise `ModelError`
