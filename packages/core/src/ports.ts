@@ -72,6 +72,14 @@ export interface UsageRecord {
   at: string;
   /** Accepted output, a rejected response, or a `finish_reason: "length"` cut. */
   outcome: UsageOutcome;
+  /**
+   * The host the call reached, never the full URL: a URL can carry a query
+   * string and a key. Absent on a record written before #180, which the store
+   * backfills as `unknown`.
+   */
+  provider_host?: string;
+  /** The sampling seed sent with the request; absent means it was not recorded. */
+  seed?: number | null;
 }
 
 export interface UsageTotals {
@@ -79,6 +87,24 @@ export interface UsageTotals {
   prompt_tokens: number;
   completion_tokens: number;
   cost_cny: number;
+}
+
+/**
+ * One stored usage row (#180): the priced call plus the identity it was made
+ * against. `provider_host` is `unknown` and `seed` is null for a row written
+ * before those columns existed — "not recorded", never a guessed value.
+ */
+export interface UsageRow {
+  id: string;
+  job_id: string;
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_cny: number;
+  at: string;
+  outcome: UsageOutcome;
+  provider_host: string;
+  seed: number | null;
 }
 
 export interface UsageQuery {

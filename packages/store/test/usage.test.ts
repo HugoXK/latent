@@ -18,7 +18,7 @@ const fragment: Fragment = {
 test("a new database is at schema version 5", () => {
   const store = new Store(":memory:");
   try {
-    assert.equal(store.schemaVersion(), 5);
+    assert.equal(store.schemaVersion(), 6);
   } finally {
     store.close();
   }
@@ -100,7 +100,7 @@ test("a version 2 database migrates to 5 with the usage table and its outcome", 
 
     const upgraded = new Store(path);
     try {
-      assert.equal(upgraded.schemaVersion(), 5);
+      assert.equal(upgraded.schemaVersion(), 6);
       assert.equal(upgraded.getFragment(fragment.id)?.content, fragment.content);
       upgraded.record({
         job_id: "job_a",
