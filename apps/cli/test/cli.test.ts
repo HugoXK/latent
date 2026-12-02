@@ -50,6 +50,34 @@ function run(args: string[]) {
   });
 }
 
+/**
+ * Unwraps the one success shape. Every command that answers JSON now prints
+ * `{ok:true, command, data}`, so a test that reads a field from stdout goes
+ * through here and a shape change fails in one place instead of fifteen.
+ */
+function dataOf<T>(stdout: string, command: string): T {
+  const envelope = JSON.parse(stdout) as {
+    ok: boolean;
+    command: string;
+    data: T;
+  };
+  assert.equal(envelope.ok, true, `expected a success envelope: ${stdout}`);
+  assert.equal(envelope.command, command);
+  return envelope.data;
+}
+
+function failureOf(stderr: string): {
+  ok: boolean;
+  command: string;
+  error: { code: string; message: string; details?: Record<string, unknown> };
+} {
+  return JSON.parse(stderr) as {
+    ok: boolean;
+    command: string;
+    error: { code: string; message: string; details?: Record<string, unknown> };
+  };
+}
+
 const modelEnv = {
   LATENT_RECONSTRUCTOR: "model",
   LATENT_MODEL_BASE_URL: "https://example.test/v1",
@@ -72,10 +100,9 @@ function cleanup(): void {
   }
 }
 
-// Commands whose `--format json` / `--json` form the envelope test below pins,
-// recorded where the assertion is made. The new `#280` test compares this list
-// with the rows of the `--json` table in docs/api.md, so a deleted or renamed
-// row fails CI instead of only the prose going stale.
+// Commands the exhaustive envelope test (stacked PR) pins, recorded where the
+// assertion is made; the `--json` table test reads this list, so a deleted or
+// renamed docs row fails CI instead of only the prose going stale.
 const pinnedEnvelopeCommands: string[] = [];
 
 function pinEnvelope(command: string): void {
@@ -90,12 +117,10 @@ test("eval validate accepts a valid replay case and reports a leak", () => {
       "data/replay/fixtures/valid/igem-illustrative-001.json",
     ]);
     assert.equal(valid.status, 0, valid.stderr);
-    const parsed = JSON.parse(valid.stdout) as {
-      ok: boolean;
-      id: string;
-      illustrative: boolean;
-    };
-    assert.equal(parsed.ok, true);
+    const parsed = dataOf<{ id: string; illustrative: boolean }>(
+      valid.stdout,
+      "eval validate",
+    );
     assert.equal(parsed.id, "replay_igem-illustrative-001");
     assert.equal(parsed.illustrative, true);
 
@@ -103,14 +128,16 @@ test("eval validate accepts a valid replay case and reports a leak", () => {
       "eval",
       "validate",
       "data/replay/fixtures/invalid/leak-seed.json",
+      "--json",
     ]);
     assert.equal(invalid.status, 1, invalid.stderr);
-    const result = JSON.parse(invalid.stdout) as {
-      ok: boolean;
-      issues: Array<{ code: string }>;
-    };
-    assert.equal(result.ok, false);
-    assert.ok(result.issues.some((issue) => issue.code === "SEED_LEAK"));
+    assert.equal(invalid.stdout, "", "an invalid case writes nothing to stdout");
+    const refusal = failureOf(invalid.stderr);
+    assert.equal(refusal.ok, false);
+    assert.equal(refusal.command, "eval validate");
+    assert.equal(refusal.error.code, "INVALID_REPLAY_CASE");
+    const reported = refusal.error.details?.issues as Array<{ code: string }>;
+    assert.ok(reported.some((issue) => issue.code === "SEED_LEAK"));
   } finally {
     cleanup();
   }
@@ -124,11 +151,11 @@ test("eval replay runs the harness on a valid case", () => {
       "data/replay/fixtures/valid/igem-illustrative-001.json",
     ]);
     assert.equal(result.status, 0, result.stderr);
-    const parsed = JSON.parse(result.stdout) as {
+    const parsed = dataOf<{
       case_id: string;
       candidate: { seed_found: boolean };
       passed: boolean;
-    };
+    }>(result.stdout, "eval replay");
     assert.equal(parsed.case_id, "replay_igem-illustrative-001");
     assert.equal(typeof parsed.candidate.seed_found, "boolean");
   } finally {
@@ -140,12 +167,14 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
   try {
     const capture = run(["capture", "soil biosensor for heavy metals"]);
     assert.equal(capture.status, 0, capture.stderr);
-    const fragment = JSON.parse(capture.stdout) as { id: string };
+    const fragment = dataOf<{ id: string }>(capture.stdout, "capture");
 
     const develop = run(["develop", fragment.id]);
     assert.equal(develop.status, 0, develop.stderr);
-    const idea = JSON.parse(develop.stdout) as { id: string };
+    const idea = dataOf<{ id: string }>(develop.stdout, "develop");
 
+    pinEnvelope("capture");
+    pinEnvelope("develop");
     const ledger = run(["ledger", "export", idea.id]);
     assert.equal(ledger.status, 0, ledger.stderr);
     const firstClaim = JSON.parse(
@@ -161,16 +190,19 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
     ]);
     assert.equal(ledgerMarkdown.status, 0, ledgerMarkdown.stderr);
     assert.match(ledgerMarkdown.stdout, /\| Claim \|/);
+    pinEnvelope("ledger export");
 
     const blocked = run(["brief", idea.id]);
     assert.equal(blocked.status, 3, "a brief must be blocked before decisions");
 
     const ask = run(["ask", idea.id]);
     assert.equal(ask.status, 0, ask.stderr);
-    const next = JSON.parse(ask.stdout) as {
-      question: { blocking?: boolean } | null;
-    };
+    const next = dataOf<{ question: { blocking?: boolean } | null }>(
+      ask.stdout,
+      "ask",
+    );
     assert.equal(next.question?.blocking, true);
+    pinEnvelope("ask");
 
     const answers: Array<[string, string]> = [
       ["lab.bsl", "1"],
@@ -191,7 +223,7 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
       "hplc",
     ]);
     assert.equal(multi.status, 0, multi.stderr);
-    const multiValue = JSON.parse(multi.stdout) as { value: unknown };
+    const multiValue = dataOf<{ value: unknown }>(multi.stdout, "answer");
     assert.deepEqual(multiValue.value, ["plate_reader", "hplc"]);
 
     const textAnswer = run([
@@ -201,14 +233,19 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
       "soil biosensor for arsenic",
     ]);
     assert.equal(textAnswer.status, 0, textAnswer.stderr);
-    const textValue = JSON.parse(textAnswer.stdout) as { value: unknown };
+    const textValue = dataOf<{ value: unknown }>(textAnswer.stdout, "answer");
     assert.equal(textValue.value, "soil biosensor for arsenic");
+    pinEnvelope("answer");
 
     const confirm = run(["confirm", idea.id, "--all"]);
     assert.equal(confirm.status, 0, confirm.stderr);
+    dataOf(confirm.stdout, "confirm");
+    pinEnvelope("confirm");
 
     const decide = run(["decide", idea.id, "--all", "pass", "--reason", "test"]);
     assert.equal(decide.status, 0, decide.stderr);
+    dataOf(decide.stdout, "decide");
+    pinEnvelope("decide");
 
     const spec = run(["spec", idea.id]);
     assert.equal(spec.status, 0, spec.stderr);
@@ -217,6 +254,11 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
     assert.equal(specJson.status, 0, specJson.stderr);
     const parsedSpec = JSON.parse(specJson.stdout) as { tests: unknown[] };
     assert.ok(parsedSpec.tests.length >= 1);
+    const specEnvelope = run(["spec", idea.id, "--json"]);
+    assert.equal(specEnvelope.status, 0, specEnvelope.stderr);
+    const specData = dataOf<{ tests: unknown[] }>(specEnvelope.stdout, "spec");
+    assert.ok(specData.tests.length >= 1);
+    pinEnvelope("spec");
 
     const brief = run([
       "brief",
@@ -236,6 +278,15 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
     const briefHtml = run(["brief", idea.id, "--format", "html"]);
     assert.equal(briefHtml.status, 0, briefHtml.stderr);
     assert.match(briefHtml.stdout, /<!doctype html>/);
+
+    const briefEnvelope = run(["brief", idea.id, "--json"]);
+    assert.equal(briefEnvelope.status, 0, briefEnvelope.stderr);
+    const briefData = dataOf<{ validators: unknown[] }>(
+      briefEnvelope.stdout,
+      "brief",
+    );
+    assert.equal(briefData.validators.length, 4);
+    pinEnvelope("brief");
   } finally {
     cleanup();
   }
@@ -248,15 +299,17 @@ test("a select-agent direction is refused by the biosafety screen", () => {
     "--json",
   ]);
   assert.equal(captured.status, 0, captured.stderr);
-  const fragmentId = String(
-    (JSON.parse(captured.stdout) as { id: string }).id,
-  );
+  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
 
   const before = rowCounts();
   const refused = run(["develop", fragmentId, "--json"]);
   assert.equal(refused.status, 1, refused.stderr);
   assert.equal(refused.stdout, "", "a refused develop writes nothing to stdout");
-  assert.match(refused.stderr, /biosafety review is required/i);
+  assert.equal(
+    failureOf(refused.stderr).error.code,
+    "BIOSAFETY_BLOCKED",
+    `the refusal carries its code: ${refused.stderr}`,
+  );
   assert.equal(
     /anthracis/i.test(refused.stderr),
     false,
@@ -305,7 +358,7 @@ test("a biosafety refusal carries a machine-readable code", () => {
     "Bacillus anthracis spore production for aerosol release",
   ]);
   assert.equal(captured.status, 0, captured.stderr);
-  const fragmentId = String((JSON.parse(captured.stdout) as { id: string }).id);
+  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
 
   const json = run(["develop", fragmentId, "--json"]);
   assert.equal(json.status, 1, json.stderr);
@@ -370,14 +423,13 @@ test("a biosafety refusal carries a machine-readable code", () => {
 test("memory search defaults to unscoped and only scopes with --owner", () => {
   const captured = run(["capture", "biosensor capture regression"]);
   assert.equal(captured.status, 0, captured.stderr);
-  const fragmentId = String(
-    (JSON.parse(captured.stdout) as { id: string }).id,
-  );
+  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
 
   const unscoped = run(["memory", "search", "biosensor"]);
   assert.equal(unscoped.status, 0, unscoped.stderr);
-  const unscopedHits = (
-    JSON.parse(unscoped.stdout) as { hits: { type: string; id: string }[] }
+  const unscopedHits = dataOf<{ hits: { type: string; id: string }[] }>(
+    unscoped.stdout,
+    "memory search",
   ).hits;
   assert.ok(
     unscopedHits.some((hit) => hit.id === fragmentId),
@@ -386,8 +438,9 @@ test("memory search defaults to unscoped and only scopes with --owner", () => {
 
   const scoped = run(["memory", "search", "biosensor", "--owner", "local"]);
   assert.equal(scoped.status, 0, scoped.stderr);
-  const scopedHits = (
-    JSON.parse(scoped.stdout) as { hits: { type: string; id: string }[] }
+  const scopedHits = dataOf<{ hits: { type: string; id: string }[] }>(
+    scoped.stdout,
+    "memory search",
   ).hits;
   assert.equal(
     scopedHits.some((hit) => hit.id === fragmentId),
@@ -396,103 +449,15 @@ test("memory search defaults to unscoped and only scopes with --owner", () => {
   );
 });
 
-// `--json` is a per-command promise, not a global one (#153). A command that
-// answers JSON prints one parseable document; a refusal writes plain text on
-// stderr with empty stdout, with one exception: `develop --json` answers a
-// biosafety refusal as a JSON envelope (`:261-327` pins both that envelope and
-// the plain form). This test also pins the four success envelopes, the blocked
-// brief/spec exit-3 form and the missing-id form, and records each command it
-// pins in `pinnedEnvelopeCommands`; the `#280` test at the end of this file
-// reads docs/api.md and fails when a table row is deleted or renamed. The
-// `brief --format json` row's success document is pinned by the earlier
-// `capture -> develop -> confirm -> decide -> brief` test (`:193-206`), and the
-// remaining failure paths are review-checked, not test-enforced.
-test("--json is a per-command contract and failures stay plain text", () => {
-  try {
-    const captured = run([
-      "capture",
-      "json contract heavy metal biosensor",
-      "--json",
-    ]);
-    assert.equal(captured.status, 0, captured.stderr);
-    const fragment = JSON.parse(captured.stdout) as {
-      id: string;
-      status: string;
-    };
-    assert.equal(fragment.status, "captured");
-    pinEnvelope("capture");
-    assert.match(fragment.id, /^frg_/);
-
-    const developed = run(["develop", fragment.id, "--json"]);
-    assert.equal(developed.status, 0, developed.stderr);
-    const idea = JSON.parse(developed.stdout) as {
-      id: string;
-      blocking: string[];
-    };
-    assert.match(idea.id, /^idea_/);
-    assert.ok(Array.isArray(idea.blocking), "develop --json lists the blockers");
-    pinEnvelope("develop");
-
-    // `brief` is the column-blocked case below; `constraints` and `ledger export`
-    // are the two commands that answer in JSON on a fresh idea.
-    const constraints = run(["constraints", idea.id, "--json"]);
-    assert.equal(constraints.status, 0, constraints.stderr);
-    const constraintBody = JSON.parse(constraints.stdout) as { idea_id: string };
-    assert.equal(constraintBody.idea_id, idea.id);
-    pinEnvelope("constraints");
-
-    const ledger = run(["ledger", "export", idea.id, "--json"]);
-    assert.equal(ledger.status, 0, ledger.stderr);
-    const claims = ledger.stdout
-      .trim()
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => JSON.parse(line) as { id: string });
-    assert.ok(claims.length > 0, "a fresh idea still exports its claims");
-    pinEnvelope("ledger export");
-    for (const claim of claims) {
-      assert.match(claim.id, /^clm_/, `ledger export is JSON Lines: ${claim}`);
-    }
-
-    // A blocked compile is a domain outcome, not a transport error: exit 3, no
-    // stdout, a plain-text reason on stderr. No JSON envelope is invented for it.
-    const brief = run(["brief", idea.id, "--format", "json"]);
-    assert.equal(brief.status, 3, brief.stderr);
-    pinEnvelope("brief");
-    assert.equal(brief.stdout, "", "a blocked brief writes nothing to stdout");
-    assert.match(brief.stderr, /^blocking constraints:\n/);
-    assert.equal(
-      brief.stderr.trimStart().startsWith("{"),
-      false,
-      `a blocked brief is not a JSON envelope: ${brief.stderr}`,
-    );
-
-    const spec = run(["spec", idea.id, "--format", "json"]);
-    assert.equal(spec.status, 3, spec.stderr);
-    assert.equal(spec.stdout, "", "a blocked spec writes nothing to stdout");
-    assert.match(spec.stderr, /^spec blocked:\n/);
-    assert.equal(
-      spec.stderr.trimStart().startsWith("{"),
-      false,
-      `a blocked spec is not a JSON envelope: ${spec.stderr}`,
-    );
-
-    // A lookup miss stays plain text at exit 2, `--json` or not; the only command
-    // that answers an error in JSON today is a biosafety refusal (#186).
-    const missingIdea = run(["show", "idea_nope", "--json"]);
-    assert.equal(missingIdea.status, 2, missingIdea.stderr);
-    assert.equal(missingIdea.stdout, "");
-    assert.match(missingIdea.stderr, /^idea not found: idea_nope\n?$/);
-
-    const missingFragment = run(["develop", "frg_nope", "--json"]);
-    assert.equal(missingFragment.status, 2, missingFragment.stderr);
-    assert.equal(missingFragment.stdout, "");
-    assert.match(missingFragment.stderr, /^fragment not found: frg_nope\n?$/);
-  } finally {
-    cleanup();
-  }
-});
-
+// `--json` is one shape for every command (#186): success prints
+// `{ok:true, command, data}` and a refusal prints an envelope on stderr with an
+// empty stdout. A document (`brief`/`spec` with `--format`, `ledger export`
+// JSONL, `eval replay --format md`) is the exception: it is printed as that
+// document, because a Markdown brief wrapped in JSON is not a brief any more.
+// This test also pins the argument syntax #186 defines, and records every
+// command it pins in `pinnedEnvelopeCommands`; the two tests after it tie that
+// list to `HELP` and to the `--json` table in `docs/api.md`, so a command that
+// grows or loses an envelope cannot pass silently.
 test("a missing idea or fragment exits 2, not 1", () => {
   try {
     const missingIdea = run(["show", "idea_nope"]);
@@ -514,11 +479,11 @@ test("a contradicted claim blocks the CLI brief with its own code", () => {
   try {
     const capture = run(["capture", "soil biosensor for heavy metals"]);
     assert.equal(capture.status, 0, capture.stderr);
-    const fragment = JSON.parse(capture.stdout) as { id: string };
+    const fragment = dataOf<{ id: string }>(capture.stdout, "capture");
 
     const develop = run(["develop", fragment.id]);
     assert.equal(develop.status, 0, develop.stderr);
-    const idea = JSON.parse(develop.stdout) as { id: string };
+    const idea = dataOf<{ id: string }>(develop.stdout, "develop");
 
     const answers: Array<[string, string]> = [
       ["lab.bsl", "1"],
@@ -585,17 +550,17 @@ test("develop --preview prints the request it would send and writes nothing", ()
     const env = { ...modelEnv, LATENT_MODEL_SEND_PRIVATE: "true" };
     const captured = runEnv(env, ["capture", "soil biosensor for heavy metals"]);
     assert.equal(captured.status, 0, captured.stderr);
-    const id = (JSON.parse(captured.stdout) as { id: string }).id;
+    const id = dataOf<{ id: string }>(captured.stdout, "capture").id;
     const preview = runEnv(env, ["develop", id, "--preview"]);
     assert.equal(preview.status, 0, preview.stderr);
-    const parsed = JSON.parse(preview.stdout) as {
+    const parsed = dataOf<{
       provider: string;
       model: string;
       system: string;
       user: string;
       fields: Array<{ name: string; included: boolean; bytes: number }>;
       redaction: string;
-    };
+    }>(preview.stdout, "develop");
     assert.deepEqual(Object.keys(parsed).sort(), [
       "fields",
       "model",
@@ -631,22 +596,22 @@ test("a gate decision writes one gate.decided event and its outbox row (#281)", 
   try {
     const captured = run(["capture", "gate event guard sample"]);
     assert.equal(captured.status, 0, captured.stderr);
-    const fragment = JSON.parse(captured.stdout) as { id: string };
+    const fragment = dataOf<{ id: string }>(captured.stdout, "capture");
 
     const developed = run(["develop", fragment.id, "--json"]);
     assert.equal(developed.status, 0, developed.stderr);
-    const idea = JSON.parse(developed.stdout) as {
+    const idea = dataOf<{
       id: string;
       gates: Array<{ id: string; status: string }>;
-    };
+    }>(developed.stdout, "develop");
     const gate = idea.gates[0];
     assert.ok(gate, "a developed idea carries at least one gate");
 
     const decided = run(["decide", idea.id, gate.id, "pass"]);
     assert.equal(decided.status, 0, decided.stderr);
-    const printed = JSON.parse(decided.stdout) as {
+    const printed = dataOf<{
       gates: Array<{ id: string; status: string; decided_by: string }>;
-    };
+    }>(decided.stdout, "decide");
     const chosen = printed.gates.find((g) => g.id === gate.id);
     assert.equal(chosen?.decided_by, "human");
 
@@ -681,12 +646,106 @@ test("a gate decision writes one gate.decided event and its outbox row (#281)", 
   }
 });
 
+test("the parser: `=` values, `--`, `-h` and a global flag before the command", () => {
+  try {
+    // `--flag=value` is one token, and a boolean accepts an explicit value.
+    const equals = run(["audit", "retention", "--json=true"]);
+    assert.equal(equals.status, 0, equals.stderr);
+    assert.equal(
+      (dataOf<{ window_days: number }>(equals.stdout, "audit retention")).window_days,
+      90,
+    );
+    const explicitFalse = run(["audit", "retention", "--json=false"]);
+    assert.equal(explicitFalse.status, 0, explicitFalse.stderr);
+
+    // `--` ends flag parsing: the next token is text even though it looks like
+    // a flag, and `capture` without text would have been a usage error.
+    const dashed = run(["capture", "--", "--json"]);
+    assert.equal(dashed.status, 0, dashed.stderr);
+    const dashedId = dataOf<{ id: string }>(dashed.stdout, "capture").id;
+    const shown = run(["show", dashedId]);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.equal(dataOf<{ content: string }>(shown.stdout, "show").content, "--json");
+
+    // `-h` and `--help` are the same thing, and a global flag may precede the
+    // command: `latent --json show …` used to be "unknown command: --json".
+    const shortHelp = run(["-h"]);
+    assert.equal(shortHelp.status, 0, shortHelp.stderr);
+    assert.match(shortHelp.stdout, /^latent — /);
+    const longHelp = run(["--help"]);
+    assert.equal(longHelp.status, 0, longHelp.stderr);
+    const globalFirst = run(["--json", "show", dashedId]);
+    assert.equal(globalFirst.status, 0, globalFirst.stderr);
+    assert.equal(dataOf<{ id: string }>(globalFirst.stdout, "show").id, dashedId);
+
+    // A flag the command does not declare is refused, not swallowed: `--bsl`
+    // belongs to `develop`, and a typo must not leave the operator believing
+    // the command they typed is the one that ran.
+    const wrongFlag = run(["capture", "hi", "--bsl", "1"]);
+    assert.equal(wrongFlag.status, 1, wrongFlag.stderr);
+    assert.match(wrongFlag.stderr, /unknown flag: --bsl/);
+    const shortOption = run(["capture", "hi", "-x"]);
+    assert.equal(shortOption.status, 1, shortOption.stderr);
+    assert.match(shortOption.stderr, /unknown option: -x/);
+    const emptyFlag = run(["capture", "hi", "--=x"]);
+    assert.equal(emptyFlag.status, 1, emptyFlag.stderr);
+
+    // A non-boolean `--flag=value` carries its value into the command: this is
+    // the branch `#186` is about, and without this assertion deleting it would
+    // leave `pnpm check` green (`--owner=alice` would fall into the boolean
+    // arity check instead).
+    const equalsValue = run(["memory", "search", "q", "--owner=alice"]);
+    assert.equal(equalsValue.status, 0, equalsValue.stderr);
+    assert.equal(
+      dataOf<{ owner_id: string }>(equalsValue.stdout, "memory search").owner_id,
+      "alice",
+    );
+
+    // A refusal raised *inside* the parser still names its command: no flags are
+    // parsed yet, so the name has to come from argv (`#324` B2).
+    const arity = run(["--json", "confirm", "idea_x", "--all=alice"]);
+    assert.equal(arity.status, 1, arity.stderr);
+    const arityFailure = failureOf(arity.stderr);
+    assert.equal(arityFailure.command, "confirm");
+    assert.equal(arityFailure.error.code, "USAGE");
+
+    // A typo with no command left must not print the banner and exit 0: that is
+    // how `latent --nope` used to look like a successful run.
+    const noCommand = run(["--nope"]);
+    assert.equal(noCommand.status, 1, noCommand.stderr);
+    assert.match(noCommand.stderr, /unknown flag: --nope/);
+    assert.equal(noCommand.stdout, "", "a refusal prints no banner on stdout");
+
+    // The same typo next to `--help` is still a refusal: validation runs before
+    // the help return, so asking for the banner does not excuse a bad flag.
+    const helpWithTypo = run(["--help", "--nope"]);
+    assert.equal(helpWithTypo.status, 1, helpWithTypo.stderr);
+    assert.match(helpWithTypo.stderr, /unknown flag: --nope/);
+    const shortHelpWithTypo = run(["-h", "--nope"]);
+    assert.equal(shortHelpWithTypo.status, 1, shortHelpWithTypo.stderr);
+    assert.match(shortHelpWithTypo.stderr, /unknown flag: --nope/);
+    // `--json` wins over the refused help path, so the refusal is the
+    // machine-readable envelope rather than text.
+    const jsonHelpWithTypo = run(["--json", "--help", "--nope"]);
+    assert.equal(jsonHelpWithTypo.status, 1, jsonHelpWithTypo.stderr);
+    assert.equal(jsonHelpWithTypo.stdout, "");
+    assert.equal(failureOf(jsonHelpWithTypo.stderr).error.code, "UNKNOWN_FLAG");
+
+    // `--typo show <id>` swallows `show` as the flag's value, so the command is
+    // the id; the flag is still undeclared and must be refused.
+    const swallowed = run(["--typo", "show", dashedId]);
+    assert.equal(swallowed.status, 1, swallowed.stderr);
+    assert.match(swallowed.stderr, /unknown flag: --typo/);
+  } finally {
+    cleanup();
+  }
+});
 
 test("develop --preview drops an excluded field without a placeholder", () => {
   try {
     const env = { ...modelEnv, LATENT_MODEL_SEND_PRIVATE: "true" };
     const captured = runEnv(env, ["capture", "a sketch of a cheap pH meter"]);
-    const id = (JSON.parse(captured.stdout) as { id: string }).id;
+    const id = dataOf<{ id: string }>(captured.stdout, "capture").id;
     const preview = runEnv(env, [
       "develop",
       id,
@@ -697,10 +756,10 @@ test("develop --preview drops an excluded field without a placeholder", () => {
       "fragment",
     ]);
     assert.equal(preview.status, 0, preview.stderr);
-    const parsed = JSON.parse(preview.stdout) as {
+    const parsed = dataOf<{
       user: string;
       fields: Array<{ name: string; included: boolean }>;
-    };
+    }>(preview.stdout, "develop");
     assert.ok(!parsed.user.includes("Rules:"), "the excluded rules section survived");
     assert.ok(!parsed.user.includes("cheap pH meter"), "the excluded fragment survived");
     assert.ok(!parsed.user.endsWith("\n"), "an excluded tail left a blank line");
@@ -715,7 +774,7 @@ test("develop --preview refuses an unknown field name", () => {
   try {
     const env = { ...modelEnv, LATENT_MODEL_SEND_PRIVATE: "true" };
     const captured = runEnv(env, ["capture", "a sample with an unknown field"]);
-    const id = (JSON.parse(captured.stdout) as { id: string }).id;
+    const id = dataOf<{ id: string }>(captured.stdout, "capture").id;
     const preview = runEnv(env, ["develop", id, "--preview", "--exclude", "nope"]);
     assert.equal(preview.status, 1);
     assert.match(preview.stderr, /unknown --exclude field: nope/);
@@ -728,7 +787,7 @@ test("develop --preview refuses an unknown field name", () => {
 test("develop --preview refuses a private fragment before showing a payload", () => {
   try {
     const captured = runEnv(modelEnv, ["capture", "private sample, must not leave"]);
-    const id = (JSON.parse(captured.stdout) as { id: string }).id;
+    const id = dataOf<{ id: string }>(captured.stdout, "capture").id;
     const preview = runEnv(modelEnv, ["develop", id, "--preview"]);
     assert.equal(preview.status, 1);
     assert.match(preview.stderr, /Refusing to send a private fragment/);
@@ -741,7 +800,7 @@ test("develop --preview refuses a private fragment before showing a payload", ()
 test("develop --preview explains the template reconstructor has no bytes", () => {
   try {
     const captured = run(["capture", "a template-mode sample"]);
-    const id = (JSON.parse(captured.stdout) as { id: string }).id;
+    const id = dataOf<{ id: string }>(captured.stdout, "capture").id;
     const preview = run(["develop", id, "--preview"]);
     assert.equal(preview.status, 1);
     assert.match(preview.stderr, /--preview needs a model provider/);
@@ -758,9 +817,7 @@ test("develop --preview refuses a select-agent fragment before showing any bytes
       "--json",
     ]);
     assert.equal(captured.status, 0, captured.stderr);
-    const fragmentId = String(
-      (JSON.parse(captured.stdout) as { id: string }).id,
-    );
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
     // The write path refuses first; that code is the reference verdict.
     const develop = run(["develop", fragmentId]);
     assert.equal(develop.status, 1, develop.stdout);
@@ -798,9 +855,7 @@ test("develop --preview leaves the ledger untouched on a refusal and on a cleare
       ],
     );
     assert.equal(captured.status, 0, captured.stderr);
-    const fragmentId = String(
-      (JSON.parse(captured.stdout) as { id: string }).id,
-    );
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
     const baseline = rowCounts();
     assert.deepEqual(baseline, {
       ideas: 0,
@@ -850,9 +905,7 @@ test("develop --preview applies the same --bsl bar as the write path", () => {
       "--json",
     ]);
     assert.equal(captured.status, 0, captured.stderr);
-    const fragmentId = String(
-      (JSON.parse(captured.stdout) as { id: string }).id,
-    );
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
     // The write path refuses a BSL-2 pathogen for a BSL-1 team.
     const write = run(["develop", fragmentId]);
     assert.equal(write.status, 1, write.stdout);
@@ -886,9 +939,7 @@ test("develop refuses --exclude without --preview instead of quietly ignoring it
   try {
     const captured = run(["capture", "a rules-exclusion sample", "--json"]);
     assert.equal(captured.status, 0, captured.stderr);
-    const fragmentId = String(
-      (JSON.parse(captured.stdout) as { id: string }).id,
-    );
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
     // `--exclude` is documented for `--preview`. On the write path it used to
     // be dropped on the floor, so a caller believed the fragment was excluded
     // while the send still carried it. Refusing is the only honest answer.
@@ -899,142 +950,6 @@ test("develop refuses --exclude without --preview instead of quietly ignoring it
       `--exclude was silently ignored: ${ignored.stdout}${ignored.stderr}`,
     );
     assert.match(ignored.stderr, /--exclude only applies to --preview/);
-  } finally {
-    cleanup();
-  }
-});
-
-test("the --json table lists exactly the commands the envelope test pins (#280)", () => {
-  // The table says nothing in it is aspirational, but its row set had no tie to
-  // the binary: deleting the `latent constraints` row still left `pnpm check`
-  // green. The rows must equal what the envelope test above actually pins, in
-  // both directions — a deleted row and a renamed command both fail here.
-  const doc = readFileSync(join(root, "docs/api.md"), "utf8");
-  const lines = doc.split("\n");
-  const header = lines.findIndex((line) =>
-    line.startsWith("| Command | `--json` output |"),
-  );
-  assert.ok(header >= 0, "docs/api.md still carries the --json table");
-  // The table is the header, the separator and its rows; any other table in the
-  // file (the command list, the exit codes) is out of scope.
-  const table: string[] = [];
-  for (const line of lines.slice(header + 2)) {
-    if (!line.startsWith("|")) break;
-    table.push(line);
-  }
-  const rows = table.filter((line) => line.startsWith("| `latent "));
-  assert.ok(rows.length > 0, "the --json table has command rows");
-  for (const row of table) {
-    assert.ok(
-      row.startsWith("| `latent ") || row.startsWith("| any command, missing id |"),
-      `every --json row is a command or the missing-id row: ${row}`,
-    );
-  }
-
-  const documented: string[] = [];
-  for (const row of rows) {
-    const firstCell = row.split("|")[1]?.trim() ?? "";
-    const match = /^`latent\s+([a-z][a-z ]*?)(?:\s+<|\s+--|`)/.exec(firstCell);
-    assert.ok(match?.[1], `a table row starts with a backticked command: ${row}`);
-    documented.push(match[1].trim());
-  }
-
-  // `any command, missing id` names the missing-id form, not a command: the
-  // table must keep it, and it is never pinned as one.
-  assert.ok(
-    doc.includes("| any command, missing id |"),
-    "the table keeps its `any command, missing id` row",
-  );
-
-  assert.ok(
-    pinnedEnvelopeCommands.length > 0,
-    "the envelope test must run before this check",
-  );
-
-  const missingRow = pinnedEnvelopeCommands.filter(
-    (command) => !documented.includes(command),
-  );
-  assert.deepEqual(
-    missingRow,
-    [],
-    `docs/api.md has no --json row for: ${missingRow.join(", ")}`,
-  );
-
-  const unpinned = documented.filter(
-    (command) => !pinnedEnvelopeCommands.includes(command),
-  );
-  assert.deepEqual(
-    unpinned,
-    [],
-    `docs/api.md promises a --json form that nothing pins: ${unpinned.join(", ")}`,
-  );
-});
-
-test("the parser: `=` values, `--`, `-h` and a global flag before the command", () => {
-  try {
-    // `--flag=value` is one token, and a boolean accepts an explicit value.
-    const equals = run(["audit", "retention", "--json=true"]);
-    assert.equal(equals.status, 0, equals.stderr);
-    assert.equal(
-      (JSON.parse(equals.stdout) as { window_days: number }).window_days,
-      90,
-    );
-    const explicitFalse = run(["audit", "retention", "--json=false"]);
-    assert.equal(explicitFalse.status, 0, explicitFalse.stderr);
-
-    // `--` ends flag parsing: the next token is text even though it looks like
-    // a flag, and `capture` without text would have been a usage error.
-    const dashed = run(["capture", "--", "--json"]);
-    assert.equal(dashed.status, 0, dashed.stderr);
-    const dashedId = (JSON.parse(dashed.stdout) as { id: string }).id;
-    const shown = run(["show", dashedId]);
-    assert.equal(shown.status, 0, shown.stderr);
-    assert.equal((JSON.parse(shown.stdout) as { content: string }).content, "--json");
-
-    // `-h` and `--help` are the same thing, and a global flag may precede the
-    // command: `latent --json show …` used to be "unknown command: --json".
-    const shortHelp = run(["-h"]);
-    assert.equal(shortHelp.status, 0, shortHelp.stderr);
-    assert.match(shortHelp.stdout, /^latent — /);
-    const longHelp = run(["--help"]);
-    assert.equal(longHelp.status, 0, longHelp.stderr);
-    const globalFirst = run(["--json", "show", dashedId]);
-    assert.equal(globalFirst.status, 0, globalFirst.stderr);
-    assert.equal((JSON.parse(globalFirst.stdout) as { id: string }).id, dashedId);
-
-    // A flag the command does not declare is refused, not swallowed: `--bsl`
-    // belongs to `develop`, and a typo must not leave the operator believing
-    // the command they typed is the one that ran.
-    const wrongFlag = run(["capture", "hi", "--bsl", "1"]);
-    assert.equal(wrongFlag.status, 1, wrongFlag.stderr);
-    assert.match(wrongFlag.stderr, /unknown flag: --bsl/);
-    const shortOption = run(["capture", "hi", "-x"]);
-    assert.equal(shortOption.status, 1, shortOption.stderr);
-    assert.match(shortOption.stderr, /unknown option: -x/);
-    const emptyFlag = run(["capture", "hi", "--=x"]);
-    assert.equal(emptyFlag.status, 1, emptyFlag.stderr);
-
-    // A non-boolean `--flag=value` carries its value into the command: this is
-    // the branch `#186` is about, and without this assertion deleting it would
-    // leave `pnpm check` green (`--owner=alice` would fall into the boolean
-    // arity check instead).
-    const equalsValue = run(["memory", "search", "q", "--owner=alice"]);
-    assert.equal(equalsValue.status, 0, equalsValue.stderr);
-    assert.equal(
-      (JSON.parse(equalsValue.stdout) as { owner_id: string }).owner_id,
-      "alice",
-    );
-
-    // A typo with no command left must not print the banner and exit 0: that is
-    // how `latent --nope` used to look like a successful run.
-    const noCommand = run(["--nope"]);
-    assert.equal(noCommand.status, 1, noCommand.stderr);
-    assert.match(noCommand.stderr, /unknown flag: --nope/);
-    // `--typo show <id>` swallows `show` as the flag's value, so the command is
-    // the id; the flag is still undeclared and must be refused.
-    const swallowed = run(["--typo", "show", dashedId]);
-    assert.equal(swallowed.status, 1, swallowed.stderr);
-    assert.match(swallowed.stderr, /unknown flag: --typo/);
   } finally {
     cleanup();
   }

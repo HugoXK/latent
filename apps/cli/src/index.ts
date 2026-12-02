@@ -54,19 +54,53 @@ const BOOLEAN_FLAGS = new Set([
   "preview",
 ]);
 
-/** Flags a command may repeat; the parser collects them instead of overwriting.
- * `--exclude` is the only one: `develop --preview --exclude a --exclude b` must
- * carry both fields, and a map would keep only the last. */
-const REPEATABLE_FLAGS = new Set(["exclude"]);
+/**
+ * Stable failure codes: the string a script keys on, where the exit number only
+ * says which family it belongs to. `EXIT_BY_CODE` is the single mapping from one
+ * to the other — `docs/api.md` lists the same table, and a code that is not in
+ * it cannot be produced.
+ */
+type CliCode =
+  | "USAGE"
+  | "UNKNOWN_FLAG"
+  | "UNKNOWN_COMMAND"
+  | "INVALID_JSON"
+  | "INVALID_ANSWER"
+  | "INVALID_REPLAY_CASE"
+  | "INTERNAL"
+  | "BIOSAFETY_BLOCKED"
+  | "FRAGMENT_IN_USE"
+  | "NOT_FOUND"
+  | "GATE_BLOCKED"
+  | "CONSTRAINT_BLOCKED"
+  | "SPEC_BLOCKED"
+  | "BRIEF_BLOCKED";
+
+const EXIT_BY_CODE: Record<CliCode, number> = {
+  USAGE: 1,
+  UNKNOWN_FLAG: 1,
+  UNKNOWN_COMMAND: 1,
+  INVALID_JSON: 1,
+  INVALID_ANSWER: 1,
+  INVALID_REPLAY_CASE: 1,
+  INTERNAL: 1,
+  BIOSAFETY_BLOCKED: 1,
+  FRAGMENT_IN_USE: 1,
+  NOT_FOUND: 2,
+  GATE_BLOCKED: 3,
+  CONSTRAINT_BLOCKED: 3,
+  SPEC_BLOCKED: 3,
+  BRIEF_BLOCKED: 3,
+};
 
 // `--json` and `--help` are accepted before the command as well as after it.
 const GLOBAL_FLAGS: readonly string[] = ["json", "help"];
 
 /**
- * The flags each command declares, keyed by the name the command line reports.
- * A command missing from this table declares no flags beyond the globals, so a
- * typo (`--dry-runn`, `--bsl` on `capture`) is a refusal instead of a flag that
- * is silently swallowed.
+ * The flags each command declares, keyed by the name the success envelope
+ * reports. A command missing from this table declares no flags beyond the
+ * globals, so a typo (`--dry-runn`, `--bsl` on `capture`) is a refusal instead
+ * of a flag that is silently swallowed.
  */
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
   capture: [],
@@ -95,9 +129,14 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   help: [],
 };
 
-// A command whose second word is a subcommand: `memory search` and `memory`
-// share one dispatch case, so the flag table needs both names.
 const GROUPED_COMMANDS = new Set(["memory", "eval", "ledger", "audit"]);
+
+/**
+ * Flags a command may repeat; the parser collects them instead of overwriting.
+ * `--exclude` is the only one: `develop --preview --exclude a --exclude b` must
+ * carry both fields, and a map would keep only the last.
+ */
+const REPEATABLE_FLAGS = new Set(["exclude"]);
 
 interface Parsed {
   positionals: string[];
@@ -106,9 +145,21 @@ interface Parsed {
   repeated: Record<string, string[]>;
 }
 
-// Set once the command line is parsed, so the top-level error handler can emit
-// the same machine-readable shape the API returns for a biosafety refusal.
+// Set once the command line is parsed, so the top-level handler can name the
+// command in the failure envelope even when dispatch never ran.
+let commandName = "";
 let jsonOutput = false;
+
+class CliError extends Error {
+  readonly code: CliCode;
+  readonly details: unknown;
+  constructor(message: string, code: CliCode = "USAGE", details?: unknown) {
+    super(message);
+    this.name = "CliError";
+    this.code = code;
+    this.details = details;
+  }
+}
 
 function parseArgs(args: string[]): Parsed {
   const positionals: string[] = [];
@@ -136,7 +187,7 @@ function parseArgs(args: string[]): Parsed {
       const at = body.indexOf("=");
       const key = at === -1 ? body : body.slice(0, at);
       if (key === "") {
-        throw new CliError('empty flag name\nrun "latent help"', 1);
+        throw new CliError('empty flag name\nrun "latent help"', "UNKNOWN_FLAG");
       }
       if (at !== -1) {
         const value = body.slice(at + 1);
@@ -149,7 +200,10 @@ function parseArgs(args: string[]): Parsed {
           continue;
         }
         if (value !== "true" && value !== "false") {
-          throw new CliError(`--${key} takes true or false, got "${value}"`, 1);
+          throw new CliError(
+            `--${key} takes true or false, got "${value}"`,
+            "USAGE",
+          );
         }
         flags[key] = value === "true";
         continue;
@@ -161,7 +215,7 @@ function parseArgs(args: string[]): Parsed {
       const next = args[i + 1];
       if (REPEATABLE_FLAGS.has(key)) {
         if (next === undefined || next.startsWith("--") || next === "-h") {
-          throw new CliError(`--${key} needs a value`, 1);
+          throw new CliError(`--${key} needs a value`, "USAGE");
         }
         (repeated[key] ??= []).push(next);
         i += 1;
@@ -176,20 +230,11 @@ function parseArgs(args: string[]): Parsed {
       continue;
     }
     if (arg.startsWith("-") && arg !== "-") {
-      throw new CliError(`unknown option: ${arg}\nrun "latent help"`, 1);
+      throw new CliError(`unknown option: ${arg}\nrun "latent help"`, "UNKNOWN_FLAG");
     }
     positionals.push(arg);
   }
   return { positionals, flags, repeated };
-}
-
-class CliError extends Error {
-  readonly code: number;
-  constructor(message: string, code = 1) {
-    super(message);
-    this.name = "CliError";
-    this.code = code;
-  }
 }
 
 function openStore(): Store {
@@ -204,6 +249,16 @@ function print(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
 }
 
+/**
+ * The one success shape: `{ok:true, command, data}`. Commands that emit a
+ * document (`brief`, `spec`, `ledger export`, `eval replay --format md`) print
+ * that document instead, because a Markdown brief wrapped in an envelope is not
+ * a document any more.
+ */
+function emit(data: unknown): void {
+  print({ ok: true, command: commandName, data });
+}
+
 function commandLabel(command: string, positionals: string[]): string {
   if (!GROUPED_COMMANDS.has(command)) return command;
   const sub = positionals[0];
@@ -211,8 +266,7 @@ function commandLabel(command: string, positionals: string[]): string {
 }
 
 /**
- * Rejects any flag the command does not declare. `parseArgs` accepts every `--x`
- * (and swallows the next token as its value), so without this a typo like
+ * Rejects any flag the command does not declare. Without it a typo like
  * `--dyr-run` would be silently dropped, and a command that deletes for real
  * would act while the operator believed otherwise.
  */
@@ -220,7 +274,7 @@ function parseTeamBsl(flags: Record<string, string | boolean>): number | undefin
   if (flags.bsl === undefined) return undefined;
   const teamBsl = Number(flags.bsl);
   if (!Number.isInteger(teamBsl) || teamBsl < 1 || teamBsl > 4) {
-    throw new CliError("--bsl must be an integer from 1 to 4", 1);
+    throw new CliError("--bsl must be an integer from 1 to 4");
   }
   return teamBsl;
 }
@@ -235,14 +289,14 @@ function validateFlags(
   for (const key of Object.keys(flags)) {
     if (GLOBAL_FLAGS.includes(key)) continue;
     if (!declared.includes(key)) {
-      throw new CliError(`unknown flag: --${key}\nrun "latent help"`, 1);
+      throw new CliError(`unknown flag: --${key}\nrun "latent help"`, "UNKNOWN_FLAG");
     }
   }
   // A repeated flag is still a flag: `latent capture --exclude id` must be a
   // refusal, not a value nobody reads.
   for (const key of Object.keys(repeated)) {
     if (!declared.includes(key)) {
-      throw new CliError(`unknown flag: --${key}\nrun "latent help"`, 1);
+      throw new CliError(`unknown flag: --${key}\nrun "latent help"`, "UNKNOWN_FLAG");
     }
   }
 }
@@ -267,9 +321,9 @@ function renderLedgerMarkdown(claims: Claim[]): string {
 }
 
 function requireIdea(store: Store, id: string | undefined): Idea {
-  if (!id) throw new CliError("missing idea id", 1);
+  if (!id) throw new CliError("missing idea id");
   const idea = store.getIdea(id);
-  if (!idea) throw new CliError(`idea not found: ${id}`, 2);
+  if (!idea) throw new CliError(`idea not found: ${id}`, "NOT_FOUND");
   return idea;
 }
 
@@ -279,7 +333,7 @@ function nodeTypeFromId(id: string): MemoryNodeType {
   if (id.startsWith("clm_")) return "claim";
   if (id.startsWith("gate_")) return "gate";
   if (id.startsWith("outcome_")) return "outcome";
-  throw new CliError(`cannot infer a node type from id: ${id}`, 1);
+  throw new CliError(`cannot infer a node type from id: ${id}`);
 }
 
 function parseOptionValue(
@@ -310,7 +364,7 @@ function parseAnswerValues(
   if (kind === "text") {
     const value = raws.join(" ").trim();
     if (value === "") {
-      throw new CliError("text answer must not be empty", 1);
+      throw new CliError("text answer must not be empty");
     }
     return value;
   }
@@ -321,12 +375,12 @@ function parseAnswerValues(
       .filter((raw) => raw !== "")
       .map((raw) => parseOptionValue(question, raw));
     if (values.length === 0) {
-      throw new CliError("multi answer needs at least one value", 1);
+      throw new CliError("multi answer needs at least one value");
     }
     return Array.from(new Set(values));
   }
   const raw = raws.join(" ").trim();
-  if (raw === "") throw new CliError("answer must not be empty", 1);
+  if (raw === "") throw new CliError("answer must not be empty");
   return parseOptionValue(question, raw);
 }
 
@@ -366,6 +420,11 @@ Global flags (accepted before or after the command):
   -h, --help        print this text and exit 0
   --                stop flag parsing; everything after it is positional
 
+Exit codes:
+  0 success | 1 usage, unknown flag/command, invalid JSON or answer, a fragment
+  still in use, a biosafety refusal
+  2 not found | 3 blocked (gate, constraint, spec, brief)
+
 Status: pass | fail | unknown | waive
 
 Environment:
@@ -373,20 +432,67 @@ Environment:
   LATENT_AUDIT_RETENTION_DAYS  audit-event window in days (default: 90)
 `;
 
+/**
+ * `--json` as written on the command line, before any parse. A refusal from
+ * `parseArgs` (an empty flag name, a bad boolean value) has no flags to read,
+ * so this is the only way it can honour the envelope (`#324` B3). `--` ends the
+ * search, so `latent capture -- --json` stays literal text.
+ */
+function jsonRequested(argv: readonly string[]): boolean {
+  for (const arg of argv) {
+    if (arg === "--") return false;
+    if (arg === "--json" || arg === "--json=true") return true;
+  }
+  return false;
+}
+
+/**
+ * The command an argv would reach if it parsed. A refusal raised *inside*
+ * `parseArgs` (`--all=alice`, `--=x`, an empty flag name) leaves `main` with no
+ * `positionals`, so without this guess the envelope would say `command: ""` for
+ * a command the operator did type (`#324` B2). Only a bare token can be a
+ * command; a token after `--` is text and is skipped like a flag's value.
+ */
+function commandNameFromArgv(argv: readonly string[]): string {
+  const bare: string[] = [];
+  let literal = false;
+  for (const arg of argv) {
+    if (!literal && arg === "--") {
+      literal = true;
+      continue;
+    }
+    if (!literal && arg.startsWith("-")) continue;
+    bare.push(arg);
+  }
+  const [command, ...rest] = bare;
+  if (command === undefined || command === "help") return "";
+  return commandLabel(command, rest);
+}
+
 async function main(): Promise<number> {
-  const parsed = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  // Before parsing: a refusal raised inside `parseArgs` must still answer in the
+  // shape `--json` promised, and by then the flags do not exist yet (`#324` B3).
+  jsonOutput = jsonRequested(argv);
+  // Same reason, for the command name: a parse-time refusal still names the
+  // command it refused (`#324` B2). The authoritative value is set again below
+  // from the parsed positionals.
+  commandName = commandNameFromArgv(argv);
+  const parsed = parseArgs(argv);
   const [command, ...positionals] = parsed.positionals;
   const { flags, repeated } = parsed;
   jsonOutput = flags.json === true;
 
+  // Name the command before validation, so a usage refusal says which command
+  // it refused instead of `command: ""` (`#324` B2).
+  commandName = !command || command === "help"
+    ? ""
+    : commandLabel(command, positionals);
+
   // Validate before the help return: `latent --nope` used to print the banner
   // and exit 0, so a typo looked like a successful run (`#186`). With no command
   // there is nothing that declares a flag but the global ones.
-  validateFlags(
-    !command || command === "help" ? "" : commandLabel(command, positionals),
-    flags,
-    repeated,
-  );
+  validateFlags(commandName, flags, repeated);
 
   if (!command || command === "help" || flags.help === true) {
     console.log(HELP);
@@ -407,28 +513,27 @@ async function main(): Promise<number> {
     switch (command) {
       case "capture": {
         const content = positionals.join(" ").trim();
-        if (!content) throw new CliError("usage: latent capture <text>", 1);
+        if (!content) throw new CliError("usage: latent capture <text>");
         const fragment = app.capture(content, { source: "cli" });
-        print({ id: fragment.id, status: "captured" });
+        emit({ id: fragment.id, status: "captured" });
         return 0;
       }
 
       case "develop": {
         const fragmentId = positionals[0];
-        if (!fragmentId) throw new CliError("usage: latent develop <fragment-id>", 1);
+        if (!fragmentId) throw new CliError("usage: latent develop <fragment-id>");
         if (flags.preview === true) {
           const excludes = repeated.exclude ?? [];
           const known = new Set<string>(PROMPT_FIELDS);
           for (const name of excludes) {
             if (!known.has(name)) {
               throw new CliError(
-                `unknown --exclude field: ${name}\nexpected one of ${PROMPT_FIELDS.join(", ")}`,
-                1,
+                `unknown --exclude field: ${name}\nexpected one of ${PROMPT_FIELDS.join(", ")}\n${PREVIEW_USAGE}`,
               );
             }
           }
           const fragment = store.getFragment(fragmentId);
-          if (!fragment) throw new CliError(`fragment not found: ${fragmentId}`, 1);
+          if (!fragment) throw new CliError(`fragment not found: ${fragmentId}`, "NOT_FOUND");
           // The preview shows the exact bytes a send would carry, so it must pass
           // the same admission decision the send does, through the same core
           // seam. Skipping the write must not skip the screen: a refused
@@ -441,10 +546,9 @@ async function main(): Promise<number> {
           if (!(reconstructor instanceof ModelReconstructor)) {
             throw new CliError(
               "--preview needs a model provider: LATENT_RECONSTRUCTOR=template has no request bytes to show",
-              1,
             );
           }
-          print(
+          emit(
             reconstructor.preview(
               {
                 fragment,
@@ -461,12 +565,12 @@ async function main(): Promise<number> {
         // believe the fragment was excluded while the send still carried every
         // field, so say so instead of quietly ignoring it (#282 review).
         if ((repeated.exclude ?? []).length > 0) {
-          throw new CliError(`--exclude only applies to --preview\n${PREVIEW_USAGE}`, 1);
+          throw new CliError(`--exclude only applies to --preview\n${PREVIEW_USAGE}`);
         }
         const teamBsl = parseTeamBsl(flags);
         const result = await app.develop(fragmentId, { teamBsl });
         const first = app.nextQuestion(result.idea.id).question;
-        print({
+        emit({
           id: result.idea.id,
           status: result.idea.status,
           hypotheses: result.idea.hypotheses.map((h) => ({
@@ -488,13 +592,13 @@ async function main(): Promise<number> {
 
       case "confirm": {
         const ideaId = positionals[0];
-        if (!ideaId) throw new CliError("missing idea id", 1);
+        if (!ideaId) throw new CliError("missing idea id");
         const refute = flags.refute === true;
         const all = flags.all === true;
         const target = positionals[1];
 
         if (!all && !target) {
-          throw new CliError("usage: latent confirm <idea-id> <assumption-id> | --all", 1);
+          throw new CliError("usage: latent confirm <idea-id> <assumption-id> | --all");
         }
 
         const updated: Idea = all
@@ -505,7 +609,7 @@ async function main(): Promise<number> {
             "warning: every assumption was confirmed by a human without new evidence; this is recorded in the audit log.",
           );
         }
-        print({
+        emit({
           id: updated.id,
           assumptions: updated.assumptions.map((a) => ({
             id: a.id,
@@ -517,20 +621,20 @@ async function main(): Promise<number> {
 
       case "decide": {
         const ideaId = positionals[0];
-        if (!ideaId) throw new CliError("missing idea id", 1);
+        if (!ideaId) throw new CliError("missing idea id");
         const all = flags.all === true;
         const gateId = all ? null : positionals[1];
         const rawStatus = positionals[all ? 1 : 2] ?? "";
         const reason = typeof flags.reason === "string" ? flags.reason : null;
 
         if (!all && !gateId) {
-          throw new CliError("usage: latent decide <idea-id> <gate-id> <status>", 1);
+          throw new CliError("usage: latent decide <idea-id> <gate-id> <status>");
         }
 
         const updated = all
           ? app.decideGates(ideaId, rawStatus, { reason })
           : [app.decideGate(ideaId, gateId as string, rawStatus, { reason })];
-        print({
+        emit({
           id: ideaId,
           gates: updated.map((g) => ({
             id: g.id,
@@ -544,7 +648,7 @@ async function main(): Promise<number> {
 
       case "ask": {
         const view = app.nextQuestion(positionals[0] ?? "");
-        print({
+        emit({
           idea_id: view.idea_id,
           ready: view.ready,
           blocking: view.blocking,
@@ -555,19 +659,18 @@ async function main(): Promise<number> {
 
       case "answer": {
         const ideaId = positionals[0];
-        if (!ideaId) throw new CliError("missing idea id", 1);
+        if (!ideaId) throw new CliError("missing idea id");
         const variable = positionals[1];
         const raws = positionals.slice(2);
         if (!variable || raws.length === 0) {
           throw new CliError(
             "usage: latent answer <idea-id> <variable> <value>",
-            1,
           );
         }
         const question = findQuestion(igem.questions, variable);
         const value = parseAnswerValues(question, raws);
         const view = app.answerConstraint(ideaId, variable, value, 1);
-        print({
+        emit({
           idea_id: view.idea_id,
           variable: view.variable,
           value: view.value,
@@ -579,7 +682,7 @@ async function main(): Promise<number> {
 
       case "constraints": {
         const view = app.nextQuestion(positionals[0] ?? "");
-        print({
+        emit({
           idea_id: view.idea_id,
           state: view.state,
           blocking: view.blocking,
@@ -590,13 +693,24 @@ async function main(): Promise<number> {
 
       case "brief": {
         const ideaId = positionals[0];
-        if (!ideaId) throw new CliError("missing idea id", 1);
+        if (!ideaId) throw new CliError("missing idea id");
         const brief = await app.compileBrief(ideaId);
 
-        if (flags.format === "json") {
+        // `--format` names a document, and the document is printed as one.
+        // `--json` without a format asks for the envelope; the default stays
+        // Markdown, so a wrapped brief cannot be mistaken for a blank one.
+        const format = typeof flags.format === "string" ? flags.format : undefined;
+        if (format !== undefined && !["md", "json", "html"].includes(format)) {
+          throw new CliError(
+            `--format must be one of md, json, html, got "${format}"`,
+          );
+        }
+        if (format === "json") {
           print(brief);
-        } else if (flags.format === "html") {
+        } else if (format === "html") {
           console.log(exportBriefHtml(brief));
+        } else if (format === undefined && jsonOutput) {
+          emit(brief);
         } else {
           console.log(renderBriefMarkdown(brief));
         }
@@ -607,29 +721,34 @@ async function main(): Promise<number> {
         const sub = positionals[0];
         const file = positionals[1];
         if ((sub !== "validate" && sub !== "replay") || !file) {
-          throw new CliError("usage: latent eval <validate|replay> <file>", 1);
+          throw new CliError("usage: latent eval <validate|replay> <file>");
         }
         let raw: string;
         try {
           raw = readFileSync(resolve(file), "utf8");
         } catch {
-          throw new CliError(`replay case not found: ${file}`, 2);
+          throw new CliError(`replay case not found: ${file}`, "NOT_FOUND");
         }
         let value: unknown;
         try {
           value = JSON.parse(raw) as unknown;
         } catch {
-          throw new CliError(`replay case is not valid JSON: ${file}`, 1);
+          throw new CliError(
+            `replay case is not valid JSON: ${file}`,
+            "INVALID_JSON",
+          );
         }
         const issues = validateReplayCase(value);
         if (issues.length > 0) {
-          print({ ok: false, issues });
-          return 1;
+          throw new CliError(
+            `replay case is invalid:\n${issues.map((issue) => `  - ${issue}`).join("\n")}`,
+            "INVALID_REPLAY_CASE",
+            { issues },
+          );
         }
         const replay = value as ReplayCase;
         if (sub === "validate") {
-          print({
-            ok: true,
+          emit({
             id: replay.metadata.id,
             illustrative: replay.metadata.illustrative,
             temporal_cutoff: replay.metadata.temporal_cutoff,
@@ -644,7 +763,7 @@ async function main(): Promise<number> {
         if (flags.format === "md") {
           console.log(renderReplayMarkdown(result));
         } else {
-          print(result);
+          emit(result);
         }
         return 0;
       }
@@ -654,8 +773,14 @@ async function main(): Promise<number> {
         const claims = store.listClaims(idea.id);
         const gates = store.listGates(idea.id);
         const spec = compileSpec({ idea, claims, gates });
-        if (flags.format === "json") {
+        const format = typeof flags.format === "string" ? flags.format : undefined;
+        if (format !== undefined && !["md", "json"].includes(format)) {
+          throw new CliError(`--format must be one of md, json, got "${format}"`);
+        }
+        if (format === "json") {
           print(spec);
+        } else if (format === undefined && jsonOutput) {
+          emit(spec);
         } else {
           console.log(renderSpecMarkdown(spec));
         }
@@ -668,36 +793,44 @@ async function main(): Promise<number> {
         if (sub !== "export" || !ideaId) {
           throw new CliError(
             "usage: latent ledger export <idea-id> [--format jsonl|md]",
-            1,
           );
         }
         const idea = requireIdea(store, ideaId);
         const claims = store.listClaims(idea.id);
-        if (flags.format === "md") {
+        const format = typeof flags.format === "string" ? flags.format : undefined;
+        if (format !== undefined && !["jsonl", "md"].includes(format)) {
+          throw new CliError(
+            `--format must be one of jsonl, md, got "${format}"`,
+          );
+        }
+        if (format === "md") {
           console.log(renderLedgerMarkdown(claims));
-        } else {
+        } else if (format === "jsonl" || !jsonOutput) {
+          // JSONL stays the default document; `--json` asks for the envelope.
           for (const claim of claims) console.log(JSON.stringify(claim));
+        } else {
+          emit({ claims });
         }
         return 0;
       }
 
       case "show": {
         const id = positionals[0];
-        if (!id) throw new CliError("usage: latent show <id>", 1);
+        if (!id) throw new CliError("usage: latent show <id>");
         if (id.startsWith("frg_")) {
           const fragment = store.getFragment(id);
-          if (!fragment) throw new CliError(`fragment not found: ${id}`, 2);
-          print(fragment);
+          if (!fragment) throw new CliError(`fragment not found: ${id}`, "NOT_FOUND");
+          emit(fragment);
           return 0;
         }
         if (id.startsWith("brf_")) {
           const brief = store.getBrief(id);
-          if (!brief) throw new CliError(`brief not found: ${id}`, 2);
-          print(brief);
+          if (!brief) throw new CliError(`brief not found: ${id}`, "NOT_FOUND");
+          emit(brief);
           return 0;
         }
         const idea = requireIdea(store, id);
-        print({
+        emit({
           idea,
           claims: store.listClaims(idea.id),
           gates: store.listGates(idea.id),
@@ -715,12 +848,12 @@ async function main(): Promise<number> {
         const ownerId = ownerFlag ?? "local";
         if (sub === "search") {
           const query = positionals.slice(1).join(" ").trim();
-          if (!query) throw new CliError("usage: latent memory search <query>", 1);
+          if (!query) throw new CliError("usage: latent memory search <query>");
           const hits = store.searchMemory(
             query,
             ownerFlag === undefined ? {} : { ownerId: ownerFlag },
           );
-          print({ owner_id: ownerId, hits });
+          emit({ owner_id: ownerId, hits });
           return 0;
         }
         if (sub === "connect") {
@@ -729,12 +862,11 @@ async function main(): Promise<number> {
           if (!fromId || !toId) {
             throw new CliError(
               "usage: latent memory connect <from-id> <to-id> [--depth N]",
-              1,
             );
           }
           const rawDepth = typeof flags.depth === "string" ? Number(flags.depth) : 3;
           const depth = Number.isFinite(rawDepth) ? rawDepth : 3;
-          print(
+          emit(
             store.connectionExplanation(
               { type: nodeTypeFromId(fromId), id: fromId },
               { type: nodeTypeFromId(toId), id: toId },
@@ -744,22 +876,33 @@ async function main(): Promise<number> {
           return 0;
         }
         if (sub === "export") {
-          print(store.exportMemory({ ownerId }));
+          emit(store.exportMemory({ ownerId }));
           return 0;
         }
         if (sub === "delete") {
           const fragmentId = positionals[1];
           if (!fragmentId) {
-            throw new CliError("usage: latent memory delete <fragment-id> [--mark]", 1);
+            throw new CliError("usage: latent memory delete <fragment-id> [--mark]");
           }
           const result = store.deleteFragment(fragmentId, {
             ownerId,
             policy: flags.mark === true ? "mark" : "block",
           });
-          print(result);
-          return result.deleted ? 0 : 1;
+          if (!result.deleted) {
+            // A refusal is a failure: it belongs on stderr with the pieces a
+            // caller needs, not on stdout shaped like a result it can parse.
+            throw new CliError(
+              result.reason === "in_use"
+                ? `fragment is still referenced: ${fragmentId}`
+                : `fragment not found: ${fragmentId}`,
+              result.reason === "in_use" ? "FRAGMENT_IN_USE" : "NOT_FOUND",
+              { reason: result.reason, orphanedIdeas: result.orphanedIdeas },
+            );
+          }
+          emit(result);
+          return 0;
         }
-        throw new CliError("usage: latent memory <search|connect|export|delete>", 1);
+        throw new CliError("usage: latent memory <search|connect|export|delete>");
       }
 
       case "audit": {
@@ -770,18 +913,18 @@ async function main(): Promise<number> {
         if (sub === "retention") {
           const usage = "usage: latent audit retention [--json]";
           if (positionals.length > 1) {
-            throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`, 1);
+            throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
           }
           // JSON is the only shape; `--json` is accepted so a caller can say what
           // it wants, not because there is a human table to switch away from.
-          print(store.auditRetention({ windowDays, configured }));
+          emit(store.auditRetention({ windowDays, configured }));
           return 0;
         }
         if (sub === "purge") {
           const usage =
             "usage: latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]";
           if (positionals.length > 1) {
-            throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`, 1);
+            throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
           }
           const dryRun = flags["dry-run"] === true;
           // A purge cannot be undone, so the confirmation is a flag and not a
@@ -791,10 +934,9 @@ async function main(): Promise<number> {
             throw new CliError(
               `refusing to purge audit events without --yes\n` +
                 `run "latent audit purge --dry-run" first, then repeat with --yes\n${usage}`,
-              1,
             );
           }
-          print(
+          emit(
             store.purgeAuditEvents({
               windowDays,
               dryRun,
@@ -805,81 +947,110 @@ async function main(): Promise<number> {
         }
         throw new CliError(
           "usage: latent audit retention [--json] | latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]",
-          1,
         );
       }
 
       default:
-        throw new CliError(`unknown command: ${command}\n\n${HELP}`, 1);
+        throw new CliError(`unknown command: ${command}\n\n${HELP}`, "UNKNOWN_COMMAND");
     }
   } finally {
     store.close();
   }
 }
 
+/**
+ * One place that turns a thrown error into the failure contract: a stable code,
+ * a message, and the details a caller needs. The exit number is read back from
+ * `EXIT_BY_CODE`, so a command cannot invent one.
+ */
+interface Failure {
+  code: CliCode;
+  message: string;
+  details?: unknown;
+  /** What the human line after the code says, when it is not the message. */
+  plain?: string;
+}
+
+function failureOf(error: unknown): Failure {
+  if (error instanceof CliError) {
+    return { code: error.code, message: error.message, details: error.details };
+  }
+  if (error instanceof BriefValidationError) {
+    return {
+      code: "BRIEF_BLOCKED",
+      message: "brief blocked",
+      details: { issues: error.issues },
+    };
+  }
+  if (error instanceof SpecValidationError) {
+    return {
+      code: "SPEC_BLOCKED",
+      message: "spec blocked",
+      details: { issues: error.issues },
+    };
+  }
+  if (error instanceof ConstraintError) {
+    return {
+      code: "CONSTRAINT_BLOCKED",
+      message: "blocking constraints",
+      details: { variables: error.variables },
+    };
+  }
+  if (error instanceof ConstraintAnswerError) {
+    return { code: "INVALID_ANSWER", message: error.message };
+  }
+  if (error instanceof BiosafetyError) {
+    // The category is the machine answer; the message never echoes the term.
+    return {
+      code: "BIOSAFETY_BLOCKED",
+      message: error.message,
+      details: { category: error.verdict.category, bsl: error.verdict.bsl },
+      plain: error.verdict.category,
+    };
+  }
+  if (error instanceof TransitionError) {
+    return { code: "GATE_BLOCKED", message: `${error.code}: ${error.message}` };
+  }
+  if (error instanceof GateError) {
+    return { code: "GATE_BLOCKED", message: `${error.code}: ${error.message}` };
+  }
+  if (error instanceof ApplicationNotFoundError) {
+    return { code: "NOT_FOUND", message: error.message };
+  }
+  if (error instanceof ApplicationValidationError) {
+    return { code: "USAGE", message: error.message };
+  }
+  // An unexpected throw is not a usage error: reporting it as one told the
+  // operator to fix their command line when the fault was ours (`#324`).
+  return {
+    code: "INTERNAL",
+    message: error instanceof Error ? error.message : String(error),
+  };
+}
+
 main()
   .then((code) => process.exit(code))
   .catch((error: unknown) => {
-    if (error instanceof BriefValidationError) {
-      console.error("brief blocked:");
-      for (const issue of error.issues) console.error(`  - ${issue}`);
-      process.exit(3);
-    }
-    if (error instanceof SpecValidationError) {
-      console.error("spec blocked:");
-      for (const issue of error.issues) console.error(`  - ${issue}`);
-      process.exit(3);
-    }
-    if (error instanceof ConstraintError) {
-      console.error("blocking constraints:");
-      for (const variable of error.variables) console.error(`  - ${variable}`);
-      process.exit(3);
-    }
-    if (error instanceof ConstraintAnswerError) {
-      console.error(error.message);
-      process.exit(1);
-    }
-    if (error instanceof TransitionError) {
-      console.error(`${error.code}: ${error.message}`);
-      process.exit(3);
-    }
-    if (error instanceof GateError) {
-      console.error(`${error.code}: ${error.message}`);
-      process.exit(3);
-    }
-    if (error instanceof BiosafetyError) {
-      // Exit 1 is the shipped contract; the code is what a script keys on.
-      // The matched term and the fragment text never reach stderr.
-      if (jsonOutput) {
-        console.error(
-          JSON.stringify({
-            error: {
-              code: error.code,
-              message: error.message,
-              details: {
-                category: error.verdict.category,
-                bsl: error.verdict.bsl,
-              },
-            },
-          }),
-        );
-      } else {
-        console.error(`${error.code}: ${error.verdict.category}`);
+    const failure = failureOf(error);
+    if (jsonOutput) {
+      const envelope = {
+        ok: false,
+        command: commandName,
+        error: {
+          code: failure.code,
+          message: failure.message,
+          ...(failure.details === undefined ? {} : { details: failure.details }),
+        },
+      };
+      console.error(JSON.stringify(envelope, null, 2));
+    } else {
+      console.error(`${failure.code}: ${failure.plain ?? failure.message}`);
+      const details = failure.details as
+        | { issues?: string[]; variables?: string[] }
+        | undefined;
+      for (const line of details?.issues ?? details?.variables ?? []) {
+        console.error(`  - ${line}`);
       }
-      process.exit(1);
     }
-    if (error instanceof ApplicationNotFoundError) {
-      console.error(error.message);
-      process.exit(2);
-    }
-    if (error instanceof ApplicationValidationError) {
-      console.error(error.message);
-      process.exit(1);
-    }
-    if (error instanceof CliError) {
-      console.error(error.message);
-      process.exit(error.code);
-    }
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
+    process.exit(EXIT_BY_CODE[failure.code]);
   });
