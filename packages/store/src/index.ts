@@ -855,12 +855,26 @@ export class Store {
   transaction<T>(fn: () => T & Sync<T>): T {
     const shape = Object.prototype.toString.call(fn);
     const constructorName = (fn as { constructor?: { name?: string } }).constructor?.name;
-    if (shape === "[object AsyncFunction]" || constructorName === "AsyncFunction") {
+    const isAsync =
+      shape === "[object AsyncFunction]" ||
+      constructorName === "AsyncFunction" ||
+      shape === "[object AsyncGeneratorFunction]" ||
+      constructorName === "AsyncGeneratorFunction";
+    const isGenerator =
+      shape === "[object GeneratorFunction]" || constructorName === "GeneratorFunction";
+    if (isAsync) {
       // Refused *before* BEGIN: an async callback suspends at its first await,
       // so a check after fn() ran would roll back an empty transaction and let
       // the continuation autocommit its writes outside the lock.
       throw storeTxError(
         "transaction() does not accept an async callback: await before the write block",
+      );
+    }
+    if (isGenerator) {
+      // Same class: a generator body has not run when fn() returns, so COMMIT
+      // would fire on an empty transaction and the writes land on iteration.
+      throw storeTxError(
+        "transaction() does not accept a generator callback: run the write block directly",
       );
     }
     if (OPEN_TRANSACTIONS.has(this)) {
@@ -874,12 +888,13 @@ export class Store {
     OPEN_TRANSACTIONS.add(this);
     try {
       const result = fn();
-      // `() => T` infers `T = Promise<...>` for an async callback, and then the
-      // COMMIT below would fire before the body writes, putting them outside the
-      // lock. Refuse it instead of committing an empty transaction.
-      if (result instanceof Promise) {
+      // Second net for plain-JS callers: a returned pending value means the body
+      // deferred its writes, so COMMIT below would fire first. Test the duck type,
+      // not `instanceof Promise`, because a custom thenable is not a Promise and
+      // would otherwise commit the empty transaction and write outside the lock.
+      if (isThenable(result)) {
         throw storeTxError(
-          "transaction() does not accept a promise-returning callback: await before the write block",
+          "transaction() does not accept a thenable-returning callback: await before the write block",
         );
       }
       this.#db.exec("COMMIT");
@@ -1064,7 +1079,15 @@ export interface OutboxDelivery {
  * value does not satisfy `Sync<T>`, so a TS caller fails `tsc` instead of
  * failing at runtime. The runtime check stays, because JS callers exist.
  */
-export type Sync<T> = T extends Promise<unknown> ? never : T;
+export type Sync<T> = T extends PromiseLike<unknown> ? never : T;
+
+function isThenable(value: unknown): boolean {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
 
 function storeTxError(message: string): Error & { code: string } {
   const error = new Error(message) as Error & { code: string };

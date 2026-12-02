@@ -25,19 +25,26 @@ with `SQLITE_BUSY`.
 
 ## Decision
 
-1. **A primitive, not a convention.** `Store.transaction<T>(fn: () => T): T`
+1. **A primitive, not a convention.** `Store.transaction<T>(fn: () => T & Sync<T>): T`
    opens `BEGIN IMMEDIATE`, commits only on a clean return, and on a throw rolls
    back and rethrows the *same* error instance. Nesting throws `STORE_TX_NESTED`
    instead of silently opening a second transaction; the outer transaction stays
    usable after the rejected inner call.
-2. **The callback must be synchronous, and that is enforced.** The callback is
-   typed `() => T`, which on its own would happily infer `T = Promise<…>`. So the
-   result is checked before `COMMIT`: a thenable is refused with
-   `STORE_TX_ASYNC` and the transaction rolls back. Without that check, an
-   `async` callback commits an empty transaction and the body's writes land
-   outside the lock — the exact hole this card exists to close.
-3. **Only the block after the last `await` goes inside.** `develop`,
-   `decideGate` and `compileBrief` follow that shape; the reconstructor and
+2. **The callback must be synchronous, and that is enforced in three places.**
+   First, the callback *shape* is refused before `BEGIN`: an `async` function
+   (and an async generator) suspends at its first `await`, so a check made after
+   the callback ran would roll back an empty transaction and let the continuation
+   autocommit its writes outside the lock — the exact hole this card closes. A
+   plain generator is refused there too, because its body has not run when the
+   callback returns. Second, `Sync<T>` in the signature makes a pending return a
+   `tsc` error for TypeScript callers. Third, the returned value is tested for a
+   `then` method after the return and refused with `STORE_TX_ASYNC`, which is the
+   net for plain-JS callers; it reads the duck type rather than `instanceof
+   Promise`, so a custom thenable cannot slip through. Work that such a callback
+   already scheduled is not cancellable, and the contract says so.
+3. **Only the block after the last `await` goes inside.** The call sites that
+   adopt this shape are `develop`, `decideGate` and `compileBrief`, and they
+   ship with `#314` (merge order: this PR, then `#314`); the reconstructor and
    verifier calls stay outside the transaction.
 4. **The outbox records delivery, not truth.** The event remains the only record
    of what happened, in `events`. An `outbox` row says "this event still has to

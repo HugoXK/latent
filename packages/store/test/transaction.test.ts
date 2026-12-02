@@ -119,6 +119,37 @@ test("an async callback is refused before it runs and nothing is written", async
   }
 });
 
+test("a custom thenable and a generator callback are refused too", () => {
+  const store = new Store();
+  try {
+    const thenable = {
+      then(resolve: () => void) {
+        setTimeout(() => {
+          store.putIdea(idea);
+          resolve();
+        }, 0);
+      },
+    };
+    assert.throws(
+      () => store.transaction(() => thenable),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as Error & { code?: string }).code === "STORE_TX_ASYNC",
+      "a duck-typed thenable is refused, not only a native Promise",
+    );
+    assert.throws(
+      () => store.transaction(function* (): Generator<never, void, never> {}),
+      (error: unknown) =>
+        error instanceof Error &&
+        (error as Error & { code?: string }).code === "STORE_TX_ASYNC",
+      "a generator body has not run when the callback returns, so it is refused",
+    );
+    assert.equal(store.schemaVersion(), 5, "the connection is still usable");
+  } finally {
+    store.close();
+  }
+});
+
 test("a sync callback that returns a promise is refused, and work it already scheduled is not ours", async () => {
   const store = new Store();
   try {
