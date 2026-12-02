@@ -54,3 +54,39 @@ corpus is ingested in #39 and the replay harness (#16) is the end-to-end judge.
   are #34.
 - No learned reranker yet; reciprocal rank fusion is deliberately simple and
   auditable.
+
+## No match, weak evidence and the score floor (#172)
+
+`searchDetailed()` used to answer every query: the vector layer cosine-ranks
+*every* document, so a query the corpus says nothing about came back as a full
+page of hits, and the caller could not tell "no evidence" from "weak evidence".
+
+Two rules now decide what counts as a hit:
+
+1. **A document is evidence only when it covers a distinctive query token.** A
+   token carried by more than half the documents (`in`, `the` after the stopword
+   list) says nothing about relevance. `tokens` are filtered to the distinctive
+   ones; if every token is common, all of them are used.
+2. **The score is coverage scaled by similarity**, in `[0, 1]`:
+   `coverage * (0.5 + 0.5 * cosine)`. Coverage alone would rate a document that
+   repeats one query word as strong; cosine alone is carried by a shared common
+   word.
+
+`searchEvidence(query)` returns the classification:
+
+| field | meaning |
+|---|---|
+| `hits` | score ≥ the floor — sufficient evidence |
+| `weak` | `0 < score < floor` — the corpus mentions it, weakly |
+| `no_match` | `hits` is empty |
+| `evidence_sufficiency` | `sufficient` \| `weak` \| `none` |
+
+The floor defaults to `0.15` and is configurable per index
+(`LocalRetrievalIndex.build(..., { minScore })`) or per query
+(`{ text, minScore }`), and `LATENT_RETRIEVAL_MIN_SCORE` sets the default for a
+process. A malformed value is a refusal (`minScoreFromEnv()`), not a silent
+`0`: a gate that quietly turns itself off is worse than one that fails.
+
+A query of stopwords only, or a filter that excludes every document, is
+`no_match: true` with `evidence_sufficiency: "none"` — not an error and not a
+page of irrelevant hits.

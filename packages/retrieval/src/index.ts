@@ -29,6 +29,46 @@ export interface RetrievalQuery {
   text: string;
   filters?: Record<string, string | number | boolean>;
   limit?: number;
+  /** A hit scoring below this is weak evidence, not a hit (#172). */
+  minScore?: number;
+}
+
+/**
+ * Below this a match is weak evidence; `LATENT_RETRIEVAL_MIN_SCORE` overrides.
+ *
+ * The score is coverage of the query's distinctive vocabulary scaled into
+ * [0, 1], so the floor is comparable across corpora and embedding providers;
+ * 0.15 means "the document covers about a seventh of what was asked".
+ */
+export const DEFAULT_MIN_SCORE = 0.15;
+
+export type EvidenceSufficiency = "sufficient" | "weak" | "none";
+
+/**
+ * How much evidence a query actually found (#172). `hits` are the matches above
+ * the floor, `weak` the ones below it — kept so a caller can say "the corpus
+ * mentions this once, weakly" instead of "no evidence" or a false hit.
+ */
+export interface RetrievalEvidence {
+  hits: RetrievalHit[];
+  weak: RetrievalHit[];
+  no_match: boolean;
+  evidence_sufficiency: EvidenceSufficiency;
+}
+
+/** Read the floor from the environment; a malformed value is a refusal, not 0. */
+export function minScoreFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.LATENT_RETRIEVAL_MIN_SCORE;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_MIN_SCORE;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error(
+      `LATENT_RETRIEVAL_MIN_SCORE must be a number between 0 and 1, got "${raw}"`,
+    );
+  }
+  return value;
 }
 
 export interface RetrievalHit {
@@ -48,6 +88,13 @@ export interface LocalRetrievalIndexOptions {
   bm25?: Bm25Options;
   /** Maximum candidates from each ranking before fusion. */
   candidateLimit?: number;
+  /** Floor below which a match counts as weak evidence; default 0.15. */
+  minScore?: number;
+}
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return value > 1 ? 1 : value;
 }
 
 function snippet(text: string, tokens: string[], maxLength = 200): string {
@@ -76,6 +123,9 @@ export class LocalRetrievalIndex implements SearchProvider {
   readonly #vectors: Map<string, number[]>;
   readonly #embedding: EmbeddingProvider;
   readonly #candidateLimit: number;
+  readonly #minScore: number;
+  readonly #tokenSets: Map<string, Set<string>>;
+  readonly #documentFrequency: Map<string, number>;
 
   private constructor(
     documents: Map<string, RetrievalDocument>,
@@ -83,12 +133,18 @@ export class LocalRetrievalIndex implements SearchProvider {
     vectors: Map<string, number[]>,
     embedding: EmbeddingProvider,
     candidateLimit: number,
+    minScore: number,
+    tokenSets: Map<string, Set<string>>,
+    documentFrequency: Map<string, number>,
   ) {
     this.#documents = documents;
     this.#bm25 = bm25;
     this.#vectors = vectors;
     this.#embedding = embedding;
     this.#candidateLimit = candidateLimit;
+    this.#minScore = minScore;
+    this.#tokenSets = tokenSets;
+    this.#documentFrequency = documentFrequency;
   }
 
   static async build(
@@ -140,17 +196,41 @@ export class LocalRetrievalIndex implements SearchProvider {
       vectors.set(id, vector);
     });
 
+    // Which tokens are distinctive, and which document carries which token.
+    // A token in most documents ("in", "the" after the stopword list) says
+    // nothing about relevance, so it cannot make a document evidence (#172).
+    const tokenSets = new Map<string, Set<string>>();
+    const documentFrequency = new Map<string, number>();
+    const seen = new Map<string, Set<string>>();
+    for (const document of unique.values()) {
+      const tokens = new Set([
+        ...tokenize(document.title),
+        ...tokenize(document.text),
+      ]);
+      tokenSets.set(document.id, tokens);
+      for (const token of tokens) {
+        if (!seen.has(token)) seen.set(token, new Set());
+        seen.get(token)?.add(document.id);
+      }
+    }
+    for (const [token, ids] of seen) documentFrequency.set(token, ids.size);
+
     return new LocalRetrievalIndex(
       unique,
       bm25,
       vectors,
       embedding,
       options.candidateLimit ?? 50,
+      options.minScore ?? minScoreFromEnv(),
+      tokenSets,
+      documentFrequency,
     );
   }
 
   async searchDetailed(query: RetrievalQuery): Promise<RetrievalHit[]> {
     const tokens = tokenize(query.text);
+    // A query of stopwords only asks for nothing; it is not an error (#172).
+    if (tokens.length === 0) return [];
     const filters = query.filters ?? {};
     const allowed = new Set(
       [...this.#documents.values()]
@@ -185,29 +265,89 @@ export class LocalRetrievalIndex implements SearchProvider {
         .sort((left, right) => right[1] - left[1])
         .slice(0, this.#candidateLimit),
     );
-    const fused = fuseRanks(lexical, semantic);
+    // Every document gets a cosine rank, so an unrelated query would "match"
+    // the whole corpus. Only a positive lexical or positive cosine signal is
+    // evidence at all; the rest is not a weak hit, it is no hit (#172).
+    const lexicalEvidence = new Map([...lexical].filter(([, value]) => value > 0));
+    const semanticEvidence = new Map([...semantic].filter(([, value]) => value > 0));
+    if (lexicalEvidence.size === 0 && semanticEvidence.size === 0) return [];
+
+    const fused = fuseRanks(lexicalEvidence, semanticEvidence);
     const limit = query.limit ?? 10;
+    const documentCount = this.#documents.size;
+    // The tokens of this query that the corpus does not use everywhere: a match
+    // on "in" is not evidence, a match on "arsenic" is.
+    const distinctive = tokens.filter(
+      (token) =>
+        (this.#documentFrequency.get(token) ?? 0) <= documentCount / 2,
+    );
+    const meaningful = distinctive.length > 0 ? distinctive : tokens;
+    const coverageOf = (id: string): number => {
+      const tokenSet = this.#tokenSets.get(id);
+      if (!tokenSet) return 0;
+      let matched = 0;
+      for (const token of meaningful) if (tokenSet.has(token)) matched += 1;
+      return matched / meaningful.length;
+    };
     const ids = [...fused.keys()]
-      .sort(
-        (left, right) => (fused.get(right) ?? 0) - (fused.get(left) ?? 0),
-      )
-      .slice(0, limit);
+      .map((id) => ({ id, coverage: coverageOf(id) }))
+      .filter((candidate) => candidate.coverage > 0)
+      .sort((left, right) => {
+        const byFusion =
+          (fused.get(right.id) ?? 0) - (fused.get(left.id) ?? 0);
+        return byFusion !== 0 ? byFusion : right.coverage - left.coverage;
+      })
+      .slice(0, limit)
+      .map((candidate) => candidate.id);
 
     return ids.map((id) => {
       const document = this.#documents.get(id);
       if (!document) throw new Error(`missing retrieval document ${id}`);
+      const cosineScore = clamp01(semanticEvidence.get(id) ?? 0);
+      // Strength, normalised to [0, 1]: how much of the query's distinctive
+      // vocabulary this document covers, scaled by how close it is. Coverage
+      // alone would rate a document that repeats one query word as strong
+      // evidence; similarity alone can be carried by a shared common word.
+      const score = clamp01(coverageOf(id) * (0.5 + 0.5 * cosineScore));
       return {
         id,
         title: document.title,
         url: document.url,
         snippet: snippet(document.text, tokens),
-        score: fused.get(id) ?? 0,
+        score,
         bm25: lexical.get(id) ?? 0,
         vector: semantic.get(id) ?? 0,
         rerank: fused.get(id) ?? 0,
         metadata: document.metadata,
       };
     });
+  }
+
+  /**
+   * Search and classify what was found (#172): the hits above the floor, the
+   * weak ones below it, and whether there was no evidence at all.
+   */
+  async searchEvidence(query: RetrievalQuery): Promise<RetrievalEvidence> {
+    const minScore = query.minScore ?? this.#minScore;
+    const found = await this.searchDetailed(query);
+    const hits: RetrievalHit[] = [];
+    const weak: RetrievalHit[] = [];
+    for (const hit of found) {
+      if (hit.score >= minScore) hits.push(hit);
+      else weak.push(hit);
+    }
+    return {
+      hits,
+      weak,
+      no_match: hits.length === 0,
+      evidence_sufficiency:
+        hits.length > 0 ? "sufficient" : weak.length > 0 ? "weak" : "none",
+    };
+  }
+
+  /** The floor this index applies when a query does not name one. */
+  get minScore(): number {
+    return this.#minScore;
   }
 
   async search(query: string, limit = 10): Promise<SearchHit[]> {
