@@ -711,4 +711,169 @@ export class Store {
       constraints: one("SELECT COUNT(*) AS n FROM constraint_states"),
     };
   }
+
+  // --- audit retention ------------------------------------------------------
+
+  /**
+   * The read path: what window is in force, and which types it may ever touch.
+   * Reading it never deletes anything.
+   */
+  auditRetention(options: { windowDays?: number; configured?: boolean } = {}): AuditRetentionReport {
+    const windowDays = options.windowDays ?? AUDIT_RETENTION_DAYS_DEFAULT;
+    const purgeable = purgeableTypes(false);
+    // `retained_types` is what this store actually holds and a purge would never
+    // select — including event types nobody put on either list, which are retained
+    // because they are not purgeable. Reading the constants alone would omit them
+    // and describe a store that does not exist.
+    const present = (
+      this.#db.prepare("SELECT DISTINCT type FROM events ORDER BY type").all() as unknown as {
+        type: string;
+      }[]
+    ).map((row) => row.type);
+    return {
+      window_days: windowDays,
+      configured: options.configured === true,
+      purge: "off",
+      cutoff: auditCutoff(windowDays),
+      purgeable_types: purgeable,
+      retained_types: present.filter((type) => !purgeable.includes(type)),
+      evidence_types: [...EVIDENCE_EVENT_TYPES],
+    };
+  }
+
+  /**
+   * Rows that a purge would delete right now: older than `before`, and of a type
+   * the allowlist covers. Read-only.
+   */
+  listPurgeable(options: { before: string; includeEvidence?: boolean }): AuditPurgeRow[] {
+    const types = purgeableTypes(options.includeEvidence === true);
+    const placeholders = types.map(() => "?").join(", ");
+    return this.#db
+      .prepare(
+        `SELECT id, at, type, subject FROM events
+         WHERE at < ? AND type IN (${placeholders})
+         ORDER BY at, id`,
+      )
+      .all(options.before, ...types) as unknown as AuditPurgeRow[];
+  }
+
 }
+
+/**
+ * The audit-event retention window, in days.
+ *
+ * This constant is the single definition of the number. `docs/security.md:231-232`
+ * calls the 90-day default "part of the planned retention policy, not a running
+ * timer" — this card is where that number is proposed and implemented, so the doc
+ * sentence only becomes true once this lands.
+ *
+ * Nothing purges by itself at this commit: no timer, no startup hook. The
+ * destructive path lands in the next commit on this branch.
+ */
+export const AUDIT_RETENTION_DAYS_DEFAULT = 90;
+
+/**
+ * The largest window a caller may configure. Beyond this the cutoff arithmetic
+ * leaves the `Date` range and `auditCutoff` would throw a bare `RangeError`
+ * instead of an `AuditRetentionError`, so the bound is enforced where the value
+ * enters, not where it is used.
+ */
+export const AUDIT_RETENTION_DAYS_MAX = 36500;
+
+/**
+ * Event types a purge may delete once they are older than the window. A type that
+ * is not listed here is retained forever, and a new event type is opted in by
+ * editing this list — never by default.
+ */
+export const PURGEABLE_EVENT_TYPES = [
+  "fragment.captured",
+  "idea.developed",
+  "assumption.decided",
+  "constraint.answered",
+  "brief.compiled",
+] as const;
+
+/**
+ * Evidence-bearing event types. Deleting one of these removes the record that a
+ * decision or a refusal rests on, so they are kept unless the caller passes
+ * `includeEvidence` (`--include-evidence` on the CLI) and says so out loud.
+ */
+export const EVIDENCE_EVENT_TYPES = ["gate.decided", "biosafety.refused"] as const;
+
+export class AuditRetentionError extends Error {}
+
+export interface AuditRetentionReport {
+  window_days: number;
+  /** True when the window came from the environment; false means the default. */
+  configured: boolean;
+  /** Always "off" today: no timer, no daemon and no startup purge exist. */
+  purge: "off" | "on";
+  cutoff: string;
+  /** Event types a purge may select once they are past the cutoff. */
+  purgeable_types: string[];
+  /**
+   * Event types this store holds that a purge would never select: evidence types,
+   * and any type that is on neither list. Derived from `events`, not from the
+   * constants, so an adapter-invented type shows up instead of vanishing.
+   */
+  retained_types: string[];
+  /** The evidence allowlist itself, whether or not this store holds any of them. */
+  evidence_types: string[];
+}
+
+export interface AuditPurgeRow {
+  id: string;
+  at: string;
+  type: string;
+  subject: string;
+}
+
+export interface AuditPurgeReport {
+  window_days: number;
+  cutoff: string;
+  dry_run: boolean;
+  include_evidence: boolean;
+  by_type: Record<string, number>;
+  would_delete: number;
+  deleted: number;
+  purgeable_types: string[];
+  retained_types: string[];
+}
+
+/**
+ * Reads the retention window from the environment in exactly one place.
+ * `configured` says whether a human set it, so the CLI can report "default"
+ * instead of implying a policy somebody chose.
+ */
+export function auditRetentionDays(
+  env: Record<string, string | undefined> = process.env,
+): { windowDays: number; configured: boolean } {
+  const raw = env.LATENT_AUDIT_RETENTION_DAYS;
+  if (raw === undefined || raw.trim() === "") {
+    return { windowDays: AUDIT_RETENTION_DAYS_DEFAULT, configured: false };
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed <= 0 || parsed > AUDIT_RETENTION_DAYS_MAX) {
+    throw new AuditRetentionError(
+      `LATENT_AUDIT_RETENTION_DAYS must be a positive whole number of days, at most ${AUDIT_RETENTION_DAYS_MAX}, got ${JSON.stringify(raw)}`,
+    );
+  }
+  return { windowDays: parsed, configured: true };
+}
+
+/** The instant before which an event counts as past the window. */
+export function auditCutoff(windowDays: number, now: number = Date.now()): string {
+  if (!Number.isFinite(windowDays) || windowDays <= 0) {
+    throw new AuditRetentionError(
+      `audit retention window must be a positive number of days, got ${String(windowDays)}`,
+    );
+  }
+  return new Date(now - windowDays * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function purgeableTypes(includeEvidence: boolean): string[] {
+  return includeEvidence
+    ? [...PURGEABLE_EVENT_TYPES, ...EVIDENCE_EVENT_TYPES]
+    : [...PURGEABLE_EVENT_TYPES];
+}
+

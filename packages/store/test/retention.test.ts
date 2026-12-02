@@ -1,0 +1,183 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  AUDIT_RETENTION_DAYS_DEFAULT,
+  AUDIT_RETENTION_DAYS_MAX,
+  AuditRetentionError,
+  EVIDENCE_EVENT_TYPES,
+  PURGEABLE_EVENT_TYPES,
+  Store,
+  auditCutoff,
+  auditRetentionDays,
+} from "../src/index.js";
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.parse("2026-12-02T00:00:00.000Z");
+
+function daysAgo(days: number): string {
+  return new Date(NOW - days * DAY).toISOString();
+}
+
+// AC 3: purge is off by default. Nothing on the open path may delete a row.
+//
+// The row has to exist *before* the store opens, and the store has to be a second
+// open of the same file: `:memory:` starts empty, so writing the ancient row after
+// the constructor proves nothing about the open path. A `DELETE` in the
+// constructor is the mutation this test exists to catch.
+test("opening a store deletes nothing, however old the rows are", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-retention-"));
+  const path = join(dir, "retention.sqlite");
+  let ancient = "";
+  try {
+    const first = new Store(path);
+    try {
+      ancient = first.appendEvent("fragment.captured", "frg_ancient", {}, daysAgo(4000));
+    } finally {
+      first.close();
+    }
+
+    const reopened = new Store(path);
+    try {
+      const ids = reopened.listEvents().map((event) => event.id);
+      assert.ok(ids.includes(ancient), "a row older than the window was deleted on open");
+      assert.equal(reopened.auditRetention().purge, "off");
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// B2: `retained_types` describes this store, not just the evidence constants.
+test("retained_types lists what a purge would skip, including types on neither list", () => {
+  const store = new Store(":memory:");
+  try {
+    const evidence = store.appendEvent("gate.decided", "gate_1", {}, daysAgo(400));
+    const unknown = store.appendEvent("budget.exceeded", "budget_1", {}, daysAgo(400));
+    const purgeable = store.appendEvent("fragment.captured", "frg_1", {}, daysAgo(400));
+    const report = store.auditRetention();
+    assert.deepEqual(report.evidence_types, [...EVIDENCE_EVENT_TYPES]);
+    assert.deepEqual(report.retained_types, ["budget.exceeded", "gate.decided"]);
+    assert.ok(!report.retained_types.includes("fragment.captured"));
+    // Nothing was deleted while reporting.
+    assert.deepEqual(
+      store.listEvents().map((event) => event.id).sort(),
+      [evidence, unknown, purgeable].sort(),
+    );
+  } finally {
+    store.close();
+  }
+});
+
+// B3: the query a purge will call, with its two exclusion rules.
+test("listPurgeable selects only allowlisted types unless evidence is asked for", () => {
+  const store = new Store(":memory:");
+  try {
+    const cutoff = auditCutoff(90, NOW);
+    const oldFragment = store.appendEvent("fragment.captured", "frg_old", {}, daysAgo(400));
+    const oldIdea = store.appendEvent("idea.developed", "idea_old", {}, daysAgo(400));
+    const oldGate = store.appendEvent("gate.decided", "gate_old", {}, daysAgo(400));
+    const oldUnknown = store.appendEvent("budget.exceeded", "budget_old", {}, daysAgo(400));
+    const fresh = store.appendEvent("fragment.captured", "frg_fresh", {}, daysAgo(2));
+
+    const byDefault = store.listPurgeable({ before: cutoff }).map((row) => row.id);
+    assert.deepEqual(byDefault, [oldIdea, oldFragment].sort());
+
+    const withEvidence = store
+      .listPurgeable({ before: cutoff, includeEvidence: true })
+      .map((row) => row.id);
+    assert.deepEqual(withEvidence, [oldGate, oldIdea, oldFragment].sort());
+
+    // An unlisted type is never selected, with or without evidence.
+    assert.ok(!byDefault.includes(oldUnknown));
+    assert.ok(!withEvidence.includes(oldUnknown));
+    // A row inside the window is never selected, and nothing was deleted.
+    assert.ok(!byDefault.includes(fresh));
+    assert.equal(store.listEvents().length, 5);
+  } finally {
+    store.close();
+  }
+});
+
+test("an event exactly at the cutoff is not past the window", () => {
+  const store = new Store(":memory:");
+  try {
+    const edge = store.appendEvent("fragment.captured", "frg_edge", {}, "2026-09-03T00:00:00.000Z");
+    assert.deepEqual(store.listPurgeable({ before: auditCutoff(90, NOW) }), []);
+    const events = store.listEvents();
+    assert.equal(events.length, 1);
+    assert.equal(events.at(0)?.id, edge);
+  } finally {
+    store.close();
+  }
+});
+
+test("the retention read path reports the proposed window and deletes nothing", () => {
+  const store = new Store(":memory:");
+  try {
+    const old = store.appendEvent("fragment.captured", "frg_old", {}, daysAgo(400));
+    const fresh = store.appendEvent("fragment.captured", "frg_new", {}, daysAgo(2));
+    const report = store.auditRetention();
+    assert.equal(report.window_days, AUDIT_RETENTION_DAYS_DEFAULT);
+    assert.equal(report.window_days, 90);
+    assert.equal(report.configured, false);
+    assert.equal(report.purge, "off");
+    assert.deepEqual(report.purgeable_types, [...PURGEABLE_EVENT_TYPES]);
+    assert.deepEqual(report.evidence_types, [...EVIDENCE_EVENT_TYPES]);
+    assert.deepEqual(report.retained_types, []);
+    assert.deepEqual(store.listEvents().map((event) => event.id).sort(), [old, fresh].sort());
+  } finally {
+    store.close();
+  }
+});
+
+test("a configured window is reported as configured", () => {
+  const store = new Store(":memory:");
+  try {
+    const report = store.auditRetention({ windowDays: 30, configured: true });
+    assert.equal(report.window_days, 30);
+    assert.equal(report.configured, true);
+    assert.equal(report.purge, "off");
+  } finally {
+    store.close();
+  }
+});
+
+test("the window is read from the environment in one place", () => {
+  assert.deepEqual(auditRetentionDays({}), {
+    windowDays: AUDIT_RETENTION_DAYS_DEFAULT,
+    configured: false,
+  });
+  assert.deepEqual(auditRetentionDays({ LATENT_AUDIT_RETENTION_DAYS: "" }), {
+    windowDays: 90,
+    configured: false,
+  });
+  assert.deepEqual(auditRetentionDays({ LATENT_AUDIT_RETENTION_DAYS: "   " }), {
+    windowDays: 90,
+    configured: false,
+  });
+  assert.deepEqual(auditRetentionDays({ LATENT_AUDIT_RETENTION_DAYS: "30" }), {
+    windowDays: 30,
+    configured: true,
+  });
+});
+
+test("an unusable window is refused instead of silently defaulting", () => {
+  for (const raw of ["0", "-5", "1.5", "ninety", String(AUDIT_RETENTION_DAYS_MAX + 1)]) {
+    assert.throws(
+      () => auditRetentionDays({ LATENT_AUDIT_RETENTION_DAYS: raw }),
+      AuditRetentionError,
+      `window ${JSON.stringify(raw)} was accepted`,
+    );
+  }
+});
+
+test("the cutoff is exactly one window before now", () => {
+  assert.equal(auditCutoff(90, NOW), "2026-09-03T00:00:00.000Z");
+  assert.equal(auditCutoff(1, NOW), "2026-12-01T00:00:00.000Z");
+  assert.throws(() => auditCutoff(0), AuditRetentionError);
+});
