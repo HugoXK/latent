@@ -54,6 +54,8 @@ export interface RetrievalEvidence {
   weak: RetrievalHit[];
   no_match: boolean;
   evidence_sufficiency: EvidenceSufficiency;
+  /** Ranked candidates thrown away because they name no snapshot (#174). */
+  dropped_without_snapshot: number;
 }
 
 /** Read the floor from the environment; a malformed value is a refusal, not 0. */
@@ -76,6 +78,11 @@ export interface RetrievalHit {
   title: string;
   url: string;
   snippet: string;
+  /**
+   * The snapshot the text was read from (#174). A hit without one names text
+   * nobody can re-read, so it is dropped rather than returned.
+   */
+  snapshot_hash: string;
   score: number;
   bm25: number;
   vector: number;
@@ -228,9 +235,15 @@ export class LocalRetrievalIndex implements SearchProvider {
   }
 
   async searchDetailed(query: RetrievalQuery): Promise<RetrievalHit[]> {
+    return (await this.#rank(query)).hits;
+  }
+
+  async #rank(
+    query: RetrievalQuery,
+  ): Promise<{ hits: RetrievalHit[]; dropped: number }> {
     const tokens = tokenize(query.text);
     // A query of stopwords only asks for nothing; it is not an error (#172).
-    if (tokens.length === 0) return [];
+    if (tokens.length === 0) return { hits: [], dropped: 0 };
     const filters = query.filters ?? {};
     const allowed = new Set(
       [...this.#documents.values()]
@@ -241,7 +254,7 @@ export class LocalRetrievalIndex implements SearchProvider {
         )
         .map((document) => document.id),
     );
-    if (allowed.size === 0) return [];
+    if (allowed.size === 0) return { hits: [], dropped: 0 };
 
     const lexical = new Map(
       [...this.#bm25.score(tokens)]
@@ -270,7 +283,9 @@ export class LocalRetrievalIndex implements SearchProvider {
     // evidence at all; the rest is not a weak hit, it is no hit (#172).
     const lexicalEvidence = new Map([...lexical].filter(([, value]) => value > 0));
     const semanticEvidence = new Map([...semantic].filter(([, value]) => value > 0));
-    if (lexicalEvidence.size === 0 && semanticEvidence.size === 0) return [];
+    if (lexicalEvidence.size === 0 && semanticEvidence.size === 0) {
+      return { hits: [], dropped: 0 };
+    }
 
     const fused = fuseRanks(lexicalEvidence, semanticEvidence);
     const limit = query.limit ?? 10;
@@ -297,12 +312,21 @@ export class LocalRetrievalIndex implements SearchProvider {
           (fused.get(right.id) ?? 0) - (fused.get(left.id) ?? 0);
         return byFusion !== 0 ? byFusion : right.coverage - left.coverage;
       })
-      .slice(0, limit)
       .map((candidate) => candidate.id);
+    // A hit without a snapshot names text nobody can re-read, so it is dropped
+    // before the limit is applied: a page of five must not become three (#174).
+    const withSnapshot = ids.filter((id) => {
+      const document = this.#documents.get(id);
+      return typeof document?.snapshot_hash === "string" && document.snapshot_hash.length > 0;
+    });
+    const dropped = ids.length - withSnapshot.length;
+    const page = withSnapshot.slice(0, limit);
 
-    return ids.map((id) => {
+    const hits = page.map((id): RetrievalHit => {
       const document = this.#documents.get(id);
       if (!document) throw new Error(`missing retrieval document ${id}`);
+      const snapshotHash = document.snapshot_hash;
+      if (!snapshotHash) throw new Error(`missing snapshot for ${id}`);
       const cosineScore = clamp01(semanticEvidence.get(id) ?? 0);
       // Strength, normalised to [0, 1]: how much of the query's distinctive
       // vocabulary this document covers, scaled by how close it is. Coverage
@@ -319,8 +343,10 @@ export class LocalRetrievalIndex implements SearchProvider {
         vector: semantic.get(id) ?? 0,
         rerank: fused.get(id) ?? 0,
         metadata: document.metadata,
+        snapshot_hash: snapshotHash,
       };
     });
+    return { hits, dropped };
   }
 
   /**
@@ -329,7 +355,7 @@ export class LocalRetrievalIndex implements SearchProvider {
    */
   async searchEvidence(query: RetrievalQuery): Promise<RetrievalEvidence> {
     const minScore = query.minScore ?? this.#minScore;
-    const found = await this.searchDetailed(query);
+    const { hits: found, dropped } = await this.#rank(query);
     const hits: RetrievalHit[] = [];
     const weak: RetrievalHit[] = [];
     for (const hit of found) {
@@ -342,6 +368,7 @@ export class LocalRetrievalIndex implements SearchProvider {
       no_match: hits.length === 0,
       evidence_sufficiency:
         hits.length > 0 ? "sufficient" : weak.length > 0 ? "weak" : "none",
+      dropped_without_snapshot: dropped,
     };
   }
 
@@ -350,14 +377,27 @@ export class LocalRetrievalIndex implements SearchProvider {
     return this.#minScore;
   }
 
-  async search(query: string, limit = 10): Promise<SearchHit[]> {
-    const hits = await this.searchDetailed({ text: query, limit });
-    return hits.map((hit) => ({
-      id: hit.id,
-      title: hit.title,
-      url: hit.url,
-      snippet: hit.snippet,
-    }));
+  /**
+   * The port-compatible call: only evidence at or above the floor is returned,
+   * so a query the corpus says nothing about answers with an empty page (#172).
+   * `searchDetailed` is the raw ranking; `searchEvidence` keeps the weak ones.
+   */
+  async search(
+    query: string,
+    limitOrOptions: number | { limit?: number; minScore?: number } = 10,
+  ): Promise<SearchHit[]> {
+    const options =
+      typeof limitOrOptions === "number" ? { limit: limitOrOptions } : limitOrOptions;
+    const minScore = options.minScore ?? this.#minScore;
+    const { hits } = await this.#rank({ text: query, limit: options.limit ?? 10 });
+    return hits
+      .filter((hit) => hit.score >= minScore)
+      .map((hit) => ({
+        id: hit.id,
+        title: hit.title,
+        url: hit.url,
+        snippet: hit.snippet,
+      }));
   }
 }
 

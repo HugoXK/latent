@@ -5,7 +5,15 @@ import {
   LocalRetrievalIndex,
   minScoreFromEnv,
 } from "../src/index.js";
+import { hashContent } from "@latent/core";
 import type { EmbeddingProvider, RetrievalDocument } from "../src/index.js";
+
+// #174: a hit without a snapshot is not evidence, so a test document needs one.
+function withSnapshot(
+  document: Omit<RetrievalDocument, "snapshot_hash">,
+): RetrievalDocument {
+  return { ...document, snapshot_hash: hashContent(document.text) };
+}
 
 // #172: retrieval used to answer every query. The vector layer cosine-ranks
 // every document, so a zero-overlap query came back with a full page of hits and
@@ -26,7 +34,7 @@ const documents: RetrievalDocument[] = [
     url: "https://example.org/lead",
     metadata: { vertical: "igem" },
   },
-];
+].map(withSnapshot);
 
 test("a zero-overlap query returns no hits", async () => {
   const index = await LocalRetrievalIndex.build(documents);

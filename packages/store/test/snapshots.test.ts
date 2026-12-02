@@ -4,7 +4,13 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SnapshotIntegrityError, createSnapshot, hashContent } from "@latent/core";
+import {
+  SnapshotIntegrityError,
+  compileBrief,
+  createSnapshot,
+  hashContent,
+} from "@latent/core";
+import type { Claim, Idea } from "@latent/core";
 import { Store } from "../src/index.js";
 
 // #174: `SnapshotStore` lived in a Map, so a claim's `snapshot_hash` pointed at
@@ -132,6 +138,89 @@ test("a snapshot without a title reads back with a null title", () => {
     store.putSnapshot(snapshot);
     const read = store.getSnapshot(snapshot.hash);
     assert.equal(read?.title, null);
+  } finally {
+    store.close();
+  }
+});
+
+const NOW = "2026-12-02T00:00:00.000Z";
+
+function boundClaim(index: number, hash: string, url: string): Claim {
+  return {
+    id: `clm_expand000${index}`,
+    text: `claim number ${index}`,
+    status: "verified",
+    confidence: 0.8,
+    confidence_basis: "A",
+    sources: [
+      { kind: "paper", url, span: `the span for claim ${index}`, accessed_at: NOW, snapshot_hash: hash },
+    ],
+    schema_version: "1.0.0",
+  };
+}
+
+test("every verified claim in a compiled brief resolves its snapshot", () => {
+  const store = new Store();
+  try {
+    const contents = [
+      "arsenic in drinking water: 12 ug/L",
+      "lead in soil: 40 mg/kg",
+      "cadmium in rice: 0.2 mg/kg",
+    ];
+    const snapshots = contents.map((content, index) =>
+      createSnapshot({
+        content,
+        url: `https://example.org/source-${index}`,
+        fetched_at: NOW,
+      }),
+    );
+    for (const snapshot of snapshots) store.putSnapshot(snapshot);
+    const claims = snapshots.map((snapshot, index) =>
+      boundClaim(index + 1, snapshot.hash, snapshot.url),
+    );
+
+    const idea: Idea = {
+      id: "idea_expand0001",
+      version: 1,
+      title: "soil biosensor",
+      one_liner: "a soil biosensor for heavy metals",
+      status: "viable",
+      hypotheses: [
+        {
+          id: "hyp_1",
+          variant: "conservative",
+          statement: "use the community as a whole-cell sensor",
+          confidence: 0.4,
+          confidence_basis: "C",
+        },
+      ],
+      assumptions: [],
+      claims: claims.map((claim) => claim.id),
+      open_questions: [],
+      schema_version: "1.0.0",
+    };
+    store.putIdea(idea);
+    store.putClaims(idea.id, claims);
+
+    const brief = compileBrief({ idea, claims, gates: [], now: NOW });
+    assert.equal(brief.evidence.length, 3);
+
+    const expanded = brief.evidence.map((claimId) => {
+      const stored = store.listClaims(idea.id).find((claim) => claim.id === claimId);
+      assert.ok(stored, `claim ${claimId} must be readable back`);
+      const source = stored.sources[0];
+      assert.ok(source?.snapshot_hash, "a verified claim keeps its snapshot binding");
+      const snapshot = store.getSnapshot(source.snapshot_hash);
+      assert.ok(snapshot, `snapshot ${source.snapshot_hash} must resolve`);
+      return snapshot;
+    });
+    assert.deepEqual(
+      expanded.map((snapshot) => snapshot.content),
+      contents,
+    );
+    for (const snapshot of expanded) {
+      assert.equal(hashContent(snapshot.content), snapshot.hash);
+    }
   } finally {
     store.close();
   }

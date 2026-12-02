@@ -2,6 +2,39 @@ import { applyVerification, spanHash } from "./verifier.js";
 import type { ClaimVerification, ClaimVerifier } from "./verifier.js";
 import type { Claim, Source } from "./types.js";
 
+/**
+ * A verified claim cited a source the version cannot resolve (#174). The version
+ * is the thing a later read re-checks, so a source without a snapshot would make
+ * "the same text" unprovable from the first day.
+ */
+export class SnapshotRequiredError extends Error {
+  readonly code = "SNAPSHOT_REQUIRED";
+
+  constructor(
+    readonly claim_id: string,
+    readonly url: string,
+  ) {
+    super(
+      `SNAPSHOT_REQUIRED: verified claim ${claim_id} cites ${url} without a snapshot_hash`,
+    );
+    this.name = "SnapshotRequiredError";
+  }
+}
+
+/**
+ * Refuse a verified claim whose sources cannot be resolved to a snapshot. An
+ * `inferred` or `unknown` claim may still carry an unresolved source: it never
+ * claimed to be evidence.
+ */
+export function requireSnapshots(claim: Claim): void {
+  if (claim.status !== "verified") return;
+  for (const source of claim.sources) {
+    if (!source.snapshot_hash) {
+      throw new SnapshotRequiredError(claim.id, source.url);
+    }
+  }
+}
+
 export interface ClaimSourceSnapshot {
   kind: Source["kind"];
   url: string;
@@ -31,6 +64,7 @@ export function snapshotClaim(
   claim: Claim,
   now = new Date().toISOString(),
 ): ClaimSnapshot {
+  requireSnapshots(claim);
   const sources = claim.sources.map((source) => ({
     kind: source.kind,
     url: source.url,

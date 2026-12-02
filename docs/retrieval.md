@@ -80,6 +80,7 @@ Two rules now decide what counts as a hit:
 | `weak` | `0 < score < floor` — the corpus mentions it, weakly |
 | `no_match` | `hits` is empty |
 | `evidence_sufficiency` | `sufficient` \| `weak` \| `none` |
+| `dropped_without_snapshot` | ranked candidates thrown away because they name no snapshot (#174) |
 
 The floor defaults to `0.15` and is configurable per index
 (`LocalRetrievalIndex.build(..., { minScore })`) or per query
@@ -90,3 +91,17 @@ process. A malformed value is a refusal (`minScoreFromEnv()`), not a silent
 A query of stopwords only, or a filter that excludes every document, is
 `no_match: true` with `evidence_sufficiency: "none"` — not an error and not a
 page of irrelevant hits.
+
+## A hit must name its snapshot (#174)
+
+Every `RetrievalHit` carries `snapshot_hash`. A document that has none is dropped
+**before** the result is paginated, and the drop is counted in
+`dropped_without_snapshot`, so a page of five does not silently become three. A
+quote nobody can re-read is not evidence; the ingestion path already binds every
+corpus document to a snapshot, so a missing hash means the document did not come
+through ingestion.
+
+`search(query, limit)` is the port-compatible call and applies the floor as well:
+below-floor candidates are not returned. `search(query, { limit, minScore })` takes
+an explicit floor for one call. `searchDetailed` stays the raw ranking for a
+caller that wants to classify the results itself.

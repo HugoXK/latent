@@ -55,6 +55,26 @@ a mismatch it throws `SnapshotIntegrityError` with `code:
 the text anyway would let a stale row be cited as the snapshot the claim named;
 failing closed is the only answer that keeps the hash meaningful.
 
+### A hit and a claim version must name their snapshot
+
+Two more surfaces were unbound and are not any more:
+
+- `RetrievalHit.snapshot_hash` is now required. A document that has no snapshot
+  is dropped **before** pagination and counted in
+  `dropped_without_snapshot`, so a page of five does not quietly become three.
+  The ingestion path already binds every corpus document, so a missing hash means
+  the document did not come through ingestion.
+- `snapshotClaim()` calls `requireSnapshots()` first. A `verified` claim whose
+  source has no `snapshot_hash` throws `SNAPSHOT_REQUIRED`, naming the claim and
+  the URL; an `inferred` or `unknown` claim may still carry an unresolved source,
+  because it never claimed to be evidence. The version is what a later read
+  re-checks, so a source that cannot be resolved from the first day makes the
+  whole re-check theatre.
+
+`compileBrief` resolves each verified claim's snapshot straight from the store:
+`brief.evidence` names the claims, and each claim's source hash is a lookup that
+either returns the exact text or throws `SNAPSHOT_HASH_MISMATCH`.
+
 ## Alternatives
 
 - **Keep the cache in memory and re-fetch on restart.** Rejected: a brief
