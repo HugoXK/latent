@@ -2,7 +2,19 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-type JsonSchema = {
+/**
+ * The subset of JSON Schema this generator reads. The set is closed: `oneOf`,
+ * `anyOf`, `allOf`, `if` and `then` are **deliberately absent** from this type
+ * (`#259`). Reading one of them is a `TS2339`, and writing one into a literal is
+ * a `TS2353` — the same five keys `UNSUPPORTED_CONSTRUCTS` rejects at runtime,
+ * so a reader of the type and a reader of the enforcement point see one list.
+ * Do not add them back as `?: unknown` (that deletes the only signal) or as
+ * `?: never` (the read side goes silent, and the `@ts-expect-error` pin in
+ * `packages/core/test/schema-types-closed-set.test-d.ts` becomes an unused
+ * directive). Extending the generator means adding the construct to this type
+ * and to `UNSUPPORTED_CONSTRUCTS` together.
+ */
+export type JsonSchema = {
   $id?: string;
   title?: string;
   type?: string | string[];
@@ -15,6 +27,9 @@ type JsonSchema = {
   $defs?: Record<string, JsonSchema>;
   additionalProperties?: boolean | JsonSchema;
 };
+
+/** The constructs `tsType` refuses to render, in the order it checks them. */
+export const UNSUPPORTED_CONSTRUCTS = ["oneOf", "anyOf", "allOf", "if", "then"] as const;
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SCHEMA_DIR = join(ROOT, "data/schemas");
@@ -72,7 +87,7 @@ function primitive(
 }
 
 function tsType(schema: JsonSchema, ctx: Context, depth = 0): string {
-  const unsupported = ["oneOf", "anyOf", "allOf", "if", "then"].find((word) =>
+  const unsupported = UNSUPPORTED_CONSTRUCTS.find((word) =>
     Object.prototype.hasOwnProperty.call(schema, word),
   );
   if (unsupported) {
