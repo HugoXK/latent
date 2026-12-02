@@ -748,6 +748,13 @@ export class Store {
   /**
    * Rows that a purge would delete right now: older than `before`, and of a type
    * the allowlist covers. Read-only.
+   *
+   * `at` is caller-supplied text and the column is TEXT, so comparing it to the
+   * cutoff as strings would order instants by their spelling: an event at
+   * `2026-09-02T22:00:00.000-05:00` is an hour *after* a
+   * `2026-09-03T00:00:00.000Z` cutoff and sorts before it. `julianday()` compares
+   * moments; an `at` it cannot parse yields NULL, which does not match `<`, so a
+   * malformed timestamp is retained rather than purged (fail-closed).
    */
   listPurgeable(options: { before: string; includeEvidence?: boolean }): AuditPurgeRow[] {
     const types = purgeableTypes(options.includeEvidence === true);
@@ -755,7 +762,7 @@ export class Store {
     return this.#db
       .prepare(
         `SELECT id, at, type, subject FROM events
-         WHERE at < ? AND type IN (${placeholders})
+         WHERE julianday(at) < julianday(?) AND type IN (${placeholders})
          ORDER BY at, id`,
       )
       .all(options.before, ...types) as unknown as AuditPurgeRow[];
@@ -764,10 +771,12 @@ export class Store {
   /**
    * Delete the events a purge selects and the outbox copy of each, in one
    * `transaction()`: a deleted event and the payload that proved it go together
-   * or not at all. `outbox.id` is the event id and no foreign key cascades, so
-   * the delivery row is deleted explicitly; `delivered_at` is not consulted,
-   * because an acked row describes a purged event no less than a pending one
-   * (#283).
+   * or not at all. No foreign key cascades, so the delivery row is deleted
+   * explicitly — by `event_id`, the column that means "the event this payload
+   * proves", because `outbox.id = event_id` is only `enqueueOutbox()`'s
+   * convention and the schema declares the two columns independently.
+   * `delivered_at` is not consulted, because an acked row describes a purged
+   * event no less than a pending one (#283).
    *
    * `dryRun` reports the same selection and deletes nothing. This is the only
    * destructive path in the store: nothing calls it on open, and no timer or
@@ -800,7 +809,9 @@ export class Store {
         // The payload first, then the row it describes. Both are inside the
         // transaction, so a crash between them cannot leave one without the
         // other, and a rolled-back purge leaves neither gone.
-        this.#db.prepare(`DELETE FROM outbox WHERE id IN (${placeholders})`).run(...ids);
+        this.#db
+          .prepare(`DELETE FROM outbox WHERE event_id IN (${placeholders})`)
+          .run(...ids);
         const result = this.#db
           .prepare(`DELETE FROM events WHERE id IN (${placeholders})`)
           .run(...ids);

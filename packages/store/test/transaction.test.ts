@@ -424,10 +424,23 @@ test("compileBrief does not advance the idea when brief.compiled cannot be writt
     const second = application(path);
     try {
       const before = second.store.listEvents().length;
+      // `drainOutbox()` is not empty here: the events this test wrote before the
+      // failure are pending. The debt is that no row *for the rolled-back
+      // brief.compiled work* may outlive it, so capture the set and compare.
+      const outboxBefore = second.store.drainOutbox().map((row) => row.id);
       await assert.rejects(() => second.app.compileBrief(idea.id), /injected/);
       assert.equal(second.store.getIdea(idea.id)?.version, versionBefore);
       assert.equal(second.store.getBriefByIdea(idea.id), null);
       assert.equal(second.store.listEvents().length, before);
+      assert.deepEqual(
+        second.store.drainOutbox().map((row) => row.id),
+        outboxBefore,
+        "the rolled-back compileBrief drained a delivery row",
+      );
+      assert.ok(
+        !second.store.drainOutbox().some((row) => row.type === "claims.verified"),
+        "the claims.verified delivery row survived a rolled-back compileBrief",
+      );
     } finally {
       second.store.close();
     }
