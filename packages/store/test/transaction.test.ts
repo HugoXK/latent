@@ -116,7 +116,7 @@ test("an async callback is refused before it runs and nothing is written", async
     assert.equal(reachedAfterAwait, false, "the refused callback never resumed");
     assert.equal(store.getIdea(idea.id), null, "the async body's write never happened");
     assert.equal(store.listEvents(idea.id).length, 0, "no event was autocommitted");
-    assert.equal(store.schemaVersion(), 6, "the connection is still usable");
+    assert.equal(store.schemaVersion(), 7, "the connection is still usable");
   } finally {
     store.close();
   }
@@ -147,7 +147,7 @@ test("a custom thenable and a generator callback are refused too", () => {
         (error as Error & { code?: string }).code === "STORE_TX_ASYNC",
       "a generator body has not run when the callback returns, so it is refused",
     );
-    assert.equal(store.schemaVersion(), 6, "the connection is still usable");
+    assert.equal(store.schemaVersion(), 7, "the connection is still usable");
   } finally {
     store.close();
   }
@@ -173,7 +173,7 @@ test("a sync callback that returns a promise is refused, and work it already sch
     // it, so the contract is "refused", not "cancelled". The await case above is the
     // one that must leave nothing behind, and the type pin stops it at compile time.
     await new Promise((resolve) => setTimeout(resolve, 60));
-    assert.equal(store.schemaVersion(), 6, "the connection is still usable after the refusal");
+    assert.equal(store.schemaVersion(), 7, "the connection is still usable after the refusal");
   } finally {
     store.close();
   }
@@ -225,7 +225,7 @@ test("state and outbox row are one transaction: a rollback leaves the outbox emp
   }
 });
 
-test("a v4 database migrates to v6 with its rows intact and an empty outbox", () => {
+test("a v4 database migrates to v7 with its rows intact and an empty outbox", () => {
   const dir = mkdtempSync(join(tmpdir(), "latent-159-"));
   const path = join(dir, "v4.sqlite");
   try {
@@ -240,12 +240,14 @@ test("a v4 database migrates to v6 with its rows intact and an empty outbox", ()
     // build just created and the test would be asserting a shape it never had.
     raw.exec("ALTER TABLE model_usage DROP COLUMN provider_host");
     raw.exec("ALTER TABLE model_usage DROP COLUMN seed");
+    // #174's snapshots table is v7; a v4 database never had it.
+    raw.exec("DROP TABLE IF EXISTS snapshots");
     raw.exec("PRAGMA user_version = 4");
     raw.close();
 
     const migrated = new Store(path);
     try {
-      assert.equal(migrated.schemaVersion(), 6);
+      assert.equal(migrated.schemaVersion(), 7);
       assert.equal(migrated.getIdea(idea.id)?.id, idea.id, "the old idea row survived");
       assert.equal(migrated.listEvents(idea.id).length, 1, "the old event row survived");
       assert.deepEqual(migrated.drainOutbox(), [], "history is not backfilled into the outbox");
@@ -257,10 +259,10 @@ test("a v4 database migrates to v6 with its rows intact and an empty outbox", ()
   }
 });
 
-test("a new database reports schema version 6", () => {
+test("a new database reports schema version 7", () => {
   const store = new Store();
   try {
-    assert.equal(store.schemaVersion(), 6);
+    assert.equal(store.schemaVersion(), 7);
   } finally {
     store.close();
   }

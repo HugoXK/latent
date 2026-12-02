@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/index.js";
 
-test("a new database carries the provider columns at schema version 6", () => {
+test("a new database carries the provider columns at schema version 7", () => {
   const store = new Store(":memory:");
   try {
-    assert.equal(store.schemaVersion(), 6);
+    assert.equal(store.schemaVersion(), 7);
     assert.deepEqual(store.listModelUsage(), []);
   } finally {
     store.close();
@@ -82,12 +82,14 @@ test("a v4 database is backfilled as unknown rather than given a made-up identit
     const raw = new DatabaseSync(path);
     raw.exec("ALTER TABLE model_usage DROP COLUMN provider_host");
     raw.exec("ALTER TABLE model_usage DROP COLUMN seed");
+    // #174's snapshots table is v7; a v4 database never had it.
+    raw.exec("DROP TABLE IF EXISTS snapshots");
     raw.exec("PRAGMA user_version = 4");
     raw.close();
 
     const upgraded = new Store(path);
     try {
-      assert.equal(upgraded.schemaVersion(), 6);
+      assert.equal(upgraded.schemaVersion(), 7);
       const rows = upgraded.listModelUsage({ jobId: "job_old" });
       assert.equal(rows.length, 1);
       assert.equal(rows[0]?.provider_host, "unknown");
