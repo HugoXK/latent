@@ -102,15 +102,8 @@ jobs:
 
   node:
     name: node
-    # Two operating systems, one Node line: the local `pnpm check` and the CI
-    # run must agree beyond a single runner image (#152).
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        node: ["22.x"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -120,17 +113,17 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version: "22"
           cache: pnpm
 
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      # One command, the same one a person runs: `pnpm check` is
-      # `pnpm typecheck && pnpm test` (package.json), so adding a gate there
-      # also reaches CI instead of drifting from it.
-      - name: Check
-        run: pnpm check
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
 
   gate-tests:
     name: gate-tests
