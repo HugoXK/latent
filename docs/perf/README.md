@@ -34,23 +34,26 @@ Wall-clock numbers from a CI runner are noise. The report records them; the
 over its budget raises `PERF_BUDGET_EXCEEDED` naming the stage, the p95 and the
 budget.
 
-Budgets live in `packages/core/test/support/perf-budgets.ts` with the date and
-commit they were measured on. A later pull request may tighten one. Loosening one
-is a decision, and the pull request that does it states why.
+Budgets live in `packages/core/test/support/perf-budgets.ts`. The measured p95s
+each ceiling was set above, with the commit and the role that ran each run, are in
+[`baseline-2026-12-02.md`](baseline-2026-12-02.md); a `data/runtime` report is
+git-ignored and is not cited as evidence. A later pull request may tighten one.
+Loosening one is a decision, and the pull request that does it states why.
 
-The current ceilings are absolute, not a multiple of one machine's p95. The same
-stage varies by more than 5× across the machines that run this bench — one
-recorded leg measured `retrieval/1000` p95 at 7.3 ms, a reviewer measured
-37.6 ms p50 / 69.8 ms p95 for the same corpus. A
-2×-of-local-p95 budget would therefore fail on runner noise rather than on a
-regression. The price is detection power: each ceiling is between about 6.5× and
-19× the slowest p95 measured so far — 6.5× for `develop`, 7.2× for
-`retrieval/1000`, 19× for `retrieval/10` — so this budget catches only a
-regression larger than that. On `retrieval/1000` a 10× regression of the 7.3 ms
-leg is ~73 ms, well under the 500 ms ceiling; the ceiling only trips once the
-regression is ~7× of the slowest measured leg (~70 ms). It is a coarse regression
-tripwire, not a performance sensor. The measured p95s behind those ratios, with
-the machine and commit of each run, are in
-[`baseline-2026-12-02.md`](baseline-2026-12-02.md). Tightening a ceiling needs
-the variance measured on each leg first, which is why it is left to a later
-change.
+The current ceilings are absolute, not a multiple of one host's p95. The same
+stage varies by more than 5× across the hosts that run this bench — one recorded
+leg measured `retrieval/1000` p95 at 7.3 ms, a reviewer measured 37.6 ms p50 /
+69.8 ms p95 for the same corpus, and a loaded host produced a 143.1 ms `develop`
+p95. A 2×-of-local-p95 budget would therefore fail on host noise rather than on a
+regression. The price is detection power: against the slowest p95 observed for
+each stage, the floor is about 1.7× for `develop`, 4.2× for `capture`, 7.2× for
+`retrieval/1000` and up to 19× for `retrieval/10`, so a regression smaller than
+that is not caught. On `retrieval/1000` a 10× regression of the 7.3 ms leg is
+~73 ms, well under the 500 ms ceiling; the ceiling only trips near 7× of the
+slowest observed leg. `develop` is the tightest: 250 ms sits 1.7× above a
+143.1 ms observation, and stays there because a ceiling near that observation
+would trip on the same host noise; the accepted cost is that a `develop`
+regression from its typical 21–43 ms to anything below 250 ms is not caught. It
+is a coarse regression tripwire, not a performance sensor. Tightening a ceiling
+needs a pinned host and the variance measured on each leg first, which is why it
+is left to a later change.

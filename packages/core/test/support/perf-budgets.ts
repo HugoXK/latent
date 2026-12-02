@@ -5,7 +5,7 @@
  * `pnpm bench:baseline` and go in a report; the *decision* is made here against
  * timings supplied by an injected clock, so it is reproducible. A budget is a
  * p95 in milliseconds for one stage; the measured p95s each ceiling was set
- * above, with the machine and commit of every run, are tracked in
+ * above, with the commit and the role that ran each run, are tracked in
  * `docs/perf/baseline-2026-12-02.md` (a `data/runtime` report is git-ignored and
  * must not be cited as evidence). A later pull request may tighten one, and
  * loosening one is a decision that has to be written down in the pull request
