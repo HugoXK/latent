@@ -706,6 +706,23 @@ test("the parser: `=` values, `--`, `-h` and a global flag before the command", 
     const noCommand = run(["--nope"]);
     assert.equal(noCommand.status, 1, noCommand.stderr);
     assert.match(noCommand.stderr, /unknown flag: --nope/);
+    assert.equal(noCommand.stdout, "", "a refusal prints no banner on stdout");
+
+    // The same typo next to `--help` is still a refusal: validation runs before
+    // the help return, so asking for the banner does not excuse a bad flag.
+    const helpWithTypo = run(["--help", "--nope"]);
+    assert.equal(helpWithTypo.status, 1, helpWithTypo.stderr);
+    assert.match(helpWithTypo.stderr, /unknown flag: --nope/);
+    const shortHelpWithTypo = run(["-h", "--nope"]);
+    assert.equal(shortHelpWithTypo.status, 1, shortHelpWithTypo.stderr);
+    assert.match(shortHelpWithTypo.stderr, /unknown flag: --nope/);
+    // `--json` wins over the refused help path, so the refusal is the
+    // machine-readable envelope rather than text.
+    const jsonHelpWithTypo = run(["--json", "--help", "--nope"]);
+    assert.equal(jsonHelpWithTypo.status, 1, jsonHelpWithTypo.stderr);
+    assert.equal(jsonHelpWithTypo.stdout, "");
+    assert.equal(failureOf(jsonHelpWithTypo.stderr).error.code, "UNKNOWN_FLAG");
+
     // `--typo show <id>` swallows `show` as the flag's value, so the command is
     // the id; the flag is still undeclared and must be refused.
     const swallowed = run(["--typo", "show", dashedId]);
