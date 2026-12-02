@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 
 import { reconstructorFromEnv } from "@latent/adapters";
-import { createApplication } from "@latent/core";
+import { ConstraintError, createApplication } from "@latent/core";
 import { LocalRetrievalIndex } from "@latent/retrieval";
 import type { RetrievalDocument } from "@latent/retrieval";
 import { Store } from "@latent/store";
@@ -78,7 +78,21 @@ async function main(): Promise<number> {
   if (!Number.isInteger(samples) || samples < 1) {
     throw new Error("--samples must be a positive integer");
   }
-  const seed = Number(process.env.LATENT_BENCH_SEED ?? 1);
+  // A seed the script cannot parse must not become `seed: null` in the report:
+  // the corpus is generated from `NaN >>> 0 === 0`, so two runs of the "same"
+  // seed would produce different fixtures (#155 review).
+  const rawSeed = process.env.LATENT_BENCH_SEED ?? "1";
+  if (!/^\d+$/.test(rawSeed)) {
+    throw new Error(
+      `LATENT_BENCH_SEED must be a non-negative integer, got ${JSON.stringify(rawSeed)}`,
+    );
+  }
+  const seed = Number(rawSeed);
+  if (!Number.isSafeInteger(seed)) {
+    throw new Error(
+      `LATENT_BENCH_SEED is out of range: ${JSON.stringify(rawSeed)}`,
+    );
+  }
   const jsonPath = arg("--json") ?? "data/runtime/perf/baseline.json";
   const dir = mkdtempSync(join(tmpdir(), "latent-bench-"));
   const store = new Store(join(dir, "bench.sqlite"));
@@ -117,9 +131,14 @@ async function main(): Promise<number> {
       const start = performance.now();
       try {
         await app.compileBrief(ideaId);
-      } catch {
+      } catch (error) {
         // A freshly developed idea is blocked on its gates; the stage still
-        // measures what a person actually pays for a compile attempt.
+        // measures what a person actually pays for a compile attempt. Catch
+        // only that expected refusal: a store or type failure must fail the
+        // run instead of being reported as a healthy 2ms stage (#155 review).
+        if (!(error instanceof ConstraintError) || error.code !== "BLOCKING_CONSTRAINTS") {
+          throw error;
+        }
       }
       brief.push(performance.now() - start);
     }

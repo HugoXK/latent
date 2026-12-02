@@ -16,9 +16,10 @@ pnpm bench:baseline -- --json /tmp/baseline.json --samples 5
 | `capture` | `Application.capture()` — the fragment write |
 | `develop` | `Application.develop()` — the offline template reconstructor, gate creation |
 | `brief` | one `Application.compileBrief()` attempt on the just-developed idea. A fresh idea is blocked on its gates, so this measures the attempt a person actually pays for, not a successful compile |
-| `retrieval/10`, `/100`, `/1000` | `LocalRetrievalIndex.build()` + one `searchDetailed()` against a deterministic corpus of that size |
+| `retrieval/10`, `/100`, `/1000` | one `searchDetailed()` against a deterministic corpus of that size, over an index built once outside the timed region — index construction is set-up paid once at boot, not part of these stage numbers |
 
-The corpus and the inputs come from `LATENT_BENCH_SEED` (default `1`), so two
+The corpus and the inputs come from `LATENT_BENCH_SEED` (default `1`, and a
+value that is not a non-negative integer is refused), so two
 runs with the same seed produce the same `counts` (`model_calls`,
 `prompt_tokens`, `completion_tokens`, `fixture_bytes`). The template reconstructor
 makes no network call; no provider key is needed.
