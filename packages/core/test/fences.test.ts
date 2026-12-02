@@ -157,3 +157,39 @@ test("the fence scan stays linear on a long run of tabs", () => {
     `16 000 tabs took ${(long / 1e6).toFixed(2)} ms against ${(short / 1e6).toFixed(2)} ms for 1 000; a linear scan stays within 20× the baseline`,
   );
 });
+
+// `#273`: a lone CR is a line ending to CommonMark, so `normalizeLineEndings`
+// turned one fence line into two before the scan classified it. The scan then
+// either failed closed or, when the CR sat before the closer, read a fake
+// opener whose info string had swallowed the first half of the body and
+// returned `,"b":2}`. A one-line backtick fence must yield its whole body
+// wherever the CR is; a one-line tilde fence keeps failing closed.
+const crPayload = '{"a":1\r,"b":2}';
+
+test("a lone CR after the opener of a one-line fence is body, not a line break", () => {
+  assert.equal(stripCodeFences("```json\r" + crPayload + "```"), crPayload);
+});
+
+test("a lone CR inside a one-line fence body is body, not a line break", () => {
+  assert.equal(stripCodeFences("```json" + crPayload + "```"), crPayload);
+});
+
+test("a lone CR before the closing run never yields a half body", () => {
+  const text = "```json" + crPayload + "\r```";
+  const body = stripCodeFences(text);
+  // The old reading returned `,"b":2}` here: a truncated body that still
+  // parses as nothing, so the caller reports the wrong reason.
+  assert.notEqual(body, ',"b":2}');
+  assert.equal(body, crPayload);
+  assert.deepEqual(JSON.parse(body), { a: 1, b: 2 });
+});
+
+test("a one-line tilde fence carrying a lone CR still fails closed", () => {
+  const text = "~~~json" + crPayload + "~~~";
+  assert.equal(stripCodeFences(text), text);
+});
+
+test("a multi-line fence whose body carries a lone CR still unwraps", () => {
+  const body = stripCodeFences("```json\n" + crPayload + "\n```");
+  assert.deepEqual(JSON.parse(body), { a: 1, b: 2 });
+});
