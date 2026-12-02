@@ -90,6 +90,14 @@ that has nothing to do with those rules.
 - A caller that opens a transaction and awaits inside it deadlocks other writers
   until `busy_timeout`; the runtime check rejects it at `COMMIT`.
 
+### Tier
+
+T2 — a `MIGRATIONS` entry under `packages/store/src/index.ts` raises
+`user_version` 4 → 5. Frozen paths: none touched — the ledger, the verifiers, the
+gate engine and the promotion rule are unchanged; the wrapped call sites in
+`packages/core/src/application.ts` pass no new argument to any of them. Owner
+approval beyond this ADR's review is therefore not required.
+
 ## Alternatives rejected
 
 - **`SAVEPOINT`-based nesting.** It would allow a nested call, but it also hides
