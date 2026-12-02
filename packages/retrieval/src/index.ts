@@ -304,13 +304,21 @@ export class LocalRetrievalIndex implements SearchProvider {
       for (const token of meaningful) if (tokenSet.has(token)) matched += 1;
       return matched / meaningful.length;
     };
+    const scoreOf = (id: string): number =>
+      clamp01(
+        coverageOf(id) * (0.5 + 0.5 * clamp01(semanticEvidence.get(id) ?? 0)),
+      );
     const ids = [...fused.keys()]
-      .map((id) => ({ id, coverage: coverageOf(id) }))
+      .map((id) => ({ id, coverage: coverageOf(id), score: scoreOf(id) }))
       .filter((candidate) => candidate.coverage > 0)
       .sort((left, right) => {
+        // The page is ordered by the score it reports; fusion and coverage are
+        // tie-breakers only, so `hits[i].score >= hits[i + 1].score` holds.
+        if (right.score !== left.score) return right.score - left.score;
         const byFusion =
           (fused.get(right.id) ?? 0) - (fused.get(left.id) ?? 0);
-        return byFusion !== 0 ? byFusion : right.coverage - left.coverage;
+        if (byFusion !== 0) return byFusion;
+        return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
       })
       .map((candidate) => candidate.id);
     // A hit without a snapshot names text nobody can re-read, so it is dropped
@@ -327,12 +335,11 @@ export class LocalRetrievalIndex implements SearchProvider {
       if (!document) throw new Error(`missing retrieval document ${id}`);
       const snapshotHash = document.snapshot_hash;
       if (!snapshotHash) throw new Error(`missing snapshot for ${id}`);
-      const cosineScore = clamp01(semanticEvidence.get(id) ?? 0);
       // Strength, normalised to [0, 1]: how much of the query's distinctive
       // vocabulary this document covers, scaled by how close it is. Coverage
       // alone would rate a document that repeats one query word as strong
       // evidence; similarity alone can be carried by a shared common word.
-      const score = clamp01(coverageOf(id) * (0.5 + 0.5 * cosineScore));
+      const score = scoreOf(id);
       return {
         id,
         title: document.title,

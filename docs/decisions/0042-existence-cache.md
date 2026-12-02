@@ -114,6 +114,13 @@ only.
 - No schema, migration or fixture changes: the port and the cache are runtime
   only. `existenceValidator` fills a validator the compiler already accepted.
 
+### Tier
+
+T2 — the change is in `packages/core/src/existence.ts`; `verifier.ts`, the ledger,
+the gate engine and the promotion rule are untouched. It is not a frozen path
+(ledger, verifier, gate engine, promotion rule), so owner approval beyond the ADR
+review is not required.
+
 ## Risk and rollback
 
 The change is additive at the public surface: new kinds, a new options object, an

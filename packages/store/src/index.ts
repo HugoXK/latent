@@ -676,12 +676,6 @@ export class Store {
   }
 
   /**
-   * Every priced call, oldest first, with the identity the row carries (#180).
-   * A row written before the columns existed reads `provider_host: "unknown"`
-   * and `seed: null`, which is what "not recorded" has to look like if it is
-   * not to be confused with a real host or seed.
-   */
-  /**
    * Store a content snapshot (#174). Content addressed: the same content is
    * stored once, whatever URL it came from, and the row is refused on read if
    * its content stops hashing to its key.
@@ -739,6 +733,12 @@ export class Store {
     return rows.map((row) => String(row.hash));
   }
 
+  /**
+   * Every priced call, oldest first, with the identity the row carries (#180).
+   * A row written before the columns existed reads `provider_host: "unknown"`
+   * and `seed: null`, which is what "not recorded" has to look like if it is
+   * not to be confused with a real host or seed.
+   */
   listModelUsage(query: UsageQuery = {}): UsageRow[] {
     const clauses: string[] = [];
     const values: string[] = [];

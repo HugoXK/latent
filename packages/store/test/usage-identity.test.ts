@@ -133,7 +133,9 @@ test("a v5 database gets the provider columns, so its usage writes keep working"
 
     const upgraded = new Store(path);
     try {
-      assert.equal(upgraded.schemaVersion(), 6);
+      // 7, not 6: #174's snapshot migration is registered after #180's provider
+      // migration, so a v5 database replays both.
+      assert.equal(upgraded.schemaVersion(), 7);
       // The write path itself, not only the version number: the adapter calls
       // this for every priced response.
       upgraded.record({

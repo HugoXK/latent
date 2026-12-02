@@ -25,8 +25,10 @@ const KIND_BY_SOURCE: Partial<Record<Source["kind"], ExistenceKind>> = {
 
 /**
  * Map a source to the object a provider must confirm. A `null` means the source
- * carries no external object; it is *not* a pass for an unmapped kind, so a new
- * source kind fails closed in `checkClaimExistence` instead of escaping.
+ * has no mapped external object. `checkClaimExistence` skips a `null` kind
+ * instead of failing the claim closed, because `expert` is a local vertical with
+ * no registry to ask, and the current `Source` union makes any other unmapped
+ * kind unreachable. Add a mapping here when a new kind becomes reachable.
  */
 export function existenceKind(source: Source): ExistenceKind | null {
   return KIND_BY_SOURCE[source.kind] ?? null;

@@ -37,13 +37,15 @@ recomputes the hash. A mismatch is a typed refusal, not a warning.**
 CREATE TABLE snapshots (
   hash TEXT PRIMARY KEY,
   content TEXT NOT NULL,
-  url TEXT,
+  url TEXT NOT NULL,
   title TEXT,
   fetched_at TEXT NOT NULL
 );
 ```
 
-`PRAGMA user_version` moves 6 → 7. `putSnapshot()` is content addressed: the same
+The statement uses `CREATE TABLE IF NOT EXISTS`, so replaying it on a database
+that already has the table is a no-op. `PRAGMA user_version` moves 6 → 7.
+`putSnapshot()` is content addressed: the same
 content stays one row whatever URL it came from, and the row id *is* the hash.
 `listSnapshotHashes()` returns the keys in a stable order.
 
@@ -71,9 +73,13 @@ Two more surfaces were unbound and are not any more:
   re-checks, so a source that cannot be resolved from the first day makes the
   whole re-check theatre.
 
-`compileBrief` resolves each verified claim's snapshot straight from the store:
-`brief.evidence` names the claims, and each claim's source hash is a lookup that
-either returns the exact text or throws `SNAPSHOT_HASH_MISMATCH`.
+The durable read is `getSnapshot(hash)`: the store returns the exact stored text
+or throws `SNAPSHOT_HASH_MISMATCH` when the content no longer hashes to its key.
+It is delivered as a store method, not yet wired into the application's compile
+path: `compileBriefDocument` takes `{ idea, claims, gates, now }` and no store
+(`packages/core/src/application.ts:608`), so a real brief still resolves snapshots
+in process. Wiring ingest and compile to `getSnapshot` is the remainder of #174;
+this PR keeps that card open with `Refs #174` rather than claiming `Fixes`.
 
 ## Alternatives
 
@@ -93,14 +99,20 @@ either returns the exact text or throws `SNAPSHOT_HASH_MISMATCH`.
 ## Consequences
 
 - The store gains one table and one version step; the tests that pin
-  `schemaVersion()` move 6 → 7, and the v4 rollback path drops the new table so
-  the round trip stays exact.
+  `schemaVersion()` move 6 → 7, and the test's v4 rewind drops the new table so
+  the round trip stays exact. It is a test rewind, not a product rollback path.
 - `SnapshotStore` (core) stays as the in-process implementation; the SQLite port
   is the durable one. A caller that mixes the two sees the same hash semantics.
 - `invariants.ts` pins store line numbers, so adding the table moves two pins and
   `docs/invariants.md` is re-rendered from them.
 - A read now costs one SHA-256 over the content. Fine for text; if snapshots grow
   to megabytes this becomes the argument for the object store below.
+
+### Tier
+
+T2 — a store table with a migration (`user_version` 6 → 7). It is not a frozen
+path (ledger, verifier, gate engine, promotion rule), so owner approval beyond the
+ADR review is not required.
 
 ## Risk and rollback
 
