@@ -1,6 +1,7 @@
 # 0042 — An existence check either answers or demotes the claim
 
-- Status: accepted (T2; a PASS at the tip is the gate)
+- Status: accepted for the library half (T2; a PASS at the tip is the gate). The
+  application wiring is a T3 follow-up and is not part of this decision.
 - Date: 2026-12-03
 - Owner: HugoXK
 - Issue: #176
@@ -116,10 +117,36 @@ only.
 
 ### Tier
 
-T2 — the change is in `packages/core/src/existence.ts`; `verifier.ts`, the ledger,
-the gate engine and the promotion rule are untouched. It is not a frozen path
-(ledger, verifier, gate engine, promotion rule), so owner approval beyond the ADR
-review is not required.
+T2 by surface, and the frozen-path question is recorded here instead of being
+asserted away.
+
+`packages/core/src/existence.ts` is the existence verifier, listed as verifier 3
+in `docs/architecture.md:225-244`, and issue #176's own governance line records
+it as a frozen path ("frozen path：是（verifier）"). Under
+`docs/code-standards.md:64` that makes a change to it T3, and `:124-127` requires
+the ADR to name the path and record the approval with a comment id rather than
+assert that none is owed. Two other repository records say it is not a frozen
+path — Security's comment `7356916605` on pull #336 and the first review of that
+pull, `6156292474` — so the records disagree and this ADR does not settle the
+disagreement by itself.
+
+What this change does at this head, stated so the tier can be read off it:
+
+- The library's accept set changes: `web`, `wiki`, `dataset` and `experiment`
+  are no longer skipped, and a provider answer now demotes a claim instead of
+  releasing it.
+- The product's verdicts do not change: `packages/core/src/application.ts:560-563`
+  supplies no provider and `packages/core/src/compiler.ts:152-156` still emits
+  `existence=skipped` / "not implemented in v0.2", so no compiled brief or spec
+  reaches `applyExistence` and none changes its answer.
+
+The step that would change a compiled brief — passing a provider in
+`application.ts` and forwarding `existenceValidator` into the compiler — is not
+in this pull request. It is a T3 change to a frozen path, it is named as the
+follow-up on #176, and it needs the owner approval `docs/code-standards.md:124-127`
+describes. This pull request therefore carries `Refs #176`, not `Fixes #176`: it
+does not close a card whose acceptance criterion is that the reason is visible in
+the brief, and it does not claim an approval it does not have.
 
 ## Risk and rollback
 

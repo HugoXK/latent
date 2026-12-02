@@ -829,3 +829,47 @@ test("a purge that throws inside its transaction rolls back and does not drain t
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a v6 database migrates to v7 and keeps the usage row #180 wrote", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-174-"));
+  const path = join(dir, "v6.sqlite");
+  try {
+    const store = new Store(path);
+    store.record({
+      job_id: "job_v6",
+      model: "test-model",
+      prompt_tokens: 100,
+      completion_tokens: 50,
+      cost_cny: 0.15,
+      at: "2026-12-02T10:00:00.000Z",
+      outcome: "accepted",
+      provider_host: "api.example.test",
+      seed: 4242,
+    });
+    assert.equal(store.schemaVersion(), 7);
+    store.close();
+
+    // Rewind to the shape a build before #174 left behind: no snapshots table,
+    // and a version that says only the five migrations up to #180 ran. A v4
+    // database re-runs every step, so it cannot catch a migration inserted
+    // ahead of the v6 step the way a real v6 database catches it.
+    const raw = new DatabaseSync(path);
+    raw.exec("DROP TABLE snapshots");
+    raw.exec("PRAGMA user_version = 6");
+    raw.close();
+
+    const migrated = new Store(path);
+    try {
+      assert.equal(migrated.schemaVersion(), 7);
+      assert.deepEqual(migrated.listSnapshotHashes(), [], "the new table is empty, not backfilled");
+      const rows = migrated.listModelUsage({ jobId: "job_v6" });
+      assert.equal(rows.length, 1, "the usage row survived the migration");
+      assert.equal(rows[0]?.provider_host, "api.example.test");
+      assert.equal(rows[0]?.seed, 4242);
+    } finally {
+      migrated.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
