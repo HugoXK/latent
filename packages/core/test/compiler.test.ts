@@ -289,3 +289,45 @@ test("a contradicted claim blocks the brief", () => {
       e.issues.includes("CONTRADICTED_CLAIMS: clm_1"),
   );
 });
+
+test("collision kind and severity cells escape a pipe and a newline (#264 F1, #266)", () => {
+  const brief = compileBrief({
+    idea: idea(),
+    claims: [claim()],
+    gates: [gate()],
+    collisions: [
+      {
+        kind: "interface",
+        prior_id: "pa_kind",
+        prior_label: "prior",
+        severity: "medium",
+        note: "note",
+      },
+    ],
+  });
+  const collision = brief.collisions?.[0] as unknown as {
+    kind: string;
+    severity: string;
+  };
+  assert.ok(collision, "the fixture must carry one collision");
+  // The unions in types.ts cannot hold these values today; the renderer's
+  // contract is that a cell never splits a row, whoever writes it.
+  collision.kind = "interface|mechanism";
+  collision.severity = "med\nium";
+
+  const markdown = renderBriefMarkdown(brief);
+  const row = markdown
+    .split("\n")
+    .find((line) => line.startsWith("| interface\\|mechanism |"));
+  assert.ok(row, `the escaped row is missing:\n${markdown}`);
+  // Split on unescaped pipes only: `\|` is a cell's content, not a separator.
+  const cells = row.split(/(?<!\\)\|/).slice(1, -1);
+  assert.equal(cells.length, 6, `a raw pipe split the row: ${row}`);
+  assert.equal(cells[0]?.trim(), "interface\\|mechanism");
+  assert.equal(cells[2]?.trim(), "med ium", "a newline must collapse inside the cell");
+  assert.equal(
+    markdown.split("\n").filter((line) => line.includes("mechanism")).length,
+    1,
+    "the collision row must stay one line",
+  );
+});

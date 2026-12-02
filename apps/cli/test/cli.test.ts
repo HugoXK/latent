@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,6 +42,16 @@ function cleanup(): void {
   for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
     if (existsSync(path)) rmSync(path, { force: true });
   }
+}
+
+// Commands whose `--format json` / `--json` form the envelope test below pins,
+// recorded where the assertion is made. The new `#280` test compares this list
+// with the rows of the `--json` table in docs/api.md, so a deleted or renamed
+// row fails CI instead of only the prose going stale.
+const pinnedEnvelopeCommands: string[] = [];
+
+function pinEnvelope(command: string): void {
+  pinnedEnvelopeCommands.push(command);
 }
 
 test("eval validate accepts a valid replay case and reports a leak", () => {
@@ -348,12 +358,14 @@ test("memory search defaults to unscoped and only scopes with --owner", () => {
 // `--json` is a per-command promise, not a global one (#153). A command that
 // answers JSON prints one parseable document; a refusal writes plain text on
 // stderr with empty stdout, with one exception: `develop --json` answers a
-// biosafety refusal as a JSON envelope (`:251-317` pins both that envelope and
+// biosafety refusal as a JSON envelope (`:261-327` pins both that envelope and
 // the plain form). This test also pins the four success envelopes, the blocked
-// brief/spec exit-3 form and the missing-id form. docs/api.md carries the same
-// table; the `brief --format json` row's success document is pinned by the
-// earlier `capture -> develop -> confirm -> decide -> brief` test (`:183-196`),
-// and the remaining failure paths are review-checked, not test-enforced.
+// brief/spec exit-3 form and the missing-id form, and records each command it
+// pins in `pinnedEnvelopeCommands`; the `#280` test at the end of this file
+// reads docs/api.md and fails when a table row is deleted or renamed. The
+// `brief --format json` row's success document is pinned by the earlier
+// `capture -> develop -> confirm -> decide -> brief` test (`:193-206`), and the
+// remaining failure paths are review-checked, not test-enforced.
 test("--json is a per-command contract and failures stay plain text", () => {
   try {
     const captured = run([
@@ -367,6 +379,7 @@ test("--json is a per-command contract and failures stay plain text", () => {
       status: string;
     };
     assert.equal(fragment.status, "captured");
+    pinEnvelope("capture");
     assert.match(fragment.id, /^frg_/);
 
     const developed = run(["develop", fragment.id, "--json"]);
@@ -377,6 +390,7 @@ test("--json is a per-command contract and failures stay plain text", () => {
     };
     assert.match(idea.id, /^idea_/);
     assert.ok(Array.isArray(idea.blocking), "develop --json lists the blockers");
+    pinEnvelope("develop");
 
     // `brief` is the column-blocked case below; `constraints` and `ledger export`
     // are the two commands that answer in JSON on a fresh idea.
@@ -384,6 +398,7 @@ test("--json is a per-command contract and failures stay plain text", () => {
     assert.equal(constraints.status, 0, constraints.stderr);
     const constraintBody = JSON.parse(constraints.stdout) as { idea_id: string };
     assert.equal(constraintBody.idea_id, idea.id);
+    pinEnvelope("constraints");
 
     const ledger = run(["ledger", "export", idea.id, "--json"]);
     assert.equal(ledger.status, 0, ledger.stderr);
@@ -393,6 +408,7 @@ test("--json is a per-command contract and failures stay plain text", () => {
       .filter((line) => line !== "")
       .map((line) => JSON.parse(line) as { id: string });
     assert.ok(claims.length > 0, "a fresh idea still exports its claims");
+    pinEnvelope("ledger export");
     for (const claim of claims) {
       assert.match(claim.id, /^clm_/, `ledger export is JSON Lines: ${claim}`);
     }
@@ -401,6 +417,7 @@ test("--json is a per-command contract and failures stay plain text", () => {
     // stdout, a plain-text reason on stderr. No JSON envelope is invented for it.
     const brief = run(["brief", idea.id, "--format", "json"]);
     assert.equal(brief.status, 3, brief.stderr);
+    pinEnvelope("brief");
     assert.equal(brief.stdout, "", "a blocked brief writes nothing to stdout");
     assert.match(brief.stderr, /^blocking constraints:\n/);
     assert.equal(
@@ -520,4 +537,127 @@ test("a contradicted claim blocks the CLI brief with its own code", () => {
   } finally {
     cleanup();
   }
+});
+
+test("a gate decision writes one gate.decided event and its outbox row (#281)", () => {
+  // A decision that leaves no ledger event cannot be replayed, audited or
+  // retried; a decision whose outbox row is missing never leaves the machine.
+  // The CLI is the human surface, so the pair of writes is pinned from here.
+  try {
+    const captured = run(["capture", "gate event guard sample"]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragment = JSON.parse(captured.stdout) as { id: string };
+
+    const developed = run(["develop", fragment.id, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const idea = JSON.parse(developed.stdout) as {
+      id: string;
+      gates: Array<{ id: string; status: string }>;
+    };
+    const gate = idea.gates[0];
+    assert.ok(gate, "a developed idea carries at least one gate");
+
+    const decided = run(["decide", idea.id, gate.id, "pass"]);
+    assert.equal(decided.status, 0, decided.stderr);
+    const printed = JSON.parse(decided.stdout) as {
+      gates: Array<{ id: string; status: string; decided_by: string }>;
+    };
+    const chosen = printed.gates.find((g) => g.id === gate.id);
+    assert.equal(chosen?.decided_by, "human");
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      const events = db
+        .prepare(
+          "SELECT id, data FROM events WHERE type = ? AND subject = ?",
+        )
+        .all("gate.decided", idea.id) as Array<{ id: string; data: string }>;
+      assert.equal(events.length, 1, "one decision writes exactly one ledger event");
+      const event = events[0];
+      assert.ok(event, "the single event is readable");
+      const data = JSON.parse(event.data) as {
+        gate_id: string;
+        status: string;
+        decided_by: string;
+      };
+      assert.equal(data.gate_id, gate.id);
+      assert.equal(data.status, chosen?.status);
+      assert.equal(data.decided_by, "human");
+
+      const queued = db
+        .prepare("SELECT COUNT(*) AS n FROM outbox WHERE event_id = ?")
+        .get(event.id) as { n: number };
+      assert.equal(queued.n, 1, "the decision leaves a pending outbox row");
+    } finally {
+      db.close();
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test("the --json table lists exactly the commands the envelope test pins (#280)", () => {
+  // The table says nothing in it is aspirational, but its row set had no tie to
+  // the binary: deleting the `latent constraints` row still left `pnpm check`
+  // green. The rows must equal what the envelope test above actually pins, in
+  // both directions — a deleted row and a renamed command both fail here.
+  const doc = readFileSync(join(root, "docs/api.md"), "utf8");
+  const lines = doc.split("\n");
+  const header = lines.findIndex((line) =>
+    line.startsWith("| Command | `--json` output |"),
+  );
+  assert.ok(header >= 0, "docs/api.md still carries the --json table");
+  // The table is the header, the separator and its rows; any other table in the
+  // file (the command list, the exit codes) is out of scope.
+  const table: string[] = [];
+  for (const line of lines.slice(header + 2)) {
+    if (!line.startsWith("|")) break;
+    table.push(line);
+  }
+  const rows = table.filter((line) => line.startsWith("| `latent "));
+  assert.ok(rows.length > 0, "the --json table has command rows");
+  for (const row of table) {
+    assert.ok(
+      row.startsWith("| `latent ") || row.startsWith("| any command, missing id |"),
+      `every --json row is a command or the missing-id row: ${row}`,
+    );
+  }
+
+  const documented: string[] = [];
+  for (const row of rows) {
+    const firstCell = row.split("|")[1]?.trim() ?? "";
+    const match = /^`latent\s+([a-z][a-z ]*?)(?:\s+<|\s+--|`)/.exec(firstCell);
+    assert.ok(match?.[1], `a table row starts with a backticked command: ${row}`);
+    documented.push(match[1].trim());
+  }
+
+  // `any command, missing id` names the missing-id form, not a command: the
+  // table must keep it, and it is never pinned as one.
+  assert.ok(
+    doc.includes("| any command, missing id |"),
+    "the table keeps its `any command, missing id` row",
+  );
+
+  assert.ok(
+    pinnedEnvelopeCommands.length > 0,
+    "the envelope test must run before this check",
+  );
+
+  const missingRow = pinnedEnvelopeCommands.filter(
+    (command) => !documented.includes(command),
+  );
+  assert.deepEqual(
+    missingRow,
+    [],
+    `docs/api.md has no --json row for: ${missingRow.join(", ")}`,
+  );
+
+  const unpinned = documented.filter(
+    (command) => !pinnedEnvelopeCommands.includes(command),
+  );
+  assert.deepEqual(
+    unpinned,
+    [],
+    `docs/api.md promises a --json form that nothing pins: ${unpinned.join(", ")}`,
+  );
 });
