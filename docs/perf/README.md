@@ -43,6 +43,10 @@ stage varies by more than 5× across the machines that run this bench — the
 `b480f8ed` run below measured `retrieval/1000` p50 at 7.3 ms, a reviewer measured
 37.6 ms p50 / 69.8 ms p95 for the same corpus on the same commit. A
 2×-of-local-p95 budget would therefore fail on runner noise rather than on a
-regression. The ceilings are sized to catch an
-order-of-magnitude regression on a shared runner; tightening one needs the
-variance measured on each leg first, which is why it is left to a later change.
+regression. So the ceilings are sized to catch a regression larger than the widest
+measured cross-machine spread while admitting normal runner variance: on the
+slowest measured leg, `retrieval/1000` p95 at 69.8 ms, the 500 ms ceiling is
+about 7×; on the 7.3 ms leg the same ceiling only catches a regression near 68×.
+These ceilings catch gross regressions, not a 10× regression on every leg.
+Tightening one needs the variance measured on each leg first, which is why it is
+left to a later change.
