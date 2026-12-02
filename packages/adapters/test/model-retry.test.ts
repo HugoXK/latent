@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  BudgetExceededError,
+  ModelError,
   ModelReconstructionError,
   ModelReconstructor,
 } from "../src/index.js";
@@ -382,4 +384,89 @@ test("a client error does not count toward the breaker", async () => {
   }
   assert.equal(calls, 3, "a 400 keeps reaching the provider");
   assert.equal(model.breakerState, "closed");
+});
+
+test("every model failure shares one class and one code enum", () => {
+  const budget = new BudgetExceededError("job", 2, 1);
+  assert.ok(budget instanceof ModelError, "a budget refusal is a model failure");
+  assert.equal(budget.code, "MODEL_BUDGET_EXCEEDED");
+  const timeout = new ModelReconstructionError("MODEL_TIMEOUT", "no answer");
+  assert.ok(timeout instanceof ModelError);
+  assert.equal(timeout.code, "MODEL_TIMEOUT");
+});
+
+test("an invalid answer does not get a fresh deadline", async () => {
+  let calls = 0;
+  const time = timeTravel();
+  const model = make(
+    async () => {
+      calls += 1;
+      // The first answer is unusable and the retry lands past the budget: a
+      // per-call deadline would hand it 1000ms more and return success at 1200.
+      time.advance(600);
+      return calls === 1 ? ok("not json") : ok(JSON.stringify(valid));
+    },
+    {
+      clock: time.clock,
+      sleepImpl: time.sleepImpl,
+      random: () => 0,
+      retryBaseMs: 50,
+      deadlineMs: 1000,
+      timeoutMs: 5000,
+    },
+  );
+  await assert.rejects(
+    () => model.reconstruct({ fragment, verticalId: "igem" }),
+    (error: unknown) =>
+      error instanceof ModelReconstructionError &&
+      error.code === "MODEL_TIMEOUT",
+  );
+  assert.equal(calls, 2, "both calls ran, and the second one had no budget left");
+});
+
+test("the total deadline fires before the single-request timeout", async () => {
+  const started = Date.now();
+  let calls = 0;
+  const model = make(
+    (_url, init) => {
+      calls += 1;
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    },
+    { timeoutMs: 5000, deadlineMs: 120, maxRetries: 0 },
+  );
+  await assert.rejects(
+    () => model.reconstruct({ fragment, verticalId: "igem" }),
+    (error: unknown) =>
+      error instanceof ModelReconstructionError &&
+      error.code === "MODEL_TIMEOUT",
+  );
+  assert.equal(calls, 1);
+  const elapsed = Date.now() - started;
+  assert.ok(
+    elapsed < 2000,
+    `a 120ms deadline must win over a 5000ms request timeout; took ${elapsed}ms`,
+  );
+});
+
+test("an abort inside the body read is a timeout, not an empty answer", async () => {
+  const model = make(
+    (_url, init) => ({
+      ok: true,
+      status: 200,
+      text: async () => "",
+      json: () =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    }) as never,
+    { timeoutMs: 30, maxRetries: 0 },
+  );
+  await assert.rejects(
+    () => model.reconstruct({ fragment, verticalId: "igem" }),
+    (error: unknown) =>
+      error instanceof ModelReconstructionError &&
+      error.code === "MODEL_TIMEOUT",
+  );
 });

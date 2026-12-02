@@ -207,7 +207,12 @@ retryable failures (default five) a circuit breaker opens for
 `breakerCooldownMs`: calls fail with `MODEL_CIRCUIT_OPEN` without spending a
 request, and the first call after the cooldown probes the provider again. A
 client error does not count toward the breaker, so a bad request cannot silence
-a healthy provider.
+a healthy provider. The deadline is measured once per `reconstruct()` and handed
+to every request, so the retry after an unusable answer starts from what is left
+of the budget rather than a fresh one, and a body that stalls after the headers
+is a `MODEL_TIMEOUT` rather than an empty answer. All of these raise `ModelError`
+with a `code` from one union, so a caller catches one type; the spend guard is
+the same family and refuses with `MODEL_BUDGET_EXCEEDED`.
 
 Before `reconstruct()` runs, `develop()` passes the fragment text and string
 constraint values through the biosafety classifier on the shared path. Every

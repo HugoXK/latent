@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   BudgetExceededError,
+  ModelError,
   ModelReconstructionError,
   ModelReconstructor,
   reconstructorFromEnv,
@@ -263,9 +264,12 @@ test("a job over its cap is refused before fetch and records no second row", asy
   await assert.rejects(
     () => model.reconstruct({ fragment, verticalId: "igem" }),
     (error: unknown) =>
+      error instanceof ModelError &&
       error instanceof BudgetExceededError &&
       error.limit === "job" &&
-      error.code === "BUDGET_EXCEEDED",
+      // #179 AC1 names this code; the class keeps its own name for callers that
+      // already catch `BudgetExceededError` (#333 review B1).
+      error.code === "MODEL_BUDGET_EXCEEDED",
   );
   assert.equal(calls, 1, "the refused call must not reach fetch");
   assert.equal(store.rows.length, 1);

@@ -68,7 +68,10 @@ function reply(content: string, status = 200) {
   };
 }
 
-function make(fetchImpl: FetchLike): ModelReconstructor {
+function make(
+  fetchImpl: FetchLike,
+  options: Partial<ConstructorParameters<typeof ModelReconstructor>[0]> = {},
+): ModelReconstructor {
   return new ModelReconstructor({
     baseUrl: "https://example.test/v1/",
     apiKey: "test-key",
@@ -76,6 +79,7 @@ function make(fetchImpl: FetchLike): ModelReconstructor {
     fetchImpl,
     timeoutMs: 1000,
     allowPrivate: true,
+    ...options,
   });
 }
 
@@ -247,10 +251,15 @@ test("an HTTP error is surfaced", async () => {
   // A 5xx is retried; the surfaced code names the upstream fault rather than
   // the generic HTTP error, so a caller can tell "try later" from "bad request".
   let calls = 0;
-  const model = make(async () => {
-    calls += 1;
-    return reply("boom", 500);
-  });
+  const model = make(
+    async () => {
+      calls += 1;
+      return reply("boom", 500);
+    },
+    // The assertion is about the code and the retry count, not about the
+    // backoff: an instant sleep keeps the test at one tick (#333 review N5).
+    { sleepImpl: async () => {}, random: () => 0 },
+  );
   await assert.rejects(
     () => model.reconstruct({ fragment, verticalId: "igem" }),
     (error: unknown) =>

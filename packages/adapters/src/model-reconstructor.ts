@@ -356,31 +356,45 @@ export type ModelErrorCode =
   | "MODEL_INVALID_OUTPUT"
   | "MODEL_OUTPUT_TRUNCATED"
   | "MODEL_EMPTY_RESPONSE"
+  | "MODEL_BUDGET_EXCEEDED"
   | "PRIVATE_FRAGMENT_BLOCKED";
 
-export class ModelReconstructionError extends Error {
+/**
+ * Every model failure the adapter raises, so a caller can catch one type and
+ * switch on one `code` enum. `ModelReconstructionError` adds the transport
+ * detail; `BudgetExceededError` adds the caps it refused.
+ */
+export class ModelError extends Error {
   readonly code: ModelErrorCode;
+
+  constructor(code: ModelErrorCode, message: string) {
+    super(message);
+    this.name = "ModelError";
+    this.code = code;
+  }
+}
+
+export class ModelReconstructionError extends ModelError {
   /** From `Retry-After`, when the provider sent one; the retry loop honours it. */
   readonly retryAfterMs: number | undefined;
 
   constructor(code: ModelErrorCode, message: string, retryAfterMs?: number) {
-    super(message);
+    super(code, message);
     this.name = "ModelReconstructionError";
-    this.code = code;
     this.retryAfterMs = retryAfterMs;
   }
 }
 
 class ModelOutputError extends Error {}
 
-export class BudgetExceededError extends Error {
-  readonly code = "BUDGET_EXCEEDED";
+export class BudgetExceededError extends ModelError {
   readonly limit: "job" | "day";
   readonly requestedCny: number;
   readonly capCny: number;
 
   constructor(limit: "job" | "day", requestedCny: number, capCny: number) {
     super(
+      "MODEL_BUDGET_EXCEEDED",
       `refusing the call: ${limit} budget ${capCny} CNY would be exceeded (estimate ${requestedCny} CNY)`,
     );
     this.name = "BudgetExceededError";
@@ -1131,6 +1145,11 @@ export class ModelReconstructor implements Reconstructor {
     const prompt = buildPrompt(input);
     const jobId = input.jobId ?? input.fragment.id;
     let lastError: unknown = null;
+    // One budget for the whole `reconstruct()`, including the retry after an
+    // invalid answer: a second call starts from what is left, not from a fresh
+    // deadline (review B2 on #333).
+    const deadlineAt =
+      this.#deadlineMs === undefined ? null : this.#now() + this.#deadlineMs;
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const userPrompt =
@@ -1141,7 +1160,7 @@ export class ModelReconstructor implements Reconstructor {
             }\nReturn valid JSON only.`;
       const reserved = await this.#reserve(userPrompt, jobId);
       try {
-        const call = await this.#call(userPrompt);
+        const call = await this.#call(userPrompt, deadlineAt);
         // Every returned response is priced, not only the accepted ones: a
         // rejected or truncated call still costs money, so metering it is what
         // makes the cap bound spend rather than accepted spend.
@@ -1228,9 +1247,11 @@ export class ModelReconstructor implements Reconstructor {
     }
   }
 
-  async #call(userPrompt: string): Promise<ModelCall> {
-    const deadlineAt =
-      this.#deadlineMs === undefined ? null : this.#now() + this.#deadlineMs;
+  /**
+   * One logical call with retries. `deadlineAt` is computed by the caller so a
+   * retry inside `reconstruct()` shares the budget instead of restarting it.
+   */
+  async #call(userPrompt: string, deadlineAt: number | null): Promise<ModelCall> {
     let lastError: ModelReconstructionError | undefined;
     for (let attempt = 0; attempt <= this.#maxRetries; attempt += 1) {
       this.#refuseWhenBreakerOpen();
@@ -1310,13 +1331,38 @@ export class ModelReconstructor implements Reconstructor {
         throw classifyHttpStatus(response.status, body, response.headers, this.#now());
       }
 
-      const data = (await response.json().catch(() => ({}))) as {
+      // The total budget is checked on the answer as well as before the request:
+      // a fake clock (and a provider that ignores the abort) can deliver a
+      // usable body past the deadline, and returning it would make the budget a
+      // per-request timeout with extra steps (#333 review B2).
+      if (deadlineAt !== null && this.#now() >= deadlineAt) {
+        throw new ModelReconstructionError(
+          "MODEL_TIMEOUT",
+          `model call spent its ${this.#deadlineMs}ms deadline`,
+        );
+      }
+
+      let data: {
         choices?: Array<{
           message?: { content?: string };
           finish_reason?: string;
         }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number };
       };
+      try {
+        data = (await response.json()) as typeof data;
+      } catch (error) {
+        // A stalled body is bounded by the same timer as the request, so an
+        // abort here is a timeout; anything else is a malformed answer and is
+        // left to the caller as an empty response (#333 review N3).
+        if (controller.signal.aborted) {
+          throw new ModelReconstructionError(
+            "MODEL_TIMEOUT",
+            `model response body did not arrive within ${budget}ms`,
+          );
+        }
+        data = {};
+      }
       const choice = data.choices?.[0];
       const usage = data.usage;
       const content = choice?.message?.content;
