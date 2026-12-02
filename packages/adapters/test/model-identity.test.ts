@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   ModelReconstructor,
   ModelReplayError,
+  reconstructorFromEnv,
   createReplayFetch,
   modelRequestKey,
   writeModelReplayFixture,
@@ -124,17 +125,57 @@ test("a different seed produces a different request body", async () => {
   assert.equal((JSON.parse(b.body) as { seed: number }).seed, 2);
 });
 
-test("LATENT_MODEL_SEED pins the seed when no option is given", async () => {
+const modelEnv = {
+  LATENT_RECONSTRUCTOR: "model",
+  LATENT_MODEL_BASE_URL: "https://api.example.test/v1/",
+  LATENT_MODEL_API_KEY: "test-key",
+  LATENT_MODEL_NAME: "test-model",
+} as const;
+
+test("LATENT_MODEL_SEED pins the seed through reconstructorFromEnv", () => {
+  const model = reconstructorFromEnv({
+    ...modelEnv,
+    LATENT_MODEL_SEED: "1234",
+  }) as ModelReconstructor;
+  assert.equal(model.seed, 1234);
+});
+
+test("the constructor does not read the ambient seed", () => {
+  // One parser, one place: a caller that builds the adapter directly must not
+  // pick up a process-wide variable it never passed (#335 review).
   const previous = process.env.LATENT_MODEL_SEED;
   process.env.LATENT_MODEL_SEED = "1234";
   try {
-    const { seed, body } = await captureBody();
-    assert.equal(seed, 1234);
-    assert.equal((JSON.parse(body) as { seed: number }).seed, 1234);
+    const model = new ModelReconstructor({
+      baseUrl: "https://api.example.test/v1/",
+      apiKey: "test-key",
+      model: "test-model",
+      allowPrivate: true,
+    });
+    assert.notEqual(model.seed, 1234, "the ambient variable is not a constructor input");
   } finally {
     if (previous === undefined) delete process.env.LATENT_MODEL_SEED;
     else process.env.LATENT_MODEL_SEED = previous;
   }
+});
+
+test("an explicit env object without a seed does not pick up the ambient one", () => {
+  const previous = process.env.LATENT_MODEL_SEED;
+  process.env.LATENT_MODEL_SEED = "1234";
+  try {
+    const model = reconstructorFromEnv({ ...modelEnv }) as ModelReconstructor;
+    assert.notEqual(model.seed, 1234, "the env argument wins over process.env");
+  } finally {
+    if (previous === undefined) delete process.env.LATENT_MODEL_SEED;
+    else process.env.LATENT_MODEL_SEED = previous;
+  }
+});
+
+test("a non-numeric LATENT_MODEL_SEED is refused by the one parser", () => {
+  assert.throws(
+    () => reconstructorFromEnv({ ...modelEnv, LATENT_MODEL_SEED: "abc" }),
+    /LATENT_MODEL_SEED must be a non-negative integer, got "abc"/,
+  );
 });
 
 test("an unpinned seed is still a real integer that is recorded", async () => {

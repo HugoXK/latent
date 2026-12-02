@@ -37,13 +37,15 @@ asked with. A replay whose identity does not match refuses, naming the field.**
 
 ### The seed is pinned or drawn once
 
-`ModelReconstructor` sends `seed` on every call. The value is `LATENT_MODEL_SEED`
-when the environment sets one, otherwise `crypto.randomInt` drawn once per
-reconstructor instance, so a retry inside one run reuses the same seed and two
-runs do not pretend to be the same run. A non-numeric `LATENT_MODEL_SEED` is a
-startup refusal (`reconstructorFromEnv`), not a silently ignored variable, and a
-`seed` option that is not a non-negative safe integer is refused with the value
-named. `seed` and `identity` are readable on the instance so a caller can print
+`ModelReconstructor` sends `seed` on every call. The value is the `seed` option
+when given, otherwise `crypto.randomInt` drawn once per reconstructor instance,
+so a retry inside one run reuses the same seed and two runs do not pretend to be
+the same run. `LATENT_MODEL_SEED` is read in exactly one place,
+`reconstructorFromEnv()`, because a seed parsed in two places disagrees on the
+bad input: the constructor would draw a random seed for a typo while the factory
+refused it. A non-numeric `LATENT_MODEL_SEED` is a startup refusal, not a
+silently ignored variable, and a `seed` option that is not a non-negative safe
+integer is refused with the value named. `seed` and `identity` are readable on the instance so a caller can print
 what it used.
 
 ### The fixture records a host, never a URL

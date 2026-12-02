@@ -466,10 +466,10 @@ export interface ModelReconstructorOptions {
    */
   allowPrivate?: boolean;
   /**
-   * The sampling seed sent with every request (#180). Defaults to
-   * `LATENT_MODEL_SEED` when set, otherwise one `crypto.randomInt` drawn once
-   * per reconstructor — so a pinned seed is reproducible, and an unpinned one
-   * is still recorded rather than lost.
+   * The sampling seed sent with every request (#180). One `crypto.randomInt` is
+   * drawn once per reconstructor when this is absent, so an unpinned seed is
+   * still recorded rather than lost. `LATENT_MODEL_SEED` is read by
+   * `reconstructorFromEnv()`, which validates it — not here.
    */
   seed?: number;
   /** Adapter family recorded in a replay fixture; default `openai-compatible`. */
@@ -1091,20 +1091,16 @@ export class ModelReconstructor implements Reconstructor {
     this.#timeoutMs = options.timeoutMs ?? 30_000;
     this.#jsonMode = options.jsonMode ?? true;
     this.#allowPrivate = options.allowPrivate ?? false;
-    // A seed that came from the environment is pinned; one drawn here is still
-    // recorded, so a surprising answer can be reproduced after the fact.
-    const envSeed = process.env.LATENT_MODEL_SEED;
-    const parsedSeed =
-      options.seed ??
-      (envSeed !== undefined && /^\d+$/.test(envSeed)
-        ? Number(envSeed)
-        : randomInt(1, 2 ** 31 - 1));
-    if (!Number.isSafeInteger(parsedSeed) || parsedSeed < 0) {
-      throw new Error(
-        `seed must be a non-negative safe integer, got ${String(parsedSeed)}`,
-      );
+    // One parser, one place: `reconstructorFromEnv()` reads
+    // LATENT_MODEL_SEED and refuses a value that is not a whole number. The
+    // constructor takes a number or draws one, so an explicit `env` object is
+    // never shadowed by the ambient process environment and a typo cannot turn
+    // a pinned run into a random one (#335 review).
+    const seed = options.seed ?? randomInt(1, 2 ** 31 - 1);
+    if (!Number.isSafeInteger(seed) || seed < 0) {
+      throw new Error(`seed must be a non-negative safe integer, got ${String(seed)}`);
     }
-    this.#seed = parsedSeed;
+    this.#seed = seed;
     this.#providerName = options.providerName ?? "openai-compatible";
     this.#maxTokens = Math.max(1, Math.floor(options.maxTokens ?? DEFAULT_MAX_TOKENS));
     this.#meter = options.meter;

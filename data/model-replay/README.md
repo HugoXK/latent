@@ -22,6 +22,12 @@ was made with, and a replay under a different seed is refused
 unpinned seed every run draws a new one, so a replay needs the seed pinned on
 both sides.
 
+A fixture recorded without a `baseUrl` gets `base_url_host: "unknown"`, and a
+replay treats `"unknown"` as "no identity was recorded" rather than comparing it:
+such a fixture still checks the model, the temperature and the seed, but it
+**cannot** detect that the endpoint changed. Pass the URL when recording if that
+check matters.
+
 A private fragment is refused in replay: nothing leaves the machine, but a
 fixture file name is a fingerprint of the request, so private content is never
 recorded.
