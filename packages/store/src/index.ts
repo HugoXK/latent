@@ -110,11 +110,11 @@ const USAGE_OUTCOME_SCHEMA = `
 ALTER TABLE model_usage ADD COLUMN outcome TEXT NOT NULL DEFAULT 'accepted';
 `;
 
-const MIGRATIONS: readonly string[] = [
+const MIGRATIONS: string[] = [
   BASE_SCHEMA,
   MEMORY_SCHEMA,
   USAGE_SCHEMA,
-  USAGE_OUTCOME_SCHEMA,
+  USAGE_OUTCOME_SCHEMA, // #159 adds the outbox migration at the end of the module
 ];
 
 type Row = { data: string };
@@ -758,6 +758,70 @@ export class Store {
   }
 
   /**
+   * Record that this event still has to be delivered. Call it inside the same
+   * `transaction()` as the state write, so "state saved, delivery forgotten"
+   * cannot happen (#159).
+   */
+  enqueueOutbox(
+    eventId: string,
+    type: string,
+    subject: string,
+    payload: unknown,
+    at = new Date().toISOString(),
+  ): string {
+    // The row's id is its event id: one delivery row per event, and enqueuing
+    // the same event twice is a no-op rather than a second delivery.
+    this.#db
+      .prepare(
+        `INSERT INTO outbox (id, event_id, type, subject, payload, created_at, delivered_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL)
+         ON CONFLICT(id) DO NOTHING`,
+      )
+      .run(eventId, eventId, type, subject, JSON.stringify(payload), at);
+    return eventId;
+  }
+
+  /**
+   * Take one batch of undelivered rows and mark them delivered in the same
+   * transaction, so a row can never be handed out twice. Delivery itself is the
+   * caller's job; this card deliberately ships no worker (#159).
+   */
+  drainOutbox(limit = 100): OutboxDelivery[] {
+    if (!Number.isInteger(limit) || limit < 0) {
+      throw new RangeError(`limit must be a non-negative integer: ${String(limit)}`);
+    }
+    return this.transaction(() => {
+      const rows = this.#db
+        .prepare(
+          `SELECT id, event_id, type, subject, payload, created_at FROM outbox
+           WHERE delivered_at IS NULL ORDER BY created_at, id LIMIT ?`,
+        )
+        .all(limit) as Array<{
+        id: string;
+        event_id: string;
+        type: string;
+        subject: string;
+        payload: string;
+        created_at: string;
+      }>;
+      if (rows.length === 0) return [];
+      const at = new Date().toISOString();
+      const mark = this.#db.prepare(
+        "UPDATE outbox SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL",
+      );
+      for (const row of rows) mark.run(at, row.id);
+      return rows.map((row) => ({
+        id: row.id,
+        event_id: row.event_id,
+        type: row.type,
+        subject: row.subject,
+        payload: JSON.parse(row.payload) as unknown,
+        created_at: row.created_at,
+      }));
+    });
+  }
+
+  /**
    * Run `fn` as one `BEGIN IMMEDIATE` transaction: every write inside it
    * commits together or not at all.
    *
@@ -807,6 +871,7 @@ export class Store {
 const OPEN_TRANSACTIONS = new WeakSet<Store>();
 
 /**
+
  * The audit-event retention window, in days.
  *
  * This constant is the single definition of the number. `docs/security.md:231-232`
@@ -924,3 +989,38 @@ function purgeableTypes(includeEvidence: boolean): string[] {
     : [...PURGEABLE_EVENT_TYPES];
 }
 
+/**
+ * The outbox is delivery bookkeeping, not a second source of truth (#159). The
+ * event itself stays in `events`; an outbox row only records that this event
+ * still has to be delivered. History is not backfilled: a row exists only for
+ * events written after this migration ran.
+ *
+ * Migration 4 -> 5.
+ */
+const OUTBOX_SCHEMA = `
+CREATE TABLE IF NOT EXISTS outbox (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox(delivered_at, created_at);
+`;
+
+// Registered at the end of the module on purpose: `docs/invariants.md` pins
+// line numbers in this file, and a migration constant inserted above them would
+// shift every pin for a change that is not about them.
+MIGRATIONS[MIGRATIONS.length] = OUTBOX_SCHEMA;
+
+/** One outbox row, returned by `drainOutbox()`. */
+export interface OutboxDelivery {
+  id: string;
+  event_id: string;
+  type: string;
+  subject: string;
+  payload: unknown;
+  created_at: string;
+}
