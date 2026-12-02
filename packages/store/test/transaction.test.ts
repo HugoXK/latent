@@ -362,8 +362,15 @@ test("develop, decideGate and compileBrief each enqueue their own event", async 
     app.decideGates(idea.id, "pass");
     await app.compileBrief(idea.id);
     const compiled = store.drainOutbox();
-    assert.equal(compiled.length, 1, "compileBrief enqueues brief.compiled");
-    assert.equal(compiled[0]?.type, "brief.compiled");
+    assert.equal(
+      compiled.length,
+      2,
+      "compileBrief enqueues claims.verified and brief.compiled",
+    );
+    assert.deepEqual(
+      compiled.map((row) => row.type),
+      ["claims.verified", "brief.compiled"],
+    );
   } finally {
     store.close();
   }

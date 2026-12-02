@@ -580,7 +580,14 @@ export function createApplication(options: ApplicationOptions): Application {
       // one transaction, so a throw at any write leaves no half-compiled brief.
       return store.transaction(() => {
         store.putClaims(idea.id, claims);
-        store.appendEvent(
+        const verifiedEvent = store.appendEvent(
+          "claims.verified",
+          idea.id,
+          { claims: claims.length },
+          at,
+        );
+        store.enqueueOutbox?.(
+          verifiedEvent,
           "claims.verified",
           idea.id,
           { claims: claims.length },
