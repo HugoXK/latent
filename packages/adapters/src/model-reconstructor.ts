@@ -323,10 +323,6 @@ export interface ModelReconstructorOptions {
    * single-request timeout.
    */
   deadlineMs?: number;
-  /** Consecutive retryable failures that open the breaker. Default 5. */
-  breakerThreshold?: number;
-  /** How long the breaker stays open. Default 60s. */
-  breakerCooldownMs?: number;
   /** Injectable sleep, so a test does not spend the backoff in real time. */
   sleepImpl?: (ms: number) => Promise<void>;
   /** Injectable jitter source; a test passes `() => 0` for exact numbers. */
@@ -352,7 +348,6 @@ export type ModelErrorCode =
   | "MODEL_UPSTREAM_5XX"
   | "MODEL_AUTH"
   | "MODEL_NETWORK"
-  | "MODEL_CIRCUIT_OPEN"
   | "MODEL_INVALID_OUTPUT"
   | "MODEL_OUTPUT_TRUNCATED"
   | "MODEL_EMPTY_RESPONSE"
@@ -928,14 +923,8 @@ export class ModelReconstructor implements Reconstructor {
   readonly #retryBaseMs: number;
   readonly #retryMaxMs: number;
   readonly #deadlineMs: number | undefined;
-  readonly #breakerThreshold: number;
-  readonly #breakerCooldownMs: number;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #random: () => number;
-  /** Consecutive retryable failures; a success or an open breaker resets it. */
-  #failures = 0;
-  /** Epoch ms until which the breaker refuses to call; null means closed. */
-  #breakerOpenUntil: number | null = null;
   /** CNY reserved by calls that are priced but not yet recorded. */
   #reservedCny = 0;
   /** Tail of the read-check-reserve chain; only one caller decides at a time. */
@@ -988,16 +977,8 @@ export class ModelReconstructor implements Reconstructor {
     this.#deadlineMs = options.deadlineMs === undefined
       ? undefined
       : Math.max(1, Math.floor(options.deadlineMs));
-    this.#breakerThreshold = Math.max(1, Math.floor(options.breakerThreshold ?? 5));
-    this.#breakerCooldownMs = Math.max(0, Math.floor(options.breakerCooldownMs ?? 60_000));
     this.#sleep = options.sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.#random = options.random ?? Math.random;
-  }
-
-  /** `open` means the next call fails without a request until the cooldown ends. */
-  get breakerState(): "closed" | "open" {
-    if (this.#breakerOpenUntil === null) return "closed";
-    return this.#now() < this.#breakerOpenUntil ? "open" : "closed";
   }
 
   #now(): number {
@@ -1254,7 +1235,6 @@ export class ModelReconstructor implements Reconstructor {
   async #call(userPrompt: string, deadlineAt: number | null): Promise<ModelCall> {
     let lastError: ModelReconstructionError | undefined;
     for (let attempt = 0; attempt <= this.#maxRetries; attempt += 1) {
-      this.#refuseWhenBreakerOpen();
       if (deadlineAt !== null && this.#now() >= deadlineAt) {
         throw new ModelReconstructionError(
           "MODEL_TIMEOUT",
@@ -1263,12 +1243,10 @@ export class ModelReconstructor implements Reconstructor {
       }
       try {
         const call = await this.#attempt(userPrompt, deadlineAt);
-        this.#failures = 0;
         return call;
       } catch (error) {
         if (!(error instanceof ModelReconstructionError)) throw error;
         lastError = error;
-        this.#recordFailure(error);
         if (!RETRYABLE_CODES.has(error.code) || attempt === this.#maxRetries) {
           throw error;
         }
@@ -1381,33 +1359,6 @@ export class ModelReconstructor implements Reconstructor {
       };
     } finally {
       clearTimeout(timer);
-    }
-  }
-
-  /**
-   * Fail fast while the breaker is open; close it again once the cooldown has
-   * passed, so the next call probes the provider instead of waiting for a
-   * human. An open breaker spends no request and no budget.
-   */
-  #refuseWhenBreakerOpen(): void {
-    if (this.#breakerOpenUntil === null) return;
-    const now = this.#now();
-    if (now < this.#breakerOpenUntil) {
-      throw new ModelReconstructionError(
-        "MODEL_CIRCUIT_OPEN",
-        `model provider circuit is open after ${this.#failures} consecutive failures; ${this.#breakerOpenUntil - now}ms of cooldown left`,
-      );
-    }
-    this.#breakerOpenUntil = null;
-    this.#failures = 0;
-  }
-
-  /** Only an upstream fault counts: a bad request is the caller's, not the provider's. */
-  #recordFailure(error: ModelReconstructionError): void {
-    if (error.code !== "MODEL_UPSTREAM_5XX" && error.code !== "MODEL_TIMEOUT") return;
-    this.#failures += 1;
-    if (this.#failures >= this.#breakerThreshold) {
-      this.#breakerOpenUntil = this.#now() + this.#breakerCooldownMs;
     }
   }
 
