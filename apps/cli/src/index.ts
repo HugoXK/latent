@@ -331,12 +331,18 @@ async function main(): Promise<number> {
   const { flags } = parsed;
   jsonOutput = flags.json === true;
 
+  // Validate before the help return: `latent --nope` used to print the banner
+  // and exit 0, so a typo looked like a successful run (`#186`). With no command
+  // there is nothing that declares a flag but the global ones.
+  validateFlags(
+    !command || command === "help" ? "" : commandLabel(command, positionals),
+    flags,
+  );
+
   if (!command || command === "help" || flags.help === true) {
     console.log(HELP);
     return 0;
   }
-
-  validateFlags(commandLabel(command, positionals), flags);
 
   const store = openStore();
   // One object is the meter, the event sink and the budget guard: the same

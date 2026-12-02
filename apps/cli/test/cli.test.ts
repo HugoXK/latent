@@ -705,6 +705,28 @@ test("the parser: `=` values, `--`, `-h` and a global flag before the command", 
     assert.match(shortOption.stderr, /unknown option: -x/);
     const emptyFlag = run(["capture", "hi", "--=x"]);
     assert.equal(emptyFlag.status, 1, emptyFlag.stderr);
+
+    // A non-boolean `--flag=value` carries its value into the command: this is
+    // the branch `#186` is about, and without this assertion deleting it would
+    // leave `pnpm check` green (`--owner=alice` would fall into the boolean
+    // arity check instead).
+    const equalsValue = run(["memory", "search", "q", "--owner=alice"]);
+    assert.equal(equalsValue.status, 0, equalsValue.stderr);
+    assert.equal(
+      (JSON.parse(equalsValue.stdout) as { owner_id: string }).owner_id,
+      "alice",
+    );
+
+    // A typo with no command left must not print the banner and exit 0: that is
+    // how `latent --nope` used to look like a successful run.
+    const noCommand = run(["--nope"]);
+    assert.equal(noCommand.status, 1, noCommand.stderr);
+    assert.match(noCommand.stderr, /unknown flag: --nope/);
+    // `--typo show <id>` swallows `show` as the flag's value, so the command is
+    // the id; the flag is still undeclared and must be refused.
+    const swallowed = run(["--typo", "show", dashedId]);
+    assert.equal(swallowed.status, 1, swallowed.stderr);
+    assert.match(swallowed.stderr, /unknown flag: --typo/);
   } finally {
     cleanup();
   }
