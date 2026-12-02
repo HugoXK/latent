@@ -159,6 +159,21 @@ test("a transient 5xx is retried and the later answer is returned", async () => 
   assert.deepEqual(time.sleeps, [200, 400], "the backoff doubles per attempt");
 });
 
+test("a NaN maxRetries falls back to the default instead of making zero requests", async () => {
+  let calls = 0;
+  const time = timeTravel();
+  const model = make(
+    async () => {
+      calls += 1;
+      return ok(JSON.stringify(valid));
+    },
+    { clock: time.clock, sleepImpl: time.sleepImpl, maxRetries: Number.NaN },
+  );
+  const out = await model.reconstruct({ fragment, verticalId: "igem" });
+  assert.equal(out.title, "soil biosensor");
+  assert.equal(calls, 1, "the loop ran the first attempt; it did not see NaN");
+});
+
 test("a 401 is an auth fault and is not retried", async () => {
   let calls = 0;
   const time = timeTravel();

@@ -972,7 +972,12 @@ export class ModelReconstructor implements Reconstructor {
     }
     this.#clock = options.clock ?? (() => new Date());
     this.#fetch = options.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
-    this.#maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 2));
+    const retries = options.maxRetries ?? 2;
+    // `NaN` must not reach the loop: `attempt <= NaN` is false, so the loop would
+    // run zero times and throw a `MODEL_NETWORK` without making a request.
+    this.#maxRetries = Number.isFinite(retries)
+      ? Math.max(0, Math.floor(retries))
+      : 2;
     this.#retryBaseMs = Math.max(0, Math.floor(options.retryBaseMs ?? 200));
     this.#retryMaxMs = Math.max(0, Math.floor(options.retryMaxMs ?? 30_000));
     this.#deadlineMs = options.deadlineMs === undefined
