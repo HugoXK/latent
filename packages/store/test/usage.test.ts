@@ -15,10 +15,10 @@ const fragment: Fragment = {
   privacy: "team",
 };
 
-test("a new database is at schema version 4", () => {
+test("a new database is at schema version 5", () => {
   const store = new Store(":memory:");
   try {
-    assert.equal(store.schemaVersion(), 4);
+    assert.equal(store.schemaVersion(), 5);
   } finally {
     store.close();
   }
@@ -81,7 +81,7 @@ test("record appends a usage row and totals aggregate by job and by UTC day", ()
   }
 });
 
-test("a version 2 database migrates to 4 with the usage table and its outcome", () => {
+test("a version 2 database migrates to 5 with the usage table and its outcome", () => {
   const dir = mkdtempSync(join(tmpdir(), "latent-usage-"));
   const path = join(dir, "v2.sqlite");
   try {
@@ -100,7 +100,7 @@ test("a version 2 database migrates to 4 with the usage table and its outcome", 
 
     const upgraded = new Store(path);
     try {
-      assert.equal(upgraded.schemaVersion(), 4);
+      assert.equal(upgraded.schemaVersion(), 5);
       assert.equal(upgraded.getFragment(fragment.id)?.content, fragment.content);
       upgraded.record({
         job_id: "job_a",

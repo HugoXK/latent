@@ -110,11 +110,11 @@ const USAGE_OUTCOME_SCHEMA = `
 ALTER TABLE model_usage ADD COLUMN outcome TEXT NOT NULL DEFAULT 'accepted';
 `;
 
-const MIGRATIONS: readonly string[] = [
+const MIGRATIONS: string[] = [
   BASE_SCHEMA,
   MEMORY_SCHEMA,
   USAGE_SCHEMA,
-  USAGE_OUTCOME_SCHEMA,
+  USAGE_OUTCOME_SCHEMA, // #159 adds the outbox migration at the end of the module
 ];
 
 type Row = { data: string };
@@ -757,9 +757,170 @@ export class Store {
       .all(options.before, ...types) as unknown as AuditPurgeRow[];
   }
 
+  /**
+   * Record that this event still has to be delivered. Call it inside the same
+   * `transaction()` as the state write, so "state saved, delivery forgotten"
+   * cannot happen (#159).
+   */
+  enqueueOutbox(
+    eventId: string,
+    type: string,
+    subject: string,
+    payload: unknown,
+    at = new Date().toISOString(),
+  ): string {
+    // The row's id is its event id: one delivery row per event, and enqueuing
+    // the same event twice is a no-op rather than a second delivery.
+    this.#db
+      .prepare(
+        `INSERT INTO outbox (id, event_id, type, subject, payload, created_at, delivered_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL)
+         ON CONFLICT(id) DO NOTHING`,
+      )
+      .run(eventId, eventId, type, subject, JSON.stringify(payload), at);
+    return eventId;
+  }
+
+  /**
+   * Hand out one batch of undelivered rows. It deliberately does **not** mark
+   * them delivered: delivery happens after this returns, so a process that dies
+   * in between must see the row again rather than lose it. Call `ackOutbox()`
+   * once the batch really left (#159).
+   *
+   * The trade is at-least-once: a caller that never acks drains the same rows
+   * again. That is visible, and it is the safer failure.
+   */
+  drainOutbox(limit = 100): OutboxDelivery[] {
+    if (!Number.isInteger(limit) || limit < 0) {
+      throw new RangeError(`limit must be a non-negative integer: ${String(limit)}`);
+    }
+    const rows = this.#db
+      .prepare(
+        `SELECT id, event_id, type, subject, payload, created_at FROM outbox
+         WHERE delivered_at IS NULL ORDER BY created_at, id LIMIT ?`,
+      )
+      .all(limit) as Array<{
+      id: string;
+      event_id: string;
+      type: string;
+      subject: string;
+      payload: string;
+      created_at: string;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      event_id: row.event_id,
+      type: row.type,
+      subject: row.subject,
+      payload: JSON.parse(row.payload) as unknown,
+      created_at: row.created_at,
+    }));
+  }
+
+  /**
+   * Mark a delivered batch as sent, in one transaction. Ids that were already
+   * marked, or never existed, are counted out of the return value instead of
+   * throwing: a retried ack must not fail the process that just delivered.
+   */
+  ackOutbox(ids: readonly string[], at = new Date().toISOString()): number {
+    if (ids.length === 0) return 0;
+    return this.transaction(() => {
+      const mark = this.#db.prepare(
+        "UPDATE outbox SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL",
+      );
+      let marked = 0;
+      for (const id of ids) {
+        const result = mark.run(at, id);
+        marked += Number(result.changes ?? 0);
+      }
+      return marked;
+    });
+  }
+
+  /**
+   * Run `fn` as one `BEGIN IMMEDIATE` transaction: every write inside it
+   * commits together or not at all.
+   *
+   * The callback is synchronous on purpose. Wrapping an `await` in a
+   * transaction would hold the write lock across the network, so callers wrap
+   * only the write block that follows their `await` (#159).
+   *
+   * Nesting is rejected with `STORE_TX_NESTED` instead of opening a second
+   * transaction: SQLite would reject the second `BEGIN` anyway, but with a
+   * message that does not say which call was wrong.
+   *
+   * Appended after the retention read path so the `docs/invariants.md` line pins
+   * above it do not move.
+   */
+  transaction<T>(fn: () => T & Sync<T>): T {
+    const shape = Object.prototype.toString.call(fn);
+    const constructorName = (fn as { constructor?: { name?: string } }).constructor?.name;
+    const isAsync =
+      shape === "[object AsyncFunction]" ||
+      constructorName === "AsyncFunction" ||
+      shape === "[object AsyncGeneratorFunction]" ||
+      constructorName === "AsyncGeneratorFunction";
+    const isGenerator =
+      shape === "[object GeneratorFunction]" || constructorName === "GeneratorFunction";
+    if (isAsync) {
+      // Refused *before* BEGIN: an async callback suspends at its first await,
+      // so a check after fn() ran would roll back an empty transaction and let
+      // the continuation autocommit its writes outside the lock.
+      throw storeTxError(
+        "transaction() does not accept an async callback: await before the write block",
+      );
+    }
+    if (isGenerator) {
+      // Same class: a generator body has not run when fn() returns, so COMMIT
+      // would fire on an empty transaction and the writes land on iteration.
+      throw storeTxError(
+        "transaction() does not accept a generator callback: run the write block directly",
+      );
+    }
+    if (OPEN_TRANSACTIONS.has(this)) {
+      const error = new Error(
+        "transaction() is already open; nested transactions are not supported",
+      ) as Error & { code: string };
+      error.code = "STORE_TX_NESTED";
+      throw error;
+    }
+    this.#db.exec("BEGIN IMMEDIATE");
+    OPEN_TRANSACTIONS.add(this);
+    try {
+      const result = fn();
+      // Second net for plain-JS callers: a returned pending value means the body
+      // deferred its writes, so COMMIT below would fire first. Test the duck type,
+      // not `instanceof Promise`, because a custom thenable is not a Promise and
+      // would otherwise commit the empty transaction and write outside the lock.
+      if (isThenable(result)) {
+        throw storeTxError(
+          "transaction() does not accept a thenable-returning callback: await before the write block",
+        );
+      }
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        this.#db.exec("ROLLBACK");
+      } catch {
+        // The caller's error is the one worth seeing; a failed rollback does
+        // not get to replace it.
+      }
+      throw error;
+    } finally {
+      OPEN_TRANSACTIONS.delete(this);
+    }
+  }
 }
 
 /**
+ * Stores with an open transaction. A module-level `WeakSet` rather than a class
+ * field, so that adding the primitive moves no line inside the class.
+ */
+const OPEN_TRANSACTIONS = new WeakSet<Store>();
+
+/**
+
  * The audit-event retention window, in days.
  *
  * This constant is the single definition of the number. `docs/security.md:231-232`
@@ -877,3 +1038,59 @@ function purgeableTypes(includeEvidence: boolean): string[] {
     : [...PURGEABLE_EVENT_TYPES];
 }
 
+/**
+ * The outbox is delivery bookkeeping, not a second source of truth (#159). The
+ * event itself stays in `events`; an outbox row only records that this event
+ * still has to be delivered. History is not backfilled: a row exists only for
+ * events written after this migration ran.
+ *
+ * Migration 4 -> 5.
+ */
+const OUTBOX_SCHEMA = `
+CREATE TABLE IF NOT EXISTS outbox (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox(delivered_at, created_at);
+`;
+
+// Registered at the end of the module on purpose: `docs/invariants.md` pins
+// line numbers in this file, and a migration constant inserted above them would
+// shift every pin for a change that is not about them.
+MIGRATIONS[MIGRATIONS.length] = OUTBOX_SCHEMA;
+
+/** One outbox row, returned by `drainOutbox()`. */
+export interface OutboxDelivery {
+  id: string;
+  event_id: string;
+  type: string;
+  subject: string;
+  payload: unknown;
+  created_at: string;
+}
+
+/**
+ * The type-level half of the async refusal: a callback that returns a pending
+ * value does not satisfy `Sync<T>`, so a TS caller fails `tsc` instead of
+ * failing at runtime. The runtime check stays, because JS callers exist.
+ */
+export type Sync<T> = T extends PromiseLike<unknown> ? never : T;
+
+function isThenable(value: unknown): boolean {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+function storeTxError(message: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string };
+  error.code = "STORE_TX_ASYNC";
+  return error;
+}
