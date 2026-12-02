@@ -42,6 +42,9 @@ const BOOLEAN_FLAGS = new Set([
   "help",
   "mark",
   "verify",
+  "dry-run",
+  "yes",
+  "include-evidence",
 ]);
 
 interface Parsed {
@@ -223,6 +226,8 @@ Usage:
   latent memory export [--owner <id>]         export the owner's memory graph
   latent memory delete <fragment-id> [--mark] delete a fragment (blocks if referenced)
   latent audit retention [--json]             report the audit-event retention window (JSON output)
+  latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]
+                                              delete events past the window and their outbox rows
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -587,8 +592,35 @@ async function main(): Promise<number> {
           print(store.auditRetention({ windowDays, configured }));
           return 0;
         }
+        if (sub === "purge") {
+          const usage =
+            "usage: latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]";
+          rejectUnknownFlags(flags, ["dry-run", "yes", "include-evidence", "json"], usage);
+          if (positionals.length > 1) {
+            throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`, 1);
+          }
+          const dryRun = flags["dry-run"] === true;
+          // A purge cannot be undone, so the confirmation is a flag and not a
+          // prompt: an operator scripting the deletion has to say `--yes` out
+          // loud, and `--dry-run` is the way to look first.
+          if (!dryRun && flags.yes !== true) {
+            throw new CliError(
+              `refusing to purge audit events without --yes\n` +
+                `run "latent audit purge --dry-run" first, then repeat with --yes\n${usage}`,
+              1,
+            );
+          }
+          print(
+            store.purgeAuditEvents({
+              windowDays,
+              dryRun,
+              includeEvidence: flags["include-evidence"] === true,
+            }),
+          );
+          return 0;
+        }
         throw new CliError(
-          "usage: latent audit retention [--json]",
+          "usage: latent audit retention [--json] | latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]",
           1,
         );
       }

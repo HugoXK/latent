@@ -268,7 +268,7 @@ export function renderBriefMarkdown(brief: Brief): string {
           "|---|---|---|---|---|---|",
           ...brief.collisions.map(
             (collision) =>
-              `| ${collision.kind} | ${escapeMarkdownCell(collision.prior_label)} | ${collision.severity} | ${escapeMarkdownCell(collision.note)} | ${escapeMarkdownCell((collision.claim_ids ?? []).join(", ") || "—")} | ${escapeMarkdownCell(collision.source_url ?? "—")} |`,
+              `| ${escapeMarkdownCell(collision.kind)} | ${escapeMarkdownCell(collision.prior_label)} | ${escapeMarkdownCell(collision.severity)} | ${escapeMarkdownCell(collision.note)} | ${escapeMarkdownCell((collision.claim_ids ?? []).join(", ") || "—")} | ${escapeMarkdownCell(collision.source_url ?? "—")} |`,
           ),
           "",
         ]

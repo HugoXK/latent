@@ -91,6 +91,20 @@ test("API: fragment -> idea -> decide -> brief", async () => {
       assert.equal(res.statusCode, 200);
     }
 
+    // The HTTP surface is the second place a human decision enters; it must land
+    // in the ledger the same way the CLI's does, one event per gate (#281).
+    const decisions = store
+      .listEvents(body.idea.id)
+      .filter((event) => event.type === "gate.decided");
+    assert.equal(decisions.length, body.gates.length);
+    assert.deepEqual(
+      decisions.map((event) => (event.data as { gate_id: string }).gate_id).sort(),
+      body.gates.map((gate) => gate.id).sort(),
+    );
+    for (const event of decisions) {
+      assert.equal((event.data as { decided_by: string }).decided_by, "human");
+    }
+
     const briefRes = await app.inject({
       method: "POST",
       url: `/v1/ideas/${body.idea.id}/brief`,
