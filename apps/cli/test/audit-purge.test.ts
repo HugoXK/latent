@@ -45,6 +45,13 @@ function run(
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+// The CLI answers one envelope per command; the purge summary is its `data`.
+function summary<T>(stdout: string): T {
+  const parsed = JSON.parse(stdout) as { ok: boolean; data: T };
+  assert.equal(parsed.ok, true, "a successful purge answers ok:true");
+  return parsed.data;
+}
+
 function withDb(body: (dbPath: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "latent-cli-purge-"));
   const dbPath = join(dir, "latent.sqlite");
@@ -108,13 +115,13 @@ test("audit purge --dry-run reports the selection and deletes nothing", () => {
     const before = counts(dbPath);
     const result = run(dbPath, ["audit", "purge", "--dry-run"]);
     assert.equal(result.status, 0, result.stderr);
-    const report = JSON.parse(result.stdout) as {
+    const report = summary<{
       window_days: number;
       dry_run: boolean;
       would_delete: number;
       by_type: Record<string, number>;
       retained_types: string[];
-    };
+    }>(result.stdout);
     assert.equal(report.dry_run, true, "a dry run must say it was one");
     assert.equal(report.window_days, 90, "the default window is the card's 90 days");
     assert.equal(report.would_delete, 2, "only the two old purgeable rows are selected");
@@ -148,10 +155,9 @@ test("audit purge --yes deletes the window and keeps the fresh row and the evide
     seed(dbPath);
     const result = run(dbPath, ["audit", "purge", "--yes"]);
     assert.equal(result.status, 0, result.stderr);
-    const report = JSON.parse(result.stdout) as {
-      deleted: number;
-      include_evidence: boolean;
-    };
+    const report = summary<{ deleted: number; include_evidence: boolean }>(
+      result.stdout,
+    );
     assert.equal(report.deleted, 2, "deleted counts the events, not the delivery rows");
     assert.equal(report.include_evidence, false, "the flag is echoed even when absent");
     const after = counts(dbPath);
@@ -167,10 +173,9 @@ test("audit purge --include-evidence deletes the evidence rows and echoes the fl
     seed(dbPath);
     const result = run(dbPath, ["audit", "purge", "--yes", "--include-evidence"]);
     assert.equal(result.status, 0, result.stderr);
-    const report = JSON.parse(result.stdout) as {
-      deleted: number;
-      include_evidence: boolean;
-    };
+    const report = summary<{ deleted: number; include_evidence: boolean }>(
+      result.stdout,
+    );
     assert.equal(report.deleted, 3, "the evidence row is selected only with the flag");
     assert.equal(report.include_evidence, true, "the flag must be visible in the output");
     const after = counts(dbPath);
@@ -185,7 +190,7 @@ test("audit purge reads the window from LATENT_AUDIT_RETENTION_DAYS", () => {
       LATENT_AUDIT_RETENTION_DAYS: "1",
     });
     assert.equal(result.status, 0, result.stderr);
-    const report = JSON.parse(result.stdout) as { window_days: number; deleted: number };
+    const report = summary<{ window_days: number; deleted: number }>(result.stdout);
     assert.equal(report.window_days, 1, "the configured window, not the default");
     assert.equal(report.deleted, 3, "a one-day window also selects the two-day-old row");
     assert.ok(

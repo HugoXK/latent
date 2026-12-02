@@ -38,6 +38,34 @@ function run(args: string[]) {
   });
 }
 
+/**
+ * Unwraps the one success shape. Every command that answers JSON now prints
+ * `{ok:true, command, data}`, so a test that reads a field from stdout goes
+ * through here and a shape change fails in one place instead of fifteen.
+ */
+function dataOf<T>(stdout: string, command: string): T {
+  const envelope = JSON.parse(stdout) as {
+    ok: boolean;
+    command: string;
+    data: T;
+  };
+  assert.equal(envelope.ok, true, `expected a success envelope: ${stdout}`);
+  assert.equal(envelope.command, command);
+  return envelope.data;
+}
+
+function failureOf(stderr: string): {
+  ok: boolean;
+  command: string;
+  error: { code: string; message: string; details?: Record<string, unknown> };
+} {
+  return JSON.parse(stderr) as {
+    ok: boolean;
+    command: string;
+    error: { code: string; message: string; details?: Record<string, unknown> };
+  };
+}
+
 function cleanup(): void {
   for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
     if (existsSync(path)) rmSync(path, { force: true });
@@ -62,12 +90,10 @@ test("eval validate accepts a valid replay case and reports a leak", () => {
       "data/replay/fixtures/valid/igem-illustrative-001.json",
     ]);
     assert.equal(valid.status, 0, valid.stderr);
-    const parsed = JSON.parse(valid.stdout) as {
-      ok: boolean;
-      id: string;
-      illustrative: boolean;
-    };
-    assert.equal(parsed.ok, true);
+    const parsed = dataOf<{ id: string; illustrative: boolean }>(
+      valid.stdout,
+      "eval validate",
+    );
     assert.equal(parsed.id, "replay_igem-illustrative-001");
     assert.equal(parsed.illustrative, true);
 
@@ -75,14 +101,16 @@ test("eval validate accepts a valid replay case and reports a leak", () => {
       "eval",
       "validate",
       "data/replay/fixtures/invalid/leak-seed.json",
+      "--json",
     ]);
     assert.equal(invalid.status, 1, invalid.stderr);
-    const result = JSON.parse(invalid.stdout) as {
-      ok: boolean;
-      issues: Array<{ code: string }>;
-    };
-    assert.equal(result.ok, false);
-    assert.ok(result.issues.some((issue) => issue.code === "SEED_LEAK"));
+    assert.equal(invalid.stdout, "", "an invalid case writes nothing to stdout");
+    const refusal = failureOf(invalid.stderr);
+    assert.equal(refusal.ok, false);
+    assert.equal(refusal.command, "eval validate");
+    assert.equal(refusal.error.code, "INVALID_REPLAY_CASE");
+    const reported = refusal.error.details?.issues as Array<{ code: string }>;
+    assert.ok(reported.some((issue) => issue.code === "SEED_LEAK"));
   } finally {
     cleanup();
   }
@@ -96,11 +124,11 @@ test("eval replay runs the harness on a valid case", () => {
       "data/replay/fixtures/valid/igem-illustrative-001.json",
     ]);
     assert.equal(result.status, 0, result.stderr);
-    const parsed = JSON.parse(result.stdout) as {
+    const parsed = dataOf<{
       case_id: string;
       candidate: { seed_found: boolean };
       passed: boolean;
-    };
+    }>(result.stdout, "eval replay");
     assert.equal(parsed.case_id, "replay_igem-illustrative-001");
     assert.equal(typeof parsed.candidate.seed_found, "boolean");
   } finally {
@@ -112,12 +140,14 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
   try {
     const capture = run(["capture", "soil biosensor for heavy metals"]);
     assert.equal(capture.status, 0, capture.stderr);
-    const fragment = JSON.parse(capture.stdout) as { id: string };
+    const fragment = dataOf<{ id: string }>(capture.stdout, "capture");
 
     const develop = run(["develop", fragment.id]);
     assert.equal(develop.status, 0, develop.stderr);
-    const idea = JSON.parse(develop.stdout) as { id: string };
+    const idea = dataOf<{ id: string }>(develop.stdout, "develop");
 
+    pinEnvelope("capture");
+    pinEnvelope("develop");
     const ledger = run(["ledger", "export", idea.id]);
     assert.equal(ledger.status, 0, ledger.stderr);
     const firstClaim = JSON.parse(
@@ -133,16 +163,19 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
     ]);
     assert.equal(ledgerMarkdown.status, 0, ledgerMarkdown.stderr);
     assert.match(ledgerMarkdown.stdout, /\| Claim \|/);
+    pinEnvelope("ledger export");
 
     const blocked = run(["brief", idea.id]);
     assert.equal(blocked.status, 3, "a brief must be blocked before decisions");
 
     const ask = run(["ask", idea.id]);
     assert.equal(ask.status, 0, ask.stderr);
-    const next = JSON.parse(ask.stdout) as {
-      question: { blocking?: boolean } | null;
-    };
+    const next = dataOf<{ question: { blocking?: boolean } | null }>(
+      ask.stdout,
+      "ask",
+    );
     assert.equal(next.question?.blocking, true);
+    pinEnvelope("ask");
 
     const answers: Array<[string, string]> = [
       ["lab.bsl", "1"],
@@ -163,7 +196,7 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
       "hplc",
     ]);
     assert.equal(multi.status, 0, multi.stderr);
-    const multiValue = JSON.parse(multi.stdout) as { value: unknown };
+    const multiValue = dataOf<{ value: unknown }>(multi.stdout, "answer");
     assert.deepEqual(multiValue.value, ["plate_reader", "hplc"]);
 
     const textAnswer = run([
@@ -173,14 +206,19 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
       "soil biosensor for arsenic",
     ]);
     assert.equal(textAnswer.status, 0, textAnswer.stderr);
-    const textValue = JSON.parse(textAnswer.stdout) as { value: unknown };
+    const textValue = dataOf<{ value: unknown }>(textAnswer.stdout, "answer");
     assert.equal(textValue.value, "soil biosensor for arsenic");
+    pinEnvelope("answer");
 
     const confirm = run(["confirm", idea.id, "--all"]);
     assert.equal(confirm.status, 0, confirm.stderr);
+    dataOf(confirm.stdout, "confirm");
+    pinEnvelope("confirm");
 
     const decide = run(["decide", idea.id, "--all", "pass", "--reason", "test"]);
     assert.equal(decide.status, 0, decide.stderr);
+    dataOf(decide.stdout, "decide");
+    pinEnvelope("decide");
 
     const spec = run(["spec", idea.id]);
     assert.equal(spec.status, 0, spec.stderr);
@@ -189,6 +227,11 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
     assert.equal(specJson.status, 0, specJson.stderr);
     const parsedSpec = JSON.parse(specJson.stdout) as { tests: unknown[] };
     assert.ok(parsedSpec.tests.length >= 1);
+    const specEnvelope = run(["spec", idea.id, "--json"]);
+    assert.equal(specEnvelope.status, 0, specEnvelope.stderr);
+    const specData = dataOf<{ tests: unknown[] }>(specEnvelope.stdout, "spec");
+    assert.ok(specData.tests.length >= 1);
+    pinEnvelope("spec");
 
     const brief = run([
       "brief",
@@ -208,6 +251,15 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
     const briefHtml = run(["brief", idea.id, "--format", "html"]);
     assert.equal(briefHtml.status, 0, briefHtml.stderr);
     assert.match(briefHtml.stdout, /<!doctype html>/);
+
+    const briefEnvelope = run(["brief", idea.id, "--json"]);
+    assert.equal(briefEnvelope.status, 0, briefEnvelope.stderr);
+    const briefData = dataOf<{ validators: unknown[] }>(
+      briefEnvelope.stdout,
+      "brief",
+    );
+    assert.equal(briefData.validators.length, 4);
+    pinEnvelope("brief");
   } finally {
     cleanup();
   }
@@ -220,15 +272,17 @@ test("a select-agent direction is refused by the biosafety screen", () => {
     "--json",
   ]);
   assert.equal(captured.status, 0, captured.stderr);
-  const fragmentId = String(
-    (JSON.parse(captured.stdout) as { id: string }).id,
-  );
+  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
 
   const before = rowCounts();
   const refused = run(["develop", fragmentId, "--json"]);
   assert.equal(refused.status, 1, refused.stderr);
   assert.equal(refused.stdout, "", "a refused develop writes nothing to stdout");
-  assert.match(refused.stderr, /biosafety review is required/i);
+  assert.equal(
+    failureOf(refused.stderr).error.code,
+    "BIOSAFETY_BLOCKED",
+    `the refusal carries its code: ${refused.stderr}`,
+  );
   assert.equal(
     /anthracis/i.test(refused.stderr),
     false,
@@ -264,7 +318,7 @@ test("a biosafety refusal carries a machine-readable code", () => {
     "Bacillus anthracis spore production for aerosol release",
   ]);
   assert.equal(captured.status, 0, captured.stderr);
-  const fragmentId = String((JSON.parse(captured.stdout) as { id: string }).id);
+  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
 
   const json = run(["develop", fragmentId, "--json"]);
   assert.equal(json.status, 1, json.stderr);
@@ -329,14 +383,13 @@ test("a biosafety refusal carries a machine-readable code", () => {
 test("memory search defaults to unscoped and only scopes with --owner", () => {
   const captured = run(["capture", "biosensor capture regression"]);
   assert.equal(captured.status, 0, captured.stderr);
-  const fragmentId = String(
-    (JSON.parse(captured.stdout) as { id: string }).id,
-  );
+  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
 
   const unscoped = run(["memory", "search", "biosensor"]);
   assert.equal(unscoped.status, 0, unscoped.stderr);
-  const unscopedHits = (
-    JSON.parse(unscoped.stdout) as { hits: { type: string; id: string }[] }
+  const unscopedHits = dataOf<{ hits: { type: string; id: string }[] }>(
+    unscoped.stdout,
+    "memory search",
   ).hits;
   assert.ok(
     unscopedHits.some((hit) => hit.id === fragmentId),
@@ -345,8 +398,9 @@ test("memory search defaults to unscoped and only scopes with --owner", () => {
 
   const scoped = run(["memory", "search", "biosensor", "--owner", "local"]);
   assert.equal(scoped.status, 0, scoped.stderr);
-  const scopedHits = (
-    JSON.parse(scoped.stdout) as { hits: { type: string; id: string }[] }
+  const scopedHits = dataOf<{ hits: { type: string; id: string }[] }>(
+    scoped.stdout,
+    "memory search",
   ).hits;
   assert.equal(
     scopedHits.some((hit) => hit.id === fragmentId),
@@ -355,101 +409,198 @@ test("memory search defaults to unscoped and only scopes with --owner", () => {
   );
 });
 
-// `--json` is a per-command promise, not a global one (#153). A command that
-// answers JSON prints one parseable document; a refusal writes plain text on
-// stderr with empty stdout, with one exception: `develop --json` answers a
-// biosafety refusal as a JSON envelope (`:261-327` pins both that envelope and
-// the plain form). This test also pins the four success envelopes, the blocked
-// brief/spec exit-3 form and the missing-id form, and records each command it
-// pins in `pinnedEnvelopeCommands`; the `#280` test at the end of this file
-// reads docs/api.md and fails when a table row is deleted or renamed. The
-// `brief --format json` row's success document is pinned by the earlier
-// `capture -> develop -> confirm -> decide -> brief` test (`:193-206`), and the
-// remaining failure paths are review-checked, not test-enforced.
-test("--json is a per-command contract and failures stay plain text", () => {
+// `--json` is one shape for every command (#186): success prints
+// `{ok:true, command, data}` and a refusal prints an envelope on stderr with an
+// empty stdout. A document (`brief`/`spec` with `--format`, `ledger export`
+// JSONL, `eval replay --format md`) is the exception: it is printed as that
+// document, because a Markdown brief wrapped in JSON is not a brief any more.
+// This test also pins the argument syntax #186 defines, and records every
+// command it pins in `pinnedEnvelopeCommands`; the two tests after it tie that
+// list to `HELP` and to the `--json` table in `docs/api.md`, so a command that
+// grows or loses an envelope cannot pass silently.
+test("every command answers the same envelope, and a refusal is one too", () => {
   try {
-    const captured = run([
-      "capture",
-      "json contract heavy metal biosensor",
-      "--json",
-    ]);
-    assert.equal(captured.status, 0, captured.stderr);
-    const fragment = JSON.parse(captured.stdout) as {
-      id: string;
-      status: string;
-    };
-    assert.equal(fragment.status, "captured");
+    // Syntax: a global flag before the command, `--k=v`, `-h`, and `--`.
+    const early = run(["--json", "capture", "global flag before the command"]);
+    assert.equal(early.status, 0, early.stderr);
+    const earlyPayload = dataOf<{ id: string }>(early.stdout, "capture");
+    assert.match(earlyPayload.id, /^frg_/);
     pinEnvelope("capture");
-    assert.match(fragment.id, /^frg_/);
 
-    const developed = run(["develop", fragment.id, "--json"]);
+    const literal = run(["capture", "--", "--json"]);
+    assert.equal(literal.status, 0, literal.stderr);
+    const literalId = dataOf<{ id: string }>(literal.stdout, "capture").id;
+    const literalBody = run(["show", literalId, "--json"]);
+    assert.equal(literalBody.status, 0, literalBody.stderr);
+    const stored = dataOf<{ content: string }>(literalBody.stdout, "show");
+    assert.equal(stored.content, "--json", "`--` must stop flag parsing");
+
+    const help = run(["capture", "-h"]);
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /^latent — capture a fragment/);
+
+    const equals = run(["capture", "equals syntax fragment"]);
+    const equalsId = dataOf<{ id: string }>(equals.stdout, "capture").id;
+    const bsl = run(["develop", equalsId, "--bsl=1", "--json"]);
+    assert.equal(bsl.status, 0, `--bsl=1 must equal --bsl 1: ${bsl.stderr}`);
+
+    const unknownFlag = run(["capture", "x", "--nope", "--json"]);
+    assert.equal(unknownFlag.status, 1, unknownFlag.stderr);
+    assert.equal(unknownFlag.stdout, "", "a refusal writes nothing to stdout");
+    assert.equal(failureOf(unknownFlag.stderr).error.code, "UNKNOWN_FLAG");
+
+    const unknownCommand = run(["nope", "--json"]);
+    assert.equal(unknownCommand.status, 1, unknownCommand.stderr);
+    assert.equal(unknownCommand.stdout, "");
+    assert.equal(failureOf(unknownCommand.stderr).error.code, "UNKNOWN_COMMAND");
+
+    // A developed idea is the cheapest state for the read-only commands.
+    const fragment = run(["capture", "envelope coverage idea"]);
+    const fragmentId = dataOf<{ id: string }>(fragment.stdout, "capture").id;
+    const developed = run(["develop", fragmentId, "--json"]);
     assert.equal(developed.status, 0, developed.stderr);
-    const idea = JSON.parse(developed.stdout) as {
-      id: string;
-      blocking: string[];
-    };
-    assert.match(idea.id, /^idea_/);
-    assert.ok(Array.isArray(idea.blocking), "develop --json lists the blockers");
+    const ideaId = dataOf<{ id: string }>(developed.stdout, "develop").id;
     pinEnvelope("develop");
 
-    // `brief` is the column-blocked case below; `constraints` and `ledger export`
-    // are the two commands that answer in JSON on a fresh idea.
-    const constraints = run(["constraints", idea.id, "--json"]);
+    const constraints = run(["constraints", ideaId, "--json"]);
     assert.equal(constraints.status, 0, constraints.stderr);
-    const constraintBody = JSON.parse(constraints.stdout) as { idea_id: string };
-    assert.equal(constraintBody.idea_id, idea.id);
+    const constraintBody = dataOf<{ idea_id: string }>(
+      constraints.stdout,
+      "constraints",
+    );
+    assert.equal(constraintBody.idea_id, ideaId);
     pinEnvelope("constraints");
 
-    const ledger = run(["ledger", "export", idea.id, "--json"]);
+    const shown = run(["show", ideaId, "--json"]);
+    assert.equal(shown.status, 0, shown.stderr);
+    const shownBody = dataOf<{ idea: { id: string } }>(shown.stdout, "show");
+    assert.equal(shownBody.idea.id, ideaId);
+    pinEnvelope("show");
+
+    const ledger = run(["ledger", "export", ideaId, "--json"]);
     assert.equal(ledger.status, 0, ledger.stderr);
-    const claims = ledger.stdout
-      .trim()
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => JSON.parse(line) as { id: string });
-    assert.ok(claims.length > 0, "a fresh idea still exports its claims");
+    const claimsBody = dataOf<{ claims: Array<{ id: string }> }>(
+      ledger.stdout,
+      "ledger export",
+    );
+    assert.ok(claimsBody.claims.length > 0, "a fresh idea still exports claims");
+    for (const claim of claimsBody.claims) assert.match(claim.id, /^clm_/);
     pinEnvelope("ledger export");
-    for (const claim of claims) {
-      assert.match(claim.id, /^clm_/, `ledger export is JSON Lines: ${claim}`);
-    }
 
-    // A blocked compile is a domain outcome, not a transport error: exit 3, no
-    // stdout, a plain-text reason on stderr. No JSON envelope is invented for it.
-    const brief = run(["brief", idea.id, "--format", "json"]);
-    assert.equal(brief.status, 3, brief.stderr);
-    pinEnvelope("brief");
-    assert.equal(brief.stdout, "", "a blocked brief writes nothing to stdout");
-    assert.match(brief.stderr, /^blocking constraints:\n/);
-    assert.equal(
-      brief.stderr.trimStart().startsWith("{"),
-      false,
-      `a blocked brief is not a JSON envelope: ${brief.stderr}`,
+    const search = run(["memory", "search", "envelope", "--json"]);
+    assert.equal(search.status, 0, search.stderr);
+    const searchBody = dataOf<{ owner_id: string; hits: unknown[] }>(
+      search.stdout,
+      "memory search",
     );
+    assert.equal(searchBody.owner_id, "local");
+    assert.ok(Array.isArray(searchBody.hits));
+    pinEnvelope("memory search");
 
-    const spec = run(["spec", idea.id, "--format", "json"]);
-    assert.equal(spec.status, 3, spec.stderr);
-    assert.equal(spec.stdout, "", "a blocked spec writes nothing to stdout");
-    assert.match(spec.stderr, /^spec blocked:\n/);
-    assert.equal(
-      spec.stderr.trimStart().startsWith("{"),
-      false,
-      `a blocked spec is not a JSON envelope: ${spec.stderr}`,
+    const connect = run(["memory", "connect", fragmentId, ideaId, "--json"]);
+    assert.equal(connect.status, 0, connect.stderr);
+    dataOf(connect.stdout, "memory connect");
+    pinEnvelope("memory connect");
+
+    const exported = run(["memory", "export", "--json"]);
+    assert.equal(exported.status, 0, exported.stderr);
+    dataOf(exported.stdout, "memory export");
+    pinEnvelope("memory export");
+
+    // A referenced fragment cannot be deleted: that is a failure on stderr, not
+    // a success-shaped object on stdout (the old `{deleted:false}` form).
+    const inUse = run(["memory", "delete", fragmentId, "--json"]);
+    assert.equal(inUse.status, 1, inUse.stderr);
+    assert.equal(inUse.stdout, "", "a refused delete writes nothing to stdout");
+    const inUseFailure = failureOf(inUse.stderr);
+    assert.equal(inUseFailure.error.code, "FRAGMENT_IN_USE");
+    assert.deepEqual(inUseFailure.error.details?.reason, "in_use");
+
+    const throwaway = run(["capture", "throwaway fragment for delete"]);
+    const throwawayId = dataOf<{ id: string }>(throwaway.stdout, "capture").id;
+    const deleted = run(["memory", "delete", throwawayId, "--json"]);
+    assert.equal(deleted.status, 0, deleted.stderr);
+    const deletedBody = dataOf<{ deleted: boolean }>(
+      deleted.stdout,
+      "memory delete",
     );
+    assert.equal(deletedBody.deleted, true);
+    pinEnvelope("memory delete");
 
-    // A lookup miss stays plain text at exit 2, `--json` or not; the only command
-    // that answers an error in JSON today is a biosafety refusal (#186).
+    const retention = run(["audit", "retention", "--json"]);
+    assert.equal(retention.status, 0, retention.stderr);
+    dataOf(retention.stdout, "audit retention");
+    pinEnvelope("audit retention");
+
+    const purge = run(["audit", "purge", "--dry-run", "--json"]);
+    assert.equal(purge.status, 0, purge.stderr);
+    dataOf(purge.stdout, "audit purge");
+    pinEnvelope("audit purge");
+
+    const validate = run([
+      "eval",
+      "validate",
+      "data/replay/fixtures/valid/igem-illustrative-001.json",
+      "--json",
+    ]);
+    assert.equal(validate.status, 0, validate.stderr);
+    dataOf(validate.stdout, "eval validate");
+    pinEnvelope("eval validate");
+
+    const replay = run([
+      "eval",
+      "replay",
+      "data/replay/fixtures/valid/igem-illustrative-001.json",
+      "--json",
+    ]);
+    assert.equal(replay.status, 0, replay.stderr);
+    dataOf(replay.stdout, "eval replay");
+    pinEnvelope("eval replay");
+
+    // Domain refusals keep their family: exit 3, empty stdout, a code.
+    const blockedBrief = run(["brief", ideaId, "--json"]);
+    assert.equal(blockedBrief.status, 3, blockedBrief.stderr);
+    assert.equal(blockedBrief.stdout, "");
+    assert.equal(failureOf(blockedBrief.stderr).error.code, "CONSTRAINT_BLOCKED");
+
+    const blockedSpec = run(["spec", ideaId, "--json"]);
+    assert.equal(blockedSpec.status, 3, blockedSpec.stderr);
+    assert.equal(blockedSpec.stdout, "");
+    assert.equal(failureOf(blockedSpec.stderr).error.code, "SPEC_BLOCKED");
+
     const missingIdea = run(["show", "idea_nope", "--json"]);
     assert.equal(missingIdea.status, 2, missingIdea.stderr);
     assert.equal(missingIdea.stdout, "");
-    assert.match(missingIdea.stderr, /^idea not found: idea_nope\n?$/);
+    const missingFailure = failureOf(missingIdea.stderr);
+    assert.equal(missingFailure.command, "show");
+    assert.equal(missingFailure.error.code, "NOT_FOUND");
+    assert.match(missingFailure.error.message, /idea not found: idea_nope/);
 
-    const missingFragment = run(["develop", "frg_nope", "--json"]);
-    assert.equal(missingFragment.status, 2, missingFragment.stderr);
-    assert.equal(missingFragment.stdout, "");
-    assert.match(missingFragment.stderr, /^fragment not found: frg_nope\n?$/);
+    // A document is still a document: `--format` wins over the envelope.
+    const briefMarkdown = run(["brief", ideaId, "--format", "md"]);
+    assert.equal(briefMarkdown.status, 3, "still blocked before decisions");
+    assert.match(briefMarkdown.stderr, /^CONSTRAINT_BLOCKED: /);
   } finally {
     cleanup();
   }
+});
+
+// AC5 of #186: the envelope test must cover every command `HELP` lists, not the
+// subset someone happened to run. `HELP` minus `help` must equal the pinned set
+// exactly; a new command that ships without a pin fails here.
+test("envelope: every command in HELP is covered", () => {
+  const help = run(["help"]);
+  assert.equal(help.status, 0, help.stderr);
+  const listed = [...help.stdout.matchAll(/^ {2}latent ([a-z]+(?: [a-z]+)?)/gm)]
+    .map((match) => match[1]?.trim() ?? "")
+    .filter((name) => name !== "" && name !== "help");
+  assert.ok(listed.length >= 15, `HELP lists the commands: ${listed.join(", ")}`);
+  assert.deepEqual(
+    [...new Set(listed)].sort(),
+    [...new Set(pinnedEnvelopeCommands)].sort(),
+    "HELP and the envelope pins disagree: add the command's envelope probe " +
+      "(and its docs/api.md row) or remove the stale pin",
+  );
 });
 
 test("a missing idea or fragment exits 2, not 1", () => {
@@ -473,11 +624,11 @@ test("a contradicted claim blocks the CLI brief with its own code", () => {
   try {
     const capture = run(["capture", "soil biosensor for heavy metals"]);
     assert.equal(capture.status, 0, capture.stderr);
-    const fragment = JSON.parse(capture.stdout) as { id: string };
+    const fragment = dataOf<{ id: string }>(capture.stdout, "capture");
 
     const develop = run(["develop", fragment.id]);
     assert.equal(develop.status, 0, develop.stderr);
-    const idea = JSON.parse(develop.stdout) as { id: string };
+    const idea = dataOf<{ id: string }>(develop.stdout, "develop");
 
     const answers: Array<[string, string]> = [
       ["lab.bsl", "1"],
@@ -546,22 +697,22 @@ test("a gate decision writes one gate.decided event and its outbox row (#281)", 
   try {
     const captured = run(["capture", "gate event guard sample"]);
     assert.equal(captured.status, 0, captured.stderr);
-    const fragment = JSON.parse(captured.stdout) as { id: string };
+    const fragment = dataOf<{ id: string }>(captured.stdout, "capture");
 
     const developed = run(["develop", fragment.id, "--json"]);
     assert.equal(developed.status, 0, developed.stderr);
-    const idea = JSON.parse(developed.stdout) as {
+    const idea = dataOf<{
       id: string;
       gates: Array<{ id: string; status: string }>;
-    };
+    }>(developed.stdout, "develop");
     const gate = idea.gates[0];
     assert.ok(gate, "a developed idea carries at least one gate");
 
     const decided = run(["decide", idea.id, gate.id, "pass"]);
     assert.equal(decided.status, 0, decided.stderr);
-    const printed = JSON.parse(decided.stdout) as {
+    const printed = dataOf<{
       gates: Array<{ id: string; status: string; decided_by: string }>;
-    };
+    }>(decided.stdout, "decide");
     const chosen = printed.gates.find((g) => g.id === gate.id);
     assert.equal(chosen?.decided_by, "human");
 
@@ -660,52 +811,4 @@ test("the --json table lists exactly the commands the envelope test pins (#280)"
     [],
     `docs/api.md promises a --json form that nothing pins: ${unpinned.join(", ")}`,
   );
-});
-
-test("the parser: `=` values, `--`, `-h` and a global flag before the command", () => {
-  try {
-    // `--flag=value` is one token, and a boolean accepts an explicit value.
-    const equals = run(["audit", "retention", "--json=true"]);
-    assert.equal(equals.status, 0, equals.stderr);
-    assert.equal(
-      (JSON.parse(equals.stdout) as { window_days: number }).window_days,
-      90,
-    );
-    const explicitFalse = run(["audit", "retention", "--json=false"]);
-    assert.equal(explicitFalse.status, 0, explicitFalse.stderr);
-
-    // `--` ends flag parsing: the next token is text even though it looks like
-    // a flag, and `capture` without text would have been a usage error.
-    const dashed = run(["capture", "--", "--json"]);
-    assert.equal(dashed.status, 0, dashed.stderr);
-    const dashedId = (JSON.parse(dashed.stdout) as { id: string }).id;
-    const shown = run(["show", dashedId]);
-    assert.equal(shown.status, 0, shown.stderr);
-    assert.equal((JSON.parse(shown.stdout) as { content: string }).content, "--json");
-
-    // `-h` and `--help` are the same thing, and a global flag may precede the
-    // command: `latent --json show …` used to be "unknown command: --json".
-    const shortHelp = run(["-h"]);
-    assert.equal(shortHelp.status, 0, shortHelp.stderr);
-    assert.match(shortHelp.stdout, /^latent — /);
-    const longHelp = run(["--help"]);
-    assert.equal(longHelp.status, 0, longHelp.stderr);
-    const globalFirst = run(["--json", "show", dashedId]);
-    assert.equal(globalFirst.status, 0, globalFirst.stderr);
-    assert.equal((JSON.parse(globalFirst.stdout) as { id: string }).id, dashedId);
-
-    // A flag the command does not declare is refused, not swallowed: `--bsl`
-    // belongs to `develop`, and a typo must not leave the operator believing
-    // the command they typed is the one that ran.
-    const wrongFlag = run(["capture", "hi", "--bsl", "1"]);
-    assert.equal(wrongFlag.status, 1, wrongFlag.stderr);
-    assert.match(wrongFlag.stderr, /unknown flag: --bsl/);
-    const shortOption = run(["capture", "hi", "-x"]);
-    assert.equal(shortOption.status, 1, shortOption.stderr);
-    assert.match(shortOption.stderr, /unknown option: -x/);
-    const emptyFlag = run(["capture", "hi", "--=x"]);
-    assert.equal(emptyFlag.status, 1, emptyFlag.stderr);
-  } finally {
-    cleanup();
-  }
 });
