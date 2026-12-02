@@ -244,7 +244,10 @@ test("a provider that throws fails closed without leaking the url", async () => 
   assert.ok(check.issues.some((issue) => issue.code === "EXISTENCE_UNKNOWN"));
   assert.equal(applyExistence(original, check.results, NOW).status, "unknown");
   assert.equal(lines.length, 1);
-  assert.ok(lines[0]?.includes("example.org"));
+  assert.equal(
+    lines[0],
+    "existence check failed for web example.org: connect ECONNREFUSED for example.org",
+  );
   assert.equal(lines[0]?.includes("fake-post"), false);
   assert.equal(lines[0]?.includes("utm_source"), false);
   assert.equal(check.results[0]?.detail?.includes("fake-post"), false);
@@ -275,7 +278,7 @@ test("the brief validator names the reason and only the host", async () => {
   );
   const failed = existenceValidator([check]);
   assert.equal(failed.status, "fail");
-  assert.ok(failed.detail?.includes("example.org"));
+  assert.equal(failed.detail, `${original.id}: EXISTENCE_UNKNOWN (web example.org)`);
   assert.equal(failed.detail?.includes("fake-post"), false);
   assert.equal(existenceValidator([clean]).status, "pass");
   assert.equal(existenceValidator([]).status, "skipped");
