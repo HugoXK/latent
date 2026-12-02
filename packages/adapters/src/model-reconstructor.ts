@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,10 +42,30 @@ export type FetchLike = (
   headers?: { get(name: string): string | null };
 }>;
 
+/**
+ * Who answered, pinned so a replay cannot silently borrow another provider's
+ * answer. Only the host is kept: the full URL can carry a query string, and an
+ * API key must never reach a fixture.
+ */
+export interface ProviderIdentity {
+  /** The adapter family, e.g. `openai-compatible`. */
+  name: string;
+  base_url_host: string;
+  model: string;
+  temperature: number;
+  /** Null when the provider does not support `seed` (recorded as unknown). */
+  seed: number | null;
+}
+
 export interface ModelReplayFixture {
   model: string | null;
   temperature: number | null;
   redacted: boolean;
+  /**
+   * Optional so a fixture recorded before #180 keeps replaying; a fixture that
+   * carries it is checked field by field before its response is used.
+   */
+  provider?: ProviderIdentity;
   response: unknown;
 }
 
@@ -95,6 +115,76 @@ export function modelRequestKey(body: string): string {
 
 export interface ReplayFetchOptions {
   dir?: string;
+  /**
+   * The adapter family the fixture was recorded with. Checked only when the
+   * fixture carries an identity block, so a pre-#180 fixture still replays.
+   */
+  providerName?: string;
+}
+
+/** The host a request would reach, without its path, query or credentials. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host || "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * The identity a request *claims*, read from the request itself and the URL it
+ * was sent to. Used to compare against the fixture's recorded identity.
+ */
+function identityFromRequest(
+  url: string,
+  body: string,
+  providerName: string | undefined,
+): ProviderIdentity {
+  const parsed = JSON.parse(body) as {
+    model?: unknown;
+    temperature?: unknown;
+    seed?: unknown;
+  };
+  return {
+    name: providerName ?? "openai-compatible",
+    base_url_host: hostOf(url),
+    model: typeof parsed.model === "string" ? parsed.model : "unknown",
+    temperature:
+      typeof parsed.temperature === "number" ? parsed.temperature : 0,
+    seed: typeof parsed.seed === "number" ? parsed.seed : null,
+  };
+}
+
+/**
+ * Every field that differs, by name. A recorded `null` seed is "unknown", not a
+ * value to match: a provider without seed support may answer any request.
+ */
+function identityMismatches(
+  recorded: ProviderIdentity,
+  claimed: ProviderIdentity,
+): string[] {
+  const out: string[] = [];
+  // `unknown` is the sentinel for "the fixture did not record this", not a
+  // value to match: a pre-#180 fixture has no host and must still replay.
+  if (recorded.name !== "unknown" && recorded.name !== claimed.name) {
+    out.push("provider.name");
+  }
+  if (
+    recorded.base_url_host !== "unknown" &&
+    recorded.base_url_host !== claimed.base_url_host
+  ) {
+    out.push("provider.base_url_host");
+  }
+  if (recorded.model !== "unknown" && recorded.model !== claimed.model) {
+    out.push("provider.model");
+  }
+  if (recorded.temperature !== claimed.temperature) {
+    out.push("provider.temperature");
+  }
+  if (recorded.seed !== null && recorded.seed !== claimed.seed) {
+    out.push("provider.seed");
+  }
+  return out;
 }
 
 /**
@@ -128,6 +218,29 @@ export function createReplayFetch(
         `model replay fixture is not valid JSON: ${path}`,
       );
     }
+    if (fixture.provider !== undefined && fixture.provider !== null) {
+      const recorded = fixture.provider as Partial<ProviderIdentity>;
+      const mismatched = identityMismatches(
+        {
+          name: typeof recorded.name === "string" ? recorded.name : "unknown",
+          base_url_host:
+            typeof recorded.base_url_host === "string"
+              ? recorded.base_url_host
+              : "unknown",
+          model: typeof recorded.model === "string" ? recorded.model : "unknown",
+          temperature:
+            typeof recorded.temperature === "number" ? recorded.temperature : 0,
+          seed: typeof recorded.seed === "number" ? recorded.seed : null,
+        },
+        identityFromRequest(_url, init.body, options.providerName),
+      );
+      if (mismatched.length > 0) {
+        throw new ModelReplayError(
+          "MODEL_REPLAY_MISMATCH",
+          `model replay fixture ${key} was recorded for a different provider: ${mismatched.join(", ")}`,
+        );
+      }
+    }
     const candidate = fixture.response ?? fixture;
     const isEnvelope =
       typeof candidate === "object" &&
@@ -156,6 +269,13 @@ export interface RecordModelFixtureInput {
   requestBody: string;
   response: unknown;
   redact?: string[];
+  /**
+   * The endpoint the request went to. Only its host is recorded, so a fixture
+   * says *where* the answer came from without carrying a URL or a query string.
+   */
+  baseUrl?: string;
+  /** The adapter family; defaults to `openai-compatible`. */
+  providerName?: string;
   /**
    * Whether the fragment behind the request may be recorded. The default is
    * "private": the recorder must be told the content is public, so a caller
@@ -254,11 +374,18 @@ export function writeModelReplayFixture(input: RecordModelFixtureInput): string 
   const request = JSON.parse(input.requestBody) as {
     model?: string;
     temperature?: number;
+    seed?: unknown;
   };
+  const identity = identityFromRequest(
+    input.baseUrl ?? "",
+    input.requestBody,
+    input.providerName,
+  );
   const fixture: ModelReplayFixture = {
     model: request.model ?? null,
     temperature: request.temperature ?? null,
     redacted: secrets.length > 0,
+    provider: identity,
     response: redactValue(input.response, secrets),
   };
   mkdirSync(input.dir, { recursive: true });
@@ -338,6 +465,15 @@ export interface ModelReconstructorOptions {
    * was configured.
    */
   allowPrivate?: boolean;
+  /**
+   * The sampling seed sent with every request (#180). One `crypto.randomInt` is
+   * drawn once per reconstructor when this is absent, so an unpinned seed is
+   * still recorded rather than lost. `LATENT_MODEL_SEED` is read by
+   * `reconstructorFromEnv()`, which validates it — not here.
+   */
+  seed?: number;
+  /** Adapter family recorded in a replay fixture; default `openai-compatible`. */
+  providerName?: string;
   fetchImpl?: FetchLike;
 }
 
@@ -916,6 +1052,8 @@ export class ModelReconstructor implements Reconstructor {
   readonly #timeoutMs: number;
   readonly #jsonMode: boolean;
   readonly #allowPrivate: boolean;
+  readonly #seed: number;
+  readonly #providerName: string;
   readonly #maxTokens: number;
   readonly #meter: UsageMeter | undefined;
   readonly #events: EventSink | undefined;
@@ -953,6 +1091,17 @@ export class ModelReconstructor implements Reconstructor {
     this.#timeoutMs = options.timeoutMs ?? 30_000;
     this.#jsonMode = options.jsonMode ?? true;
     this.#allowPrivate = options.allowPrivate ?? false;
+    // One parser, one place: `reconstructorFromEnv()` reads
+    // LATENT_MODEL_SEED and refuses a value that is not a whole number. The
+    // constructor takes a number or draws one, so an explicit `env` object is
+    // never shadowed by the ambient process environment and a typo cannot turn
+    // a pinned run into a random one (#335 review).
+    const seed = options.seed ?? randomInt(1, 2 ** 31 - 1);
+    if (!Number.isSafeInteger(seed) || seed < 0) {
+      throw new Error(`seed must be a non-negative safe integer, got ${String(seed)}`);
+    }
+    this.#seed = seed;
+    this.#providerName = options.providerName ?? "openai-compatible";
     this.#maxTokens = Math.max(1, Math.floor(options.maxTokens ?? DEFAULT_MAX_TOKENS));
     this.#meter = options.meter;
     this.#events = options.events;
@@ -1001,6 +1150,22 @@ export class ModelReconstructor implements Reconstructor {
   }
 
   /** `open` means the next call fails without a request until the cooldown ends. */
+  /** The seed this reconstructor sends with every request (#180). */
+  get seed(): number {
+    return this.#seed;
+  }
+
+  /** Host + model + seed, as a fixture and a usage row record them. */
+  get identity(): ProviderIdentity {
+    return {
+      name: this.#providerName,
+      base_url_host: hostOf(this.#baseUrl),
+      model: this.#model,
+      temperature: this.#temperature,
+      seed: this.#seed,
+    };
+  }
+
   get breakerState(): "closed" | "open" {
     if (this.#breakerOpenUntil === null) return "closed";
     return this.#now() < this.#breakerOpenUntil ? "open" : "closed";
@@ -1130,6 +1295,8 @@ export class ModelReconstructor implements Reconstructor {
       cost_cny: roundCny(cost),
       at,
       outcome,
+      provider_host: hostOf(this.#baseUrl),
+      seed: this.#seed,
     });
     if (!prices) {
       this.#events?.appendEvent("usage.unpriced", jobId, {
@@ -1310,6 +1477,10 @@ export class ModelReconstructor implements Reconstructor {
           body: JSON.stringify({
             model: this.#model,
             temperature: this.#temperature,
+            // A pinned seed is what makes two runs comparable; the provider
+            // may ignore it, in which case the fixture records the seed it was
+            // *asked* for, not a claim about the answer.
+            seed: this.#seed,
             max_tokens: this.#maxTokens,
             ...(this.#jsonMode ? { response_format: { type: "json_object" } } : {}),
             messages: [
