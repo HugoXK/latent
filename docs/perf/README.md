@@ -22,9 +22,9 @@ The corpus and the inputs come from `LATENT_BENCH_SEED` (default `1`, and a
 value that is not a non-negative integer is refused), so two
 runs with the same seed produce the same `counts` (`model_calls`,
 `prompt_tokens`, `completion_tokens`, `fixture_bytes`). The benchmark makes no
-network call: the default template reconstructor never sends, and
-`LATENT_BENCH_OFFLINE=1` refuses `LATENT_RECONSTRUCTOR=model` outright instead of
-building a provider client and timing whatever the socket does.
+network call with the default template reconstructor, and `LATENT_BENCH_OFFLINE=1`
+turns that into a precondition: it refuses `LATENT_RECONSTRUCTOR=model` outright
+instead of building a provider client and timing whatever the socket does.
 
 ## What is not decided here
 
@@ -43,10 +43,14 @@ stage varies by more than 5× across the machines that run this bench — the
 `b480f8ed` run below measured `retrieval/1000` p50 at 7.3 ms, a reviewer measured
 37.6 ms p50 / 69.8 ms p95 for the same corpus on the same commit. A
 2×-of-local-p95 budget would therefore fail on runner noise rather than on a
-regression. So the ceilings are sized to catch a regression larger than the widest
-measured cross-machine spread while admitting normal runner variance: on the
-slowest measured leg, `retrieval/1000` p95 at 69.8 ms, the 500 ms ceiling is
-about 7×; on the 7.3 ms leg the same ceiling only catches a regression near 68×.
-These ceilings catch gross regressions, not a 10× regression on every leg.
-Tightening one needs the variance measured on each leg first, which is why it is
-left to a later change.
+regression. The price is detection power: each ceiling is between about 6.5× and
+19× the slowest p95 measured so far — 6.5× for `develop`, 7.2× for
+`retrieval/1000`, 19× for `retrieval/10` — so this budget catches only a
+regression larger than that. On `retrieval/1000` a 10× regression of the 7.3 ms
+leg is ~73 ms, well under the 500 ms ceiling; the ceiling only trips once the
+regression is ~7× of the slowest measured leg (~70 ms). It is a coarse regression
+tripwire, not a performance sensor. The measured p95s behind those ratios, with
+the machine and commit of each run, are in
+[`baseline-2026-12-02.md`](baseline-2026-12-02.md). Tightening a ceiling needs
+the variance measured on each leg first, which is why it is left to a later
+change.

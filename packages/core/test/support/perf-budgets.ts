@@ -4,11 +4,12 @@
  * The wall clock on a CI runner is noise, so the *numbers* come from
  * `pnpm bench:baseline` and go in a report; the *decision* is made here against
  * timings supplied by an injected clock, so it is reproducible. A budget is a
- * p95 in milliseconds for one stage, measured on the machine and date recorded
- * beside it; a later pull request may tighten one, and loosening one is a
- * decision that has to be written down in the pull request that does it.
- *
- * Measured 2026-12-02 on `b480f8ed` (see `data/runtime/perf/baseline.json`).
+ * p95 in milliseconds for one stage; the measured p95s each ceiling was set
+ * above, with the machine and commit of every run, are tracked in
+ * `docs/perf/baseline-2026-12-02.md` (a `data/runtime` report is git-ignored and
+ * must not be cited as evidence). A later pull request may tighten one, and
+ * loosening one is a decision that has to be written down in the pull request
+ * that does it.
  */
 export interface StageStats {
   samples: number;

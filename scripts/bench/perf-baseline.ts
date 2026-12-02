@@ -124,10 +124,9 @@ async function main(): Promise<number> {
   const app = createApplication({ store, reconstructor, vertical: igem });
   try {
     const capture: number[] = [];
-    let fragmentId = "";
     for (let i = 0; i < samples; i += 1) {
       const start = performance.now();
-      fragmentId = app.capture(`bench fragment ${i}`).id;
+      app.capture(`bench fragment ${i}`);
       capture.push(performance.now() - start);
     }
     const develop: number[] = [];
