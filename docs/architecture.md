@@ -196,9 +196,10 @@ the template. See
 
 A model call is retried only when the provider or the network can be expected to
 answer differently: HTTP `429`, `5xx`, a dropped connection and a request that
-ran out of time are retried, up to `maxRetries` (default two) with an exponential
-backoff that honours `Retry-After` (seconds or an HTTP date) and is capped by
-`retryMaxMs`. A `400` or a `401` is not retried — the request or the key would
+ran out of time are retried, up to `maxRetries` (default two) per request
+sequence with an exponential backoff that honours `Retry-After` (seconds or an
+HTTP date) and is capped by `retryMaxMs`; a `reconstruct()` that also re-asks
+after an unusable answer makes at most four requests with the default. A `400` or a `401` is not retried — the request or the key would
 fail again — and is surfaced as `MODEL_HTTP_ERROR` and `MODEL_AUTH`. One
 `reconstruct()` also has a total `deadlineMs` that covers the retries and the
 backoffs: when it runs out the call fails with `MODEL_TIMEOUT` instead of

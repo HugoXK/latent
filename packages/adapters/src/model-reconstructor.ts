@@ -309,8 +309,9 @@ export interface ModelReconstructorOptions {
   clock?: () => Date;
   /**
    * How many times a retryable failure (429, 5xx, network, timeout) is tried
-   * again before it is surfaced. The default is 2, so a call makes at most
-   * three requests.
+   * again within one request sequence before it is surfaced. The default is 2,
+   * so a sequence makes at most three requests; a `reconstruct()` that also
+   * re-asks after an unusable answer makes at most four.
    */
   maxRetries?: number;
   /** First backoff in ms; doubled per attempt. The default is 200. */
