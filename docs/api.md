@@ -289,9 +289,9 @@ Exit codes:
 `0`, `1`, `2` and `3` are reachable. `4` and `5` have no code path: an auth or
 provider failure surfaces today as `1`, and the rows say so instead of listing a
 promise as if it shipped. `INTERNAL` is the fallback for an unexpected throw, not
-a usage error: it is reachable only when a command failed for a reason its own error
-types do not name, and the message carries that fault rather than accusing the
-command line.
+a usage error: it is reachable only when a command failed for a reason its own
+error types do not name, and the message carries that fault rather than accusing
+the command line.
 
 The code → exit mapping lives in one table in `apps/cli/src/index.ts`
 (`EXIT_BY_CODE`), and a command cannot invent an exit number. Only part of that
@@ -352,8 +352,8 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent memory search <query> [--owner <id>] --json` | `data: {owner_id, hits}` | — |
 | `latent memory connect <from-id> <to-id> [--depth N] --json` | `data` is the connection explanation | — |
 | `latent memory export [--owner <id>] --json` | `data` is the owner's memory graph | — |
-| `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, reason, orphanedIdeas}` | a refusal is `FRAGMENT_IN_USE`, exit `1`, empty stdout |
-| `latent audit retention --json` | `data: {windowDays, configured, …}` | — |
+| `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas}` | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
+| `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
 | any command, missing id | — | exit `2`, empty stdout, `NOT_FOUND: idea not found: <id>` / `NOT_FOUND: fragment not found: <id>` on stderr |
 
