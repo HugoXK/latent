@@ -107,6 +107,12 @@ no `since` or `limit` today, and this change does not add them).
 - The seed is visible in the request body, so it appears in a fixture's key
   material. It is a sampling parameter, not a secret.
 
+### Tier
+
+T2 — the change adds a migration to the store schema (`user_version` 5 → 6).
+It is not a frozen path (ledger, verifier, gate engine, promotion rule), so
+owner approval beyond the ADR review is not required.
+
 ## Risk and rollback
 
 The migration is additive and the store still writes a row when the adapter passes
