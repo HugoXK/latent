@@ -330,6 +330,77 @@ test("a request that never answers aborts into MODEL_TIMEOUT", async () => {
   );
 });
 
+test("the breaker opens after five 5xx and refuses without a request", async () => {
+  let calls = 0;
+  let upstream: "down" | "up" = "down";
+  const time = timeTravel();
+  const model = make(
+    async () => {
+      calls += 1;
+      return upstream === "down" ? fail(500, "upstream") : ok(JSON.stringify(valid));
+    },
+    {
+      clock: time.clock,
+      sleepImpl: time.sleepImpl,
+      maxRetries: 0,
+    },
+  );
+  const failOnce = () =>
+    assert.rejects(
+      () => model.reconstruct({ fragment, verticalId: "igem" }),
+      (error: unknown) =>
+        error instanceof ModelReconstructionError &&
+        error.code === "MODEL_UPSTREAM_5XX",
+    );
+  for (let i = 0; i < 4; i += 1) await failOnce();
+  assert.equal(model.breakerState, "closed", "four failures are not enough");
+  await failOnce();
+  assert.equal(model.breakerState, "open");
+  assert.equal(calls, 5);
+
+  await assert.rejects(
+    () => model.reconstruct({ fragment, verticalId: "igem" }),
+    (error: unknown) =>
+      error instanceof ModelReconstructionError &&
+      error.code === "MODEL_CIRCUIT_OPEN",
+  );
+  assert.equal(calls, 5, "an open breaker spends no request");
+
+  time.advance(60_000);
+  assert.equal(model.breakerState, "closed", "the cooldown closes it again");
+  upstream = "up";
+  const out = await model.reconstruct({ fragment, verticalId: "igem" });
+  assert.equal(out.title, "soil biosensor");
+  assert.equal(calls, 6, "the probe request goes out after the cooldown");
+});
+
+test("a client error does not count toward the breaker", async () => {
+  const time = timeTravel();
+  let calls = 0;
+  const model = make(
+    async () => {
+      calls += 1;
+      return fail(400, "bad request");
+    },
+    {
+      clock: time.clock,
+      sleepImpl: time.sleepImpl,
+      maxRetries: 0,
+      breakerThreshold: 1,
+    },
+  );
+  for (let i = 0; i < 3; i += 1) {
+    await assert.rejects(
+      () => model.reconstruct({ fragment, verticalId: "igem" }),
+      (error: unknown) =>
+        error instanceof ModelReconstructionError &&
+        error.code === "MODEL_HTTP_ERROR",
+    );
+  }
+  assert.equal(calls, 3, "a 400 keeps reaching the provider");
+  assert.equal(model.breakerState, "closed");
+});
+
 test("every model failure shares one class and one code enum", () => {
   const budget = new BudgetExceededError("job", 2, 1);
   assert.ok(budget instanceof ModelError, "a budget refusal is a model failure");
