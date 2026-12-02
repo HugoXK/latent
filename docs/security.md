@@ -22,7 +22,7 @@ within 72 hours.
 |---|---|---|
 | **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; encryption at rest is `planned #168`, not implemented |
 | **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Stored in the local SQLite file; encryption at rest and runtime log redaction are `planned #168` / `#205` |
-| **Internal** | Audit events, job metadata, timings, counters | Log redaction is `planned #205`; audit events have no retention job today |
+| **Internal** | Audit events, job metadata, timings, counters | Log redaction is `planned #205`; audit events expire on a 90-day window and `latent audit purge` deletes the events past it |
 | **Public** | Retrieved public sources, compiled briefs the user marks public | Retrieval is not wired into `apps/*` yet, so no source is fetched or snapshotted at runtime; briefs are stored in the local SQLite `briefs` table |
 | **Secret** | Model keys, tokens, session secrets | Never in git and never logged; encryption at rest is `planned #168` |
 
