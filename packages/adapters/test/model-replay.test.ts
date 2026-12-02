@@ -173,6 +173,9 @@ test("LATENT_MODEL_REPLAY replays the adapter without a network", async () => {
       jsonMode: true,
       allowPrivate: true,
       fetchImpl: capture,
+      // #180: a fixture pins the seed too, so a replay is only reproducible
+      // when the seed is pinned on both sides.
+      seed: 7,
     });
     const first = await source.reconstruct({ fragment, verticalId: "igem" });
     writeModelReplayFixture({
@@ -189,6 +192,7 @@ test("LATENT_MODEL_REPLAY replays the adapter without a network", async () => {
       LATENT_MODEL_NAME: "test-model",
       LATENT_MODEL_TEMPERATURE: "0",
       LATENT_MODEL_JSON_MODE: "true",
+      LATENT_MODEL_SEED: "7",
     });
     // The replay path no longer accepts private fragments by default.
     const second = await replay.reconstruct({

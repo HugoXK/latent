@@ -249,6 +249,21 @@ function spendOptions(
   };
 }
 
+/**
+ * `LATENT_MODEL_SEED` is optional; when set it must be a whole number, because
+ * a silently ignored typo would turn a reproducible run into a random one.
+ */
+function seedFromEnv(env: NodeJS.ProcessEnv): number | undefined {
+  const raw = env.LATENT_MODEL_SEED;
+  if (raw === undefined || raw === "") return undefined;
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(
+      `LATENT_MODEL_SEED must be a non-negative integer, got ${JSON.stringify(raw)}`,
+    );
+  }
+  return Number(raw);
+}
+
 export function reconstructorFromEnv(
   env: NodeJS.ProcessEnv = process.env,
   wiring: SpendWiring = {},
@@ -267,6 +282,7 @@ export function reconstructorFromEnv(
       // fragment is only reconstructed when the operator sets
       // LATENT_MODEL_SEND_PRIVATE. Recording it under data/ is refused anyway.
       allowPrivate: env.LATENT_MODEL_SEND_PRIVATE === "true",
+      seed: seedFromEnv(env),
       ...spendOptions(env, wiring),
       fetchImpl: createReplayFetch({
         dir: env.LATENT_MODEL_REPLAY_DIR ?? "data/model-replay",
@@ -290,6 +306,7 @@ export function reconstructorFromEnv(
       jsonMode: env.LATENT_MODEL_JSON_MODE !== "false",
       temperature: Number.isFinite(temperature) ? temperature : 0,
       allowPrivate: env.LATENT_MODEL_SEND_PRIVATE === "true",
+      seed: seedFromEnv(env),
       ...spendOptions(env, wiring),
     });
   }

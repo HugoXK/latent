@@ -12,8 +12,15 @@ LATENT_MODEL_REPLAY=1 \
 LATENT_MODEL_REPLAY_DIR=data/model-replay \
 LATENT_MODEL_NAME=<model> \
 LATENT_MODEL_TEMPERATURE=0 \
+LATENT_MODEL_SEED=7 \
 pnpm latent develop <fragment-id>
 ```
+
+`LATENT_MODEL_SEED` pins the sampling seed (#180). A fixture records the seed it
+was made with, and a replay under a different seed is refused
+(`MODEL_REPLAY_MISMATCH`) rather than answered with the old output — with an
+unpinned seed every run draws a new one, so a replay needs the seed pinned on
+both sides.
 
 A private fragment is refused in replay: nothing leaves the machine, but a
 fixture file name is a fingerprint of the request, so private content is never
@@ -49,18 +56,31 @@ The rules:
   "model": "replay-model",
   "temperature": 0,
   "redacted": true,
+  "provider": {
+    "name": "openai-compatible",
+    "base_url_host": "api.example.test",
+    "model": "replay-model",
+    "temperature": 0,
+    "seed": 7
+  },
   "response": {
     "choices": [{ "message": { "content": "..." } }]
   }
 }
 ```
 
+`provider` is the identity the answer came from: the adapter family, the
+endpoint **host** (never the URL, its query string or the key), the model, the
+temperature and the seed. A fixture written before #180 has no such block and
+still replays; a fixture that has one is checked field by field, and a recorded
+`"unknown"` host or a `null` seed means "not recorded", not a value to match.
+
 `response` is the raw OpenAI-compatible envelope. The request messages are not
 stored.
 
 ## Record
 
-Use `writeModelReplayFixture({ dir, requestBody, response, redact, privacy, allowPrivate })`
+Use `writeModelReplayFixture({ dir, requestBody, response, redact, privacy, allowPrivate, baseUrl, providerName })`
 from [`packages/adapters/src/model-reconstructor.ts`](../../packages/adapters/src/model-reconstructor.ts).
 It computes the key, replaces every string in `redact` with `[redacted]`, and
 writes `<key>.json` only after the privacy and committed-path checks pass. A CLI
