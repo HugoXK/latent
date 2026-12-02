@@ -10,5 +10,10 @@ to exit statuses through a single `EXIT_BY_CODE` table (`2` not found, `3`
 blocked), so a refusal is `FRAGMENT_IN_USE`, `INVALID_REPLAY_CASE`,
 `CONSTRAINT_BLOCKED`, `SPEC_BLOCKED` or `BRIEF_BLOCKED` instead of a payload
 shaped like a result; `4` and `5` stay documented as planned (#164, #179).
-`HELP` and `docs/api.md` carry the exit-code table and the per-command
-`--json` rows, and `apps/cli/test/cli.test.ts` pins every command in `HELP`.
+`HELP` prints the exit-code table, and a stray flag or a bad value is now a
+failure envelope too: `--json` is read from the raw command line before
+parsing, and the envelope names the command even when validation refused
+before dispatch. An unexpected internal fault reports `INTERNAL` (exit 1)
+instead of claiming the caller's command line was wrong. `brief --json` now
+returns the envelope while `brief --format json` still returns the document,
+and `ledger export --format json` is refused (it was read as JSONL).

@@ -11,8 +11,10 @@ import {
   SpecValidationError,
   GateError,
   TransitionError,
+  screenBiosafety,
   createApplication,
   compileSpec,
+  createConstraintState,
   exportBriefHtml,
   findQuestion,
   questionKind,
@@ -29,7 +31,11 @@ import type {
   QuestionDefinition,
   ReplayCase,
 } from "@latent/core";
-import { reconstructorFromEnv } from "@latent/adapters";
+import {
+  ModelReconstructor,
+  PROMPT_FIELDS,
+  reconstructorFromEnv,
+} from "@latent/adapters";
 import { Store, auditRetentionDays } from "@latent/store";
 import { igem } from "@latent/vertical-igem";
 
@@ -45,6 +51,7 @@ const BOOLEAN_FLAGS = new Set([
   "dry-run",
   "yes",
   "include-evidence",
+  "preview",
 ]);
 
 /**
@@ -60,6 +67,7 @@ type CliCode =
   | "INVALID_JSON"
   | "INVALID_ANSWER"
   | "INVALID_REPLAY_CASE"
+  | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
   | "FRAGMENT_IN_USE"
   | "NOT_FOUND"
@@ -75,6 +83,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_JSON: 1,
   INVALID_ANSWER: 1,
   INVALID_REPLAY_CASE: 1,
+  INTERNAL: 1,
   BIOSAFETY_BLOCKED: 1,
   FRAGMENT_IN_USE: 1,
   NOT_FOUND: 2,
@@ -95,7 +104,7 @@ const GLOBAL_FLAGS: readonly string[] = ["json", "help"];
  */
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
   capture: [],
-  develop: ["bsl"],
+  develop: ["bsl", "preview", "exclude"],
   confirm: ["all", "refute"],
   decide: ["all", "reason"],
   ask: [],
@@ -122,9 +131,18 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 
 const GROUPED_COMMANDS = new Set(["memory", "eval", "ledger", "audit"]);
 
+/**
+ * Flags a command may repeat; the parser collects them instead of overwriting.
+ * `--exclude` is the only one: `develop --preview --exclude a --exclude b` must
+ * carry both fields, and a map would keep only the last.
+ */
+const REPEATABLE_FLAGS = new Set(["exclude"]);
+
 interface Parsed {
   positionals: string[];
   flags: Record<string, string | boolean>;
+  /** Repeated flags, in command-line order (`--exclude a --exclude b`). */
+  repeated: Record<string, string[]>;
 }
 
 // Set once the command line is parsed, so the top-level handler can name the
@@ -146,6 +164,7 @@ class CliError extends Error {
 function parseArgs(args: string[]): Parsed {
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const repeated: Record<string, string[]> = {};
   let literal = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -172,6 +191,10 @@ function parseArgs(args: string[]): Parsed {
       }
       if (at !== -1) {
         const value = body.slice(at + 1);
+        if (REPEATABLE_FLAGS.has(key)) {
+          (repeated[key] ??= []).push(value);
+          continue;
+        }
         if (!BOOLEAN_FLAGS.has(key)) {
           flags[key] = value;
           continue;
@@ -190,6 +213,14 @@ function parseArgs(args: string[]): Parsed {
         continue;
       }
       const next = args[i + 1];
+      if (REPEATABLE_FLAGS.has(key)) {
+        if (next === undefined || next.startsWith("--") || next === "-h") {
+          throw new CliError(`--${key} needs a value`, "USAGE");
+        }
+        (repeated[key] ??= []).push(next);
+        i += 1;
+        continue;
+      }
       if (next !== undefined && !next.startsWith("--") && next !== "-h") {
         flags[key] = next;
         i += 1;
@@ -203,7 +234,7 @@ function parseArgs(args: string[]): Parsed {
     }
     positionals.push(arg);
   }
-  return { positionals, flags };
+  return { positionals, flags, repeated };
 }
 
 function openStore(): Store {
@@ -239,14 +270,31 @@ function commandLabel(command: string, positionals: string[]): string {
  * `--dyr-run` would be silently dropped, and a command that deletes for real
  * would act while the operator believed otherwise.
  */
+function parseTeamBsl(flags: Record<string, string | boolean>): number | undefined {
+  if (flags.bsl === undefined) return undefined;
+  const teamBsl = Number(flags.bsl);
+  if (!Number.isInteger(teamBsl) || teamBsl < 1 || teamBsl > 4) {
+    throw new CliError("--bsl must be an integer from 1 to 4");
+  }
+  return teamBsl;
+}
+
 function validateFlags(
   label: string,
   flags: Record<string, string | boolean>,
+  repeated: Record<string, string[]>,
 ): void {
   const base = label.split(" ")[0] ?? label;
   const declared = COMMAND_FLAGS[label] ?? COMMAND_FLAGS[base] ?? [];
   for (const key of Object.keys(flags)) {
     if (GLOBAL_FLAGS.includes(key)) continue;
+    if (!declared.includes(key)) {
+      throw new CliError(`unknown flag: --${key}\nrun "latent help"`, "UNKNOWN_FLAG");
+    }
+  }
+  // A repeated flag is still a flag: `latent capture --exclude id` must be a
+  // refusal, not a value nobody reads.
+  for (const key of Object.keys(repeated)) {
     if (!declared.includes(key)) {
       throw new CliError(`unknown flag: --${key}\nrun "latent help"`, "UNKNOWN_FLAG");
     }
@@ -336,11 +384,15 @@ function parseAnswerValues(
   return parseOptionValue(question, raw);
 }
 
+const PREVIEW_USAGE =
+  "usage: latent develop <fragment-id> --preview [--exclude <field>]... [--bsl <1-4>]";
+
 const HELP = `latent — capture a fragment, develop it, decide the gates, compile a brief
 
 Usage:
   latent capture <text>                       capture a text fragment
   latent develop <fragment-id>                reconstruct into hypotheses + gates
+  latent develop <fragment-id> --preview      show the exact bytes a send would carry
   latent ask <idea-id>                        the next highest-information question
   latent answer <idea-id> <var> <value>       answer one constraint (human)
   latent constraints <idea-id>                show the constraint state
@@ -369,8 +421,9 @@ Global flags (accepted before or after the command):
   --                stop flag parsing; everything after it is positional
 
 Exit codes:
-  0 success | 1 usage, unknown flag/command, invalid JSON or answer
-  2 not found | 3 blocked (biosafety, gate, constraint, spec, brief)
+  0 success | 1 usage, unknown flag/command, invalid JSON or answer, a fragment
+  still in use, a biosafety refusal
+  2 not found | 3 blocked (gate, constraint, spec, brief)
 
 Status: pass | fail | unknown | waive
 
@@ -379,26 +432,46 @@ Environment:
   LATENT_AUDIT_RETENTION_DAYS  audit-event window in days (default: 90)
 `;
 
+/**
+ * `--json` as written on the command line, before any parse. A refusal from
+ * `parseArgs` (an empty flag name, a bad boolean value) has no flags to read,
+ * so this is the only way it can honour the envelope (`#324` B3). `--` ends the
+ * search, so `latent capture -- --json` stays literal text.
+ */
+function jsonRequested(argv: readonly string[]): boolean {
+  for (const arg of argv) {
+    if (arg === "--") return false;
+    if (arg === "--json" || arg === "--json=true") return true;
+  }
+  return false;
+}
+
 async function main(): Promise<number> {
-  const parsed = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  // Before parsing: a refusal raised inside `parseArgs` must still answer in the
+  // shape `--json` promised, and by then the flags do not exist yet (`#324` B3).
+  jsonOutput = jsonRequested(argv);
+  const parsed = parseArgs(argv);
   const [command, ...positionals] = parsed.positionals;
-  const { flags } = parsed;
+  const { flags, repeated } = parsed;
   jsonOutput = flags.json === true;
+
+  // Name the command before validation, so a usage refusal says which command
+  // it refused instead of `command: ""` (`#324` B2).
+  commandName = !command || command === "help"
+    ? ""
+    : commandLabel(command, positionals);
 
   // Validate before the help return: `latent --nope` used to print the banner
   // and exit 0, so a typo looked like a successful run (`#186`). With no command
   // there is nothing that declares a flag but the global ones.
-  validateFlags(
-    !command || command === "help" ? "" : commandLabel(command, positionals),
-    flags,
-  );
+  validateFlags(commandName, flags, repeated);
 
   if (!command || command === "help" || flags.help === true) {
     console.log(HELP);
     return 0;
   }
 
-  commandName = commandLabel(command, positionals);
   const store = openStore();
   // One object is the meter, the event sink and the budget guard: the same
   // rows the spend cap reads are the rows the operator can query later.
@@ -422,13 +495,52 @@ async function main(): Promise<number> {
       case "develop": {
         const fragmentId = positionals[0];
         if (!fragmentId) throw new CliError("usage: latent develop <fragment-id>");
-        let teamBsl: number | undefined;
-        if (flags.bsl !== undefined) {
-          teamBsl = Number(flags.bsl);
-          if (!Number.isInteger(teamBsl) || teamBsl < 1 || teamBsl > 4) {
-            throw new CliError("--bsl must be an integer from 1 to 4");
+        if (flags.preview === true) {
+          const excludes = repeated.exclude ?? [];
+          const known = new Set<string>(PROMPT_FIELDS);
+          for (const name of excludes) {
+            if (!known.has(name)) {
+              throw new CliError(
+                `unknown --exclude field: ${name}\nexpected one of ${PROMPT_FIELDS.join(", ")}\n${PREVIEW_USAGE}`,
+              );
+            }
           }
+          const fragment = store.getFragment(fragmentId);
+          if (!fragment) throw new CliError(`fragment not found: ${fragmentId}`, "NOT_FOUND");
+          // The preview shows the exact bytes a send would carry, so it must pass
+          // the same admission decision the send does, through the same core
+          // seam. Skipping the write must not skip the screen: a refused
+          // fragment never reaches a provider, and its text must not come back
+          // out of `--preview` (#318). `--bsl` means the same thing on both
+          // paths, or the two can drift apart in opposite directions.
+          const previewAt = new Date().toISOString();
+          const previewConstraints = createConstraintState(igem.id, igem.questions, previewAt);
+          screenBiosafety(fragment, previewConstraints, parseTeamBsl(flags));
+          if (!(reconstructor instanceof ModelReconstructor)) {
+            throw new CliError(
+              "--preview needs a model provider: LATENT_RECONSTRUCTOR=template has no request bytes to show",
+            );
+          }
+          emit(
+            reconstructor.preview(
+              {
+                fragment,
+                verticalId: igem.id,
+                constraints: previewConstraints,
+                now: previewAt,
+              },
+              { exclude: excludes },
+            ),
+          );
+          return 0;
         }
+        // `--exclude` is a preview flag. Dropping it here would let a caller
+        // believe the fragment was excluded while the send still carried every
+        // field, so say so instead of quietly ignoring it (#282 review).
+        if ((repeated.exclude ?? []).length > 0) {
+          throw new CliError(`--exclude only applies to --preview\n${PREVIEW_USAGE}`);
+        }
+        const teamBsl = parseTeamBsl(flags);
         const result = await app.develop(fragmentId, { teamBsl });
         const first = app.nextQuestion(result.idea.id).question;
         emit({
@@ -594,7 +706,10 @@ async function main(): Promise<number> {
         try {
           value = JSON.parse(raw) as unknown;
         } catch {
-          throw new CliError(`replay case is not valid JSON: ${file}`);
+          throw new CliError(
+            `replay case is not valid JSON: ${file}`,
+            "INVALID_JSON",
+          );
         }
         const issues = validateReplayCase(value);
         if (issues.length > 0) {
@@ -878,8 +993,10 @@ function failureOf(error: unknown): Failure {
   if (error instanceof ApplicationValidationError) {
     return { code: "USAGE", message: error.message };
   }
+  // An unexpected throw is not a usage error: reporting it as one told the
+  // operator to fix their command line when the fault was ours (`#324`).
   return {
-    code: "USAGE",
+    code: "INTERNAL",
     message: error instanceof Error ? error.message : String(error),
   };
 }
