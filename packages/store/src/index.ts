@@ -12,8 +12,10 @@ import type {
   MemoryNodeRef,
   MemoryNodeType,
   MemoryRelation,
+  UsageOutcome,
   UsageQuery,
   UsageRecord,
+  UsageRow,
   UsageTotals,
 } from "@latent/core";
 
@@ -110,11 +112,23 @@ const USAGE_OUTCOME_SCHEMA = `
 ALTER TABLE model_usage ADD COLUMN outcome TEXT NOT NULL DEFAULT 'accepted';
 `;
 
+/**
+ * Who answered (#180): the endpoint's host and the seed the call was made
+ * with. `model` already exists, so only these two are added. Older rows are
+ * backfilled as `unknown` / NULL rather than guessed — a row that predates the
+ * column cannot be given an identity it never had.
+ */
+const USAGE_PROVIDER_SCHEMA = `
+ALTER TABLE model_usage ADD COLUMN provider_host TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE model_usage ADD COLUMN seed INTEGER;
+`;
+
 const MIGRATIONS: string[] = [
   BASE_SCHEMA,
   MEMORY_SCHEMA,
   USAGE_SCHEMA,
-  USAGE_OUTCOME_SCHEMA, // #159 adds the outbox migration at the end of the module
+  USAGE_OUTCOME_SCHEMA,
+  // #180's provider columns are registered after the outbox, at the module end.
 ];
 
 type Row = { data: string };
@@ -598,10 +612,28 @@ export class Store {
    * update of history.
    */
   record(usage: UsageRecord): void {
+    // A type is not a runtime check: a URL-shaped host or a fractional seed
+    // would be stored as an identity claim the row cannot back, so the store
+    // refuses it rather than persisting it (#334 review, port contract).
+    if (usage.provider_host !== undefined) {
+      const host = usage.provider_host;
+      if (host.trim() === "" || /[/?#@\s]/.test(host)) {
+        throw new TypeError(
+          `provider_host must be a host, not a URL or a query: got ${JSON.stringify(host)}`,
+        );
+      }
+    }
+    if (
+      usage.seed !== undefined &&
+      usage.seed !== null &&
+      !Number.isInteger(usage.seed)
+    ) {
+      throw new TypeError(`seed must be a whole number, got ${usage.seed}`);
+    }
     const id = newId("use");
     this.#db
       .prepare(
-        "INSERT INTO model_usage (id, job_id, model, prompt_tokens, completion_tokens, cost_cny, at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO model_usage (id, job_id, model, prompt_tokens, completion_tokens, cost_cny, at, outcome, provider_host, seed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         id,
@@ -612,7 +644,46 @@ export class Store {
         usage.cost_cny,
         usage.at,
         usage.outcome ?? "accepted",
+        usage.provider_host ?? "unknown",
+        usage.seed ?? null,
       );
+  }
+
+  /**
+   * Every priced call, oldest first, with the identity the row carries (#180).
+   * A row written before the columns existed reads `provider_host: "unknown"`
+   * and `seed: null`, which is what "not recorded" has to look like if it is
+   * not to be confused with a real host or seed.
+   */
+  listModelUsage(query: UsageQuery = {}): UsageRow[] {
+    const clauses: string[] = [];
+    const values: string[] = [];
+    if (query.jobId !== undefined) {
+      clauses.push("job_id = ?");
+      values.push(query.jobId);
+    }
+    if (query.day !== undefined) {
+      clauses.push("substr(at, 1, 10) = ?");
+      values.push(query.day);
+    }
+    const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.#db
+      .prepare(
+        `SELECT id, job_id, model, prompt_tokens, completion_tokens, cost_cny, at, outcome, provider_host, seed FROM model_usage${where} ORDER BY at ASC, id ASC`,
+      )
+      .all(...values) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      job_id: String(row.job_id),
+      model: String(row.model),
+      prompt_tokens: Number(row.prompt_tokens),
+      completion_tokens: Number(row.completion_tokens),
+      cost_cny: Number(row.cost_cny),
+      at: String(row.at),
+      outcome: String(row.outcome) as UsageOutcome,
+      provider_host: String(row.provider_host ?? "unknown"),
+      seed: row.seed === null || row.seed === undefined ? null : Number(row.seed),
+    }));
   }
 
   totals(query: UsageQuery = {}): UsageTotals {
@@ -1146,6 +1217,12 @@ CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox(delivered_at, created_at
 // line numbers in this file, and a migration constant inserted above them would
 // shift every pin for a change that is not about them.
 MIGRATIONS[MIGRATIONS.length] = OUTBOX_SCHEMA;
+
+// #180's columns are migration 5 -> 6, so they are registered after the outbox
+// (5) rather than in the literal array above: a migration inserted *before* the
+// outbox would be skipped by every database that already migrated to 5, and the
+// usage write would then fail on a column that never got added.
+MIGRATIONS[MIGRATIONS.length] = USAGE_PROVIDER_SCHEMA;
 
 /** One outbox row, returned by `drainOutbox()`. */
 export interface OutboxDelivery {
