@@ -244,13 +244,20 @@ test("a model cannot claim a grade other than C", async () => {
 });
 
 test("an HTTP error is surfaced", async () => {
-  const model = make(async () => reply("boom", 500));
+  // A 5xx is retried; the surfaced code names the upstream fault rather than
+  // the generic HTTP error, so a caller can tell "try later" from "bad request".
+  let calls = 0;
+  const model = make(async () => {
+    calls += 1;
+    return reply("boom", 500);
+  });
   await assert.rejects(
     () => model.reconstruct({ fragment, verticalId: "igem" }),
     (error: unknown) =>
       error instanceof ModelReconstructionError &&
-      error.code === "MODEL_HTTP_ERROR",
+      error.code === "MODEL_UPSTREAM_5XX",
   );
+  assert.equal(calls, 3, "the default retry budget is two retries");
 });
 
 test("a baseUrl with a long slash run is normalised in linear time", () => {
