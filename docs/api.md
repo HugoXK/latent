@@ -268,6 +268,13 @@ latent help
 A command not on that list is not shipped; see `## Planned` for the ones that are
 still design.
 
+Global flags are accepted before or after the command: `--json` selects the
+machine-readable form, `-h` and `--help` print this list, and `--` ends flag
+parsing, so everything after it is text (`latent capture -- --json` stores the
+literal `--json`). A flag the command does not declare is refused with
+`unknown flag: --x` instead of being swallowed; the declared set per command is
+the `COMMAND_FLAGS` table in `apps/cli/src/index.ts`.
+
 Exit codes:
 
 | Code | Meaning |
@@ -279,14 +286,14 @@ Exit codes:
 | `4` | Auth error — not produced today (planned #164) |
 | `5` | Provider or runtime error — not produced today (planned #179) |
 
-`0`, `1`, `2` and `3` are the reachable codes. `1` and `3` are literal
-`process.exit(<n>)` calls in `apps/cli/src/index.ts` (`:696`, `:725`, `:732`, and
-the `3`s at `:682`–`:704`); `2` has no literal because it is thrown as
-`CliError(..., 2)` at `:128`, `:263`, `:334`, `:519`, `:592` and `:598`, and the
-top-level handler exits with `error.code` at `:729`. `4` and `5` have no code path
-at all — an auth error and a provider error both surface today as `1`, and the row
-says so instead of listing a promise as if it shipped. Unifying the exit-code
-contract is #186.
+`0`, `1`, `2` and `3` are the reachable codes. `1` and `3` are `process.exit(<n>)`
+calls in the top-level error handler in `apps/cli/src/index.ts` — `3` for the
+`BriefValidationError`, `SpecValidationError`, `ConstraintError`,
+`TransitionError` and `GateError` arms, `1` for the rest; `2` has no literal
+because `requireIdea` and the `show`/`brief` lookups throw `CliError(…, 2)` and the
+handler exits with `error.code`. `4` and `5` have no code path at all — an auth
+error and a provider error both surface today as `1`, and the row says so instead
+of listing a promise as if it shipped. Unifying the exit-code contract is #186.
 
 ### `--json` contract
 
@@ -311,15 +318,15 @@ contract and failures stay plain text*: it runs `capture`, `develop`,
 exit-3 plain-text form and the missing-id text form, and asserts the forms it
 exercises. The table's row set is bound to that test by a second one in the same
 file, *the `--json` table lists exactly the commands the envelope test pins*
-(`apps/cli/test/cli.test.ts:599-663`): it reads this table and fails when a row
+(`apps/cli/test/cli.test.ts:907-971`): it reads this table and fails when a row
 is deleted or its command name changes. Every other failure path above is
 review-checked rather than test-enforced, with one exception: the develop row's
-biosafety envelope, which `apps/cli/test/cli.test.ts:261-327` pins (`:279` the
-JSON code, `:299` the plain `BIOSAFETY_BLOCKED: select_agent` form). One table
+biosafety envelope, which `apps/cli/test/cli.test.ts:302-368` pins (`:320` the
+JSON code, `:340` the plain `BIOSAFETY_BLOCKED: select_agent` form). One table
 row, `latent brief <idea-id> --format json` (`:303`), is not run to success in
 this test: it pins only that row's blocked exit-3 document
-(`apps/cli/test/cli.test.ts:418-426`). Its success document is pinned by an
-earlier test (`apps/cli/test/cli.test.ts:193-206`), which asserts
+(`apps/cli/test/cli.test.ts:459-467`). Its success document is pinned by an
+earlier test (`apps/cli/test/cli.test.ts:234-247`), which asserts
 `unknowns.length >= 1` and `validators.length === 4`. `brief`
 verifies the evidence on every invocation — `--verify` is accepted and changes
 nothing — so there is no unverified success path, but the per-claim
@@ -349,16 +356,16 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:241` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:259` |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:450` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:466` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:555` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:568` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:612` |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:509` |
-| a biosafety refusal is machine-readable with `--json` | implemented | `apps/cli/src/index.ts:706` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:455` |
+| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:408` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:416` |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:580` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:591` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:652` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:665` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:719` |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:606` |
+| a biosafety refusal is machine-readable with `--json` | implemented | `apps/cli/src/index.ts:853` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:496` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts:124` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:108` |
 | authentication, sessions and token handling | planned #164 | — |

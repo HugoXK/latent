@@ -329,9 +329,10 @@ export const REJECTIONS: Readonly<
       try {
         const seeded = await seedDecidedIdea(store);
         store.close();
-        // There is no decider flag: a client cannot ask the CLI to decide as a
-        // model, and the stored gate is human-decided.
-        const result = runCliSync(
+        // There is no decider flag: asking the CLI to decide as a model is
+        // refused outright, and a decision the CLI does accept is stored as
+        // human-decided.
+        const smuggled = runCliSync(
           [
             "decide",
             seeded.ideaId,
@@ -339,6 +340,18 @@ export const REJECTIONS: Readonly<
             "pass",
             "--by",
             "model",
+            "--json",
+          ],
+          place.dbPath,
+        );
+        assert.notEqual(smuggled.status, 0, "a decider flag must not be accepted");
+        assert.match(smuggled.stderr, /unknown flag: --by/);
+        const result = runCliSync(
+          [
+            "decide",
+            seeded.ideaId,
+            seeded.gateIds[0] as string,
+            "pass",
             "--json",
           ],
           place.dbPath,

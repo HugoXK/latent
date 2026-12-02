@@ -47,19 +47,61 @@ const BOOLEAN_FLAGS = new Set([
   "refute",
   "help",
   "mark",
-  "preview",
   "verify",
   "dry-run",
   "yes",
   "include-evidence",
+  "preview",
 ]);
 
-/** Flags a command may repeat; the parser collects them instead of overwriting. */
+/** Flags a command may repeat; the parser collects them instead of overwriting.
+ * `--exclude` is the only one: `develop --preview --exclude a --exclude b` must
+ * carry both fields, and a map would keep only the last. */
 const REPEATABLE_FLAGS = new Set(["exclude"]);
+
+// `--json` and `--help` are accepted before the command as well as after it.
+const GLOBAL_FLAGS: readonly string[] = ["json", "help"];
+
+/**
+ * The flags each command declares, keyed by the name the command line reports.
+ * A command missing from this table declares no flags beyond the globals, so a
+ * typo (`--dry-runn`, `--bsl` on `capture`) is a refusal instead of a flag that
+ * is silently swallowed.
+ */
+const COMMAND_FLAGS: Record<string, readonly string[]> = {
+  capture: [],
+  develop: ["bsl", "preview", "exclude"],
+  confirm: ["all", "refute"],
+  decide: ["all", "reason"],
+  ask: [],
+  answer: [],
+  constraints: [],
+  brief: ["format", "verify"],
+  spec: ["format"],
+  ledger: [],
+  "ledger export": ["format"],
+  show: [],
+  eval: [],
+  "eval validate": [],
+  "eval replay": ["format"],
+  memory: [],
+  "memory search": ["owner"],
+  "memory connect": ["owner", "depth"],
+  "memory export": ["owner"],
+  "memory delete": ["owner", "mark"],
+  audit: [],
+  "audit retention": [],
+  "audit purge": ["dry-run", "yes", "include-evidence"],
+  help: [],
+};
+
+// A command whose second word is a subcommand: `memory search` and `memory`
+// share one dispatch case, so the flag table needs both names.
+const GROUPED_COMMANDS = new Set(["memory", "eval", "ledger", "audit"]);
 
 interface Parsed {
   positionals: string[];
-  flags: Record<string, string | true>;
+  flags: Record<string, string | boolean>;
   /** Repeated flags, in command-line order (`--exclude a --exclude b`). */
   repeated: Record<string, string[]>;
 }
@@ -70,34 +112,71 @@ let jsonOutput = false;
 
 function parseArgs(args: string[]): Parsed {
   const positionals: string[] = [];
-  const flags: Record<string, string | true> = {};
+  const flags: Record<string, string | boolean> = {};
   const repeated: Record<string, string[]> = {};
+  let literal = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === undefined) continue;
+    if (literal) {
+      // After `--` nothing is a flag: `capture -- --json` stores the two dashes.
+      positionals.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      literal = true;
+      continue;
+    }
+    if (arg === "-h") {
+      flags.help = true;
+      continue;
+    }
     if (arg.startsWith("--")) {
-      const key = arg.slice(2);
+      const body = arg.slice(2);
+      const at = body.indexOf("=");
+      const key = at === -1 ? body : body.slice(0, at);
+      if (key === "") {
+        throw new CliError('empty flag name\nrun "latent help"', 1);
+      }
+      if (at !== -1) {
+        const value = body.slice(at + 1);
+        if (REPEATABLE_FLAGS.has(key)) {
+          (repeated[key] ??= []).push(value);
+          continue;
+        }
+        if (!BOOLEAN_FLAGS.has(key)) {
+          flags[key] = value;
+          continue;
+        }
+        if (value !== "true" && value !== "false") {
+          throw new CliError(`--${key} takes true or false, got "${value}"`, 1);
+        }
+        flags[key] = value === "true";
+        continue;
+      }
       if (BOOLEAN_FLAGS.has(key)) {
         flags[key] = true;
         continue;
       }
+      const next = args[i + 1];
       if (REPEATABLE_FLAGS.has(key)) {
-        const value = args[i + 1];
-        if (value === undefined || value.startsWith("--")) {
+        if (next === undefined || next.startsWith("--") || next === "-h") {
           throw new CliError(`--${key} needs a value`, 1);
         }
-        (repeated[key] ??= []).push(value);
+        (repeated[key] ??= []).push(next);
         i += 1;
         continue;
       }
-      const next = args[i + 1];
-      if (next !== undefined && !next.startsWith("--")) {
+      if (next !== undefined && !next.startsWith("--") && next !== "-h") {
         flags[key] = next;
         i += 1;
       } else {
         flags[key] = true;
       }
       continue;
+    }
+    if (arg.startsWith("-") && arg !== "-") {
+      throw new CliError(`unknown option: ${arg}\nrun "latent help"`, 1);
     }
     positionals.push(arg);
   }
@@ -125,13 +204,19 @@ function print(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
 }
 
+function commandLabel(command: string, positionals: string[]): string {
+  if (!GROUPED_COMMANDS.has(command)) return command;
+  const sub = positionals[0];
+  return sub === undefined ? command : `${command} ${sub}`;
+}
+
 /**
- * Rejects any flag a command does not declare. `parseArgs` accepts every `--x`
- * (and swallows the next token as its value when `x` is not a known boolean), so
- * without this a typo like `--dyr-run` would be silently dropped, and a command
- * that deletes for real would act while the operator believed otherwise.
+ * Rejects any flag the command does not declare. `parseArgs` accepts every `--x`
+ * (and swallows the next token as its value), so without this a typo like
+ * `--dyr-run` would be silently dropped, and a command that deletes for real
+ * would act while the operator believed otherwise.
  */
-function parseTeamBsl(flags: Record<string, string | true>): number | undefined {
+function parseTeamBsl(flags: Record<string, string | boolean>): number | undefined {
   if (flags.bsl === undefined) return undefined;
   const teamBsl = Number(flags.bsl);
   if (!Number.isInteger(teamBsl) || teamBsl < 1 || teamBsl > 4) {
@@ -140,14 +225,24 @@ function parseTeamBsl(flags: Record<string, string | true>): number | undefined 
   return teamBsl;
 }
 
-function rejectUnknownFlags(
-  flags: Record<string, string | true>,
-  allowed: readonly string[],
-  usage: string,
+function validateFlags(
+  label: string,
+  flags: Record<string, string | boolean>,
+  repeated: Record<string, string[]>,
 ): void {
+  const base = label.split(" ")[0] ?? label;
+  const declared = COMMAND_FLAGS[label] ?? COMMAND_FLAGS[base] ?? [];
   for (const key of Object.keys(flags)) {
-    if (!allowed.includes(key)) {
-      throw new CliError(`unknown flag: --${key}\n${usage}`, 1);
+    if (GLOBAL_FLAGS.includes(key)) continue;
+    if (!declared.includes(key)) {
+      throw new CliError(`unknown flag: --${key}\nrun "latent help"`, 1);
+    }
+  }
+  // A repeated flag is still a flag: `latent capture --exclude id` must be a
+  // refusal, not a value nobody reads.
+  for (const key of Object.keys(repeated)) {
+    if (!declared.includes(key)) {
+      throw new CliError(`unknown flag: --${key}\nrun "latent help"`, 1);
     }
   }
 }
@@ -266,6 +361,11 @@ Usage:
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
+Global flags (accepted before or after the command):
+  --json            print one JSON envelope on stdout; a refusal is an envelope on stderr
+  -h, --help        print this text and exit 0
+  --                stop flag parsing; everything after it is positional
+
 Status: pass | fail | unknown | waive
 
 Environment:
@@ -274,11 +374,21 @@ Environment:
 `;
 
 async function main(): Promise<number> {
-  const [command, ...rest] = process.argv.slice(2);
-  const { positionals, flags, repeated } = parseArgs(rest);
+  const parsed = parseArgs(process.argv.slice(2));
+  const [command, ...positionals] = parsed.positionals;
+  const { flags, repeated } = parsed;
   jsonOutput = flags.json === true;
 
-  if (!command || command === "help" || flags.help) {
+  // Validate before the help return: `latent --nope` used to print the banner
+  // and exit 0, so a typo looked like a successful run (`#186`). With no command
+  // there is nothing that declares a flag but the global ones.
+  validateFlags(
+    !command || command === "help" ? "" : commandLabel(command, positionals),
+    flags,
+    repeated,
+  );
+
+  if (!command || command === "help" || flags.help === true) {
     console.log(HELP);
     return 0;
   }
@@ -307,14 +417,6 @@ async function main(): Promise<number> {
         const fragmentId = positionals[0];
         if (!fragmentId) throw new CliError("usage: latent develop <fragment-id>", 1);
         if (flags.preview === true) {
-          rejectUnknownFlags(
-            flags,
-            ["preview", "json", "bsl"],
-            PREVIEW_USAGE,
-          );
-          if (Object.keys(repeated).some((key) => key !== "exclude")) {
-            throw new CliError(`unknown flag: --${Object.keys(repeated)[0]}\n${PREVIEW_USAGE}`, 1);
-          }
           const excludes = repeated.exclude ?? [];
           const known = new Set<string>(PROMPT_FIELDS);
           for (const name of excludes) {
@@ -342,14 +444,13 @@ async function main(): Promise<number> {
               1,
             );
           }
-          const at = previewAt;
           print(
             reconstructor.preview(
               {
                 fragment,
                 verticalId: igem.id,
                 constraints: previewConstraints,
-                now: at,
+                now: previewAt,
               },
               { exclude: excludes },
             ),
@@ -668,7 +769,6 @@ async function main(): Promise<number> {
         const { windowDays, configured } = auditRetentionDays(process.env);
         if (sub === "retention") {
           const usage = "usage: latent audit retention [--json]";
-          rejectUnknownFlags(flags, ["json"], usage);
           if (positionals.length > 1) {
             throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`, 1);
           }
@@ -680,7 +780,6 @@ async function main(): Promise<number> {
         if (sub === "purge") {
           const usage =
             "usage: latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]";
-          rejectUnknownFlags(flags, ["dry-run", "yes", "include-evidence", "json"], usage);
           if (positionals.length > 1) {
             throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`, 1);
           }
