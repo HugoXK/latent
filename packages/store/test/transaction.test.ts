@@ -630,3 +630,170 @@ test("decideGates enqueues the bulk gate.decided event with its full payload", a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// --- #283: the purge, and the rollback-drain debt #315 left here -------------
+
+const PURGE_SUBJECT = "idea_txpurge01";
+
+/** A delivery row is one per event id, so the fixture has to enqueue them. */
+function purgeFixture(path: string) {
+  const store = new Store(path);
+  const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const { first, second } = store.transaction(() => {
+    store.putIdea({ ...idea, id: PURGE_SUBJECT, version: 1 });
+    const developed = store.appendEvent("idea.developed", PURGE_SUBJECT, { n: 1 }, old);
+    store.enqueueOutbox(developed, "idea.developed", PURGE_SUBJECT, { n: 1 }, old);
+    const compiled = store.appendEvent("brief.compiled", PURGE_SUBJECT, { n: 2 }, old);
+    store.enqueueOutbox(compiled, "brief.compiled", PURGE_SUBJECT, { n: 2 }, old);
+    return { first: developed, second: compiled };
+  });
+  return { store, first, second, old };
+}
+
+/** Counts read on a second connection, so they never go through the store's API. */
+function purgeCounts(path: string) {
+  const raw = new DatabaseSync(path);
+  try {
+    const count = (sql: string) =>
+      Number((raw.prepare(sql).get() as { n: number | bigint } | undefined)?.n ?? -1);
+    return {
+      events: count("SELECT COUNT(*) AS n FROM events"),
+      outbox: count("SELECT COUNT(*) AS n FROM outbox"),
+      delivered: count("SELECT COUNT(*) AS n FROM outbox WHERE delivered_at IS NOT NULL"),
+      // `outbox.id` is the event id and no foreign key cascades, so a survived
+      // delivery row shows up here as a row whose event is already gone.
+      orphans: count(
+        "SELECT COUNT(*) AS n FROM outbox o LEFT JOIN events e ON e.id = o.id WHERE e.id IS NULL",
+      ),
+    };
+  } finally {
+    raw.close();
+  }
+}
+
+test("a purge takes each purged event's outbox row with it and leaves no orphan (#283)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-283-orphan-"));
+  const path = join(dir, "app.sqlite");
+  const { store, first, second } = purgeFixture(path);
+  try {
+    const before = purgeCounts(path);
+    assert.equal(before.events, 2);
+    assert.equal(before.outbox, 2, "the fixture enqueued one delivery row per event");
+    const report = store.purgeAuditEvents({ windowDays: 1 });
+    assert.equal(report.deleted, 2, "both aged events are past a one-day window");
+    const after = purgeCounts(path);
+    assert.equal(after.events, 0);
+    assert.equal(
+      after.outbox,
+      0,
+      `the outbox rows for ${first} and ${second} outlived the events they prove`,
+    );
+    assert.equal(after.orphans, 0, "an outbox row points at an event that no longer exists");
+    assert.deepEqual(store.listEvents(PURGE_SUBJECT), []);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a purge deletes an acked outbox row exactly like a pending one (#283)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-283-acked-"));
+  const path = join(dir, "app.sqlite");
+  const { store, first, second } = purgeFixture(path);
+  try {
+    assert.equal(store.ackOutbox([first]), 1);
+    const before = purgeCounts(path);
+    // Guard the premise: one row was delivered, one is still pending. If the ack
+    // had not landed, `delivered_at` would be NULL on both and this test would
+    // pass on a store that never consulted the column either way.
+    assert.equal(before.delivered, 1);
+    assert.deepEqual(
+      store.drainOutbox().map((row) => row.id),
+      [second],
+      "only the unacked row is pending",
+    );
+    assert.equal(store.purgeAuditEvents({ windowDays: 1 }).deleted, 2);
+    const after = purgeCounts(path);
+    assert.equal(after.outbox, 0, "the acked row was deleted with its event, not retained");
+    assert.equal(after.orphans, 0);
+    assert.equal(after.events, 0);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a dry run reports the same selection and deletes no event and no outbox row (#283)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-283-dry-"));
+  const path = join(dir, "app.sqlite");
+  const { store } = purgeFixture(path);
+  try {
+    const before = purgeCounts(path);
+    const report = store.purgeAuditEvents({ windowDays: 1, dryRun: true });
+    assert.equal(report.dry_run, true);
+    assert.equal(report.would_delete, 2);
+    assert.equal(report.deleted, 0);
+    assert.deepEqual(purgeCounts(path), before, "a dry run changed a row count");
+    assert.equal(store.drainOutbox().length, 2, "a dry run acked a delivery row");
+    // The selection is the same one a real purge makes, not an empty one.
+    assert.equal(store.purgeAuditEvents({ windowDays: 1 }).deleted, 2);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a purge that throws inside its transaction rolls back and does not drain the outbox (#283)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-283-rollback-"));
+  const path = join(dir, "app.sqlite");
+  const { store } = purgeFixture(path);
+  try {
+    const before = purgeCounts(path);
+    assert.equal(before.events, 2);
+    assert.equal(before.outbox, 2);
+    // Fail the second statement of the purge's transaction, after it has already
+    // deleted the outbox rows: exactly the window where "outbox first, event
+    // second" would leak a drained delivery if the two were not one transaction.
+    const trigger = new DatabaseSync(path);
+    try {
+      trigger.exec(
+        "CREATE TRIGGER fail_purge BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'injected'); END;",
+      );
+    } finally {
+      trigger.close();
+    }
+    assert.throws(() => store.purgeAuditEvents({ windowDays: 1 }), /injected/);
+    const after = purgeCounts(path);
+    assert.deepEqual(after, before, "the rolled-back purge drained a delivery row");
+    assert.equal(after.outbox, 2, "both outbox rows came back with their events");
+    assert.equal(after.orphans, 0);
+
+    // The store is usable again: no open-transaction marker and no write lock
+    // survived the failed purge.
+    const fresh = store.transaction(() => {
+      const id = store.appendEvent("idea.revised", PURGE_SUBJECT, { after: true });
+      store.enqueueOutbox(id, "idea.revised", PURGE_SUBJECT, { after: true });
+      return id;
+    });
+    assert.ok(store.listEvents(PURGE_SUBJECT).some((event) => event.id === fresh));
+
+    const drop = new DatabaseSync(path);
+    try {
+      drop.exec("DROP TRIGGER fail_purge");
+    } finally {
+      drop.close();
+    }
+    assert.equal(
+      store.purgeAuditEvents({ windowDays: 1 }).deleted,
+      2,
+      "the two aged events are still purgeable after the rollback",
+    );
+    const end = purgeCounts(path);
+    assert.equal(end.events, 1, "the fresh event is inside the window and is kept");
+    assert.equal(end.outbox, 1, "only the fresh event's delivery row is left");
+    assert.equal(end.orphans, 0);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
