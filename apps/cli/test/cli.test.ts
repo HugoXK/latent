@@ -701,6 +701,14 @@ test("the parser: `=` values, `--`, `-h` and a global flag before the command", 
       "alice",
     );
 
+    // A refusal raised *inside* the parser still names its command: no flags are
+    // parsed yet, so the name has to come from argv (`#324` B2).
+    const arity = run(["--json", "confirm", "idea_x", "--all=alice"]);
+    assert.equal(arity.status, 1, arity.stderr);
+    const arityFailure = failureOf(arity.stderr);
+    assert.equal(arityFailure.command, "confirm");
+    assert.equal(arityFailure.error.code, "USAGE");
+
     // A typo with no command left must not print the banner and exit 0: that is
     // how `latent --nope` used to look like a successful run.
     const noCommand = run(["--nope"]);

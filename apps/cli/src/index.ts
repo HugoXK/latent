@@ -446,11 +446,38 @@ function jsonRequested(argv: readonly string[]): boolean {
   return false;
 }
 
+/**
+ * The command an argv would reach if it parsed. A refusal raised *inside*
+ * `parseArgs` (`--all=alice`, `--=x`, an empty flag name) leaves `main` with no
+ * `positionals`, so without this guess the envelope would say `command: ""` for
+ * a command the operator did type (`#324` B2). Only a bare token can be a
+ * command; a token after `--` is text and is skipped like a flag's value.
+ */
+function commandNameFromArgv(argv: readonly string[]): string {
+  const bare: string[] = [];
+  let literal = false;
+  for (const arg of argv) {
+    if (!literal && arg === "--") {
+      literal = true;
+      continue;
+    }
+    if (!literal && arg.startsWith("-")) continue;
+    bare.push(arg);
+  }
+  const [command, ...rest] = bare;
+  if (command === undefined || command === "help") return "";
+  return commandLabel(command, rest);
+}
+
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
   // Before parsing: a refusal raised inside `parseArgs` must still answer in the
   // shape `--json` promised, and by then the flags do not exist yet (`#324` B3).
   jsonOutput = jsonRequested(argv);
+  // Same reason, for the command name: a parse-time refusal still names the
+  // command it refused (`#324` B2). The authoritative value is set again below
+  // from the parsed positionals.
+  commandName = commandNameFromArgv(argv);
   const parsed = parseArgs(argv);
   const [command, ...positionals] = parsed.positionals;
   const { flags, repeated } = parsed;
