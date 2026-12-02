@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DeterministicClaimVerifier,
+  SnapshotRequiredError,
   detectSourceChanges,
   reverifyClaim,
   snapshotClaim,
@@ -23,6 +24,9 @@ function claim(span = "the limit of detection was 10 ng/mL"): Claim {
         url: "https://example.org/paper",
         span,
         accessed_at: NOW,
+        // #174: a verified claim may only be versioned from a resolvable
+        // snapshot; this hash stands in for the fetched text.
+        snapshot_hash: "a".repeat(64),
       },
     ],
   };
@@ -50,6 +54,7 @@ test("a changed span, a removed source and an added source are detected", () => 
       url: "https://example.org/extra",
       span: "extra",
       accessed_at: NOW,
+      snapshot_hash: "b".repeat(64),
     },
   ]);
   assert.ok(added.some((change) => change.code === "ADDED"));

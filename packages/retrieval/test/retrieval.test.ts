@@ -1,7 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Bm25Index, LocalRetrievalIndex, tokenize } from "../src/index.js";
+import { hashContent } from "@latent/core";
 import type { RetrievalDocument } from "../src/index.js";
+
+// #174: a retrieval hit must name the snapshot its text came from.
+function withSnapshot(
+  document: Omit<RetrievalDocument, "snapshot_hash">,
+): RetrievalDocument {
+  return { ...document, snapshot_hash: hashContent(document.text) };
+}
 
 const documents: RetrievalDocument[] = [
   {
@@ -49,7 +57,7 @@ const documents: RetrievalDocument[] = [
     url: "https://example.org/pathogen",
     metadata: { village: "Diagnostics", year: 2022, bsl: 2, host: "E. coli" },
   },
-];
+].map(withSnapshot);
 
 const index = await LocalRetrievalIndex.build(documents);
 
@@ -113,7 +121,7 @@ const chineseDocuments: RetrievalDocument[] = [
     url: "https://example.org/zh",
     metadata: { language: "zh" },
   },
-];
+].map(withSnapshot);
 
 test("a Chinese query finds a Chinese document through BM25", async () => {
   const chinese = await LocalRetrievalIndex.build(chineseDocuments);
@@ -145,22 +153,24 @@ test("an unrelated Chinese query has no lexical match", async () => {
 });
 
 test("negation changes the ranking and the BM25 score is not a tie", async () => {
-  const negation = await LocalRetrievalIndex.build([
-    {
-      id: "doc_affirm",
-      title: "inhibits protein synthesis",
-      text: "",
-      url: "https://example.org/affirm",
-      metadata: {},
-    },
-    {
-      id: "doc_negated",
-      title: "not inhibits protein synthesis",
-      text: "",
-      url: "https://example.org/negated",
-      metadata: {},
-    },
-  ]);
+  const negation = await LocalRetrievalIndex.build(
+    [
+      {
+        id: "doc_affirm",
+        title: "inhibits protein synthesis",
+        text: "",
+        url: "https://example.org/affirm",
+        metadata: {},
+      },
+      {
+        id: "doc_negated",
+        title: "not inhibits protein synthesis",
+        text: "",
+        url: "https://example.org/negated",
+        metadata: {},
+      },
+    ].map(withSnapshot),
+  );
   const hits = await negation.searchDetailed({ text: "not inhibits", limit: 2 });
   assert.equal(hits[0]?.id, "doc_negated");
   const negated = hits.find((hit) => hit.id === "doc_negated");
@@ -178,6 +188,7 @@ test("a number plus its unit does not match a different dose", async () => {
     text: "",
     url: "https://example.org/ten",
     metadata: {},
+    snapshot_hash: hashContent("dose 10 mg"),
   };
   const bm25 = new Bm25Index([
     {

@@ -86,7 +86,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/core/src/schema.ts:83",
       guardNeedle: "export function assertValid",
-      caller: "packages/store/src/index.ts:241",
+      caller: "packages/store/src/index.ts:267",
       callerNeedle: 'assertValid("idea", idea)',
     },
     status: "enforced",
@@ -132,7 +132,7 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "Every memory read, search and delete is scoped to one owner; omitting the owner must not cross tenants.",
     enforcement: {
-      guard: "packages/store/src/index.ts:429",
+      guard: "packages/store/src/index.ts:455",
       guardNeedle: "options.ownerId !== undefined",
       caller: "apps/cli/src/index.ts:854",
       callerNeedle: "ownerFlag === undefined ? {}",

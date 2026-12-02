@@ -9,6 +9,25 @@ export interface ContentSnapshot {
   fetched_at: string;
 }
 
+/**
+ * A stored snapshot whose content no longer hashes to its own key (#174). This
+ * is a refusal, not a warning: a brief that cites the hash would otherwise point
+ * at text nobody can prove was what the source said.
+ */
+export class SnapshotIntegrityError extends Error {
+  readonly code = "SNAPSHOT_HASH_MISMATCH";
+
+  constructor(
+    readonly hash: string,
+    readonly actual: string,
+  ) {
+    super(
+      `SNAPSHOT_HASH_MISMATCH: snapshot ${hash} does not hash to its content (sha256 ${actual})`,
+    );
+    this.name = "SnapshotIntegrityError";
+  }
+}
+
 export function hashContent(content: string): string {
   return createHash("sha256").update(content).digest("hex");
 }

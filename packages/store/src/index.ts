@@ -1,8 +1,16 @@
 import { DatabaseSync } from "node:sqlite";
-import { MemoryEdgeError, assertValid, explainConnection, newId } from "@latent/core";
+import {
+  MemoryEdgeError,
+  SnapshotIntegrityError,
+  assertValid,
+  explainConnection,
+  hashContent,
+  newId,
+} from "@latent/core";
 import type {
   Brief,
   Claim,
+  ContentSnapshot,
   ConstraintState,
   Fragment,
   Gate,
@@ -123,12 +131,30 @@ ALTER TABLE model_usage ADD COLUMN provider_host TEXT NOT NULL DEFAULT 'unknown'
 ALTER TABLE model_usage ADD COLUMN seed INTEGER;
 `;
 
+/**
+ * Content snapshots (#174): what a source said at a point in time, addressed by
+ * the sha256 of its content. The row is the content itself — a brief that cites
+ * `snapshot_hash` has to be able to resolve it after a restart, and a hash that
+ * does not match its row is refused on read, not trusted.
+ */
+const SNAPSHOT_SCHEMA = `
+CREATE TABLE IF NOT EXISTS snapshots (
+  hash TEXT PRIMARY KEY,
+  content TEXT NOT NULL,
+  url TEXT NOT NULL,
+  title TEXT,
+  fetched_at TEXT NOT NULL
+);
+`;
+
 const MIGRATIONS: string[] = [
   BASE_SCHEMA,
   MEMORY_SCHEMA,
   USAGE_SCHEMA,
   USAGE_OUTCOME_SCHEMA,
-  // #180's provider columns are registered after the outbox, at the module end.
+  // #180's provider columns and #174's snapshot table are registered after the
+  // outbox, at the module end: a migration inserted before it is skipped by every
+  // database that already ran the outbox.
 ];
 
 type Row = { data: string };
@@ -647,6 +673,64 @@ export class Store {
         usage.provider_host ?? "unknown",
         usage.seed ?? null,
       );
+  }
+
+  /**
+   * Store a content snapshot (#174). Content addressed: the same content is
+   * stored once, whatever URL it came from, and the row is refused on read if
+   * its content stops hashing to its key.
+   */
+  putSnapshot(snapshot: ContentSnapshot): ContentSnapshot {
+    this.#db
+      .prepare(
+        "INSERT OR IGNORE INTO snapshots (hash, content, url, title, fetched_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(
+        snapshot.hash,
+        snapshot.content,
+        snapshot.url,
+        snapshot.title ?? null,
+        snapshot.fetched_at,
+      );
+    const stored = this.getSnapshot(snapshot.hash);
+    if (!stored) {
+      throw new Error(`snapshot ${snapshot.hash} was not stored`);
+    }
+    return stored;
+  }
+
+  /**
+   * Read a snapshot and re-check it: `sha256(content)` must still be the key it
+   * was stored under, or the read fails with `SNAPSHOT_HASH_MISMATCH` (#174).
+   */
+  getSnapshot(hash: string): ContentSnapshot | null {
+    const row = this.#db
+      .prepare(
+        "SELECT content, url, title, fetched_at FROM snapshots WHERE hash = ?",
+      )
+      .get(hash) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const content = String(row.content);
+    const actual = hashContent(content);
+    if (actual !== hash) {
+      throw new SnapshotIntegrityError(hash, actual);
+    }
+    return {
+      hash,
+      content,
+      url: String(row.url),
+      title:
+        row.title === null || row.title === undefined ? null : String(row.title),
+      fetched_at: String(row.fetched_at),
+    };
+  }
+
+  /** Every stored snapshot hash, oldest first (#174). */
+  listSnapshotHashes(): string[] {
+    const rows = this.#db
+      .prepare("SELECT hash FROM snapshots ORDER BY fetched_at ASC, hash ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((row) => String(row.hash));
   }
 
   /**
@@ -1223,6 +1307,9 @@ MIGRATIONS[MIGRATIONS.length] = OUTBOX_SCHEMA;
 // outbox would be skipped by every database that already migrated to 5, and the
 // usage write would then fail on a column that never got added.
 MIGRATIONS[MIGRATIONS.length] = USAGE_PROVIDER_SCHEMA;
+
+// #174's snapshot table follows it: 6 -> 7, after the outbox for the same reason.
+MIGRATIONS[MIGRATIONS.length] = SNAPSHOT_SCHEMA;
 
 /** One outbox row, returned by `drainOutbox()`. */
 export interface OutboxDelivery {
