@@ -10,6 +10,7 @@ test("a new database carries the provider columns at schema version 6", () => {
   const store = new Store(":memory:");
   try {
     assert.equal(store.schemaVersion(), 6);
+    assert.deepEqual(store.listModelUsage(), []);
   } finally {
     store.close();
   }
