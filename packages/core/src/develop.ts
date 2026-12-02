@@ -27,31 +27,45 @@ export interface DevelopInput {
   now?: string;
 }
 
+/**
+ * The one admission decision every path to a model provider passes.
+ *
+ * The reconstructor is handed the fragment and the constraint answers, so the
+ * screen must see exactly that text: a path that skipped it could print or send
+ * bytes the write path refuses. `--preview` calls this directly, and skipping
+ * the write must never skip the screen (#318).
+ *
+ * Pack-independent: overriding a pack out would be a bypass (the research pack
+ * is selectable); an opt-out would need an ADR, owner approval and an audit
+ * trail.
+ */
+export function screenBiosafety(
+  fragment: Fragment,
+  constraint: ConstraintState,
+  teamBsl?: number,
+): void {
+  const text = [
+    fragment.content,
+    ...Object.values(constraint.variables)
+      .map((variable) => variable.value)
+      .filter((value): value is string => typeof value === "string"),
+  ].join("\n");
+  const answeredBsl = constraint.variables["lab.bsl"]?.value;
+  const result = checkBiosafety({
+    text,
+    team_bsl: teamBsl ?? (typeof answeredBsl === "number" ? answeredBsl : 1),
+    classifier: new RuleBasedBiosafetyClassifier(),
+  });
+  if (!result.pass) throw new BiosafetyError(result.verdict);
+}
+
 export async function develop(input: DevelopInput): Promise<DevelopResult> {
   const now = input.now ?? new Date().toISOString();
   const constraint =
     input.constraint ??
     createConstraintState(input.vertical.id, input.vertical.questions, now);
 
-  // Pack-independent: every reconstruction passes the same screen. Opting a
-  // pack out would be a bypass (the research pack is selectable); an opt-out
-  // would need an ADR, owner approval and an audit trail.
-  const text = [
-    input.fragment.content,
-    ...Object.values(constraint.variables)
-      .map((variable) => variable.value)
-      .filter((value): value is string => typeof value === "string"),
-  ].join("\n");
-  const answeredBsl = constraint.variables["lab.bsl"]?.value;
-  const teamBsl =
-    input.team_bsl ??
-    (typeof answeredBsl === "number" ? answeredBsl : 1);
-  const result = checkBiosafety({
-    text,
-    team_bsl: teamBsl,
-    classifier: new RuleBasedBiosafetyClassifier(),
-  });
-  if (!result.pass) throw new BiosafetyError(result.verdict);
+  screenBiosafety(input.fragment, constraint, input.team_bsl);
 
   const output = await input.reconstructor.reconstruct({
     fragment: input.fragment,
