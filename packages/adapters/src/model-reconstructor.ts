@@ -311,7 +311,7 @@ export interface ModelReconstructorOptions {
    * How many times a retryable failure (429, 5xx, network, timeout) is tried
    * again within one request sequence before it is surfaced. The default is 2,
    * so a sequence makes at most three requests; a `reconstruct()` that also
-   * re-asks after an unusable answer makes at most four.
+   * re-asks after an unusable answer makes at most six.
    */
   maxRetries?: number;
   /** First backoff in ms; doubled per attempt. The default is 200. */
