@@ -44,12 +44,15 @@ with `SQLITE_BUSY`.
    already scheduled is not cancellable, and the contract says so.
 3. **Only the block after the last `await` goes inside.** The call sites that
    adopt this shape are `develop`, `decideGate` and `compileBrief`, and they
-   ship with `#314` (merge order: this PR, then `#314`); the reconstructor and
-   verifier calls stay outside the transaction.
+   ship with `#314` (merge order: this PR, then `#314`), with the bulk
+   `decideGates` adopting it in `#315`; the reconstructor and verifier calls
+   stay outside the transaction.
 4. **The outbox records delivery, not truth.** The event remains the only record
    of what happened, in `events`. An `outbox` row says "this event still has to
    be delivered". `enqueueOutbox()` runs inside the same transaction as the state
-   write, so a state row cannot commit without its delivery row.
+   write, so a state row cannot commit without its delivery row, and it carries
+   the event's own `data` object as the payload, so a consumer that delivers from
+   the outbox sends exactly what the audit row records.
 5. **Delivery is at-least-once, not at-most-once.** `drainOutbox()` hands out
    undelivered rows **without** marking them; `ackOutbox(ids)` marks them
    delivered in its own transaction, after the caller's delivery succeeded. The
