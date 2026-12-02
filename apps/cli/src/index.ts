@@ -222,7 +222,7 @@ Usage:
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
   latent memory export [--owner <id>]         export the owner's memory graph
   latent memory delete <fragment-id> [--mark] delete a fragment (blocks if referenced)
-  latent audit retention [--json]             report the audit-event retention window
+  latent audit retention [--json]             report the audit-event retention window (JSON output)
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -577,7 +577,13 @@ async function main(): Promise<number> {
         // disagree with itself about what "90 days" means.
         const { windowDays, configured } = auditRetentionDays(process.env);
         if (sub === "retention") {
-          rejectUnknownFlags(flags, ["json"], "latent audit retention [--json]");
+          const usage = "usage: latent audit retention [--json]";
+          rejectUnknownFlags(flags, ["json"], usage);
+          if (positionals.length > 1) {
+            throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`, 1);
+          }
+          // JSON is the only shape; `--json` is accepted so a caller can say what
+          // it wants, not because there is a human table to switch away from.
           print(store.auditRetention({ windowDays, configured }));
           return 0;
         }

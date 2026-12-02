@@ -720,13 +720,24 @@ export class Store {
    */
   auditRetention(options: { windowDays?: number; configured?: boolean } = {}): AuditRetentionReport {
     const windowDays = options.windowDays ?? AUDIT_RETENTION_DAYS_DEFAULT;
+    const purgeable = purgeableTypes(false);
+    // `retained_types` is what this store actually holds and a purge would never
+    // select — including event types nobody put on either list, which are retained
+    // because they are not purgeable. Reading the constants alone would omit them
+    // and describe a store that does not exist.
+    const present = (
+      this.#db.prepare("SELECT DISTINCT type FROM events ORDER BY type").all() as unknown as {
+        type: string;
+      }[]
+    ).map((row) => row.type);
     return {
       window_days: windowDays,
       configured: options.configured === true,
       purge: "off",
       cutoff: auditCutoff(windowDays),
-      purgeable_types: purgeableTypes(false),
-      retained_types: retainedTypes(false),
+      purgeable_types: purgeable,
+      retained_types: present.filter((type) => !purgeable.includes(type)),
+      evidence_types: [...EVIDENCE_EVENT_TYPES],
     };
   }
 
@@ -762,6 +773,14 @@ export class Store {
 export const AUDIT_RETENTION_DAYS_DEFAULT = 90;
 
 /**
+ * The largest window a caller may configure. Beyond this the cutoff arithmetic
+ * leaves the `Date` range and `auditCutoff` would throw a bare `RangeError`
+ * instead of an `AuditRetentionError`, so the bound is enforced where the value
+ * enters, not where it is used.
+ */
+export const AUDIT_RETENTION_DAYS_MAX = 36500;
+
+/**
  * Event types a purge may delete once they are older than the window. A type that
  * is not listed here is retained forever, and a new event type is opted in by
  * editing this list — never by default.
@@ -790,8 +809,16 @@ export interface AuditRetentionReport {
   /** Always "off" today: no timer, no daemon and no startup purge exist. */
   purge: "off" | "on";
   cutoff: string;
+  /** Event types a purge may select once they are past the cutoff. */
   purgeable_types: string[];
+  /**
+   * Event types this store holds that a purge would never select: evidence types,
+   * and any type that is on neither list. Derived from `events`, not from the
+   * constants, so an adapter-invented type shows up instead of vanishing.
+   */
   retained_types: string[];
+  /** The evidence allowlist itself, whether or not this store holds any of them. */
+  evidence_types: string[];
 }
 
 export interface AuditPurgeRow {
@@ -826,9 +853,9 @@ export function auditRetentionDays(
     return { windowDays: AUDIT_RETENTION_DAYS_DEFAULT, configured: false };
   }
   const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  if (!Number.isInteger(parsed) || parsed <= 0 || parsed > AUDIT_RETENTION_DAYS_MAX) {
     throw new AuditRetentionError(
-      `LATENT_AUDIT_RETENTION_DAYS must be a positive whole number of days, got ${JSON.stringify(raw)}`,
+      `LATENT_AUDIT_RETENTION_DAYS must be a positive whole number of days, at most ${AUDIT_RETENTION_DAYS_MAX}, got ${JSON.stringify(raw)}`,
     );
   }
   return { windowDays: parsed, configured: true };
@@ -850,6 +877,3 @@ function purgeableTypes(includeEvidence: boolean): string[] {
     : [...PURGEABLE_EVENT_TYPES];
 }
 
-function retainedTypes(includeEvidence: boolean): string[] {
-  return includeEvidence ? [] : [...EVIDENCE_EVENT_TYPES];
-}
