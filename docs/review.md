@@ -37,6 +37,12 @@ A `REQUEST_CHANGES` at the same SHA blocks, even if an earlier PASS exists. The
 newest verdict wins. A new commit moves the head, so every PASS is tied to a tip:
 **a new commit voids the PASS**.
 
+A docs-only pull request is not special. The auto-pass was withdrawn
+(`docs/decisions/0010-docs-only-auto-pass-withdrawn.md`), and
+`test_docs_only_without_verdict_blocks` in `.github/scripts/test_review_gate.py`
+pins it: a diff that touches only `.md` files with no verdict at the head is
+blocked like any other.
+
 The gate also requires that the PR author is not `HugoXK-bot`. A reviewer cannot
 approve its own tip.
 
@@ -86,6 +92,50 @@ The script checks out the **base** ref, reads the reviewer from
 If the latest verdict is `REQUEST_CHANGES`, fix the tip. The next commit requires a
 new PASS.
 
+Merge with the head pinned, so a push that lands between the check and the merge
+fails the merge instead of merging an unverdicted tip:
+
+```sh
+gh pr merge <number> --squash --match-head-commit <head>
+```
+
+## The merged tip is frozen
+
+A merge is a squash commit on `main`, and that commit is never rewritten: the
+protection refuses force pushes, so the merged tip is the record. It cannot be
+re-reviewed, re-verdicted or corrected in place.
+
+1. **A verdict that arrives after the merge is void.** The gate binds a verdict to
+   a head SHA. Once that SHA is merged the verdict authorises nothing, and it is
+   not evidence for the next pull request either.
+2. **A merged test cannot be corrected.** `test-integrity.sh` compares a test with
+   the version that merged. When a merged assertion is wrong, the correction is a
+   new test in a new pull request that pins the corrected behaviour; editing the
+   merged file is not an option (#252, `WRITTEN_BY_SEEN`).
+3. **A correction is a new pull request with its own head and its own PASS.** A
+   follow-up commit is not a channel: the same `ci-ok`, `pr-lint` and
+   `review-gate` apply to it.
+
+## Operational evidence: one real merge, end to end
+
+[#316](https://github.com/HugoXK/latent/pull/316) is the worked example
+(2026-12-02). It exercised every required check and the binding rule:
+
+| What | Where |
+|---|---|
+| head | `842b4e599b4f2180df6236a695eaa1f6e3f27b94` |
+| verdict | PR review `APPROVED` by `HugoXK-bot`, `commit_id == head`, review `6149241756` (channel 1) |
+| `ci-ok` | [run 46862949221](https://github.com/HugoXK/latent/actions/runs/46862949221/job/143397600200) |
+| `pr-lint` | [run 46863115154](https://github.com/HugoXK/latent/actions/runs/46863115154/job/143397316899) |
+| `review-gate` | [run 143401196492](https://github.com/HugoXK/latent/runs/143401196492) |
+| merge | squash `b480f8ed3263af15dea1ea9d27d3195daf9103a0` at 10:45:33Z |
+
+The verdict arrived on **channel 1**, a submitted `APPROVED` review, as
+`.github/agent/review-policy.json` describes; the commit comment (channel 4) is
+still accepted and still relies on the 10-minute schedule, because a commit
+comment does not trigger a workflow. Every channel binds to the head SHA and the
+newest verdict at that SHA wins.
+
 ## The reviewer account
 
 `HugoXK-bot` was invited as a collaborator with **write** permission. Accept the
@@ -93,8 +143,10 @@ invitation from the bot account (or let the bot service accept it). Without writ
 access the bot can still comment on commits on a public repository, but it cannot
 submit a PR review.
 
-The current bot posts a **commit comment**. That is supported by channel 4 above.
-If the bot is upgraded to submit PR reviews, channels 1 and 2 apply with no gate
+The bot submits a **PR review** (`APPROVED` with `commit_id == head`, channel 1)
+and has also posted commit comments (channel 4). Both remain valid, and a commit
+comment is enough without a submitted review — the gate does not require the
+review, only a verdict bound to the head.
 change.
 
 ## Fork pull requests
