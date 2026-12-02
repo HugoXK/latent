@@ -112,12 +112,15 @@ place.
    not evidence for the next pull request either.
 2. **A merged test is not corrected in place, and not without a registered
    correction.** `test-integrity.sh` compares a test with the version that merged,
-   so editing the merged file is refused by default. The one way through is the
-   registered correction the script reads from `.github/agent/test-corrections.txt`
-   on `main`: an ADR plus an entry naming the test, the merged SHA and the
-   follow-up pull request. `#252` was a correction that was not registered, which
-   is why the guard refused it; it is not evidence that no correction channel
-   exists.
+   so editing the merged file is refused by default. The one way through is a
+   registration that ships in the same pull request as the corrected test: a line
+   in `.github/agent/test-corrections.txt` at the head, in the form
+   `<test path> <adr path> <issue number>`. The gate-tests job runs the head's copy
+   of the script, so the file it reads is the head's; a registration added to
+   `main` afterwards is not visible to the pull request that needed it. The ADR
+   named in the line must exist at the head, cite `#<issue number>`, and name the
+   test's basename. `#252` was a correction that was not registered, which is why
+   the guard refused it; it is not evidence that no correction channel exists.
 3. **A correction is a new pull request with its own head and its own PASS.** A
    follow-up commit is not a channel: the same `ci-ok`, `pr-lint` and
    `review-gate` apply to it.
@@ -150,7 +153,10 @@ invitation on the reviewer's behalf. The collaborator write invitation
 (`#9`) — and `HugoXK-bot` does not need it to post a verdict: a PR issue comment
 (channel 3) works without collaborator write access. Without write access the bot
 can still comment on commits on a public repository, but it cannot submit a PR
-review (channel 1).
+review (channel 1). The write permission `HugoXK-bot` holds today and the
+invitation `346189841` are two separate things: the invitation stays withdrawn,
+while the account's current permission on the repository is `write`, which is what
+makes channel 1 possible.
 
 The bot submits a **PR review** (`APPROVED` with `commit_id == head`, channel 1)
 and has also posted commit comments (channel 4). Both remain valid, and a commit
