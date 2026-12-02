@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/index.js";
+import { createApplication } from "../../core/src/application.js";
+import { TemplateReconstructor } from "../../adapters/src/index.js";
+import { igem } from "../../vertical-igem/src/index.js";
 import type { Idea } from "@latent/core";
 
 /**
@@ -259,6 +262,177 @@ test("a new database reports schema version 5", () => {
   }
 });
 
+function application(path = ":memory:") {
+  const store = new Store(path);
+  const app = createApplication({
+    store,
+    reconstructor: new TemplateReconstructor(),
+    vertical: igem,
+  });
+  return { store, app };
+}
+
+function injectEventFailure(path: string, eventType: string, trigger: string): void {
+  const raw = new DatabaseSync(path);
+  try {
+    raw.exec(
+      `CREATE TRIGGER ${trigger} BEFORE INSERT ON events WHEN NEW.type='${eventType}'
+       BEGIN SELECT RAISE(ABORT,'injected'); END;`,
+    );
+  } finally {
+    raw.close();
+  }
+}
+
+function answerEverything(app: ReturnType<typeof createApplication>, ideaId: string): void {
+  for (const [variable, value] of [
+    ["lab.bsl", "1"],
+    ["lab.readers", "plate_reader"],
+    ["time.summer_weeks", "10"],
+    ["success.metric", "detection_limit"],
+  ] as const) {
+    try {
+      app.answerConstraint(ideaId, variable, value);
+    } catch {
+      // a variable the pack does not ask is not an error for this test
+    }
+  }
+}
+
+test("develop leaves no idea and no outbox row when idea.developed cannot be written", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-159-dev-"));
+  const path = join(dir, "app.sqlite");
+  try {
+    const first = application(path);
+    const fragment = first.app.capture("arsenic in soil");
+    first.store.close();
+
+    injectEventFailure(path, "idea.developed", "fail_idea_developed");
+
+    // The developed idea has its own id, so `getIdea(fragment.id)` would be
+    // null whether or not the transaction worked. Count the rows instead: this
+    // assertion has to fail when `develop()` is run without its transaction.
+    const rows = () => {
+      const raw = new DatabaseSync(path);
+      try {
+        const count = (table: string) =>
+          (
+            raw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }
+          ).n;
+        return { ideas: count("ideas"), events: count("events"), outbox: count("outbox") };
+      } finally {
+        raw.close();
+      }
+    };
+    const before = rows();
+
+    const second = application(path);
+    try {
+      await assert.rejects(() => second.app.develop(fragment.id), /injected/);
+      assert.deepEqual(rows(), before, "no idea, event or delivery row survived the refused event");
+    } finally {
+      second.store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("develop, decideGate and compileBrief each enqueue their own event", async () => {
+  const { store, app } = application();
+  try {
+    const { idea } = await app.develop(app.capture("arsenic in soil").id);
+    const developed = store.drainOutbox();
+    assert.equal(developed.length, 1);
+    assert.equal(developed[0]?.type, "idea.developed");
+    store.ackOutbox(developed.map((row) => row.id));
+
+    const gate = store.listGates(idea.id)[0];
+    assert.ok(gate);
+    app.decideGate(idea.id, gate.id, "pass");
+    const decided = store.drainOutbox();
+    assert.equal(decided.length, 1, "decideGate enqueues gate.decided");
+    assert.equal(decided[0]?.type, "gate.decided");
+    store.ackOutbox(decided.map((row) => row.id));
+
+    answerEverything(app, idea.id);
+    for (const assumption of store.getIdea(idea.id)?.assumptions ?? []) {
+      app.decideAssumption(idea.id, assumption.id);
+    }
+    app.decideGates(idea.id, "pass");
+    await app.compileBrief(idea.id);
+    const compiled = store.drainOutbox();
+    assert.equal(
+      compiled.length,
+      2,
+      "compileBrief enqueues claims.verified and brief.compiled",
+    );
+    assert.deepEqual(
+      compiled.map((row) => row.type),
+      ["claims.verified", "brief.compiled"],
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("decideGate does not advance the gate when gate.decided cannot be written", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-159-gate-"));
+  const path = join(dir, "app.sqlite");
+  try {
+    const first = application(path);
+    const { idea } = await first.app.develop(first.app.capture("arsenic in soil").id);
+    first.store.close();
+
+    injectEventFailure(path, "gate.decided", "fail_gate_decided");
+
+    const second = application(path);
+    try {
+      const gate = second.store.listGates(idea.id)[0];
+      assert.ok(gate);
+      const before = second.store.listEvents().length;
+      assert.throws(() => second.app.decideGate(idea.id, gate.id, "pass"), /injected/);
+      assert.equal(second.store.listGates(idea.id)[0]?.status, gate.status);
+      assert.equal(second.store.listEvents().length, before);
+    } finally {
+      second.store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("compileBrief does not advance the idea when brief.compiled cannot be written", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-159-brief-"));
+  const path = join(dir, "app.sqlite");
+  try {
+    const first = application(path);
+    const { idea } = await first.app.develop(first.app.capture("arsenic in soil").id);
+    answerEverything(first.app, idea.id);
+    for (const assumption of first.store.getIdea(idea.id)?.assumptions ?? []) {
+      first.app.decideAssumption(idea.id, assumption.id);
+    }
+    first.app.decideGates(idea.id, "pass");
+    const versionBefore = first.store.getIdea(idea.id)?.version;
+    first.store.close();
+
+    injectEventFailure(path, "brief.compiled", "fail_brief_compiled");
+
+    const second = application(path);
+    try {
+      const before = second.store.listEvents().length;
+      await assert.rejects(() => second.app.compileBrief(idea.id), /injected/);
+      assert.equal(second.store.getIdea(idea.id)?.version, versionBefore);
+      assert.equal(second.store.getBriefByIdea(idea.id), null);
+      assert.equal(second.store.listEvents().length, before);
+    } finally {
+      second.store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 const HOLD_SCRIPT = `
 import { DatabaseSync } from "node:sqlite";
 const [path, holdMs, ideaId] = process.argv.slice(1);
@@ -269,17 +443,33 @@ db.prepare("INSERT INTO ideas (id, status, version, data) VALUES (?, ?, ?, ?)")
   .run(ideaId, "developed", 7, JSON.stringify({ id: ideaId, version: 7 }));
 db.prepare("INSERT INTO events (id, at, type, subject, data) VALUES (?, ?, ?, ?, ?)")
   .run("evt_holder", new Date(0).toISOString(), "idea.revised", ideaId, "{}");
+// Tell the parent the write lock is really held before it tries to take it:
+// a fixed sleep races the child's startup, and a lost race makes the child's
+// plain INSERT collide with the parent's row instead of testing the lock.
+process.stdout.write("locked\\n");
 await new Promise((resolve) => setTimeout(resolve, Number(holdMs)));
 db.exec("COMMIT");
 db.close();
 `;
 
 function holdWriteTransaction(path: string, holdMs: number, ideaId: string) {
-  return spawn(
+  const child = spawn(
     process.execPath,
     ["--input-type=module", "-e", HOLD_SCRIPT, path, String(holdMs), ideaId],
-    { stdio: "ignore" },
+    { stdio: ["ignore", "pipe", "inherit"] },
   );
+  const ready = new Promise<void>((resolve, reject) => {
+    let seen = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      seen += chunk;
+      if (seen.includes("locked")) resolve();
+    });
+    child.on("exit", (code) => {
+      if (!seen.includes("locked")) reject(new Error(`holder exited ${code} before taking the lock: ${seen}`));
+    });
+  });
+  return { child, ready };
 }
 
 test("a second connection's write transaction does not lose the first one's event", async () => {
@@ -288,7 +478,8 @@ test("a second connection's write transaction does not lose the first one's even
   const subject = "idea_txconcurrent";
   const store = new Store(path);
   try {
-    const child = holdWriteTransaction(path, 250, subject);
+    const { child, ready } = holdWriteTransaction(path, 250, subject);
+    await ready;
     await new Promise((resolve) => setTimeout(resolve, 100));
     store.transaction(() => {
       store.putIdea({ ...idea, id: subject, version: 9 });
@@ -300,6 +491,42 @@ test("a second connection's write transaction does not lose the first one's even
     assert.equal(exitCode, 0, "neither writer hit SQLITE_BUSY");
     assert.equal(store.listEvents(subject).length, 2, "both events survived");
     assert.equal(store.getIdea(subject)?.version, 9, "the later commit wins the row");
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("develop's await does not hold the write lock: another connection writes meanwhile", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-159-await-"));
+  const path = join(dir, "await.sqlite");
+  const subject = "idea_txduringawait";
+  const store = new Store(path);
+  const slow = new TemplateReconstructor();
+  const app = createApplication({
+    store,
+    reconstructor: {
+      async reconstruct(input) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return slow.reconstruct(input);
+      },
+    },
+    vertical: igem,
+  });
+  try {
+    const fragment = app.capture("arsenic in soil");
+    const pending = app.develop(fragment.id);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const { child, ready } = holdWriteTransaction(path, 50, subject);
+    await ready;
+    const started = Date.now();
+    const exitCode = await new Promise<number | null>((resolve) =>
+      child.on("exit", (code) => resolve(code)),
+    );
+    assert.equal(exitCode, 0, "the other writer finished instead of hitting busy_timeout");
+    assert.ok(Date.now() - started < 2000, "it did not wait out the 5s busy_timeout");
+    await pending;
+    assert.ok(store.listEvents(subject).length >= 1);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

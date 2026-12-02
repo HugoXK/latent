@@ -66,6 +66,9 @@ function memoryStore(): ApplicationStore & {
   return {
     events,
     stamps,
+    // The fake store runs the callback inline: these tests pin behaviour, not
+    // rollback, which `packages/store/test/transaction.test.ts` covers.
+    transaction: (fn) => fn(),
     putFragment: (f) => void fragments.set(f.id, f),
     getFragment: (id) => fragments.get(id) ?? null,
     putIdea: (i) => void ideas.set(i.id, i),
