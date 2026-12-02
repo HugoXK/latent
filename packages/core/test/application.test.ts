@@ -495,3 +495,10 @@ test("compileBrief refuses a contradicted claim", async () => {
   );
   assert.equal(app.getBriefView(idea.id), null);
 });
+
+test("the ApplicationStore port refuses an async callback at compile time too", () => {
+  const { store } = service();
+  // @ts-expect-error an async callback cannot satisfy the port's Sync<T>, so a
+  // TypeScript caller fails `tsc` instead of opening a transaction at runtime.
+  store.transaction(async () => {});
+});

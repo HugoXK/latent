@@ -60,7 +60,7 @@ export interface ApplicationStore {
    * after the last `await`: a transaction held across an `await` holds the
    * SQLite write lock for the length of the network call (#159).
    */
-  transaction<T>(fn: () => T): T;
+  transaction<T>(fn: () => T & (T extends PromiseLike<unknown> ? never : T)): T;
   /** Optional: record the event for delivery in the same transaction. */
   enqueueOutbox?(
     eventId: string,
@@ -388,17 +388,20 @@ export function createApplication(options: ApplicationOptions): Application {
         })) {
           store.putEdge(edge);
         }
+        // One object feeds the audit row and the delivery row: a consumer that
+        // ships from the outbox must send what the event records (#159 review).
+        const data = { fragment_id: fragment.id, gates: result.gates.length };
         const eventId = store.appendEvent(
           "idea.developed",
           result.idea.id,
-          { fragment_id: fragment.id, gates: result.gates.length },
+          data,
           at,
         );
         store.enqueueOutbox?.(
           eventId,
           "idea.developed",
           result.idea.id,
-          { fragment_id: fragment.id },
+          data,
           at,
         );
       });
@@ -504,23 +507,13 @@ export function createApplication(options: ApplicationOptions): Application {
           gates.map((g) => (g.id === gateId ? decided : g)),
         );
         const at = now();
-        const eventId = store.appendEvent(
-          "gate.decided",
-          idea.id,
-          {
-            gate_id: gateId,
-            status: decided.status,
-            decided_by: "human",
-          },
-          at,
-        );
-        store.enqueueOutbox?.(
-          eventId,
-          "gate.decided",
-          idea.id,
-          { gate_id: gateId, status: decided.status },
-          at,
-        );
+        const data = {
+          gate_id: gateId,
+          status: decided.status,
+          decided_by: "human",
+        };
+        const eventId = store.appendEvent("gate.decided", idea.id, data, at);
+        store.enqueueOutbox?.(eventId, "gate.decided", idea.id, data, at);
       });
       return decided;
     },
@@ -538,18 +531,22 @@ export function createApplication(options: ApplicationOptions): Application {
         .map((gate) =>
           applyGateDecision(gate, decidedStatus, "human", reason, now()),
         );
-      store.putGates(idea.id, gates);
-      store.appendEvent(
-        "gate.decided",
-        idea.id,
-        {
+      // The bulk sibling of `decideGate` writes the same gate rows and appends
+      // the same event type, so it takes the same transaction and enqueues the
+      // same delivery row. Leaving it out would keep the half-written hazard on
+      // the public bulk path (#159 review).
+      store.transaction(() => {
+        store.putGates(idea.id, gates);
+        const at = now();
+        const data = {
           all: true,
           status: decidedStatus,
           decided_by: "human",
           ...(reason === null ? {} : { reason }),
-        },
-        now(),
-      );
+        };
+        const eventId = store.appendEvent("gate.decided", idea.id, data, at);
+        store.enqueueOutbox?.(eventId, "gate.decided", idea.id, data, at);
+      });
       return gates;
     },
 
