@@ -57,7 +57,7 @@ test("an offline provider fails closed", async () => {
   const provider = new FixtureExistenceProvider({ offline: true, now: () => NOW });
   const check = await checkClaimExistence(claim(), provider);
   assert.ok(check.issues.some((issue) => issue.code === "EXISTENCE_UNKNOWN"));
-  assert.equal(applyExistence(claim(), check.results, NOW).status, "unsupported");
+  assert.equal(applyExistence(claim(), check.results, NOW).status, "unknown");
 });
 
 test("a repeated query is served from the cache", async () => {
@@ -79,7 +79,7 @@ test("a repeated query is served from the cache", async () => {
   assert.equal(calls, 1);
 });
 
-test("a web source is not an existence query", async () => {
+test("a web source is checked, not skipped", async () => {
   const provider = new FixtureExistenceProvider({ now: () => NOW });
   const check = await checkClaimExistence(
     claim({
@@ -94,6 +94,8 @@ test("a web source is not an existence query", async () => {
     }),
     provider,
   );
-  assert.deepEqual(check.results, []);
-  assert.equal(check.ok, true);
+  assert.equal(check.results.length, 1);
+  assert.equal(check.results[0]?.kind, "web");
+  assert.equal(check.ok, false);
+  assert.equal(applyExistence(claim(), check.results, NOW).status, "inferred");
 });
