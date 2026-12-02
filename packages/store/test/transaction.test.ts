@@ -360,6 +360,9 @@ test("develop, decideGate and compileBrief each enqueue their own event", async 
       app.decideAssumption(idea.id, assumption.id);
     }
     app.decideGates(idea.id, "pass");
+    // The bulk path enqueues its own gate.decided row once #315 wraps it; ack it
+    // here so this assertion stays about compileBrief's transaction.
+    store.ackOutbox(store.drainOutbox().map((row) => row.id));
     await app.compileBrief(idea.id);
     const compiled = store.drainOutbox();
     assert.equal(
@@ -529,6 +532,101 @@ test("develop's await does not hold the write lock: another connection writes me
     assert.ok(store.listEvents(subject).length >= 1);
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the outbox payload is the event's own data, not a subset, at every write site", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-159-payload-"));
+  const path = join(dir, "app.sqlite");
+  try {
+    const instance = application(path);
+    const { idea: developed } = await instance.app.develop(
+      instance.app.capture("arsenic in soil").id,
+    );
+    const gates = instance.store.listGates(developed.id);
+    assert.ok(gates.length > 0);
+    for (const gate of gates) {
+      instance.app.decideGate(developed.id, gate.id, "pass");
+    }
+    answerEverything(instance.app, developed.id);
+    for (const assumption of instance.store.getIdea(developed.id)?.assumptions ?? []) {
+      instance.app.decideAssumption(developed.id, assumption.id);
+    }
+    await instance.app.compileBrief(developed.id);
+
+    const events = new Map(instance.store.listEvents(developed.id).map((e) => [e.id, e]));
+    const pending = instance.store.drainOutbox();
+    assert.equal(
+      pending.length,
+      gates.length + 3,
+      "one row per event of the three wrapped sites (develop, claims.verified, brief.compiled)",
+    );
+    for (const row of pending) {
+      const event = events.get(row.event_id);
+      assert.ok(event, `outbox row ${row.id} points at an event that does not exist`);
+      assert.equal(row.type, event.type);
+      // A consumer delivering from the outbox must ship the same payload the
+      // audit row records for that event id, otherwise the delivery and the
+      // record disagree about what was sent (#159 review).
+      assert.deepEqual(
+        row.payload,
+        event.data,
+        `${row.type} delivers a payload the audit row does not record`,
+      );
+    }
+    instance.store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("decideGates commits every gate and its bulk gate.decided event together", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-159-bulk-"));
+  const path = join(dir, "app.sqlite");
+  try {
+    const first = application(path);
+    const { idea } = await first.app.develop(first.app.capture("arsenic in soil").id);
+    answerEverything(first.app, idea.id);
+    const before = first.store.listGates(idea.id).map((g) => g.status);
+    const eventsBefore = first.store.listEvents().length;
+    first.store.close();
+
+    injectEventFailure(path, "gate.decided", "fail_bulk_gate_decided");
+
+    const second = application(path);
+    try {
+      assert.throws(() => second.app.decideGates(idea.id, "pass"), /injected/);
+      assert.deepEqual(
+        second.store.listGates(idea.id).map((g) => g.status),
+        before,
+        "a refused event must not leave decided gate rows behind",
+      );
+      assert.equal(second.store.listEvents().length, eventsBefore);
+    } finally {
+      second.store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("decideGates enqueues the bulk gate.decided event with its full payload", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-159-bulk-outbox-"));
+  const path = join(dir, "app.sqlite");
+  try {
+    const instance = application(path);
+    const { idea } = await instance.app.develop(instance.app.capture("arsenic in soil").id);
+    answerEverything(instance.app, idea.id);
+    instance.app.decideGates(idea.id, "pass", { reason: "all read" });
+
+    const rows = instance.store.drainOutbox().filter((row) => row.type === "gate.decided");
+    assert.equal(rows.length, 1, "the bulk path must not be silent while the single path enqueues");
+    const event = instance.store.listEvents(idea.id).find((e) => e.id === rows[0]?.event_id);
+    assert.ok(event, "the outbox row must point at a real event");
+    assert.deepEqual(rows[0]?.payload, event.data);
+    instance.store.close();
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
