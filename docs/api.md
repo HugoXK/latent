@@ -309,14 +309,18 @@ The matching test is `apps/cli/test/cli.test.ts` › *`--json` is a per-command
 contract and failures stay plain text*: it runs `capture`, `develop`,
 `ledger export` and `constraints` successfully, the blocked `brief`/`spec`
 exit-3 plain-text form and the missing-id text form, and asserts the forms it
-exercises. The remaining failure paths above are review-checked rather than
-test-enforced, with one exception: the develop row's biosafety envelope, which
-`apps/cli/test/cli.test.ts:251-317` pins (`:269` the JSON code, `:289` the plain
-`BIOSAFETY_BLOCKED: select_agent` form). One table row, `latent brief <idea-id>
---format json` (`:303`), is not run to success in this test: it pins only that
-row's blocked exit-3 document (`apps/cli/test/cli.test.ts:402-410`). Its success
-document is pinned by an earlier test (`apps/cli/test/cli.test.ts:183-196`),
-which asserts `unknowns.length >= 1` and `validators.length === 4`. `brief`
+exercises. The table's row set is bound to that test by a second one in the same
+file, *the `--json` table lists exactly the commands the envelope test pins*
+(`apps/cli/test/cli.test.ts:595-661`): it reads this table and fails when a row
+is deleted or its command name changes. Every other failure path above is
+review-checked rather than test-enforced, with one exception: the develop row's
+biosafety envelope, which `apps/cli/test/cli.test.ts:261-327` pins (`:279` the
+JSON code, `:299` the plain `BIOSAFETY_BLOCKED: select_agent` form). One table
+row, `latent brief <idea-id> --format json` (`:303`), is not run to success in
+this test: it pins only that row's blocked exit-3 document
+(`apps/cli/test/cli.test.ts:416-423`). Its success document is pinned by an
+earlier test (`apps/cli/test/cli.test.ts:193-206`), which asserts
+`unknowns.length >= 1` and `validators.length === 4`. `brief`
 verifies the evidence on every invocation — `--verify` is accepted and changes
 nothing — so there is no unverified success path, but the per-claim
 `status` values are not asserted.
