@@ -277,60 +277,91 @@ the `COMMAND_FLAGS` table in `apps/cli/src/index.ts`.
 
 Exit codes:
 
-| Code | Meaning |
-|---|---|
-| `0` | Success |
-| `1` | Validation error (schema, units, citations) |
-| `2` | Not found |
-| `3` | Gate blocked (a hard gate is `fail` or `unknown`) |
-| `4` | Auth error — not produced today (planned #164) |
-| `5` | Provider or runtime error — not produced today (planned #179) |
+| Code | Meaning | Codes that produce it |
+|---|---|---|
+| `0` | Success | — |
+| `1` | Validation error: a bad invocation, an unreadable case, a refused direction — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `INTERNAL` |
+| `2` | Not found | `NOT_FOUND` |
+| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
+| `4` | Auth error — not produced today (planned #164) | — |
+| `5` | Provider or runtime error — not produced today (planned #179) | — |
 
-`0`, `1`, `2` and `3` are the reachable codes. `1` and `3` are `process.exit(<n>)`
-calls in the top-level error handler in `apps/cli/src/index.ts` — `3` for the
-`BriefValidationError`, `SpecValidationError`, `ConstraintError`,
-`TransitionError` and `GateError` arms, `1` for the rest; `2` has no literal
-because `requireIdea` and the `show`/`brief` lookups throw `CliError(…, 2)` and the
-handler exits with `error.code`. `4` and `5` have no code path at all — an auth
-error and a provider error both surface today as `1`, and the row says so instead
-of listing a promise as if it shipped. Unifying the exit-code contract is #186.
+`0`, `1`, `2` and `3` are reachable. `4` and `5` have no code path: an auth or
+provider failure surfaces today as `1`, and the rows say so instead of listing a
+promise as if it shipped. `INTERNAL` is the fallback for an unexpected throw, not
+a usage error: it is reachable only when a command failed for a reason its own
+error types do not name, and the message carries that fault rather than accusing
+the command line.
+
+The code → exit mapping lives in one table in `apps/cli/src/index.ts`
+(`EXIT_BY_CODE`), and a command cannot invent an exit number. Only part of that
+table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
+`USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
+`BIOSAFETY_BLOCKED` and `FRAGMENT_IN_USE`, exit `2` for `NOT_FOUND`, and exit `3`
+for `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`. `INVALID_JSON`, `INVALID_ANSWER`,
+`INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED` are not driven by any test, so
+those rows rest on a read of `failureOf` and `EXIT_BY_CODE` rather than on a
+check: an edit that flipped one would keep `pnpm check` green. `2` is produced by
+`CliError(…, "NOT_FOUND")` rather than a literal `process.exit(2)`, so a `grep`
+for exit literals is not the contract — the mapping and the tests are.
 
 ### `--json` contract
 
-`--json` is a per-command promise, not a global switch: each command below either
-answers a parseable document on stdout or refuses with an empty stdout and a
-plain-text reason on stderr. Nothing in this table is aspirational — a command
-whose failure path does not produce the stated form is a bug in the table (#186
-covers the unification of the error envelope).
+`--json` is accepted before or after the command (`-h` is `--help`, and `--`
+ends flag parsing: everything after it is text). It selects one shape for
+success and one for failure; a command that emits a *document* prints that
+document instead, unwrapped.
 
-| Command | `--json` output | Failure writes |
+Success:
+
+```console
+$ latent capture "soil biosensor" --json
+{"ok":true,"command":"capture","data":{"id":"frg_…","status":"captured"}}
+```
+
+Failure: stdout is empty, and stderr carries the envelope (with `--json`) or the
+same code as one plain line (without it):
+
+```console
+$ latent show idea_nope --json
+{"ok":false,"command":"show","error":{"code":"NOT_FOUND","message":"idea not found: idea_nope"}}
+$ latent show idea_nope
+NOT_FOUND: idea not found: idea_nope
+```
+
+`error` always has `code` and `message`, and `details` when there is something
+structured to report (the issues of an invalid replay case, the blocking
+variables of a constraint refusal, the `category`/`bsl` of a biosafety refusal,
+the `orphanedIdeas` of a refused fragment delete).
+
+| Command | `--json` output | Document form / notes |
 |---|---|---|
-| `latent capture <text> --json` | one JSON object on stdout: `{ "id": "frg_…", "status": "captured" }` | an empty text exits `1` with `usage: latent capture <text>` on stderr and empty stdout |
-| `latent develop <fragment-id> --json` | one JSON object on stdout: the idea `id`, `blocking`, `hypotheses`, `assumptions`, `questions`, `gates` | exit `1` or `2`; a biosafety refusal is the one JSON envelope (`{"error":{"code":"BIOSAFETY_BLOCKED",…}}`), every other refusal is plain text on stderr |
-| `latent brief <idea-id> --format json` | the compiled brief as JSON on stdout | exit `3`, empty stdout, plain-text `blocking constraints:` lines on stderr |
-| `latent ledger export <idea-id> --json` | JSON Lines on stdout, one claim object per line | exit `1` or `2`, empty stdout, plain-text reason on stderr |
-| `latent constraints <idea-id> --json` | one JSON object on stdout: `idea_id`, `state`, blocking set, next question | exit `2`, empty stdout, plain-text reason on stderr |
-| any command, missing id | — | exit `2`, empty stdout, `idea not found: <id>` / `fragment not found: <id>` on stderr |
+| `latent capture <text> --json` | `data: {id, status}` | — |
+| `latent develop <fragment-id> --json` | `data: {id, status, hypotheses, assumptions, questions, blocking, first_question, gates}`, `--bsl <1-4>` sets the team level | — |
+| `latent confirm <idea-id> --all [--refute] --json` | `data: {id, assumptions}` | a human decision; the audit event records it |
+| `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"` | a human decision; `decided_by` is `human` |
+| `latent ask <idea-id> --json` | `data: {idea_id, ready, blocking, question}` | — |
+| `latent answer <idea-id> <variable> <value> --json` | `data: {idea_id, variable, value, blocking, next_question}` | — |
+| `latent constraints <idea-id> --json` | `data: {idea_id, state, blocking, next_question}` | — |
+| `latent brief <idea-id> --json` | `data` is the compiled brief | `--format md|json|html` prints that document instead |
+| `latent spec <idea-id> --json` | `data` is the compiled spec | `--format md|json` prints that document instead |
+| `latent ledger export <idea-id> --json` | `data: {claims}` | JSONL is still the default, `--format md` a table |
+| `latent show <id> --json` | `data` is the fragment, the brief, or `{idea, claims, gates, brief}` | — |
+| `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
+| `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |
+| `latent memory search <query> [--owner <id>] --json` | `data: {owner_id, hits}` | — |
+| `latent memory connect <from-id> <to-id> [--depth N] --json` | `data` is the connection explanation | — |
+| `latent memory export [--owner <id>] --json` | `data` is the owner's memory graph | — |
+| `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas}` | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
+| `latent audit retention --json` | `data: {window_days, configured, …}` | — |
+| `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
+| any command, missing id | — | exit `2`, empty stdout, `NOT_FOUND: idea not found: <id>` / `NOT_FOUND: fragment not found: <id>` on stderr |
 
-The matching test is `apps/cli/test/cli.test.ts` › *`--json` is a per-command
-contract and failures stay plain text*: it runs `capture`, `develop`,
-`ledger export` and `constraints` successfully, the blocked `brief`/`spec`
-exit-3 plain-text form and the missing-id text form, and asserts the forms it
-exercises. The table's row set is bound to that test by a second one in the same
-file, *the `--json` table lists exactly the commands the envelope test pins*
-(`apps/cli/test/cli.test.ts:907-971`): it reads this table and fails when a row
-is deleted or its command name changes. Every other failure path above is
-review-checked rather than test-enforced, with one exception: the develop row's
-biosafety envelope, which `apps/cli/test/cli.test.ts:302-368` pins (`:320` the
-JSON code, `:340` the plain `BIOSAFETY_BLOCKED: select_agent` form). One table
-row, `latent brief <idea-id> --format json` (`:303`), is not run to success in
-this test: it pins only that row's blocked exit-3 document
-(`apps/cli/test/cli.test.ts:459-467`). Its success document is pinned by an
-earlier test (`apps/cli/test/cli.test.ts:234-247`), which asserts
-`unknowns.length >= 1` and `validators.length === 4`. `brief`
-verifies the evidence on every invocation — `--verify` is accepted and changes
-nothing — so there is no unverified success path, but the per-claim
-`status` values are not asserted.
+The matching tests are `apps/cli/test/cli.test.ts` › *every command answers the
+same envelope, and a refusal is one too* (which pins the rows above), ›
+*envelope: every command in HELP is covered* (the pin set must equal `HELP`
+minus `help`), and › *the `--json` table lists exactly the commands the envelope
+test pins (#280)* (this table and the pin set must match in both directions).
 
 ### Biosafety refusals
 
@@ -356,18 +387,18 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:408` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:416` |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:580` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:591` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:652` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:665` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:719` |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:606` |
-| a biosafety refusal is machine-readable with `--json` | implemented | `apps/cli/src/index.ts:853` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:496` |
-| the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts:124` |
-| `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:108` |
+| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:518` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:573` |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:685` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:994` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:987` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:810` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:856` |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:752` |
+| a biosafety refusal is machine-readable with `--json` | implemented | `apps/cli/src/index.ts:1005` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:647` |
+| the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts:150` |
+| `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:118` |
 | authentication, sessions and token handling | planned #164 | — |
 | encryption at rest for fragments, blobs and provider keys | planned #168 | — |
 | owner isolation across tenants | planned #170 | — |

@@ -100,9 +100,10 @@ function cleanup(): void {
   }
 }
 
-// Commands the exhaustive envelope test (stacked PR) pins, recorded where the
-// assertion is made; the `--json` table test reads this list, so a deleted or
-// renamed docs row fails CI instead of only the prose going stale.
+// Commands whose `--format json` / `--json` form the envelope test below pins,
+// recorded where the assertion is made. The new `#280` test compares this list
+// with the rows of the `--json` table in docs/api.md, so a deleted or renamed
+// row fails CI instead of only the prose going stale.
 const pinnedEnvelopeCommands: string[] = [];
 
 function pinEnvelope(command: string): void {
@@ -458,6 +459,191 @@ test("memory search defaults to unscoped and only scopes with --owner", () => {
 // command it pins in `pinnedEnvelopeCommands`; the two tests after it tie that
 // list to `HELP` and to the `--json` table in `docs/api.md`, so a command that
 // grows or loses an envelope cannot pass silently.
+test("every command answers the same envelope, and a refusal is one too", () => {
+  try {
+    // Syntax: a global flag before the command, `--k=v`, `-h`, and `--`.
+    const early = run(["--json", "capture", "global flag before the command"]);
+    assert.equal(early.status, 0, early.stderr);
+    const earlyPayload = dataOf<{ id: string }>(early.stdout, "capture");
+    assert.match(earlyPayload.id, /^frg_/);
+    pinEnvelope("capture");
+
+    const literal = run(["capture", "--", "--json"]);
+    assert.equal(literal.status, 0, literal.stderr);
+    const literalId = dataOf<{ id: string }>(literal.stdout, "capture").id;
+    const literalBody = run(["show", literalId, "--json"]);
+    assert.equal(literalBody.status, 0, literalBody.stderr);
+    const stored = dataOf<{ content: string }>(literalBody.stdout, "show");
+    assert.equal(stored.content, "--json", "`--` must stop flag parsing");
+
+    const help = run(["capture", "-h"]);
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /^latent — capture a fragment/);
+
+    const equals = run(["capture", "equals syntax fragment"]);
+    const equalsId = dataOf<{ id: string }>(equals.stdout, "capture").id;
+    const bsl = run(["develop", equalsId, "--bsl=1", "--json"]);
+    assert.equal(bsl.status, 0, `--bsl=1 must equal --bsl 1: ${bsl.stderr}`);
+
+    const unknownFlag = run(["capture", "x", "--nope", "--json"]);
+    assert.equal(unknownFlag.status, 1, unknownFlag.stderr);
+    assert.equal(unknownFlag.stdout, "", "a refusal writes nothing to stdout");
+    assert.equal(failureOf(unknownFlag.stderr).error.code, "UNKNOWN_FLAG");
+
+    const unknownCommand = run(["nope", "--json"]);
+    assert.equal(unknownCommand.status, 1, unknownCommand.stderr);
+    assert.equal(unknownCommand.stdout, "");
+    assert.equal(failureOf(unknownCommand.stderr).error.code, "UNKNOWN_COMMAND");
+
+    // A developed idea is the cheapest state for the read-only commands.
+    const fragment = run(["capture", "envelope coverage idea"]);
+    const fragmentId = dataOf<{ id: string }>(fragment.stdout, "capture").id;
+    const developed = run(["develop", fragmentId, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const ideaId = dataOf<{ id: string }>(developed.stdout, "develop").id;
+    pinEnvelope("develop");
+
+    const constraints = run(["constraints", ideaId, "--json"]);
+    assert.equal(constraints.status, 0, constraints.stderr);
+    const constraintBody = dataOf<{ idea_id: string }>(
+      constraints.stdout,
+      "constraints",
+    );
+    assert.equal(constraintBody.idea_id, ideaId);
+    pinEnvelope("constraints");
+
+    const shown = run(["show", ideaId, "--json"]);
+    assert.equal(shown.status, 0, shown.stderr);
+    const shownBody = dataOf<{ idea: { id: string } }>(shown.stdout, "show");
+    assert.equal(shownBody.idea.id, ideaId);
+    pinEnvelope("show");
+
+    const ledger = run(["ledger", "export", ideaId, "--json"]);
+    assert.equal(ledger.status, 0, ledger.stderr);
+    const claimsBody = dataOf<{ claims: Array<{ id: string }> }>(
+      ledger.stdout,
+      "ledger export",
+    );
+    assert.ok(claimsBody.claims.length > 0, "a fresh idea still exports claims");
+    for (const claim of claimsBody.claims) assert.match(claim.id, /^clm_/);
+    pinEnvelope("ledger export");
+
+    const search = run(["memory", "search", "envelope", "--json"]);
+    assert.equal(search.status, 0, search.stderr);
+    const searchBody = dataOf<{ owner_id: string; hits: unknown[] }>(
+      search.stdout,
+      "memory search",
+    );
+    assert.equal(searchBody.owner_id, "local");
+    assert.ok(Array.isArray(searchBody.hits));
+    pinEnvelope("memory search");
+
+    const connect = run(["memory", "connect", fragmentId, ideaId, "--json"]);
+    assert.equal(connect.status, 0, connect.stderr);
+    dataOf(connect.stdout, "memory connect");
+    pinEnvelope("memory connect");
+
+    const exported = run(["memory", "export", "--json"]);
+    assert.equal(exported.status, 0, exported.stderr);
+    dataOf(exported.stdout, "memory export");
+    pinEnvelope("memory export");
+
+    // A referenced fragment cannot be deleted: that is a failure on stderr, not
+    // a success-shaped object on stdout (the old `{deleted:false}` form).
+    const inUse = run(["memory", "delete", fragmentId, "--json"]);
+    assert.equal(inUse.status, 1, inUse.stderr);
+    assert.equal(inUse.stdout, "", "a refused delete writes nothing to stdout");
+    const inUseFailure = failureOf(inUse.stderr);
+    assert.equal(inUseFailure.error.code, "FRAGMENT_IN_USE");
+    assert.deepEqual(inUseFailure.error.details?.reason, "in_use");
+
+    const throwaway = run(["capture", "throwaway fragment for delete"]);
+    const throwawayId = dataOf<{ id: string }>(throwaway.stdout, "capture").id;
+    const deleted = run(["memory", "delete", throwawayId, "--json"]);
+    assert.equal(deleted.status, 0, deleted.stderr);
+    const deletedBody = dataOf<{ deleted: boolean }>(
+      deleted.stdout,
+      "memory delete",
+    );
+    assert.equal(deletedBody.deleted, true);
+    pinEnvelope("memory delete");
+
+    const retention = run(["audit", "retention", "--json"]);
+    assert.equal(retention.status, 0, retention.stderr);
+    dataOf(retention.stdout, "audit retention");
+    pinEnvelope("audit retention");
+
+    const purge = run(["audit", "purge", "--dry-run", "--json"]);
+    assert.equal(purge.status, 0, purge.stderr);
+    dataOf(purge.stdout, "audit purge");
+    pinEnvelope("audit purge");
+
+    const validate = run([
+      "eval",
+      "validate",
+      "data/replay/fixtures/valid/igem-illustrative-001.json",
+      "--json",
+    ]);
+    assert.equal(validate.status, 0, validate.stderr);
+    dataOf(validate.stdout, "eval validate");
+    pinEnvelope("eval validate");
+
+    const replay = run([
+      "eval",
+      "replay",
+      "data/replay/fixtures/valid/igem-illustrative-001.json",
+      "--json",
+    ]);
+    assert.equal(replay.status, 0, replay.stderr);
+    dataOf(replay.stdout, "eval replay");
+    pinEnvelope("eval replay");
+
+    // Domain refusals keep their family: exit 3, empty stdout, a code.
+    const blockedBrief = run(["brief", ideaId, "--json"]);
+    assert.equal(blockedBrief.status, 3, blockedBrief.stderr);
+    assert.equal(blockedBrief.stdout, "");
+    assert.equal(failureOf(blockedBrief.stderr).error.code, "CONSTRAINT_BLOCKED");
+
+    const blockedSpec = run(["spec", ideaId, "--json"]);
+    assert.equal(blockedSpec.status, 3, blockedSpec.stderr);
+    assert.equal(blockedSpec.stdout, "");
+    assert.equal(failureOf(blockedSpec.stderr).error.code, "SPEC_BLOCKED");
+
+    const missingIdea = run(["show", "idea_nope", "--json"]);
+    assert.equal(missingIdea.status, 2, missingIdea.stderr);
+    assert.equal(missingIdea.stdout, "");
+    const missingFailure = failureOf(missingIdea.stderr);
+    assert.equal(missingFailure.command, "show");
+    assert.equal(missingFailure.error.code, "NOT_FOUND");
+    assert.match(missingFailure.error.message, /idea not found: idea_nope/);
+
+    // A document is still a document: `--format` wins over the envelope.
+    const briefMarkdown = run(["brief", ideaId, "--format", "md"]);
+    assert.equal(briefMarkdown.status, 3, "still blocked before decisions");
+    assert.match(briefMarkdown.stderr, /^CONSTRAINT_BLOCKED: /);
+  } finally {
+    cleanup();
+  }
+});
+
+// AC5 of #186: the envelope test must cover every command `HELP` lists, not the
+// subset someone happened to run. `HELP` minus `help` must equal the pinned set
+// exactly; a new command that ships without a pin fails here.
+test("envelope: every command in HELP is covered", () => {
+  const help = run(["help"]);
+  assert.equal(help.status, 0, help.stderr);
+  const listed = [...help.stdout.matchAll(/^ {2}latent ([a-z]+(?: [a-z]+)?)/gm)]
+    .map((match) => match[1]?.trim() ?? "")
+    .filter((name) => name !== "" && name !== "help");
+  assert.ok(listed.length >= 15, `HELP lists the commands: ${listed.join(", ")}`);
+  assert.deepEqual(
+    [...new Set(listed)].sort(),
+    [...new Set(pinnedEnvelopeCommands)].sort(),
+    "HELP and the envelope pins disagree: add the command's envelope probe " +
+      "(and its docs/api.md row) or remove the stale pin",
+  );
+});
+
 test("a missing idea or fragment exits 2, not 1", () => {
   try {
     const missingIdea = run(["show", "idea_nope"]);
@@ -644,6 +830,73 @@ test("a gate decision writes one gate.decided event and its outbox row (#281)", 
   } finally {
     cleanup();
   }
+});
+
+test("the --json table lists exactly the commands the envelope test pins (#280)", () => {
+  // The table says nothing in it is aspirational, but its row set had no tie to
+  // the binary: deleting the `latent constraints` row still left `pnpm check`
+  // green. The rows must equal what the envelope test above actually pins, in
+  // both directions — a deleted row and a renamed command both fail here.
+  const doc = readFileSync(join(root, "docs/api.md"), "utf8");
+  const lines = doc.split("\n");
+  const header = lines.findIndex((line) =>
+    line.startsWith("| Command | `--json` output |"),
+  );
+  assert.ok(header >= 0, "docs/api.md still carries the --json table");
+  // The table is the header, the separator and its rows; any other table in the
+  // file (the command list, the exit codes) is out of scope.
+  const table: string[] = [];
+  for (const line of lines.slice(header + 2)) {
+    if (!line.startsWith("|")) break;
+    table.push(line);
+  }
+  const rows = table.filter((line) => line.startsWith("| `latent "));
+  assert.ok(rows.length > 0, "the --json table has command rows");
+  for (const row of table) {
+    assert.ok(
+      row.startsWith("| `latent ") || row.startsWith("| any command, missing id |"),
+      `every --json row is a command or the missing-id row: ${row}`,
+    );
+  }
+
+  const documented: string[] = [];
+  for (const row of rows) {
+    const firstCell = row.split("|")[1]?.trim() ?? "";
+    // The first flag may be written as optional, e.g. `memory export [--owner <id>]`.
+    const match = /^`latent\s+([a-z][a-z ]*?)(?:\s+<|\s+\[?--|`)/.exec(firstCell);
+    assert.ok(match?.[1], `a table row starts with a backticked command: ${row}`);
+    documented.push(match[1].trim());
+  }
+
+  // `any command, missing id` names the missing-id form, not a command: the
+  // table must keep it, and it is never pinned as one.
+  assert.ok(
+    doc.includes("| any command, missing id |"),
+    "the table keeps its `any command, missing id` row",
+  );
+
+  assert.ok(
+    pinnedEnvelopeCommands.length > 0,
+    "the envelope test must run before this check",
+  );
+
+  const missingRow = pinnedEnvelopeCommands.filter(
+    (command) => !documented.includes(command),
+  );
+  assert.deepEqual(
+    missingRow,
+    [],
+    `docs/api.md has no --json row for: ${missingRow.join(", ")}`,
+  );
+
+  const unpinned = documented.filter(
+    (command) => !pinnedEnvelopeCommands.includes(command),
+  );
+  assert.deepEqual(
+    unpinned,
+    [],
+    `docs/api.md promises a --json form that nothing pins: ${unpinned.join(", ")}`,
+  );
 });
 
 test("the parser: `=` values, `--`, `-h` and a global flag before the command", () => {
