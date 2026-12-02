@@ -585,6 +585,43 @@ test("every command answers the same envelope, and a refusal is one too", () => 
   }
 });
 
+// A flag the command does not declare is a usage error whether or not a command
+// follows it (#186): validation used to run after the help return, so
+// `latent --nope` printed the banner and exited 0, and `latent --typo show <id>`
+// swallowed `show` as the flag's value. Both looked like a successful run.
+test("an undeclared flag is refused even when no command follows (#186)", () => {
+  try {
+    const bare = run(["--nope"]);
+    assert.equal(bare.status, 1, bare.stderr);
+    assert.equal(bare.stdout, "", "a refusal prints no banner on stdout");
+    assert.match(bare.stderr, /^UNKNOWN_FLAG: unknown flag: --nope/);
+
+    // `--json` still wins over the refused help path, so the refusal is the
+    // machine-readable envelope rather than text.
+    const withHelp = run(["--json", "--help", "--nope"]);
+    assert.equal(withHelp.status, 1, withHelp.stderr);
+    assert.equal(withHelp.stdout, "");
+    assert.equal(failureOf(withHelp.stderr).error.code, "UNKNOWN_FLAG");
+
+    const withShortHelp = run(["-h", "--nope"]);
+    assert.equal(withShortHelp.status, 1, withShortHelp.stderr);
+    assert.match(withShortHelp.stderr, /unknown flag: --nope/);
+
+    // The other half of the same move: a non-boolean `--flag=value` reaches the
+    // command instead of falling into the boolean arity check.
+    const equalsValue = run(["memory", "search", "q", "--owner=alice"]);
+    assert.equal(equalsValue.status, 0, equalsValue.stderr);
+    assert.equal(
+      dataOf<{ owner_id: string }>(equalsValue.stdout, "memory search")
+        .owner_id,
+      "alice",
+      "`--owner=alice` must carry its value",
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 // AC5 of #186: the envelope test must cover every command `HELP` lists, not the
 // subset someone happened to run. `HELP` minus `help` must equal the pinned set
 // exactly; a new command that ships without a pin fails here.

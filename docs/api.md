@@ -377,15 +377,15 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:408` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:416` |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:538` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:549` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:623` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:642` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:704` |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:575` |
-| a biosafety refusal is machine-readable with `--json` | implemented | `apps/cli/src/index.ts:885` |
+| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:414` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:422` |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:544` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:555` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:629` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:648` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:710` |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:581` |
+| a biosafety refusal is machine-readable with `--json` | implemented | `apps/cli/src/index.ts:891` |
 | a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:606` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts:124` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:108` |
