@@ -324,7 +324,7 @@ export interface ModelReconstructorOptions {
    * single-request timeout.
    */
   deadlineMs?: number;
-  /** Consecutive retryable failures that open the breaker. Default 5. */
+  /** Consecutive `MODEL_UPSTREAM_5XX`/`MODEL_TIMEOUT` failures that open the breaker. Default 5. */
   breakerThreshold?: number;
   /** How long the breaker stays open. Default 60s. */
   breakerCooldownMs?: number;
@@ -933,7 +933,7 @@ export class ModelReconstructor implements Reconstructor {
   readonly #breakerCooldownMs: number;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #random: () => number;
-  /** Consecutive retryable failures; a success or an open breaker resets it. */
+  /** Consecutive upstream faults; a success or an open breaker resets it. */
   #failures = 0;
   /** Epoch ms until which the breaker refuses to call; null means closed. */
   #breakerOpenUntil: number | null = null;
