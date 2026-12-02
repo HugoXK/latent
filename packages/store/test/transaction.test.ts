@@ -609,7 +609,20 @@ test("decideGates commits every gate and its bulk gate.decided event together", 
 
     const second = application(path);
     try {
+      // The events written before the failure are still pending, so the debt is
+      // about the rolled-back bulk decision adding or draining a row, not about
+      // an empty queue.
+      const outboxBefore = second.store.drainOutbox().map((row) => row.id);
       assert.throws(() => second.app.decideGates(idea.id, "pass"), /injected/);
+      assert.ok(
+        !second.store.drainOutbox().some((row) => row.type === "gate.decided"),
+        "the gate.decided delivery row survived a rolled-back decideGates",
+      );
+      assert.deepEqual(
+        second.store.drainOutbox().map((row) => row.id),
+        outboxBefore,
+        "the rolled-back decideGates drained a delivery row",
+      );
       assert.deepEqual(
         second.store.listGates(idea.id).map((g) => g.status),
         before,
