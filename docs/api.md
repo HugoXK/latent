@@ -318,15 +318,15 @@ contract and failures stay plain text*: it runs `capture`, `develop`,
 exit-3 plain-text form and the missing-id text form, and asserts the forms it
 exercises. The table's row set is bound to that test by a second one in the same
 file, *the `--json` table lists exactly the commands the envelope test pins*
-(`apps/cli/test/cli.test.ts:599-663`): it reads this table and fails when a row
+(`apps/cli/test/cli.test.ts:907-971`): it reads this table and fails when a row
 is deleted or its command name changes. Every other failure path above is
 review-checked rather than test-enforced, with one exception: the develop row's
-biosafety envelope, which `apps/cli/test/cli.test.ts:261-327` pins (`:279` the
-JSON code, `:299` the plain `BIOSAFETY_BLOCKED: select_agent` form). One table
+biosafety envelope, which `apps/cli/test/cli.test.ts:302-368` pins (`:320` the
+JSON code, `:340` the plain `BIOSAFETY_BLOCKED: select_agent` form). One table
 row, `latent brief <idea-id> --format json` (`:303`), is not run to success in
 this test: it pins only that row's blocked exit-3 document
-(`apps/cli/test/cli.test.ts:418-426`). Its success document is pinned by an
-earlier test (`apps/cli/test/cli.test.ts:193-206`), which asserts
+(`apps/cli/test/cli.test.ts:459-467`). Its success document is pinned by an
+earlier test (`apps/cli/test/cli.test.ts:234-247`), which asserts
 `unknowns.length >= 1` and `validators.length === 4`. `brief`
 verifies the evidence on every invocation — `--verify` is accepted and changes
 nothing — so there is no unverified success path, but the per-claim
@@ -356,16 +356,16 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:353` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:361` |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:484` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:495` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:556` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:569` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:623` |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:510` |
-| a biosafety refusal is machine-readable with `--json` | implemented | `apps/cli/src/index.ts:757` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:455` |
+| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:408` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:416` |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:580` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:591` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:652` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:665` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:719` |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:606` |
+| a biosafety refusal is machine-readable with `--json` | implemented | `apps/cli/src/index.ts:853` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:496` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts:124` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:108` |
 | authentication, sessions and token handling | planned #164 | — |
