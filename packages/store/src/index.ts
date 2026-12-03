@@ -315,6 +315,18 @@ export class Store {
           return;
         }
       } else {
+        // A version the store never recorded can still be an old state coming
+        // back: a migrated database backfilled only its head version, so a
+        // retried or replayed write of v2 against a v3 idea has no version row
+        // to compare with. Without this guard it would insert v2 and rewind the
+        // head, leaving v3 readable as "later" while `getIdea` answered with a
+        // stale state — and a later v3 write would then be refused as history.
+        if (head !== null && idea.version <= head.version) {
+          throw storeCodeError(
+            "STORE_IDEA_VERSION_IMMUTABLE",
+            `idea ${idea.id} version ${idea.version} is behind the head (${head.version}) and cannot become the head`,
+          );
+        }
         this.#db
           .prepare(
             `INSERT INTO idea_versions (idea_id, version, data) VALUES (?, ?, ?)`,

@@ -132,7 +132,7 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "Every memory read, search and delete is scoped to one owner; omitting the owner must not cross tenants.",
     enforcement: {
-      guard: "packages/store/src/index.ts:573",
+      guard: "packages/store/src/index.ts:585",
       guardNeedle: "options.ownerId !== undefined",
       caller: "apps/cli/src/index.ts:854",
       callerNeedle: "ownerFlag === undefined ? {}",

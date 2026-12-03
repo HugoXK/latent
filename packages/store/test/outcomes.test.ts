@@ -42,6 +42,13 @@ const ideaV2: Idea = {
   status: "incubating",
 };
 
+const ideaV3: Idea = {
+  ...ideaV2,
+  version: 3,
+  title: "an idea, decided",
+  status: "verifying",
+};
+
 const outcome: Outcome = {
   id: "out_test0001",
   idea_id: "idea_out00001",
@@ -132,6 +139,80 @@ test("putIdea keeps every version: v1 stays readable after v2, and a version can
     "the refused rewrite did not touch v1",
   );
   assert.equal(store.getIdeaVersion(ideaV1.id, 9), null);
+  store.close();
+});
+
+test("a version the store never recorded cannot rewind the head", () => {
+  // The shape a migrated v7 database arrives in: the backfill wrote exactly one
+  // row per idea, the head version it still had. v1 and v2 were never recorded,
+  // so `putIdea(v2)` has no version row to compare against.
+  const store = new Store();
+  store.putIdea(ideaV3);
+  assert.equal(store.getIdea(ideaV3.id)?.version, 3);
+  assert.deepEqual(
+    store.listIdeaVersions(ideaV3.id).map((version) => version.version),
+    [3],
+    "only the backfilled head was recorded",
+  );
+
+  assert.throws(
+    () => store.putIdea(ideaV2),
+    (error: unknown) => {
+      assert.equal(
+        (error as { code?: string }).code,
+        "STORE_IDEA_VERSION_IMMUTABLE",
+      );
+      return true;
+    },
+    "a replay of v2 against a v3 head is refused instead of silently rewinding",
+  );
+  assert.equal(store.getIdea(ideaV3.id)?.version, 3, "the head did not rewind");
+  assert.deepEqual(store.getIdea(ideaV3.id), ideaV3);
+  assert.deepEqual(
+    store.listIdeaVersions(ideaV3.id).map((version) => version.version),
+    [3],
+    "no v2 row was inserted",
+  );
+  store.close();
+});
+
+test("the head may be rewritten at its own version, history stays byte-identical", () => {
+  const store = new Store();
+  store.putIdea(ideaV1);
+
+  // The brief compiler attaches `brief_ref` to the version it just transitioned
+  // to, without bumping it (application.ts:608-611). That write is allowed and
+  // replaces the head row in place.
+  const briefed: Idea = { ...ideaV1, brief_ref: "brief_out00001" };
+  store.putIdea(briefed);
+  assert.deepEqual(store.getIdea(ideaV1.id), briefed);
+  assert.deepEqual(
+    store.getIdeaVersion(ideaV1.id, 1),
+    briefed,
+    "the head version row was replaced in place",
+  );
+
+  store.putIdea(ideaV2);
+  store.putIdea(ideaV3);
+  assert.deepEqual(
+    store.getIdeaVersion(ideaV1.id, 1),
+    briefed,
+    "v1 keeps the bytes it had when it stopped being the head",
+  );
+  assert.deepEqual(store.getIdeaVersion(ideaV1.id, 2), ideaV2);
+  assert.deepEqual(store.getIdea(ideaV1.id), ideaV3);
+
+  assert.throws(
+    () => store.putIdea({ ...ideaV2, title: "rewritten after v3" }),
+    (error: unknown) => {
+      assert.equal(
+        (error as { code?: string }).code,
+        "STORE_IDEA_VERSION_IMMUTABLE",
+      );
+      return true;
+    },
+  );
+  assert.deepEqual(store.getIdeaVersion(ideaV1.id, 2), ideaV2);
   store.close();
 });
 
