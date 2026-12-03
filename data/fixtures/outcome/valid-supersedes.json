@@ -1,0 +1,9 @@
+{
+  "id": "out_fixture0002",
+  "idea_id": "idea_fixture0001",
+  "decision": "abandoned",
+  "decided_at": "2026-05-01T00:00:00Z",
+  "realised_success": false,
+  "supersedes": "out_fixture0001",
+  "schema_version": "1.0.0"
+}

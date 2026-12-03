@@ -200,6 +200,17 @@ export interface IdeaQuestionDependency {
   equals: string | number | boolean | null;
 }
 
+export interface Outcome {
+  id: string;
+  idea_id: string;
+  decision: "approved" | "tested" | "shipped" | "abandoned";
+  decided_at: string;
+  realised_success?: boolean;
+  supersedes?: string;
+  notes?: string;
+  schema_version?: string;
+}
+
 export interface ReconstructOutput {
   title: string;
   one_liner: string;

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Store } from "../src/index.js";
+import { SCHEMA_VERSION, Store } from "../src/index.js";
 import { createApplication } from "../../core/src/application.js";
 import { TemplateReconstructor } from "../../adapters/src/index.js";
 import { igem } from "../../vertical-igem/src/index.js";
@@ -116,7 +116,7 @@ test("an async callback is refused before it runs and nothing is written", async
     assert.equal(reachedAfterAwait, false, "the refused callback never resumed");
     assert.equal(store.getIdea(idea.id), null, "the async body's write never happened");
     assert.equal(store.listEvents(idea.id).length, 0, "no event was autocommitted");
-    assert.equal(store.schemaVersion(), 7, "the connection is still usable");
+    assert.equal(store.schemaVersion(), SCHEMA_VERSION, "the connection is still usable");
   } finally {
     store.close();
   }
@@ -147,7 +147,7 @@ test("a custom thenable and a generator callback are refused too", () => {
         (error as Error & { code?: string }).code === "STORE_TX_ASYNC",
       "a generator body has not run when the callback returns, so it is refused",
     );
-    assert.equal(store.schemaVersion(), 7, "the connection is still usable");
+    assert.equal(store.schemaVersion(), SCHEMA_VERSION, "the connection is still usable");
   } finally {
     store.close();
   }
@@ -173,7 +173,7 @@ test("a sync callback that returns a promise is refused, and work it already sch
     // it, so the contract is "refused", not "cancelled". The await case above is the
     // one that must leave nothing behind, and the type pin stops it at compile time.
     await new Promise((resolve) => setTimeout(resolve, 60));
-    assert.equal(store.schemaVersion(), 7, "the connection is still usable after the refusal");
+    assert.equal(store.schemaVersion(), SCHEMA_VERSION, "the connection is still usable after the refusal");
   } finally {
     store.close();
   }
@@ -247,7 +247,7 @@ test("a v4 database migrates to v7 with its rows intact and an empty outbox", ()
 
     const migrated = new Store(path);
     try {
-      assert.equal(migrated.schemaVersion(), 7);
+      assert.equal(migrated.schemaVersion(), SCHEMA_VERSION);
       assert.equal(migrated.getIdea(idea.id)?.id, idea.id, "the old idea row survived");
       assert.equal(migrated.listEvents(idea.id).length, 1, "the old event row survived");
       assert.deepEqual(migrated.drainOutbox(), [], "history is not backfilled into the outbox");
@@ -262,7 +262,7 @@ test("a v4 database migrates to v7 with its rows intact and an empty outbox", ()
 test("a new database reports schema version 7", () => {
   const store = new Store();
   try {
-    assert.equal(store.schemaVersion(), 7);
+    assert.equal(store.schemaVersion(), SCHEMA_VERSION);
   } finally {
     store.close();
   }
@@ -846,7 +846,7 @@ test("a v6 database migrates to v7 and keeps the usage row #180 wrote", () => {
       provider_host: "api.example.test",
       seed: 4242,
     });
-    assert.equal(store.schemaVersion(), 7);
+    assert.equal(store.schemaVersion(), SCHEMA_VERSION);
     store.close();
 
     // Rewind to the shape a build before #174 left behind: no snapshots table,
@@ -860,7 +860,7 @@ test("a v6 database migrates to v7 and keeps the usage row #180 wrote", () => {
 
     const migrated = new Store(path);
     try {
-      assert.equal(migrated.schemaVersion(), 7);
+      assert.equal(migrated.schemaVersion(), SCHEMA_VERSION);
       assert.deepEqual(migrated.listSnapshotHashes(), [], "the new table is empty, not backfilled");
       const rows = migrated.listModelUsage({ jobId: "job_v6" });
       assert.equal(rows.length, 1, "the usage row survived the migration");

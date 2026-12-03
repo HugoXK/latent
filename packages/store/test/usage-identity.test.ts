@@ -4,12 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Store } from "../src/index.js";
+import { SCHEMA_VERSION, Store } from "../src/index.js";
 
 test("a new database carries the provider columns at schema version 7", () => {
   const store = new Store(":memory:");
   try {
-    assert.equal(store.schemaVersion(), 7);
+    assert.equal(store.schemaVersion(), SCHEMA_VERSION);
     assert.deepEqual(store.listModelUsage(), []);
   } finally {
     store.close();
@@ -89,7 +89,7 @@ test("a v4 database is backfilled as unknown rather than given a made-up identit
 
     const upgraded = new Store(path);
     try {
-      assert.equal(upgraded.schemaVersion(), 7);
+      assert.equal(upgraded.schemaVersion(), SCHEMA_VERSION);
       const rows = upgraded.listModelUsage({ jobId: "job_old" });
       assert.equal(rows.length, 1);
       assert.equal(rows[0]?.provider_host, "unknown");
@@ -135,7 +135,7 @@ test("a v5 database gets the provider columns, so its usage writes keep working"
     try {
       // 7, not 6: #174's snapshot migration is registered after #180's provider
       // migration, so a v5 database replays both.
-      assert.equal(upgraded.schemaVersion(), 7);
+      assert.equal(upgraded.schemaVersion(), SCHEMA_VERSION);
       // The write path itself, not only the version number: the adapter calls
       // this for every priced response.
       upgraded.record({
