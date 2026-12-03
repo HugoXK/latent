@@ -73,14 +73,14 @@ implement it.
    `valid-supersedes.json` for the correction shape (`supersedes` naming the
    corrected row).
 8. **Authorised paths (the AC10 exception).** #160's AC10 listed six paths; the
-   schema-drift chain forces more. The set authorised for this PR is exactly the
+   schema-drift chain forces more. The set authorised for #160's PR (#338) is exactly the
    twenty paths below, one per line, each with its forcing cause:
 
    ```
    changelog.d/160.changed.md                    the changelog obligation
-   data/fixtures/outcome/invalid.json            AC2: the invalid fixture
+   data/fixtures/outcome/invalid.json            the invalid case (schema rejection)
    data/fixtures/outcome/valid-supersedes.json   AC3: the correction shape
-   data/fixtures/outcome/valid.json              the valid fixture
+   data/fixtures/outcome/valid.json              AC2: written twice for the duplicate test
    data/schemas/README.md                        the schema registry table
    data/schemas/outcome.schema.json              the outcome shape (decision 6)
    docs/decisions/0044-append-only-outcomes.md   this ADR
@@ -98,6 +98,10 @@ implement it.
    packages/store/test/usage-identity.test.ts    asserted the old upsert
    packages/store/test/usage.test.ts             asserted the old upsert
    ```
+
+   `docs/invariants.md` is generated from `packages/core/test/support/invariants.ts`
+   by `scripts/render-invariants.ts`; the generator is deliberately outside this
+   set and is not authorised to change here.
 
    Nothing outside these twenty paths is authorised; a further path needs a new
    written exception from the Lead before it is pushed.
