@@ -20,6 +20,7 @@ import type {
   MemoryNodeRef,
   MemoryNodeType,
   MemoryRelation,
+  Outcome,
   UsageOutcome,
   UsageQuery,
   UsageRecord,
@@ -206,6 +207,7 @@ export class Store {
       | { user_version: number }
       | undefined;
     const current = Number(row?.user_version ?? 0);
+    let backfill = false;
     for (let index = current; index < MIGRATIONS.length; index += 1) {
       const sql = MIGRATIONS[index];
       if (sql === undefined) continue;
@@ -218,7 +220,26 @@ export class Store {
         this.#db.exec("ROLLBACK");
         throw error;
       }
+      if (index === IDEA_VERSIONS_MIGRATION) backfill = true;
     }
+    if (backfill) this.#backfillIdeaVersions();
+  }
+
+  /**
+   * The backfill is code rather than SQL inside the migration because a legacy
+   * database is not required to have the `ideas` table: a v1 file from before
+   * the memory migration only has `fragments`, and a raw `SELECT ... FROM ideas`
+   * would abort the migration for a table that does not exist yet (#160).
+   */
+  #backfillIdeaVersions(): void {
+    const table = this.#db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'ideas'")
+      .get() as { ok?: number } | undefined;
+    if (table === undefined) return;
+    this.#db.exec(
+      `INSERT OR IGNORE INTO idea_versions (idea_id, version, data)
+       SELECT id, version, data FROM ideas;`,
+    );
   }
 
   schemaVersion(): number {
@@ -265,15 +286,112 @@ export class Store {
 
   putIdea(idea: Idea): void {
     assertValid("idea", idea);
-    this.#db
+    const written = JSON.stringify(idea);
+    // One transaction: a head row without its version row is exactly the
+    // history loss this migration exists to stop. Joined, not nested, when the
+    // caller already opened one (`application.develop` wraps several writes).
+    this.#atomic(() => {
+      const existing = this.getIdeaVersion(idea.id, idea.version);
+      const head = this.getIdea(idea.id);
+      if (existing !== null) {
+        if (head !== null && head.version === idea.version) {
+          // The head is not history yet: the brief compiler attaches `brief_ref`
+          // to the version it just transitioned to, and refusing that would force
+          // a version bump to record one field. It is replaced in place, never
+          // appended twice.
+          this.#db
+            .prepare(
+              `UPDATE idea_versions SET data = ? WHERE idea_id = ? AND version = ?`,
+            )
+            .run(written, idea.id, idea.version);
+        } else if (JSON.stringify(existing) !== written) {
+          // Anything behind the head is history: a later state may not overwrite
+          // it, and a lower version may not come back as the head.
+          throw storeCodeError(
+            "STORE_IDEA_VERSION_IMMUTABLE",
+            `idea ${idea.id} version ${idea.version} is history and cannot be rewritten`,
+          );
+        } else {
+          return;
+        }
+      } else {
+        this.#db
+          .prepare(
+            `INSERT INTO idea_versions (idea_id, version, data) VALUES (?, ?, ?)`,
+          )
+          .run(idea.id, idea.version, written);
+      }
+      this.#db
+        .prepare(
+          `INSERT INTO ideas (id, status, version, data) VALUES (?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             status = excluded.status,
+             version = excluded.version,
+             data = excluded.data`,
+        )
+        .run(idea.id, idea.status, idea.version, written);
+    });
+  }
+
+  getIdeaVersion(id: string, version: number): Idea | null {
+    const row = this.#db
+      .prepare("SELECT data FROM idea_versions WHERE idea_id = ? AND version = ?")
+      .get(id, version) as Row | undefined;
+    return parse<Idea>(row);
+  }
+
+  listIdeaVersions(id: string): Idea[] {
+    const rows = this.#db
       .prepare(
-        `INSERT INTO ideas (id, status, version, data) VALUES (?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           status = excluded.status,
-           version = excluded.version,
-           data = excluded.data`,
+        "SELECT data FROM idea_versions WHERE idea_id = ? ORDER BY version ASC",
       )
-      .run(idea.id, idea.status, idea.version, JSON.stringify(idea));
+      .all(id) as Row[];
+    return rows.map((r) => JSON.parse(r.data) as Idea);
+  }
+
+  // --- outcomes (append-only) ---------------------------------------------
+
+  putOutcome(outcome: Outcome): void {
+    assertValid("outcome", outcome);
+    try {
+      this.#db
+        .prepare(
+          `INSERT INTO outcomes (id, idea_id, decided_at, data) VALUES (?, ?, ?, ?)`,
+        )
+        .run(
+          outcome.id,
+          outcome.idea_id,
+          outcome.decided_at,
+          JSON.stringify(outcome),
+        );
+    } catch (error) {
+      // The primary key is the guard: SQLite raises UNIQUE for the second
+      // writer, including a writer in another process that won the race.
+      if (uniqueViolation(error, "outcomes.id")) {
+        throw storeCodeError(
+          "STORE_OUTCOME_DUPLICATE",
+          `outcome ${outcome.id} is already recorded; a correction is a new outcome that supersedes it`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  getOutcome(id: string): Outcome | null {
+    const row = this.#db
+      .prepare("SELECT data FROM outcomes WHERE id = ?")
+      .get(id) as Row | undefined;
+    return parse<Outcome>(row);
+  }
+
+  readOutcomes(ideaId: string): Outcome[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT data FROM outcomes WHERE idea_id = ?
+         ORDER BY decided_at ASC, id ASC`,
+      )
+      .all(ideaId) as Row[];
+    return rows.map((r) => JSON.parse(r.data) as Outcome);
   }
 
   getIdea(id: string): Idea | null {
@@ -1081,6 +1199,22 @@ export class Store {
    * Appended after the retention read path so the `docs/invariants.md` line pins
    * above it do not move.
    */
+  /**
+   * Run `fn` in the caller's open transaction when there is one, and open one
+   * otherwise. `transaction()` itself refuses nesting on purpose; this is the
+   * internal join for a method that must be atomic on its own *and* inside a
+   * larger write block (#160's `putIdea` = head + version row).
+   */
+  #atomic(fn: () => void): void {
+    if (OPEN_TRANSACTIONS.has(this)) {
+      fn();
+      return;
+    }
+    this.transaction(() => {
+      fn();
+    });
+  }
+
   transaction<T>(fn: () => T & Sync<T>): T {
     const shape = Object.prototype.toString.call(fn);
     const constructorName = (fn as { constructor?: { name?: string } }).constructor?.name;
@@ -1311,6 +1445,41 @@ MIGRATIONS[MIGRATIONS.length] = USAGE_PROVIDER_SCHEMA;
 // #174's snapshot table follows it: 6 -> 7, after the outbox for the same reason.
 MIGRATIONS[MIGRATIONS.length] = SNAPSHOT_SCHEMA;
 
+/**
+ * Outcomes and idea history (#160). Both are append-only: `outcomes` has no
+ * update path, and `idea_versions` keys on (idea_id, version) so a version can
+ * be written once and read forever. The backfill gives every idea that predates
+ * this migration exactly one row — the head version it still had — and
+ * `INSERT OR IGNORE` makes a second open of the same database a no-op.
+ *
+ * Migration 7 -> 8.
+ */
+const OUTCOMES_SCHEMA = `
+CREATE TABLE IF NOT EXISTS outcomes (
+  id TEXT PRIMARY KEY,
+  idea_id TEXT NOT NULL,
+  decided_at TEXT NOT NULL,
+  data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_outcomes_idea ON outcomes(idea_id, decided_at);
+CREATE TABLE IF NOT EXISTS idea_versions (
+  idea_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (idea_id, version)
+);
+`;
+
+MIGRATIONS[MIGRATIONS.length] = OUTCOMES_SCHEMA;
+const IDEA_VERSIONS_MIGRATION = MIGRATIONS.length - 1;
+
+/**
+ * The `PRAGMA user_version` this build writes. Exported so a test that only
+ * means "the shipped version" does not have to hard-code a number that every
+ * migration changes (#160).
+ */
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
 /** One outbox row, returned by `drainOutbox()`. */
 export interface OutboxDelivery {
   id: string;
@@ -1334,6 +1503,17 @@ function isThenable(value: unknown): boolean {
     value !== null &&
     typeof (value as { then?: unknown }).then === "function"
   );
+}
+
+function storeCodeError(code: string, message: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string };
+  error.code = code;
+  return error;
+}
+
+function uniqueViolation(error: unknown, column: string): boolean {
+  const message = (error as { message?: string }).message ?? "";
+  return message.includes("UNIQUE constraint failed") && message.includes(column);
 }
 
 function storeTxError(message: string): Error & { code: string } {

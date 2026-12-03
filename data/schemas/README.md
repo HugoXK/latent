@@ -15,6 +15,7 @@ are canonical; runtime types are generated from them. A change needs an ADR (see
 | [`edge.schema.json`](edge.schema.json) | MemoryEdge | Memory graph |
 | [`replay-case.schema.json`](replay-case.schema.json) | ReplayCase | Replay harness |
 | [`reconstruct-output.schema.json`](reconstruct-output.schema.json) | ReconstructOutput | Model adapter (`parseContent`) |
+| [`outcome.schema.json`](outcome.schema.json) | Outcome | Store (append-only outcomes, priors) |
 
 `replay-case.schema.json` refers to `constraint-state.schema.json` and
 `fragment.schema.json` by `$id`. `reconstruct-output.schema.json` is the model
@@ -48,6 +49,10 @@ The CI workflow runs the same check and fails on invalid JSON.
 - A `Gate` with `hard: true` is decided by a human; the gate engine rejects a
   model decision.
 - A `Brief` must list at least one unknown. A brief with no unknowns is suspect.
+- An `Outcome` is append-only: the store refuses a second write of the same `id`,
+  and a correction is a new outcome whose `supersedes` names the row it corrects.
+  `decision` is one of `approved` / `tested` / `shipped` / `abandoned`; `notes` is
+  free text and never a substitute for `realised_success`.
 
 
 ## Model wire contract caps

@@ -37,6 +37,7 @@ const NAMES: Record<string, string> = {
   edge: "edge",
   "replay-case": "replayCase",
   "reconstruct-output": "reconstructOutput",
+  outcome: "outcome",
 };
 
 function load(path: string): unknown {

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://latent.dev/schemas/outcome.schema.json",
+  "title": "Outcome",
+  "description": "A recorded outcome of an idea. Append-only: a correction is a new outcome that supersedes the old one, never an update of it.",
+  "type": "object",
+  "required": ["id", "idea_id", "decision", "decided_at"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^out_[a-z0-9]{8,}$" },
+    "idea_id": { "type": "string", "pattern": "^idea_[a-z0-9]{8,}$" },
+    "decision": {
+      "enum": ["approved", "tested", "shipped", "abandoned"]
+    },
+    "decided_at": { "type": "string", "format": "date-time" },
+    "realised_success": { "type": "boolean" },
+    "supersedes": { "type": "string", "pattern": "^out_[a-z0-9]{8,}$" },
+    "notes": { "type": "string", "minLength": 1 },
+    "schema_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" }
+  },
+  "additionalProperties": false
+}

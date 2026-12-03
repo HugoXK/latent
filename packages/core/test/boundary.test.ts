@@ -106,6 +106,17 @@ const CASES: Record<SchemaName, () => void> = {
     extra.confidence_basis = "A";
     rejects("reconstructOutput", extra);
   },
+  outcome: () => {
+    const decision = fixture("outcome/valid.json");
+    decision.decision = "maybe";
+    rejects("outcome", decision);
+    const supersedes = fixture("outcome/valid.json");
+    supersedes.supersedes = "o1";
+    rejects("outcome", supersedes);
+    const missing = fixture("outcome/valid-supersedes.json");
+    delete missing.decided_at;
+    rejects("outcome", missing);
+  },
   replayCase: () => {
     const candidates = replay();
     candidates.expected_candidates = [];
@@ -126,6 +137,7 @@ const KEY_BY_FILE: Record<string, SchemaName> = {
   "edge.schema.json": "edge",
   "replay-case.schema.json": "replayCase",
   "reconstruct-output.schema.json": "reconstructOutput",
+  "outcome.schema.json": "outcome",
 };
 
 test("every schema rejects a boundary violation", () => {

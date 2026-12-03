@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Store } from "../src/index.js";
+import { SCHEMA_VERSION, Store } from "../src/index.js";
 import { createEdge, developEdges } from "@latent/core";
 import type { Fragment, Idea, MemoryEdge } from "@latent/core";
 
@@ -62,7 +62,7 @@ function edge(
 test("a new store reports the current schema version", () => {
   const store = new Store(":memory:");
   try {
-    assert.equal(store.schemaVersion(), 7);
+    assert.equal(store.schemaVersion(), SCHEMA_VERSION);
   } finally {
     store.close();
   }
@@ -80,7 +80,7 @@ test("migrations and edges survive a reopen", () => {
 
     const second = new Store(path);
     try {
-      assert.equal(second.schemaVersion(), 7);
+      assert.equal(second.schemaVersion(), SCHEMA_VERSION);
       assert.deepEqual(second.getFragment(fragment.id), fragment);
       assert.equal(second.getEdge("edg_dddd0001")?.relation, "derived_from");
     } finally {
@@ -214,7 +214,7 @@ test("an existing v1 database migrates to v3 without losing fragments", () => {
 
     const store = new Store(path);
     try {
-      assert.equal(store.schemaVersion(), 7);
+      assert.equal(store.schemaVersion(), SCHEMA_VERSION);
       assert.deepEqual(store.getFragment(fragment.id), fragment);
     } finally {
       store.close();

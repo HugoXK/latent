@@ -206,6 +206,23 @@ export interface Brief {
   schema_version?: "1.0.0";
 }
 
+/**
+ * What happened to an idea once it left the workshop. Append-only: the store
+ * refuses a second write of the same id, and a correction is a new outcome that
+ * names the row it `supersedes`. `realised_success` is the field the priors
+ * module reads (#160).
+ */
+export interface Outcome {
+  id: string;
+  idea_id: string;
+  decision: "approved" | "tested" | "shipped" | "abandoned";
+  decided_at: string;
+  realised_success?: boolean;
+  supersedes?: string;
+  notes?: string;
+  schema_version?: "1.0.0";
+}
+
 export type MemoryNodeType = "fragment" | "idea" | "claim" | "gate" | "outcome";
 
 export type MemoryRelation = GeneratedSchemas.MemoryEdge["relation"];

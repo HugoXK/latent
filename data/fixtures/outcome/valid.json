@@ -1,0 +1,9 @@
+{
+  "id": "out_fixture0001",
+  "idea_id": "idea_fixture0001",
+  "decision": "shipped",
+  "decided_at": "2026-01-01T00:00:00Z",
+  "realised_success": true,
+  "notes": "The readout moved, so the conservative hypothesis was the useful one.",
+  "schema_version": "1.0.0"
+}
