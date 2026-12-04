@@ -15,7 +15,10 @@ the validator is [`packages/core/src/pack.ts`](../packages/core/src/pack.ts).
   declared in `variables`.
 - A `single` or `multi` question has options; option values are unique and every
   option has a label.
-- A `text` question may have no options.
+- A `text`, `boolean` or `number` question may have no options. `boolean` stores
+  `true`/`false`; `number` stores a finite number and may declare `min`/`max`,
+  which must be finite with `min <= max`. Bounds on any other kind are
+  `BOUNDS_NOT_NUMBER`.
 - A `dependsOn` entry names a declared variable; if that variable has options,
   `equals` must match one of them. Every entry must hold for the question to
   apply (AND). `equals` is a scalar (`string | number | boolean | null`); a
@@ -42,8 +45,9 @@ broken pack fails CI.
 
 1. Decide the constraints the interviewer must know. Put each one in `variables`.
 2. Write the questions. Use `single` for a choice, `multi` for a set (equipment,
-   no-go areas), `text` for a candidate or a sentence. Add `allowOther` when the
-   list is not exhaustive.
+   no-go areas), `text` for a candidate or a sentence, `boolean` for a yes/no
+   fact, and `number` for a quantity (with `min`/`max` when the range matters).
+   Add `allowOther` when the list is not exhaustive.
 3. Add `dependsOn` only when a question is meaningless without another answer.
    A skipped question is not dropped: the constraint state records it under
    `skipped_questions`, with the unmet conditions and whether the source

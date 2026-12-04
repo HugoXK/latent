@@ -60,7 +60,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/core/src/gates.ts:22",
       guardNeedle: 'by !== "human"',
-      caller: "packages/core/src/application.ts:497",
+      caller: "packages/core/src/application.ts:548",
       callerNeedle: "applyGateDecision(",
     },
     status: "enforced",
@@ -73,7 +73,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/core/src/verifier.ts:501",
       guardNeedle: "!result.supported",
-      caller: "packages/core/src/application.ts:560",
+      caller: "packages/core/src/application.ts:611",
       callerNeedle: "verifyEvidence(store.listClaims",
     },
     status: "enforced",
@@ -134,7 +134,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/store/src/index.ts:585",
       guardNeedle: "options.ownerId !== undefined",
-      caller: "apps/cli/src/index.ts:1075",
+      caller: "apps/cli/src/index.ts:1133",
       callerNeedle: "ownerFlag === undefined ? {}",
     },
     // #165 (W2-02) makes owner scoping mandatory on every read and write.
