@@ -49,8 +49,13 @@ test("a crashed running job is reclaimed", () => {
 test("a job that is not stale is left alone", () => {
   const store = new Store(":memory:");
   try {
-    const job = store.submitJob({ kind: "incubate", key: "idea-2" });
-    store.transitionJob(job.id, "running");
+    const job = store.submitJob({
+      kind: "incubate",
+      key: "idea-2",
+      at: new Date("2026-12-05T00:00:00.000Z"),
+    });
+    store.transitionJob(job.id, "running", new Date("2026-12-05T00:00:10.000Z"));
+    // 20 s later: well inside the 10 min window, so it is a live job.
     const reclaimed = store.reclaimStaleJobs(new Date("2026-12-05T00:00:30.000Z"));
     assert.deepEqual(reclaimed, []);
     assert.equal(store.getJob(job.id)?.status, "running");
@@ -63,6 +68,7 @@ test("an illegal transition is refused by name", () => {
   const store = new Store(":memory:");
   try {
     const job = store.submitJob({ kind: "incubate", key: "idea-3" });
+    store.transitionJob(job.id, "running");
     store.transitionJob(job.id, "done");
     assert.throws(() => store.transitionJob(job.id, "running"), /JOB_INVALID_TRANSITION/);
   } finally {

@@ -396,6 +396,105 @@ export class Store {
     return parse<Outcome>(row);
   }
 
+  /**
+   * Submit a job, or return the one that already exists for `(kind, key)`.
+   *
+   * The lookup-then-insert runs inside one `IMMEDIATE` transaction, so two
+   * processes racing on the same key cannot both insert; the unique index is
+   * the backstop that turns the loser into the existing row rather than an
+   * exception (#184 AC3).
+   */
+  submitJob(input: {
+    kind: string;
+    key: string;
+    checkpoint?: string | null;
+    at?: Date;
+  }): Job {
+    const at = (input.at ?? new Date()).toISOString();
+    return this.transaction(() => {
+      const existing = this.#db
+        .prepare("SELECT * FROM jobs WHERE kind = ? AND key = ?")
+        .get(input.kind, input.key) as unknown as JobRow | undefined;
+      if (existing) return rowToJob(existing);
+      const id = newId("job");
+      this.#db
+        .prepare(
+          "INSERT INTO jobs (id, kind, key, status, attempts, checkpoint, created_at, updated_at) VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)",
+        )
+        .run(id, input.kind, input.key, input.checkpoint ?? null, at, at);
+      const created = this.#db.prepare("SELECT * FROM jobs WHERE id = ?").get(id);
+      return rowToJob(created as unknown as JobRow);
+    });
+  }
+
+  getJob(id: string): Job | null {
+    const row = this.#db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as unknown as
+      | JobRow
+      | undefined;
+    return row ? rowToJob(row) : null;
+  }
+
+  /**
+   * Move a job along the state machine. An edge that is not in
+   * `JOB_TRANSITIONS` is refused with `JOB_INVALID_TRANSITION`, which is a
+   * store error rather than a silent no-op: a caller that asks a finished job to
+   * run again has a bug, and hiding it would make the machine unobservable.
+   */
+  transitionJob(id: string, status: JobStatus, at?: Date): Job {
+    const when = (at ?? new Date()).toISOString();
+    return this.transaction(() => {
+      const current = this.getJob(id);
+      if (!current) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
+      if (!JOB_TRANSITIONS[current.status].includes(status)) {
+        throw new JobError(
+          `JOB_INVALID_TRANSITION: ${current.status} -> ${status} (job ${id})`,
+          "JOB_INVALID_TRANSITION",
+        );
+      }
+      this.#db
+        .prepare("UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?")
+        .run(status, when, id);
+      const next = this.getJob(id);
+      if (!next) throw new JobError(`job vanished: ${id}`, "JOB_NOT_FOUND");
+      return next;
+    });
+  }
+
+  /**
+   * Reclaim jobs a dead process left `running`. A job is stale when its last
+   * write is older than `STALE_AFTER`, because a live worker keeps
+   * `updated_at` moving; the row moves to `paused` with the checkpoint intact
+   * and `attempts` incremented, so `resumeJob()` can continue from where it
+   * stopped instead of redoing a finished segment (#184 AC2).
+   */
+  reclaimStaleJobs(now: Date = new Date()): Job[] {
+    const cutoff = new Date(now.getTime() - STALE_AFTER_MS).toISOString();
+    const when = now.toISOString();
+    const stale = this.#db
+      .prepare("SELECT * FROM jobs WHERE status = 'running' AND updated_at < ? ORDER BY updated_at ASC")
+      .all(cutoff) as unknown as JobRow[];
+    if (stale.length === 0) return [];
+    return this.transaction(() => {
+      const update = this.#db.prepare(
+        "UPDATE jobs SET status = 'paused', attempts = attempts + 1, updated_at = ? WHERE id = ?",
+      );
+      const reclaimed: Job[] = [];
+      for (const row of stale) {
+        update.run(when, row.id);
+        const next = this.getJob(row.id);
+        if (next) reclaimed.push(next);
+      }
+      return reclaimed;
+    });
+  }
+
+  /** Resume a paused job from its checkpoint (#184 AC2). */
+  resumeJob(id: string, at?: Date): Job {
+    const job = this.getJob(id);
+    if (!job) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
+    return this.transitionJob(id, "running", at);
+  }
+
   readOutcomes(ideaId: string): Outcome[] {
     const rows = this.#db
       .prepare(
@@ -1500,11 +1599,102 @@ MIGRATIONS[MIGRATIONS.length] = OUTCOMES_SCHEMA;
 const IDEA_VERSIONS_MIGRATION = MIGRATIONS.length - 1;
 
 /**
+ * The job state machine (#184). `key` is the idempotency key scoped to `kind`:
+ * submitting the same `(kind, key)` twice returns the row that already exists
+ * rather than a second job, which is what makes a retried submit safe.
+ *
+ * Migration 8 -> 9.
+ */
+const JOBS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  checkpoint TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  error TEXT,
+  UNIQUE (kind, key)
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, updated_at);
+`;
+
+MIGRATIONS[MIGRATIONS.length] = JOBS_SCHEMA;
+
+/**
  * The `PRAGMA user_version` this build writes. Exported so a test that only
  * means "the shipped version" does not have to hard-code a number that every
  * migration changes (#160).
  */
 export const SCHEMA_VERSION = MIGRATIONS.length;
+
+/** The states a job can be in (#184 AC1). */
+export type JobStatus = "queued" | "running" | "paused" | "done" | "failed" | "cancelled";
+
+/** One row of the `jobs` table. */
+export interface Job {
+  id: string;
+  kind: string;
+  key: string;
+  status: JobStatus;
+  attempts: number;
+  checkpoint: string | null;
+  created_at: string;
+  updated_at: string;
+  error: string | null;
+}
+
+interface JobRow {
+  id: string;
+  kind: string;
+  key: string;
+  status: string;
+  attempts: number;
+  checkpoint: string | null;
+  created_at: string;
+  updated_at: string;
+  error: string | null;
+}
+
+function rowToJob(row: JobRow): Job {
+  return {
+    id: row.id,
+    kind: row.kind,
+    key: row.key,
+    status: row.status as JobStatus,
+    attempts: Number(row.attempts),
+    checkpoint: row.checkpoint ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    error: row.error ?? null,
+  };
+}
+
+/** Every legal edge. A terminal state has no outgoing edge. */
+export const JOB_TRANSITIONS: Readonly<Record<JobStatus, readonly JobStatus[]>> = {
+  queued: ["running", "failed", "cancelled"],
+  running: ["paused", "done", "failed", "cancelled"],
+  paused: ["running", "failed", "cancelled"],
+  done: [],
+  failed: [],
+  cancelled: [],
+};
+
+/** A job is stale after this long without a write, overridable for tests. */
+export const STALE_AFTER_MS = Number(process.env.LATENT_JOB_STALE_MS ?? 10 * 60 * 1000);
+
+/** A refused job operation, named so a caller can branch on `code`. */
+export class JobError extends Error {
+  constructor(
+    message: string,
+    readonly code: "JOB_NOT_FOUND" | "JOB_INVALID_TRANSITION",
+  ) {
+    super(message);
+    this.name = "JobError";
+  }
+}
 
 /** One outbox row, returned by `drainOutbox()`. */
 export interface OutboxDelivery {
