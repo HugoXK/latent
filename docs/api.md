@@ -279,7 +279,7 @@ latent develop <fragment-id> [--json]
 latent ask <idea-id>                        # highest-information-gain question
 latent answer <idea-id> <variable> <value>  # answer a blocking constraint
 latent constraints <idea-id> [--json]       # state, blocking set, next question
-latent confirm <idea-id> <assumption-id> | --all [--refute]   # --all cannot be combined with an id
+latent confirm <idea-id> <assumption-id> | --all [--refute]
 latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."]
 latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent spec <idea-id> [--format md|json]
@@ -287,7 +287,7 @@ latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
 latent show <id>
 latent eval validate <fixture.json>
-latent eval replay <fixture.json> [--format md|json]   # any other value is USAGE
+latent eval replay <fixture.json> [--format md|json]
 latent memory search <query> [--owner <id>]
 latent memory connect <from-id> <to-id> [--depth N]
 latent memory export [--owner <id>]

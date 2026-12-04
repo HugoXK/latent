@@ -82,7 +82,7 @@ test("no query is a usage refusal that names the shape", () => {
   assert.equal(result.status, 1);
   const first = result.stderr.split("\n")[0] ?? "";
   assert.ok(first.startsWith("USAGE"), `first stderr line must be USAGE, got ${JSON.stringify(first)}`);
-  assert.match(result.stderr, /latent search <query>/);
+  assert.match(result.stderr, /usage: latent search <query>/);
 });
 
 test("--min-score outside [0, 1] is refused with the range", () => {
