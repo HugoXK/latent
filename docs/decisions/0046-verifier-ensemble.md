@@ -1,21 +1,24 @@
 # 0046 — Verifier ensemble: three signals, one conservative verdict
 
 - Status: proposed
-- Date: 2026-12-04
+- Date: 2026-12-04 (revision 2)
 - Decision owner: Latent Lead (frozen-path approval), under the Owner ruling of 2026-12-04T11:16Z that lets the card start
 - Context issue: #182
-- Frozen path: **yes** — `packages/core/src/verifier.ts` (verifiers). The Owner approval line for the merge names the head sha.
+- Frozen path: **yes** — `packages/core/src/verifier.ts` (verifiers). The Owner approval line for the merge names the head sha, and in this revision it approves one named relaxation (D4).
+- Revision: 2 — addresses review `6189274982` on head `ee38244` (three blocking findings, four non-blocking).
+
+Every `file:line` below was read at `0e209fc` and re-read at `5e592a9`; only docs changed between them, so the cited code lines are the same in both.
 
 ## Context
 
-`verified` is what licenses a compiled brief, and today one signal decides it.
-Every `file:line` below was read at `0e209fc` (main, 2026-12-04).
+`verified` is what licenses a compiled brief. Today exactly one signal decides it, and the second one is not connected.
 
-- `packages/core/src/verifier.ts:313-379` runs `deterministic-span-v1`; `:410-421` runs `model-span-v1`. They are alternatives, never combined — `grep -n ensemble` over `packages apps` returns 0 hits.
-- The raw span is concatenated into the prompt with no length cap and no structural separation, so a span carrying `ignore previous instructions` is prompt text, not data.
-- When the model is unavailable the path has no defined degradation; `:439` records `verifier error: ...` as a reason and nothing else.
+1. **Only the deterministic verifier is wired.** `DeterministicClaimVerifier` (`packages/core/src/verifier.ts:299-384`) is constructed for every compile at `packages/core/src/application.ts:561`. `ModelClaimVerifier` (`verifier.ts:394-487`) exists, but no runtime path constructs it: `grep -rn "ModelClaimVerifier" packages apps --include=*.ts` returns the class and `packages/core/test/verifier.test.ts:113-166`, and nothing else. This ADR is written in the **planned** state: it proposes wiring the model signal, it does not claim one is live.
+2. **The model class is fail-closed, and that fail-closed path would refuse briefs.** A transport error returns `supported:false` (`verifier.ts:435-444`); `applyVerification` turns any `supported:false` into status `unsupported` (`verifier.ts:489-507`); `compiler.ts:49-56` then adds `UNSUPPORTED_CLAIMS: ...` and the brief compile fails (the call site is `application.ts:608`). So wiring the model signal *without* a decision about outages would turn one model error into a refused brief for every idea in flight. D4 below is that decision, and it is a relaxation — the Owner approval line approves this delta.
+3. **The span is interpolated, not encoded.** `verifier.ts:432` builds the prompt as `... Source span:\n"""${span}""" ...`. The triple quotes are a structure the model is *asked* to treat as a delimiter; nothing escapes the span, so a span carrying `ignore previous instructions` is instruction-shaped text in the prompt. It is unescaped, not unstructured — the distinction matters for the fix (D3).
+4. **Nothing exercises a long span.** The claim fixtures carry spans of 0, 3, 35 and 38 characters (`data/fixtures/claim/`), and the longest span literal in `packages/core/test/` is 55 characters. There is no cap today and no test that would notice one being added.
 
-The cost of doing nothing is a fabricated-evidence channel: one model's word becomes `verified`, and `AGENTS.md` hard rule 2 says a fluent sentence is not evidence.
+The cost of doing nothing is a fabricated-evidence channel: one signal's word becomes `verified`, and AGENTS.md hard rule 2 says a fluent sentence is not evidence.
 
 ## Decision
 
@@ -29,13 +32,30 @@ No majority rule: three signals that are wrong together must not outvote one tha
 
 **D2 — disagreement is a named outcome.** Deterministic and model disagreeing yields `verdict: "unknown"` with `reason: "verifier_disagreement"`, and both sub-reasons are kept on the claim. Silent selection of one side is forbidden.
 
-**D3 — the span is data.** The span travels as a JSON string in a delimited field, capped at 4,000 characters; over-length spans are truncated once and flagged `span_truncated: true`. The test asserts an injected instruction cannot move the deterministic verdict.
+**D3 — the span is data, and the cap applies to the model prompt only.** The span travels as a JSON string in a delimited field, capped at 4,000 characters. The cap is applied **where the prompt is built**, never to the span the deterministic signal reads: the deterministic overlap check (`verifier.ts:295-298`, fallback `:375-383`) always sees the complete span, because it costs nothing and it is the signal that decides.
 
-**D4 — degradation is fail-closed on the model, not on the product.** Model unavailable or timed out → deterministic + contradiction still decide, `model_signal: "unavailable"`, and the brief compiles on the deterministic threshold. `unknown` stays `unknown`.
+When a span exceeds the cap, the model signal is recorded `model_signal: "span_truncated"` and **abstains** — it does not count as `unsupported` under D1. A verdict formed on text the model never saw is not evidence about the claim, and letting it demote would make every long span unsupported by construction. The claim is decided by deterministic and contradiction, with `span_truncated: true` on the record.
 
-**D5 — audit fields, and the schema change that carries them.** Each claim gains `verifier_id` and `verifier_version`, both **optional** in `data/schemas/claim.schema.json`, plus one `claim.verified` event whose payload carries `{signals, verdict, model_signal, span_truncated}`.
+Rejected alternative: mapping `span_truncated` to `unknown`. It also avoids the demotion, but it hides the case inside the same value a genuine disagreement produces; the named signal keeps the two distinguishable. Either way the test is the same shape: a 4,001-character span with real support must stay `supported` and must record `span_truncated: true` (`packages/core/test/verifier-ensemble.test.ts`).
 
-Migration note: optional additions only — no backfill, `schema_version` stays `1.0.0`, old rows without the fields stay valid and readable. Fixtures: `data/fixtures/claim/valid-with-ensemble.json` and `invalid-verifier-version-type.json`; `pnpm schema:types` regenerates `packages/core/src/generated/schemas.ts`, and `pnpm schema:types:check` must be rc=0 in the PR.
+**D4 — degradation is fail-closed on the signal, not on the product; this is the approved relaxation.** The before/after delta the Owner approval line approves:
+
+| | today (model not wired) | after D4 |
+|---|---|---|
+| model transport error, timeout, unparseable verdict | not reachable at runtime | `model_signal: "unavailable"` / `"invalid"`; the model signal abstains; deterministic + contradiction decide |
+| model returns a well-formed `supported:false` | not reachable at runtime | still `unsupported`, still demotes and still refuses the brief |
+| deterministic says `unsupported` | demotes | demotes (unchanged) |
+| no signals at all | deterministic decides | deterministic decides |
+
+The boundary is deliberate: D4 relaxes **transport and parse failures only**. A model that looked at the span and said "no" keeps full weight; otherwise the ensemble would be a way to launder model refusals. `model_signal` is recorded on every claim, and `unknown` stays `unknown`.
+
+**D5 — audit rides the existing event; the schema gains one optional field.** This revision drops the earlier `verifier_id` / `verifier_version` plan: the claim schema already has a `verifier` field (required, `data/schemas/claim.schema.json`), and the version is already inside the signal id (`deterministic-span-v1`, `model-span-v1`). Duplicating it would create two sources of truth.
+
+- `verifier` stays as it is, and the ensemble writes `"ensemble-v1"` into it.
+- One new **optional** field, `verifier_signals`: an array of `{id, verdict}`, one entry per signal that was asked (`deterministic-span-v1`, `model-span-v1`, `contradiction-v1`). Absent means "one signal, old row" and stays valid.
+- Migration note: optional addition only — no backfill, `schema_version` stays `1.0.0`, old rows without the field stay valid and readable. Fixtures: `data/fixtures/claim/valid-with-ensemble.json` and `data/fixtures/claim/invalid-verifier-signals-type.json`; `pnpm schema:types` regenerates `packages/core/src/generated/schemas.ts`, and `pnpm schema:types:check` must be rc=0 in the PR.
+- **No new event type.** `compileBrief` already appends `claims.verified` (`application.ts:580-588`) with payload `{claims: number}`. The ensemble audit rides that event: the payload gains one **optional** `ensemble: [{claim_id, verdict, model_signal, span_truncated}]` array (verdict strings only, no spans), and `{claims: number}` stays. Consumers keyed on `event.type` see no change, and there is no second audit row for the same compile.
+- **Retention class: unchanged, and stated because it is easy to get wrong.** `claims.verified` is absent from `PURGEABLE_EVENT_TYPES` (`packages/store/src/index.ts:1324`) and absent from `EVIDENCE_EVENT_TYPES` (`:1337`), so today it is retained forever. This ADR does not add it to either list: a purge rule for it is a separate decision. The payload growth is bounded by one entry per claim per compile.
 
 **D6 — ledger semantics do not change.** No change to `packages/core/src/ledger.ts`, to `gates`, to the promotion rule, or to what `verified` means downstream. This ADR changes *who is asked* before `verified` is written, not what `verified` grants.
 
@@ -45,26 +65,34 @@ Migration note: optional additions only — no backfill, `schema_version` stays 
 - **Model-only with retry and a stricter prompt.** Rejected: retries raise cost without adding an independent signal, and the injection test (D3) still fails.
 - **Escape the prompt instead of structuring it.** Rejected: escaping is a denylist over free text; a delimited JSON field has a shape the model can distinguish from instructions.
 - **No length cap, truncate at the schema.** Rejected: the cap has to exist before the prompt is built, otherwise the payload cost is unbounded.
+- **A new `claim.verified` event type.** Rejected: it duplicates the row `claims.verified` already writes, and a type outside `PURGEABLE_EVENT_TYPES` is retained forever by default, so it would silently join the furthest-retention class instead of stating its class.
+- **Keep `verifier_id` / `verifier_version` beside `verifier`.** Rejected: two fields would describe one fact, and `verifier` is already required at the store.
 
 ## Consequences
 
-- The `unknown` rate will rise before it falls: real fixtures disagree, and disagreement is now visible instead of being averaged away. A brief that used to compile on one model's word may now refuse — that is the point, and it is why D4 keeps offline compilation working.
-- Two optional schema fields exist that nothing forces a reader to fill; the audit rule is therefore carried by AC-level tests, not by `required`.
+- The `unknown` rate will rise before it falls: real fixtures disagree, and disagreement is now visible instead of being averaged away. A brief that used to compile on one model's word may now refuse — that is the point, and D4 keeps offline compilation working through a model outage.
+- D4's relaxation is real: a model outage no longer refuses briefs. The mitigation is the record, not the absence of the case — `model_signal` says which runs were decided without the model.
+- The schema and event payload gain optional fields that nothing forces a reader to fill; the audit rule is therefore carried by tests, not by `required`.
 - The verifier file is a frozen path: every future change to it now carries this ADR as precedent for the ADR-first rule.
+- The audit payload grows with claim count. It carries verdict strings, never spans, so it cannot become a covert copy of the evidence.
 
 ## Risk and rollback
 
-Risk: the deterministic and contradiction signals may disagree often on the current fixtures, turning `verified` into a rare outcome and blocking briefs. Mitigation: the lattice is pinned by named sub-tests per AC, and the floor is measured against the existing fixtures in the PR body, so the reviewer sees the new `unknown` rate before merge.
+Risk: the lattice may turn `verified` into a rare outcome on the current fixtures and block briefs; D4 limits the blast radius to real disagreement rather than outages. The floor is measured against the existing fixtures in the PR body, so the reviewer sees the new `unknown` rate before merge.
 
-Rollback: revert the commit that adds `verifyEnsemble` and its call site; D5's fields are optional, so a reverted schema leaves old and new rows both readable. No data migration runs in either direction.
+Risk (D4): an operator may read a passing brief as "the model agreed" when `model_signal` says otherwise. The field is on every claim precisely so that reading is checkable.
+
+Rollback: revert the commit that adds `verifyEnsemble` and its call site. D4 lives in the call site, not in the model class, so reverting restores the deterministic-only compile. D5's fields are optional, so a reverted schema leaves old and new rows both readable, and the `claims.verified` payload keeps its `{claims: number}` shape. No data migration runs in either direction.
 
 ## Reconsider when
 
 - The measured disagreement rate on held-out fixtures stays below a threshold the reviewer accepts, and a second signal becomes redundant.
 - Contradiction stops being a reliable signal (its own ADR would own that).
 - A schema version bump is proposed for unrelated reasons — then the optional fields can be made required in that version, not before.
+- Any proposal to make `claims.verified` purgeable, or to split the ensemble audit into its own retention class — that is a separate ADR.
 
 ## Red half (today's tip must fail)
 
-- `node --import tsx --test packages/core/test/verifier-ensemble.test.ts` → today `MODULE_NOT_FOUND` (the file does not exist); after: green, with one named sub-test per AC.
-- `node --import tsx --test packages/core/test/fixtures.test.ts` → today no `valid-with-ensemble` fixture; after: the valid fixture validates and the invalid one is rejected on `verifier_version` type.
+- `node --import tsx --test packages/core/test/verifier-ensemble.test.ts` → today `MODULE_NOT_FOUND` (the file does not exist); after: green, with one named sub-test per D1–D4 case, including a 4,001-character span that stays `supported` with `span_truncated: true`, and a model transport error that abstains while a model `supported:false` still demotes.
+- `node --import tsx --test packages/core/test/fixtures.test.ts` → today no `valid-with-ensemble` fixture; after: the valid fixture validates, and the invalid one is rejected on `verifier_signals` type.
+- `node --import tsx --test packages/store/test/transaction.test.ts` → today `claims.verified` is asserted only on `{claims: number}`; after: the same event carries the optional `ensemble` array and no second event type is appended.
