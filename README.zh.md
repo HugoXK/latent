@@ -178,6 +178,7 @@ export LATENT_DB_PATH=/tmp/latent-demo.sqlite
 pnpm latent capture "用土壤菌群做重金属现场检测，但读出还不清楚"
 pnpm latent develop <fragment-id>
 pnpm latent ask <idea-id>                    # 下一个期望信息增益最高的问题
+pnpm latent interview <idea-id>              # 逐题问完剩余约束，每条答案立即保存
 pnpm latent answer <idea-id> lab.bsl 1       # 回答一个 blocking 约束
 pnpm latent constraints <idea-id>            # 还有哪些未知或 blocking
 pnpm latent confirm <idea-id> --all          # 人的决定，写入审计

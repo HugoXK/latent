@@ -1,0 +1,417 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Store } from "@latent/store";
+import { TemplateReconstructor } from "@latent/adapters";
+import { igem } from "@latent/vertical-igem";
+import {
+  ConstraintAnswerError,
+  createConstraintState,
+  setConstraintVariable,
+  questionKind,
+} from "@latent/core";
+import type { ConstraintView, Idea, QuestionDefinition } from "@latent/core";
+import { createApplication } from "@latent/core";
+import {
+  parseInterviewAnswer,
+  runInterview,
+} from "../src/interview.js";
+import type { InterviewIO } from "../src/interview.js";
+
+/**
+ * #189: `latent interview` asks the remaining questions in one sitting. The
+ * loop is tested with an injected IO so the resume, the `q` pause, the refusal
+ * and the completion line are all observed without a TTY; the process tests
+ * below cover the two boundary behaviours a terminal cannot fake.
+ */
+
+const root = fileURLToPath(new URL("../../..", import.meta.url));
+const cli = join(root, "apps/cli/src/index.ts");
+const dir = mkdtempSync(join(tmpdir(), "latent-interview-"));
+const NOW = "2026-12-04T00:00:00.000Z";
+
+function run(args: string[], dbPath = join(dir, "interview.sqlite")) {
+  return spawnSync(process.execPath, ["--import", "tsx", cli, ...args], {
+    cwd: root,
+    env: { ...process.env, LATENT_DB_PATH: dbPath, LATENT_NOW: NOW },
+    encoding: "utf8",
+  });
+}
+
+function idea(id: string): Idea {
+  return {
+    id,
+    version: 1,
+    title: `title for ${id}`,
+    one_liner: "one line",
+    status: "developed" as const,
+    hypotheses: [
+      {
+        id: "hyp_aaaaaaaa",
+        variant: "conservative" as const,
+        statement: "do the thing",
+        confidence: 0.4,
+        confidence_basis: "C",
+      },
+    ],
+    assumptions: [],
+    claims: [],
+    schema_version: "1.0.0",
+  };
+}
+
+/** A fresh idea, so every applicable question is still open. */
+function seedOpen(dbPath: string, id = "idea_interview0"): string {
+  const store = new Store(dbPath);
+  try {
+    store.putIdea(idea(id));
+  } finally {
+    store.close();
+  }
+  return id;
+}
+
+/** An idea whose every question was answered, so the interview is complete. */
+function seedComplete(dbPath: string, id = "idea_complete00"): string {
+  const store = new Store(dbPath);
+  try {
+    store.putIdea(idea(id));
+    let state = createConstraintState("igem", igem.questions);
+    for (const question of igem.questions) {
+      const value =
+        questionKind(question) === "text"
+          ? "a candidate"
+          : (question.options[0]?.value ?? "x");
+      state = setConstraintVariable(state, question.variable, value, "user", 1, NOW);
+    }
+    store.putConstraintState(id, state);
+  } finally {
+    store.close();
+  }
+  return id;
+}
+
+const DEFAULT_ORDER = [
+  "team.wet",
+  "budget.total",
+  "lab.readers",
+  "lab.equipment",
+  "candidate.a",
+];
+
+function scriptedApp(answers: string[], order: string[] = DEFAULT_ORDER) {
+  const asked: string[] = [];
+  let queue = [...answers];
+  const questions: Record<string, QuestionDefinition> = {
+    "team.wet": {
+      id: "q.team.wet",
+      variable: "team.wet",
+      prompt: "Wet lab?",
+      kind: "boolean",
+      options: [],
+    },
+    "budget.total": {
+      id: "q.budget.total",
+      variable: "budget.total",
+      prompt: "Budget?",
+      kind: "number",
+      min: 100,
+      max: 5000,
+      options: [],
+    },
+    "lab.readers": {
+      id: "q.lab.readers",
+      variable: "lab.readers",
+      prompt: "Reader?",
+      options: [
+        { value: "plate_reader", label: "Plate reader" },
+        { value: "hplc", label: "HPLC" },
+      ],
+    },
+    "lab.equipment": {
+      id: "q.lab.equipment",
+      variable: "lab.equipment",
+      prompt: "Equipment?",
+      kind: "multi",
+      options: [
+        { value: "plate_reader", label: "Plate reader" },
+        { value: "hplc", label: "HPLC" },
+      ],
+    },
+    "candidate.a": {
+      id: "q.candidate.a",
+      variable: "candidate.a",
+      prompt: "Candidate?",
+      kind: "text",
+      options: [],
+    },
+  };
+  const app = {
+    answered: [] as Array<{ variable: string; value: unknown }>,
+    nextQuestion(): ConstraintView {
+      const variable = order[app.answered.length];
+      const question = variable ? questions[variable]! : null;
+      let state = createConstraintState("test", order.map((name) => questions[name]!));
+      for (const entry of app.answered) {
+        state = setConstraintVariable(
+          state,
+          entry.variable,
+          entry.value,
+          "user",
+          1,
+          NOW,
+        );
+      }
+      return {
+        idea_id: "idea_interview0",
+        ready: question === null,
+        blocking: [],
+        question,
+        state,
+        priors: [],
+      } as unknown as ConstraintView;
+    },
+    answerConstraint(
+      _ideaId: string,
+      variable: string,
+      value: unknown,
+    ): unknown {
+      app.answered.push({ variable, value });
+      return value;
+    },
+  };
+  const io: InterviewIO = {
+    async ask(prompt: string): Promise<string> {
+      asked.push(prompt);
+      const next = queue.shift();
+      if (next === undefined) throw new Error("asked past the scripted answers");
+      return next;
+    },
+    say() {},
+  };
+  return { app, io, asked };
+}
+
+test("interview: each line becomes the typed answer the question kind expects", async () => {
+  const { app, io, asked } = scriptedApp([
+    "yes",
+    "2500",
+    "plate reader",
+    "plate_reader, hplc",
+    "soil biosensor",
+  ]);
+  const code = await runInterview("idea_interview0", app, io);
+  assert.equal(code, 0);
+  assert.deepEqual(app.answered, [
+    { variable: "team.wet", value: true },
+    { variable: "budget.total", value: 2500 },
+    { variable: "lab.readers", value: "plate_reader" },
+    { variable: "lab.equipment", value: ["plate_reader", "hplc"] },
+    { variable: "candidate.a", value: "soil biosensor" },
+  ]);
+  // The prompt carries the position and the hint, so the reader knows what is
+  // acceptable before typing.
+  assert.equal(asked.length, 5);
+  assert.match(asked[0]!, /^\[1\/5\] Wet lab\? \(y\/n\) $/);
+  assert.match(asked[1]!, /\(number 100\.\.5000\)/);
+  assert.match(asked[2]!, /\(pick one\)/);
+  assert.match(asked[3]!, /\(comma-separated\)/);
+  assert.match(asked[4]!, /\(text\)/);
+});
+
+test("interview: a refusal is reported and the same question is asked again", async () => {
+  const lines: string[] = [];
+  const { app, io } = scriptedApp(["yes"], ["team.wet"]);
+  io.say = (line) => lines.push(line);
+  // Replace the script with a bad first answer, then a good one; only one
+  // question is consumed so the loop must not skip past it.
+  let calls = 0;
+  io.ask = async () => (calls++ === 0 ? "maybe" : "yes");
+  const code = await runInterview("idea_interview0", app, io);
+  assert.equal(code, 0);
+  assert.ok(lines.some((line) => line.startsWith("not recorded: team.wet")));
+  assert.deepEqual(app.answered[0], { variable: "team.wet", value: true });
+});
+
+test("interview: q stops at the question, and the answers already given stay", async () => {
+  const { app, io } = scriptedApp(["yes", "q"]);
+  const lines: string[] = [];
+  io.say = (line) => lines.push(line);
+  const code = await runInterview("idea_interview0", app, io);
+  assert.equal(code, 0);
+  assert.deepEqual(app.answered, [{ variable: "team.wet", value: true }]);
+  assert.equal(lines.at(-1), "interview paused; answers so far are saved");
+});
+
+test("interview: once the last question is answered it says so and stops", async () => {
+  const { app, io } = scriptedApp([
+    "yes",
+    "2500",
+    "plate_reader",
+    "plate_reader",
+    "a candidate",
+  ]);
+  const lines: string[] = [];
+  io.say = (line) => lines.push(line);
+  const code = await runInterview("idea_interview0", app, io);
+  assert.equal(code, 0);
+  assert.equal(lines.at(-1), "interview complete: 0 questions remaining");
+});
+
+test("interview: parsing refuses what it cannot type, with the variable named", () => {
+  const boolean = {
+    id: "q.team.wet",
+    variable: "team.wet",
+    prompt: "Wet lab?",
+    kind: "boolean" as const,
+    options: [],
+  };
+  const numeric = {
+    id: "q.budget.total",
+    variable: "budget.total",
+    prompt: "Budget?",
+    kind: "number" as const,
+    options: [],
+  };
+  assert.equal(parseInterviewAnswer(boolean, "Y"), true);
+  assert.equal(parseInterviewAnswer(boolean, "NO"), false);
+  assert.equal(parseInterviewAnswer(numeric, "12.5"), 12.5);
+  for (const [question, raw] of [
+    [boolean, "maybe"],
+    [boolean, ""],
+    [numeric, "abc"],
+    [numeric, ""],
+  ] as const) {
+    assert.throws(
+      () => parseInterviewAnswer(question, raw),
+      (error: unknown) =>
+        error instanceof ConstraintAnswerError &&
+        error.variable === question.variable,
+      `${question.variable} ${JSON.stringify(raw)}`,
+    );
+  }
+});
+
+/** A real application over igem, with the IO that answers everything. */
+function igemHarness() {
+  const dbPath = join(dir, `loop-${Math.random().toString(36).slice(2)}.sqlite`);
+  const store = new Store(dbPath);
+  const app = createApplication({
+    store,
+    reconstructor: new TemplateReconstructor(),
+    vertical: igem,
+  });
+  const fragment = app.capture("soil biosensor for heavy metals");
+  return { store, app, fragment, dbPath };
+}
+
+test("interview: the real loop persists every answer, so a second run is complete", async () => {
+  const { store, app, fragment, dbPath } = igemHarness();
+  try {
+    const developed = await app.develop(fragment.id);
+    let last: QuestionDefinition | null = null;
+    let prompts = 0;
+    const io: InterviewIO = {
+      async ask(prompt) {
+        prompts += 1;
+        assert.match(prompt, /^\[\d+\/\d+\] /);
+        last = app.nextQuestion(developed.idea.id).question;
+        assert.ok(last);
+        const kind = questionKind(last);
+        if (kind === "multi") return String(last.options[0]!.value);
+        if (kind === "text") return "soil biosensor";
+        if (kind === "boolean") return "y";
+        if (kind === "number") return String(last.min ?? 1);
+        return String(last.options[0]!.value);
+      },
+      say() {},
+    };
+    const code = await runInterview(developed.idea.id, app, io);
+    assert.equal(code, 0);
+    assert.ok(prompts > 0, "the loop must ask at least one question");
+
+    const state = store.getConstraintState(developed.idea.id);
+    for (const question of igem.questions) {
+      const answered = state?.variables[question.variable];
+      if (answered === undefined) continue;
+      assert.equal(typeof answered.confidence, "number");
+    }
+    assert.equal(app.nextQuestion(developed.idea.id).question, null);
+
+    let secondPrompts = 0;
+    const second: InterviewIO = {
+      async ask() {
+        secondPrompts += 1;
+        return "should not be asked";
+      },
+      say() {},
+    };
+    assert.equal(await runInterview(developed.idea.id, app, second), 0);
+    assert.equal(secondPrompts, 0, "a resumed interview asks nothing");
+  } finally {
+    store.close();
+    rmSync(dbPath, { force: true });
+  }
+});
+
+test("interview: a finished idea exits 0 outside a TTY and says it is complete", () => {
+  const dbPath = join(dir, "complete.sqlite");
+  const id = seedComplete(dbPath);
+  const res = run(["interview", id], dbPath);
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(res.stdout.trim(), "interview complete: 0 questions remaining");
+
+  const json = run(["interview", id, "--json"], dbPath);
+  assert.equal(json.status, 0, json.stderr);
+  const envelope = JSON.parse(json.stdout) as {
+    ok: boolean;
+    command: string;
+    data: { idea_id: string; remaining: number; complete: boolean };
+  };
+  assert.equal(envelope.ok, true);
+  assert.equal(envelope.command, "interview");
+  assert.equal(envelope.data.idea_id, id);
+  assert.equal(envelope.data.remaining, 0);
+  assert.equal(envelope.data.complete, true);
+});
+
+test("interview: an open idea refuses without a TTY, with an empty stdout", () => {
+  const dbPath = join(dir, "open.sqlite");
+  const id = seedOpen(dbPath);
+  const res = run(["interview", id, "--json"], dbPath);
+  assert.equal(res.status, 1, res.stderr);
+  assert.equal(res.stdout, "");
+  const envelope = JSON.parse(res.stderr) as {
+    ok: boolean;
+    command: string;
+    error: { code: string; message: string };
+  };
+  assert.equal(envelope.ok, false);
+  assert.equal(envelope.command, "interview");
+  assert.equal(envelope.error.code, "NEEDS_TTY");
+  assert.match(envelope.error.message, /latent answer/);
+});
+
+test("interview: a missing or unknown idea is a refusal, not a prompt", () => {
+  const dbPath = join(dir, "missing.sqlite");
+  seedOpen(dbPath, "idea_present0");
+  const missing = run(["interview"], dbPath);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /USAGE: latent interview <idea-id>/);
+
+  const unknown = run(["interview", "idea_nope0000", "--json"], dbPath);
+  assert.equal(unknown.status, 2, unknown.stderr);
+  assert.equal(unknown.stdout, "");
+  const envelope = JSON.parse(unknown.stderr) as {
+    error: { code: string };
+  };
+  assert.equal(envelope.error.code, "NOT_FOUND");
+});
+
+test.after(() => {
+  rmSync(dir, { recursive: true, force: true });
+});

@@ -495,6 +495,58 @@ function renderQuestion(question, blocking, constraint) {
     return;
   }
 
+  if (kind === "boolean") {
+    const options = el("div", { class: "options" });
+    for (const entry of [
+      { label: "Yes", value: true },
+      { label: "No", value: false },
+    ]) {
+      options.append(el("button", {
+        type: "button",
+        class: "option",
+        text: entry.label,
+        onclick: () => answer(question.variable, entry.value),
+      }));
+    }
+    box.append(options);
+    return;
+  }
+
+  if (kind === "number") {
+    const input = el("input", { type: "number", "aria-label": question.prompt, placeholder: "a number" });
+    // Mirror the server bounds so the browser refuses an out-of-range value
+    // before the round trip; the server still validates it.
+    if (question.min !== undefined) input.min = String(question.min);
+    if (question.max !== undefined) input.max = String(question.max);
+    const submit = el("button", {
+      type: "button",
+      text: "Record",
+      onclick: () => {
+        const raw = input.value.trim();
+        if (!raw) return input.focus();
+        const value = Number(raw);
+        if (!Number.isFinite(value)) {
+          stageNote("Answer must be a number.", { error: true });
+          return input.focus();
+        }
+        if (question.min !== undefined && value < question.min) {
+          stageNote(`Answer must be at least ${question.min}.`, { error: true });
+          return input.focus();
+        }
+        if (question.max !== undefined && value > question.max) {
+          stageNote(`Answer must be at most ${question.max}.`, { error: true });
+          return input.focus();
+        }
+        answer(question.variable, value, submit);
+      },
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") submit.click();
+    });
+    box.append(el("div", { class: "answer-text" }, input, submit));
+    return;
+  }
+
   if (kind === "multi") {
     const chosen = new Set();
     const options = el("div", { class: "options" });
