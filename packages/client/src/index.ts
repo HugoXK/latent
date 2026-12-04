@@ -135,6 +135,9 @@ export interface ClientOperation {
 export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "health", method: "get", path: "/healthz" },
   { operationId: "ready", method: "get", path: "/readyz" },
+  // #205: text, not JSON — listed so the spec/client parity test keeps both
+  // sides honest, and read with `text()` rather than the JSON helper.
+  { operationId: "metrics", method: "get", path: "/metrics" },
   { operationId: "listFragments", method: "get", path: "/v1/fragments" },
   { operationId: "captureFragment", method: "post", path: "/v1/fragments" },
   { operationId: "getFragment", method: "get", path: "/v1/fragments/{id}" },

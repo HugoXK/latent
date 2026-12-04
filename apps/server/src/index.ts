@@ -24,11 +24,26 @@ import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import type { Reconstructor } from "@latent/core";
+import { createMetrics } from "./metrics.js";
+import type { Metrics } from "./metrics.js";
+import { runWithTrace, traceAwareStore, traceIdFrom } from "./trace.js";
+import { loggerOptions, resolveLogLevel } from "./logging.js";
+import type { LogSink } from "./logging.js";
+import type { FastifyServerOptions } from "fastify";
+
+/** Set by the `onRequest` hook; never absent for a request the app served. */
+const traceIdOf = (req: unknown): string => (req as { traceId?: string }).traceId ?? "";
 
 export interface ServerOptions {
   store: Store;
   logger?: boolean;
   reconstructor?: Reconstructor;
+  /** Injected so a test can read the registry it served from. */
+  metrics?: Metrics;
+  /** Label for `model_calls_total`; the reconstructor does not expose one. */
+  modelProvider?: string;
+  /** Test seam: collect the log lines this server writes. */
+  logStream?: LogSink;
 }
 
 // #345: the served version is read from the root `package.json` instead of a
@@ -135,10 +150,37 @@ function statusFrom(raw: unknown): IdeaStatus | undefined {
 }
 
 export function buildServer(options: ServerOptions): FastifyInstance {
-  const app = Fastify({ logger: options.logger ?? false });
+  // #205 AC4: resolved even when logging is off, so a typo in
+  // LATENT_LOG_LEVEL fails at startup instead of at the first log line.
+  const logLevel = resolveLogLevel(process.env.LATENT_LOG_LEVEL);
+  const logger: FastifyServerOptions["logger"] =
+    options.logger === true
+      ? (loggerOptions(logLevel, options.logStream) as FastifyServerOptions["logger"])
+      : false;
+  const app = Fastify({ logger });
   const { store } = options;
-  const reconstructor = options.reconstructor ?? new TemplateReconstructor();
-  const service = createApplication({ store, reconstructor, vertical: igem });
+  const metrics = options.metrics ?? createMetrics();
+  const provider = options.modelProvider ?? "template";
+  const base = options.reconstructor ?? new TemplateReconstructor();
+  // #205 AC1: count the model boundary the server actually calls, so
+  // `model_calls_total` cannot drift from the code path that makes the call.
+  const reconstructor: Reconstructor = {
+    async reconstruct(input) {
+      try {
+        const output = await base.reconstruct(input);
+        metrics.modelCall(provider, "ok");
+        return output;
+      } catch (error) {
+        metrics.modelCall(provider, "error");
+        throw error;
+      }
+    },
+  };
+  const service = createApplication({
+    store: traceAwareStore(store),
+    reconstructor,
+    vertical: igem,
+  });
 
   // #172: the corpus this server answers from is the store's own fragments and
   // claims, read once per server and never written to disk — a persistent index
@@ -158,6 +200,28 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     retrievalIndex = { index: built.index, truncated: built.truncated };
     return retrievalIndex;
   };
+
+  // #205 AC1: aggregates only — no fragment, claim or key ever reaches this
+  // body, so the endpoint needs no auth. `onResponse` skips it: a scrape that
+  // counts itself makes every reading depend on how often it is read.
+  app.get("/metrics", async (_req, reply) =>
+    reply.type("text/plain; version=0.0.4; charset=utf-8").send(metrics.render()),
+  );
+
+  app.addHook("onRequest", async (req, reply) => {
+    (req as unknown as { startedAtNs?: bigint }).startedAtNs = process.hrtime.bigint();
+    const traceId = traceIdFrom(req.headers["x-request-id"]);
+    (req as unknown as { traceId?: string }).traceId = traceId;
+    reply.header("x-request-id", traceId);
+  });
+  app.addHook("onResponse", async (req, reply) => {
+    const route = req.routeOptions?.url ?? "unmatched";
+    if (route === "/metrics") return;
+    const startedAtNs = (req as unknown as { startedAtNs?: bigint }).startedAtNs;
+    const durationMs =
+      startedAtNs === undefined ? 0 : Number(process.hrtime.bigint() - startedAtNs) / 1e6;
+    metrics.httpRequest(route, reply.statusCode, durationMs);
+  });
 
   app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
   app.get("/readyz", async () => ({ status: "ok", counts: service.counts() }));
@@ -197,6 +261,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const body = req.body as { query?: unknown; minScore?: unknown } | null;
     const query = typeof body?.query === "string" ? body.query.trim() : "";
     if (query === "") {
+      metrics.retrievalSearch("invalid");
       return reply
         .code(400)
         .send({ error: { code: "INVALID_QUERY", message: "query is required" } });
@@ -223,6 +288,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
     const { index, truncated } = await retrieval();
     if (!index) {
+      metrics.retrievalSearch("empty");
       return {
         hits: [],
         weak: [],
@@ -235,6 +301,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       text: query,
       ...(minScore === undefined ? {} : { minScore }),
     });
+    metrics.retrievalSearch(evidence.hits.length > 0 ? "hit" : "empty");
     return {
       hits: evidence.hits,
       weak: evidence.weak,
@@ -323,10 +390,13 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         error: { code: "UNKNOWN_VERTICAL", message: `unknown vertical: ${vertical}` },
       });
     }
+    const fragmentId = body.fragment_id;
     try {
-      const result = await service.develop(body.fragment_id, {
-        teamBsl: body.bsl,
-      });
+      const result = await runWithTrace(traceIdOf(req), () =>
+        service.develop(fragmentId, {
+          teamBsl: body.bsl,
+        }),
+      );
       return reply
         .code(201)
         .send({ idea: result.idea, claims: result.claims, gates: result.gates });
