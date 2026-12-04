@@ -25,8 +25,14 @@ const DEFAULT_BINS = 5;
 const LOW_SAMPLE = 5;
 
 export interface CalibrationRecord {
-  /** The idea the prediction was about; one idea contributes one observation. */
+  /** The idea the prediction was about. */
   idea_id: string;
+  /**
+   * The answered variable the confidence belongs to. One idea contributes one
+   * record per answered variable, so dedupe keys on `(idea_id, variable)`; an
+   * idea-level record leaves it undefined and dedupes by idea alone.
+   */
+  variable?: string;
   /** The confidence the brief published, in `[0, 1]`. */
   confidence: number;
   /** Whether the decision was realised. */
@@ -101,6 +107,10 @@ function dateValue(value: string | null | undefined): number | null {
  * The returned order is stable: sorted by `idea_id`, so bins and the Brier score
  * do not depend on the caller's iteration order.
  */
+function recordKey(record: CalibrationRecord): string {
+  return `${record.idea_id}\u0000${record.variable ?? ""}`;
+}
+
 function counted(records: readonly CalibrationRecord[]): {
   kept: CalibrationRecord[];
   excluded_backdated: number;
@@ -123,16 +133,17 @@ function counted(records: readonly CalibrationRecord[]): {
       excluded += 1;
       continue;
     }
-    const existing = firstDecision.get(record.idea_id);
+    const key = recordKey(record);
+    const existing = firstDecision.get(key);
     if (!existing) {
-      firstDecision.set(record.idea_id, record);
+      firstDecision.set(key, record);
       continue;
     }
     const existingAt = dateValue(existing.decided_at) ?? Number.POSITIVE_INFINITY;
-    if (decidedAt < existingAt) firstDecision.set(record.idea_id, record);
+    if (decidedAt < existingAt) firstDecision.set(key, record);
   }
   const kept = [...firstDecision.values()].sort((a, b) =>
-    a.idea_id.localeCompare(b.idea_id),
+    recordKey(a).localeCompare(recordKey(b)),
   );
   return { kept, excluded_backdated: excluded };
 }
@@ -199,4 +210,76 @@ export function calibration(
     brier,
     bins: reliabilityBins(kept, options.bins ?? DEFAULT_BINS),
   };
+}
+
+/**
+ * Expand persisted outcomes into calibration records.
+ *
+ * The confidence a project actually committed to lives on the answered
+ * constraint variable (`ConstraintVariable.confidence`), not on the outcome row:
+ * `outcome.schema.json` has no confidence field, and adding one would be a
+ * schema change the card rules out. So one idea with a realised outcome and `k`
+ * answered variables contributes `k` records — the same expansion
+ * `observationsFromOutcomes` performs, which is why AC5's counts agree.
+ *
+ * Dedupe happens on the outcome side first: the first decision per idea wins, so
+ * three outcomes for one idea still contribute one record per variable.
+ */
+export function calibrationFromOutcomes(
+  outcomes: readonly {
+    idea_id: string;
+    realised_success?: boolean;
+    decided_at?: string | null;
+  }[],
+  states: ReadonlyMap<
+    string,
+    {
+      variables: Record<string, { confidence: number; updated_at?: string | null }>;
+      updated_at?: string | null;
+    }
+  >,
+  options: { bins?: number } = {},
+): CalibrationReport {
+  const firstOutcome = new Map<string, (typeof outcomes)[number]>();
+  for (const outcome of outcomes) {
+    const existing = firstOutcome.get(outcome.idea_id);
+    if (!existing) {
+      firstOutcome.set(outcome.idea_id, outcome);
+      continue;
+    }
+    const existingAt = dateValue(existing.decided_at) ?? Number.POSITIVE_INFINITY;
+    const nextAt = dateValue(outcome.decided_at) ?? Number.POSITIVE_INFINITY;
+    if (nextAt < existingAt) firstOutcome.set(outcome.idea_id, outcome);
+  }
+
+  const records: CalibrationRecord[] = [];
+  let skipped = 0;
+  for (const [ideaId, outcome] of [...firstOutcome.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    const state = states.get(ideaId);
+    if (!state) {
+      skipped += 1;
+      continue;
+    }
+    // An outcome without `realised_success` is not a labelled example: counting
+    // it as a failure would make every unresolved idea look mis-calibrated.
+    if (typeof outcome.realised_success !== "boolean") {
+      skipped += 1;
+      continue;
+    }
+    for (const [variable, value] of Object.entries(state.variables)) {
+      void variable;
+      records.push({
+        idea_id: ideaId,
+        variable,
+        confidence: value.confidence,
+        success: outcome.realised_success,
+        decided_at: outcome.decided_at ?? null,
+        predicted_at: value.updated_at ?? state.updated_at ?? null,
+      });
+    }
+  }
+  const report = calibration(records, options);
+  return { ...report, excluded_backdated: report.excluded_backdated + skipped };
 }

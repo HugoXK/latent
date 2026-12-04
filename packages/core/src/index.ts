@@ -27,4 +27,5 @@ export * from "./develop.js";
 export * from "./memory.js";
 export * from "./resurfacing.js";
 export * from "./priors.js";
+export * from "./calibration.js";
 export * from "./application.js";

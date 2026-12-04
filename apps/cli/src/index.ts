@@ -26,8 +26,10 @@ import {
   renderSpecMarkdown,
   runReplayCase,
   validateReplayCase,
+  calibrationFromOutcomes,
 } from "@latent/core";
 import type {
+  CalibrationReport,
   Claim,
   Idea,
   MemoryNodeType,
@@ -148,6 +150,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   eval: [],
   "eval validate": [],
   "eval replay": ["format", "cases", "out"],
+  "eval calibration": ["format"],
   novelty: [],
   "novelty check": ["prior", "blast", "format"],
   ops: ["url"],
@@ -451,6 +454,34 @@ function parseAnswerValues(
   return parseOptionValue(question, raw);
 }
 
+
+/**
+ * The markdown half of `latent eval calibration` (#196). It prints the counts
+ * and the table a reliability diagram would show, and names the excluded rows
+ * next to the number that used them — a reader must not have to subtract.
+ */
+function renderCalibrationMarkdown(report: CalibrationReport): string {
+  const lines = [
+    "# Calibration",
+    "",
+    `- observations: ${report.n}`,
+    `- excluded (backdated or unlabelled): ${report.excluded_backdated}`,
+    `- brier: ${report.brier.toFixed(3)}`,
+    "",
+  ];
+  if (report.bins.length === 0) {
+    lines.push("No labelled observation: a bin with no outcome is not evidence.");
+    return `${lines.join("\n")}\n`;
+  }
+  lines.push("| confidence | observed | n | 95% interval |", "|---|---|---|---|");
+  for (const bin of report.bins) {
+    const interval = `${bin.ci[0].toFixed(3)}–${bin.ci[1].toFixed(3)}`;
+    lines.push(
+      `| ${bin.confidence.toFixed(3)} | ${bin.observed.toFixed(3)} | ${bin.n} | ${interval}${bin.low_sample ? " (low sample)" : ""} |`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
 
 interface ReplayMiss {
   case_id: string;
@@ -968,6 +999,44 @@ async function main(): Promise<number> {
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
           "latent eval <validate|replay> <file> | latent eval replay --cases <dir>";
+        if (sub === "calibration") {
+          // `latent eval calibration [--format json|md]` (#196). It reads the
+          // store, not a file: the outcomes and the answered variables are
+          // already persisted, and a file argument here would be a second,
+          // hand-built source of truth for the same numbers.
+          if (file !== undefined || casesDir !== undefined) {
+            throw new CliError("latent eval calibration [--format json|md]");
+          }
+          if (format !== undefined && !["md", "json"].includes(format)) {
+            throw new CliError(
+              `--format must be one of md, json, got "${format}"`,
+            );
+          }
+          const store = openStore();
+          const states = new Map<
+            string,
+            { variables: Record<string, { confidence: number; updated_at?: string | null }>; updated_at?: string | null }
+          >();
+          const outcomes: Array<{ idea_id: string; realised_success?: boolean; decided_at?: string | null }> = [];
+          for (const idea of store.listIdeas()) {
+            const state = store.getConstraintState(idea.id);
+            if (state) states.set(idea.id, state);
+            for (const outcome of store.readOutcomes(idea.id)) {
+              outcomes.push({
+                idea_id: outcome.idea_id,
+                realised_success: outcome.realised_success,
+                decided_at: outcome.decided_at ?? null,
+              });
+            }
+          }
+          const report = calibrationFromOutcomes(outcomes, states);
+          if (format === "md") {
+            process.stdout.write(renderCalibrationMarkdown(report));
+          } else {
+            print(report);
+          }
+          return 0;
+        }
         if (sub !== "validate" && sub !== "replay") {
           throw new CliError(evalUsage);
         }

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calibration, wilsonInterval } from "../src/calibration.js";
+import { calibration, calibrationFromOutcomes, wilsonInterval } from "../src/calibration.js";
+import { observationsFromOutcomes } from "../src/priors.js";
 import type { CalibrationRecord } from "../src/calibration.js";
 
 function record(
@@ -109,4 +110,84 @@ test("a confidence outside [0,1] is rejected, not clamped", () => {
     () => calibration([record("idea_a", 1.2, true)]),
     (error: unknown) => (error as Error).message.includes("confidence"),
   );
+});
+
+function state(
+  variables: Record<string, { confidence: number; updated_at?: string }>,
+  updatedAt = "2026-11-19T00:00:00.000Z",
+) {
+  return { variables, updated_at: updatedAt };
+}
+
+test("an answered variable is the unit: one idea with k answers is k records", () => {
+  const report = calibrationFromOutcomes(
+    [{ idea_id: "idea_a", realised_success: true, decided_at: "2026-11-20T00:00:00.000Z" }],
+    new Map([
+      [
+        "idea_a",
+        state({
+          budget: { confidence: 0.9 },
+          team: { confidence: 0.5 },
+        }),
+      ],
+    ]),
+  );
+  assert.equal(report.n, 2);
+  assert.deepEqual(
+    report.bins.map((bin) => bin.n),
+    [1, 1],
+  );
+});
+
+test("three outcomes for one idea against one answer is one record", () => {
+  const report = calibrationFromOutcomes(
+    [
+      { idea_id: "idea_a", realised_success: true, decided_at: "2026-11-20T00:00:00.000Z" },
+      { idea_id: "idea_a", realised_success: false, decided_at: "2026-11-21T00:00:00.000Z" },
+      { idea_id: "idea_a", realised_success: false, decided_at: "2026-11-22T00:00:00.000Z" },
+    ],
+    new Map([["idea_a", state({ budget: { confidence: 0.9 } })]]),
+  );
+  assert.equal(report.n, 1);
+  assert.equal(report.bins[0]?.observed, 1);
+});
+
+test("the adapter agrees with observationsFromOutcomes on a labelled idea", () => {
+  const outcomes = [
+    { idea_id: "idea_a", realised_success: true, decided_at: "2026-11-20T00:00:00.000Z" },
+    { idea_id: "idea_b", realised_success: false, decided_at: "2026-11-21T00:00:00.000Z" },
+  ];
+  const states = new Map([
+    ["idea_a", state({ budget: { confidence: 0.9 } })],
+    ["idea_b", state({ budget: { confidence: 0.4 } })],
+  ]);
+  const questions = [{ id: "q.budget", variable: "budget", prompt: "Budget?", blocking: true }];
+  const constraints = new Map(
+    [...states.entries()].map(([id, value]) => [
+      id,
+      {
+        version: 1,
+        vertical: "igem",
+        unknowns: [],
+        blocking_unknowns: [],
+        variables: value.variables,
+      },
+    ]),
+  );
+  const observations = observationsFromOutcomes(
+    outcomes,
+    constraints as never,
+    questions as never,
+  );
+  const report = calibrationFromOutcomes(outcomes, states);
+  assert.equal(report.n, observations.length);
+});
+
+test("an outcome without a realised_success is not counted as a failure", () => {
+  const report = calibrationFromOutcomes(
+    [{ idea_id: "idea_a", decided_at: "2026-11-20T00:00:00.000Z" }],
+    new Map([["idea_a", state({ budget: { confidence: 0.9 } })]]),
+  );
+  assert.equal(report.n, 0);
+  assert.equal(report.excluded_backdated, 1);
 });
