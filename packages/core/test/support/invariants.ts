@@ -1,5 +1,5 @@
 /**
- * The invariant ledger â€” one row per rule that must hold at every entry point
+ * The invariant ledger â€?one row per rule that must hold at every entry point
  * (core functions, the store, the HTTP API, the CLI).
  *
  * The ledger is the single source of truth. `packages/core/test/invariants.test.ts`
@@ -134,7 +134,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/store/src/index.ts:585",
       guardNeedle: "options.ownerId !== undefined",
-      caller: "apps/cli/src/index.ts:1179",
+      caller: "apps/cli/src/index.ts:1245",
       callerNeedle: "ownerFlag === undefined ? {}",
     },
     // #165 (W2-02) makes owner scoping mandatory on every read and write.

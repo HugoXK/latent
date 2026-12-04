@@ -98,6 +98,24 @@
           "blocking": {
             "type": "boolean"
           },
+          "kind": {
+            "enum": [
+              "single",
+              "multi",
+              "text",
+              "boolean",
+              "number"
+            ]
+          },
+          "allowOther": {
+            "type": "boolean"
+          },
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
           "options": {
             "type": "array",
             "items": {

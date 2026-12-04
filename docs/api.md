@@ -277,6 +277,7 @@ claim worth checking):
 latent capture <text> [--json]
 latent develop <fragment-id> [--json]
 latent ask <idea-id>                        # highest-information-gain question
+latent interview <idea-id> [--json]         # ask every remaining question in one sitting
 latent answer <idea-id> <variable> <value>  # answer a blocking constraint
 latent constraints <idea-id> [--json]       # state, blocking set, next question
 latent confirm <idea-id> <assumption-id> | --all [--refute]
@@ -297,6 +298,16 @@ latent memory delete <fragment-id> [--mark]
 latent help
 ```
 
+`latent interview` walks the same questions as `latent ask`, in gain order, and
+persists each answer as it is typed, so an interrupt or a `q` keeps what was
+already given. The prompt shows the position (`[2/5]`) and the kind's input hint;
+`boolean` takes `y`/`n`, `number` a finite value inside the question's `min`/`max`,
+`multi` a comma-separated list, `single` an option value or label. A refused
+answer prints why and re-asks the same question without advancing. With no
+questions left it prints `interview complete: 0 questions remaining` and exits
+`0`; outside a TTY an open interview refuses with `NEEDS_TTY`, because a prompt
+nobody can answer is not a success.
+
 A command not on that list is not shipped; see `## Planned` for the ones that are
 still design.
 
@@ -312,7 +323,7 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `INTERNAL` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `INTERNAL` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
@@ -374,6 +385,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"` | a human decision; `decided_by` is `human` |
 | `latent ask <idea-id> --json` | `data: {idea_id, ready, blocking, question}` | — |
 | `latent answer <idea-id> <variable> <value> --json` | `data: {idea_id, variable, value, blocking, next_question}` | — |
+| `latent interview <idea-id> --json` | `data: {idea_id, remaining, complete}` after the loop, where `remaining` is the number of unanswered constraint variables | the prompts and progress lines go to stderr so stdout is one document; an open interview without a TTY is `NEEDS_TTY`, exit `1`, empty stdout |
 | `latent constraints <idea-id> --json` | `data: {idea_id, state, blocking, next_question}` | — |
 | `latent brief <idea-id> --json` | `data` is the compiled brief | `--format md|json|html` prints that document instead |
 | `latent spec <idea-id> --json` | `data` is the compiled spec | `--format md|json` prints that document instead |
@@ -425,6 +437,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:518` |
 | `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:573` |
 | `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:685` |
+| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/interview.ts:120` |
 | `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:994` |
 | `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:987` |
 | `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:810` |

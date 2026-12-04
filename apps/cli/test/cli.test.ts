@@ -512,6 +512,14 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.equal(constraintBody.idea_id, ideaId);
     pinEnvelope("constraints");
 
+    // #189: an interview with questions left cannot succeed without a TTY, and
+    // that refusal is an envelope too, so the command is pinned here.
+    const interview = run(["interview", ideaId, "--json"]);
+    assert.equal(interview.status, 1, interview.stderr);
+    assert.equal(interview.stdout, "", "a refusal writes nothing to stdout");
+    assert.equal(failureOf(interview.stderr).error.code, "NEEDS_TTY");
+    pinEnvelope("interview");
+
     const shown = run(["show", ideaId, "--json"]);
     assert.equal(shown.status, 0, shown.stderr);
     const shownBody = dataOf<{ idea: { id: string } }>(shown.stdout, "show");

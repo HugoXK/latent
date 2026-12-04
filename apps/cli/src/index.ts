@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import {
   ApplicationNotFoundError,
   ApplicationValidationError,
@@ -55,6 +56,7 @@ import type {
   PriorArtEntry,
   SequenceHit,
 } from "@latent/novelty";
+import { interviewProgress, runInterview } from "./interview.js";
 
 // "verify" is still accepted so existing invocations parse; `brief` verifies the
 // evidence unconditionally, so the flag no longer changes the result.
@@ -86,6 +88,7 @@ type CliCode =
   | "INVALID_REPLAY_CASE"
   | "INVALID_CANDIDATE"
   | "INVALID_PRIOR"
+  | "NEEDS_TTY"
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
   | "FRAGMENT_IN_USE"
@@ -104,6 +107,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_REPLAY_CASE: 1,
   INVALID_CANDIDATE: 1,
   INVALID_PRIOR: 1,
+  NEEDS_TTY: 1,
   INTERNAL: 1,
   BIOSAFETY_BLOCKED: 1,
   FRAGMENT_IN_USE: 1,
@@ -137,6 +141,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "ledger export": ["format"],
   show: [],
   search: ["min-score"],
+  interview: [],
   eval: [],
   "eval validate": [],
   "eval replay": ["format", "cases", "out"],
@@ -518,6 +523,7 @@ Usage:
   latent develop <fragment-id>                reconstruct into hypotheses + gates
   latent develop <fragment-id> --preview      show the exact bytes a send would carry
   latent ask <idea-id>                        the next highest-information question
+  latent interview <idea-id>                  ask unanswered questions until none remain (q pauses)
   latent answer <idea-id> <var> <value>       answer one constraint (human)
   latent constraints <idea-id>                show the constraint state
   latent confirm <idea-id> <assumption-id>    confirm one assumption (human)
@@ -774,6 +780,66 @@ async function main(): Promise<number> {
           })),
         });
         return 0;
+      }
+
+      case "interview": {
+        const ideaId = positionals[0];
+        // #340: the printer adds `USAGE: `, so this literal never does.
+        if (!ideaId) throw new CliError("latent interview <idea-id>");
+        // A completed interview is a success even without a TTY: nothing needs
+        // to be typed, so refusing there would invent an error.
+        if (!app.nextQuestion(ideaId).question) {
+          if (flags.json) {
+            emit({ idea_id: ideaId, remaining: 0, complete: true });
+          } else {
+            console.log("interview complete: 0 questions remaining");
+          }
+          return 0;
+        }
+        if (process.stdin.isTTY !== true) {
+          throw new CliError(
+            "interview needs a TTY; pass the answers with `latent answer`, or run it in a terminal",
+            "NEEDS_TTY",
+          );
+        }
+        const rl = createInterface({
+          input: process.stdin,
+          // #189 review B1: `question()` writes the prompt (and echoes input in
+          // terminal mode) to this stream, so under `--json` it must be stderr —
+          // otherwise stdout is prompts followed by the envelope and
+          // `latent interview <id> --json | jq` cannot parse it.
+          output: flags.json ? process.stderr : process.stdout,
+        });
+        const onSigint = () => {
+          // Each answer is already persisted; closing the loop loses nothing.
+          console.error("interview paused; answers so far are saved");
+          rl.close();
+          process.exit(0);
+        };
+        process.once("SIGINT", onSigint);
+        try {
+          // Under `--json` the progress lines go to stderr, so stdout carries
+          // exactly one document: the closing envelope.
+          const say = flags.json
+            ? (line: string) => console.error(line)
+            : (line: string) => console.log(line);
+          const code = await runInterview(ideaId, app, {
+            ask: (prompt) => rl.question(prompt),
+            say,
+          });
+          if (flags.json) {
+            // #189 review B1: one source for both fields, so a finished run
+            // cannot say `remaining > 0` while `complete` is true.
+            emit({
+              idea_id: ideaId,
+              ...interviewProgress(app.nextQuestion(ideaId)),
+            });
+          }
+          return code;
+        } finally {
+          process.off("SIGINT", onSigint);
+          rl.close();
+        }
       }
 
       case "ask": {
