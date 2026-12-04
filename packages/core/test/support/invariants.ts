@@ -5,8 +5,9 @@
  * The ledger is the single source of truth. `packages/core/test/invariants.test.ts`
  * makes it executable:
  *
- * - every `enforcement` pair is grepped out of the tree at the line it names, so a
- *   moved or deleted guard turns the suite red instead of silently drifting;
+ * - every `enforcement` pair is grep-verified by a needle that must occur exactly
+ *   once in the file it names, so a deleted guard or a second enforcement point
+ *   turns the suite red while a guard that merely moved does not;
  * - every `enforced` row needs one public-surface rejection test per entry it
  *   names, and a missing one is reported as `missing test <id>@<entry>`;
  * - every `pending` row names the open issue that closes it and carries a feature
@@ -27,13 +28,13 @@ export type Entry = "core" | "store" | "server" | "cli";
 export const ENTRIES: readonly Entry[] = ["core", "store", "server", "cli"];
 
 export interface Enforcement {
-  /** `path:line` of the guard that refuses the bypass. */
+  /** Path of the file holding the guard that refuses the bypass. Never `path:line`. */
   guard: string;
-  /** A fragment that must be present on the guard line (the grep). */
+  /** A fragment that must occur exactly once in that file (the pin). */
   guardNeedle: string;
-  /** `path:line` of a production call site that reaches the guard. */
+  /** Path of the file holding a production call site that reaches the guard. */
   caller: string;
-  /** A fragment that must be present on the caller line (the grep). */
+  /** A fragment that must occur exactly once in that file (the pin). */
   callerNeedle: string;
 }
 
@@ -49,8 +50,11 @@ export interface Invariant {
 
 /**
  * The five P0 invariants the card names, plus the schema boundary they all rest
- * on. Line numbers are pinned deliberately: the greppability test fails when the
- * source moves, which is the reminder to re-read the guard, not to bump numbers.
+ * on. The pin is the needle, not a line number: the needle must occur exactly
+ * once in the file the row names, so a guard that moves stays green while one
+ * that is deleted or duplicated turns red. A line number is derived only when a
+ * failure message needs one, and never stored — four bumps inside one pull
+ * request (#385) were four edits that satisfied a counter and read no guard.
  */
 export const INVARIANTS: readonly Invariant[] = [
   {
@@ -58,10 +62,10 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "A hard gate is passed or waived only by a human; a model decision is refused with HUMAN_REQUIRED, and neither the API nor the CLI can name a non-human decider.",
     enforcement: {
-      guard: "packages/core/src/gates.ts:22",
-      guardNeedle: 'by !== "human"',
-      caller: "packages/core/src/application.ts:555",
-      callerNeedle: "applyGateDecision(",
+      guard: "packages/core/src/gates.ts",
+      guardNeedle: '(status === "pass" || status === "waived") && by !== "human"',
+      caller: "packages/core/src/application.ts",
+      callerNeedle: "const decided = applyGateDecision(",
     },
     status: "enforced",
     entries: ["core", "server", "cli"],
@@ -71,9 +75,9 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "A claim the verifier cannot support, including a `verified` claim with no source span, is demoted to `unsupported` and blocks the brief and the spec.",
     enforcement: {
-      guard: "packages/core/src/verifier.ts:501",
+      guard: "packages/core/src/verifier.ts",
       guardNeedle: "!result.supported",
-      caller: "packages/core/src/application.ts:618",
+      caller: "packages/core/src/application.ts",
       callerNeedle: "verifyEvidence(store.listClaims",
     },
     status: "enforced",
@@ -84,9 +88,9 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "Every primitive is validated against the canonical JSON Schema before it is accepted or stored; an invalid shape is refused, never persisted.",
     enforcement: {
-      guard: "packages/core/src/schema.ts:93",
+      guard: "packages/core/src/schema.ts",
       guardNeedle: "export function assertValid",
-      caller: "packages/store/src/index.ts:288",
+      caller: "packages/store/src/index.ts",
       callerNeedle: 'assertValid("idea", idea)',
     },
     status: "enforced",
@@ -97,9 +101,9 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "Only a gate-backed promote() may move an idea to `viable`; a failed or unknown hard gate blocks promotion.",
     enforcement: {
-      guard: "packages/core/src/gates.ts:58",
+      guard: "packages/core/src/gates.ts",
       guardNeedle: "gatesPromote",
-      caller: "packages/core/src/state.ts:7",
+      caller: "packages/core/src/state.ts",
       callerNeedle: 'verifying: ["viable"',
     },
     // #158 (W1-01) makes promote() the only gate-backed path to viable.
@@ -116,9 +120,9 @@ export const INVARIANTS: readonly Invariant[] = [
       // keeps `blocksBrief` intact and would keep this pin green if it pointed
       // there (Reviewer 1's counterexample on `#308`). `:62` dies with the
       // behaviour, and the caller shows the refusal is still named.
-      guard: "packages/core/src/ledger.ts:62",
-      guardNeedle: '"contradicted"',
-      caller: "packages/core/src/compiler.ts:57",
+      guard: "packages/core/src/ledger.ts",
+      guardNeedle: 'c.status === "contradicted"',
+      caller: "packages/core/src/compiler.ts",
       callerNeedle: "contradictedClaims(input.claims)",
     },
     // #161 (W1-04) widened `blocksBrief` and landed in 2f424378; the spec
@@ -132,9 +136,9 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "Every memory read, search and delete is scoped to one owner; omitting the owner must not cross tenants.",
     enforcement: {
-      guard: "packages/store/src/index.ts:585",
+      guard: "packages/store/src/index.ts",
       guardNeedle: "options.ownerId !== undefined",
-      caller: "apps/cli/src/index.ts:1289",
+      caller: "apps/cli/src/index.ts",
       callerNeedle: "ownerFlag === undefined ? {}",
     },
     // #165 (W2-02) makes owner scoping mandatory on every read and write.
@@ -152,16 +156,28 @@ export const REQUIRED_IDS: readonly string[] = [
   "owner-scope",
 ];
 
-export interface SourceLine {
-  path: string;
-  line: number;
+/** A stored `path:line` ref: the number is what this card removes. */
+export const STORED_LINE = /:[1-9][0-9]*$/;
+
+/** The path a ref names. A trailing `:line` is refused, never parsed. */
+export function parseRef(ref: string): string {
+  if (STORED_LINE.test(ref)) {
+    throw new Error(`a ref names a path, not a line: ${ref}`);
+  }
+  const path = ref.trim();
+  if (path === "") throw new Error("a ref names a path, not nothing");
+  return path;
 }
 
-/** Parse a `path:line` reference. */
-export function parseRef(ref: string): SourceLine {
-  const match = /^(?<path>[^:]+):(?<line>[1-9][0-9]*)$/.exec(ref);
-  if (!match?.groups) throw new Error(`not a path:line reference: ${ref}`);
-  return { path: match.groups.path as string, line: Number(match.groups.line) };
+/** Where a needle occurs: its count and the 1-based lines, derived on demand. */
+function occurrencesOf(content: string, needle: string): number[] {
+  const lines: number[] = [];
+  let index = content.indexOf(needle);
+  while (index !== -1) {
+    lines.push(content.slice(0, index).split("\n").length);
+    index = content.indexOf(needle, index + Math.max(needle.length, 1));
+  }
+  return lines;
 }
 
 export function isPending(invariant: Invariant): boolean {
@@ -246,6 +262,21 @@ export function ledgerProblems(invariants: readonly Invariant[]): string[] {
     if (isPending(invariant) && invariant.entries.length === 0) {
       problems.push(`pending row without a bypass entry ${invariant.id}`);
     }
+    for (const [role, ref, needle] of [
+      ["guard", invariant.enforcement.guard, invariant.enforcement.guardNeedle],
+      ["caller", invariant.enforcement.caller, invariant.enforcement.callerNeedle],
+    ] as const) {
+      if (STORED_LINE.test(ref)) {
+        problems.push(
+          `${invariant.id}: ${role} ${ref} carries a line number; the needle is the pin`,
+        );
+      } else if (ref.trim() === "") {
+        problems.push(`${invariant.id}: ${role} names no file`);
+      }
+      if (needle.trim() === "") {
+        problems.push(`${invariant.id}: ${role} names no needle`);
+      }
+    }
   }
   for (const id of REQUIRED_IDS) {
     if (!seen.has(id)) problems.push(`missing required invariant ${id}`);
@@ -254,8 +285,10 @@ export function ledgerProblems(invariants: readonly Invariant[]): string[] {
 }
 
 /**
- * Read the line an enforcement pair names and check the needle is on it. The
- * message names the invariant and the exact line so a moved guard is actionable.
+ * Check that an enforcement pair's needle occurs exactly once in the file it
+ * names. The needle is the pin: a guard that moves is still the same guard, while
+ * a deleted guard (0 occurrences) or a second enforcement point (>1) is red. A
+ * 1-based line is derived here for the message only — nothing stores it.
  */
 export function enforcementProblem(
   invariant: Invariant,
@@ -266,20 +299,22 @@ export function enforcementProblem(
     ["caller", invariant.enforcement.caller, invariant.enforcement.callerNeedle],
   ];
   for (const [role, ref, needle] of checks) {
-    const { path, line } = parseRef(ref);
+    const path = parseRef(ref);
+    if (needle.trim() === "") {
+      return `${invariant.id}: ${role} ${path} has no needle; the needle is the pin`;
+    }
     let content: string;
     try {
       content = readFile(path);
     } catch {
-      return `${invariant.id}: ${role} ${ref} is not a readable file`;
+      return `${invariant.id}: ${role} ${path} is not a readable file`;
     }
-    const lines = content.split("\n");
-    if (line > lines.length) {
-      return `${invariant.id}: ${role} ${ref} is past the end of the file`;
+    const lines = occurrencesOf(content, needle);
+    if (lines.length === 0) {
+      return `${invariant.id}: ${role} ${path} does not contain ${JSON.stringify(needle)} (0 occurrences)`;
     }
-    const text = lines[line - 1] ?? "";
-    if (!text.includes(needle)) {
-      return `${invariant.id}: ${role} ${ref} does not contain ${JSON.stringify(needle)} (line is ${JSON.stringify(text.trim())})`;
+    if (lines.length > 1) {
+      return `${invariant.id}: ${role} ${path} contains ${JSON.stringify(needle)} ${lines.length} times (lines ${lines.join(", ")}); the pin must name one occurrence`;
     }
   }
   return null;
@@ -306,7 +341,8 @@ export function renderInvariantsDoc(invariants: readonly Invariant[] = INVARIANT
     "public-surface rejection test per entry (`packages/core/test/invariants.test.ts`);",
     "`pending` rows pin today's bypass with a feature test and name the open issue",
     "that closes them. The guard and caller columns are grep-verified against the",
-    "source at the line they name.",
+    "source by the needle they name; a needle that occurs zero or more than once in",
+    "its file fails.",
     "",
     "| id | status | entries | guard | caller | statement |",
     "|---|---|---|---|---|---|",

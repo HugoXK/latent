@@ -62,7 +62,7 @@ test("the ledger is structurally sound", () => {
   );
 });
 
-test("every enforcement pair greps at the line it names", () => {
+test("every enforcement needle occurs exactly once in the file it names", () => {
   const problems = INVARIANTS.map((invariant) =>
     enforcementProblem(invariant, (path) => {
       try {
@@ -72,9 +72,87 @@ test("every enforcement pair greps at the line it names", () => {
       }
     }),
   ).filter((problem): problem is string => problem !== null);
-  // A `path:line` is pinned on purpose: a guard that moves must be re-read, not
-  // renumbered silently. The grep is what makes the ledger executable.
+  // The needle is the pin: a guard that moves stays green, while a deleted guard
+  // (0 occurrences) or a second enforcement point (>1) is red. No line is stored,
+  // so `#385`'s four bumps cannot go stale again.
   assert.deepEqual(problems, []);
+});
+
+test("the needle, not the line, decides whether an enforcement pair holds", () => {
+  const base = INVARIANTS[0];
+  assert.ok(base, "the ledger is not empty");
+  const files: Record<string, string> = {
+    "one.ts": "const before = 1;\nconst guard = needle;\n",
+    "moved.ts": "one\ntwo\nthree\nconst guard = needle;\n",
+    "gone.ts": "const other = 1;\n",
+    "twice.ts": "const guard = needle;\nconst guard = needle;\n",
+  };
+  const read = (path: string): string => {
+    const content = files[path];
+    if (content === undefined) throw new Error(`no such file ${path}`);
+    return content;
+  };
+  const pair = (guard: string, guardNeedle: string): Invariant => ({
+    ...base,
+    enforcement: {
+      guard,
+      guardNeedle,
+      caller: "one.ts",
+      callerNeedle: "const before",
+    },
+  });
+  const needle = "const guard = needle;";
+
+  // The same guard at line 2 and at line 4 both pass: nothing stores the line.
+  assert.equal(enforcementProblem(pair("one.ts", needle), read), null);
+  assert.equal(enforcementProblem(pair("moved.ts", needle), read), null);
+
+  // A deleted guard is red, and the message counts what it looked for.
+  assert.equal(
+    enforcementProblem(pair("gone.ts", needle), read),
+    `${base.id}: guard gone.ts does not contain ${JSON.stringify(needle)} (0 occurrences)`,
+  );
+
+  // Two occurrences are red, with both lines derived for the message.
+  assert.equal(
+    enforcementProblem(pair("twice.ts", needle), read),
+    `${base.id}: guard twice.ts contains ${JSON.stringify(needle)} 2 times (lines 1, 2); the pin must name one occurrence`,
+  );
+
+  // An unreadable file and an empty needle are distinct failures.
+  assert.equal(
+    enforcementProblem(pair("missing.ts", needle), read),
+    `${base.id}: guard missing.ts is not a readable file`,
+  );
+  assert.equal(
+    enforcementProblem(pair("one.ts", "  "), read),
+    `${base.id}: guard one.ts has no needle; the needle is the pin`,
+  );
+});
+
+test("a stored line number or a hollow ref is a ledger problem", () => {
+  const base = INVARIANTS[0];
+  assert.ok(base, "the ledger is not empty");
+  const withPair = (guard: string, guardNeedle: string): readonly Invariant[] =>
+    INVARIANTS.map((invariant) =>
+      invariant.id === base.id
+        ? {
+            ...invariant,
+            enforcement: { ...invariant.enforcement, guard, guardNeedle },
+          }
+        : invariant,
+    );
+  const problemsOf = (guard: string, guardNeedle: string): string =>
+    ledgerProblems(withPair(guard, guardNeedle)).join("\n");
+
+  assert.match(
+    problemsOf("packages/core/src/gates.ts:22", "needle"),
+    /carries a line number; the needle is the pin/,
+  );
+  assert.match(problemsOf("packages/core/src/gates.ts", "  "), /names no needle/);
+  assert.match(problemsOf("  ", "needle"), /names no file/);
+  // The same row without those defects is clean, so the problems are the ref's.
+  assert.deepEqual(ledgerProblems(withPair("packages/core/src/gates.ts", "needle")), []);
 });
 
 test("every entry point is covered by at least one row", () => {
@@ -91,9 +169,9 @@ test("a missing rejection test is reported as `missing test <id>@<entry>`", () =
       id: "hard-gate-human",
       statement: "synthetic",
       enforcement: {
-        guard: "packages/core/src/gates.ts:22",
+        guard: "packages/core/src/gates.ts",
         guardNeedle: 'by !== "human"',
-        caller: "packages/core/src/application.ts:466",
+        caller: "packages/core/src/application.ts",
         callerNeedle: "applyGateDecision(",
       },
       status: "enforced",
@@ -103,9 +181,9 @@ test("a missing rejection test is reported as `missing test <id>@<entry>`", () =
       id: "promotion",
       statement: "synthetic",
       enforcement: {
-        guard: "packages/core/src/gates.ts:58",
+        guard: "packages/core/src/gates.ts",
         guardNeedle: "gatesPromote",
-        caller: "packages/core/src/state.ts:7",
+        caller: "packages/core/src/state.ts",
         callerNeedle: 'verifying: ["viable"',
       },
       status: "pending:#158",
