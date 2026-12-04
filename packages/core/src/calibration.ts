@@ -2,7 +2,7 @@
  * Calibration v2 (#196): does the confidence we publish match what happened?
  *
  * The input is a flat list of `(prediction, outcome)` records, one per recorded
- * decision. Three口径 the caller cannot get wrong by accident:
+ * decision. Three conventions the caller cannot get wrong by accident:
  *
  * - **Dedup.** `outcomes` is append-only, so a corrected idea contributes more
  *   than one row. Calibration scores the *first* decision: the confidence the
@@ -11,9 +11,12 @@
  *   entry, so the caller's order is the tie-break and the result is stable.
  * - **Backdating.** A decision cannot precede its prediction, so a record whose
  *   `decided_at` is before `predicted_at` is counted in `excluded_backdated`
- *   and kept out of the denominator. A missing or unparseable timestamp on
- *   either side is excluded the same way: guessing a date would put a
- *   hand-entered record into the curve silently.
+ *   and kept out of the denominator. A `decided_at` that is missing or
+ *   unparseable, and a `predicted_at` that is present but unparseable, are
+ *   excluded the same way: guessing a date would put a hand-entered record into
+ *   the curve silently. A record with *no* `predicted_at` is counted, because
+ *   there is nothing to check the decision against — the guard needs a
+ *   prediction time, and its absence is not evidence of backdating.
  * - **Intervals.** Every bin carries a Wilson 95 % interval, which stays inside
  *   `[0, 1]` at small n where a normal approximation does not. Under five
  *   samples the bin is flagged `low_sample`; the interval is still reported,
@@ -58,7 +61,10 @@ export interface CalibrationBin {
 export interface CalibrationReport {
   /** Distinct ideas that count: duplicates collapsed, backdated excluded. */
   n: number;
+  /** Records dropped because a timestamp was missing, unparseable or backdated. */
   excluded_backdated: number;
+  /** Records an adapter dropped: no realised outcome, or no constraint state. */
+  excluded_unlabelled: number;
   /** Brier score over the counted records, three decimals. */
   brier: number;
   bins: CalibrationBin[];
@@ -207,6 +213,7 @@ export function calibration(
   return {
     n: kept.length,
     excluded_backdated,
+    excluded_unlabelled: 0,
     brier,
     bins: reliabilityBins(kept, options.bins ?? DEFAULT_BINS),
   };
@@ -269,7 +276,6 @@ export function calibrationFromOutcomes(
       continue;
     }
     for (const [variable, value] of Object.entries(state.variables)) {
-      void variable;
       records.push({
         idea_id: ideaId,
         variable,
@@ -281,5 +287,5 @@ export function calibrationFromOutcomes(
     }
   }
   const report = calibration(records, options);
-  return { ...report, excluded_backdated: report.excluded_backdated + skipped };
+  return { ...report, excluded_unlabelled: report.excluded_unlabelled + skipped };
 }

@@ -92,7 +92,13 @@ test("brier is rounded to three decimals", () => {
 
 test("the empty set is a report, not an error", () => {
   const report = calibration([]);
-  assert.deepEqual(report, { n: 0, excluded_backdated: 0, brier: 0, bins: [] });
+  assert.deepEqual(report, {
+    n: 0,
+    excluded_backdated: 0,
+    excluded_unlabelled: 0,
+    brier: 0,
+    bins: [],
+  });
 });
 
 test("wilson brackets a small sample without leaving [0,1]", () => {
@@ -188,6 +194,29 @@ test("an outcome without a realised_success is not counted as a failure", () => 
     [{ idea_id: "idea_a", decided_at: "2026-11-20T00:00:00.000Z" }],
     new Map([["idea_a", state({ budget: { confidence: 0.9 } })]]),
   );
+  assert.equal(report.n, 0);
+  assert.equal(report.excluded_unlabelled, 1);
+  assert.equal(report.excluded_backdated, 0);
+});
+
+test("a record with no predicted_at is counted: nothing to check it against", () => {
+  const report = calibration([
+    { idea_id: "idea_a", confidence: 0.8, success: true, decided_at: "2026-11-20T00:00:00.000Z" },
+  ]);
+  assert.equal(report.n, 1);
+  assert.equal(report.excluded_backdated, 0);
+});
+
+test("an unparseable predicted_at is excluded, not counted", () => {
+  const report = calibration([
+    {
+      idea_id: "idea_a",
+      confidence: 0.8,
+      success: true,
+      decided_at: "2026-11-20T00:00:00.000Z",
+      predicted_at: "not-a-date",
+    },
+  ]);
   assert.equal(report.n, 0);
   assert.equal(report.excluded_backdated, 1);
 });

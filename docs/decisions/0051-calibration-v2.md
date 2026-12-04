@@ -1,16 +1,17 @@
-# 0050 — Calibration measures the first decision, per answered variable
+# 0051 — Calibration measures the first decision, per answered variable
 
 - Status: proposed (T2; a PASS at the tip is the gate)
 - Date: 2026-12-05
 - Issue: #196 (Wave 6, G7)
-- Numbering: `0049` is `#205`'s observability record.
+- Numbering: `0049` is `#205`'s observability record; `0050` is `#404`'s
+gate-verdict-quality record, merged before this one.
 
 ## Context
 
 `packages/core/src/priors.ts` already turned outcomes into prior observations,
 but nothing measured whether the confidence we published matched what happened.
-The card asked for that measurement and named three口径: dedupe, backdating and
-intervals. Writing them down here matters because two of them cannot be read off
+The card asked for that measurement and named three conventions: dedupe,
+backdating and intervals. Writing them down here matters because two of them cannot be read off
 the card, and one of them contradicts an existing reader.
 
 The stored data decides the shape. `outcome.schema.json` has no confidence field
@@ -40,14 +41,16 @@ confidence, and no schema changes.
    - priors ask what the question's distribution is *now*, for which the
      correction is the better estimate.
    The two therefore disagree on `realised_success` for a corrected idea, and
-   that is recorded here rather than hidden: a future change that wants one口径
-   must change one of the two readers on purpose. Flipping calibration to
+   that is recorded here rather than hidden: a future change that wants a single
+   convention must change one of the two readers on purpose. Flipping calibration to
    newest-wins is a two-line change in `counted()`.
 
 3. **Backdating excludes, it never guesses.** A record whose `decided_at` is
-   before `predicted_at`, or either timestamp missing/unparseable while the
-   other is present, is counted in `excluded_backdated` and kept out of the
-   denominator. AC2's wording ("`decided_at` 晚于 `prediction.at`") cannot mean
+   before `predicted_at` is counted in `excluded_backdated` and kept out of the
+   denominator, as is a `decided_at` that is missing or unparseable and a
+   `predicted_at` that is present but unreadable. A record with no `predicted_at`
+   at all is counted: the guard needs a prediction time, so its absence is not
+   evidence of backdating. Both branches carry their own test. AC2's wording ("`decided_at` 晚于 `prediction.at`") cannot mean
    "later than the prediction" — every normal decision is later — so the
    exclusion is the direction that can admit a bad row: a decision that
    precedes the prediction it is supposed to calibrate.
@@ -64,9 +67,13 @@ confidence, and no schema changes.
 
 ## Consequences
 
-- `latent eval calibration --json|md` prints `{n, excluded_backdated, brier,
-  bins:[{confidence, observed, n, ci, low_sample}]}`. The markdown form prints
-  the excluded count next to `n`; a reader must not have to subtract.
+- `latent eval calibration --json|md` prints `{n, excluded_backdated,
+  excluded_unlabelled, brier, bins:[{confidence, observed, n, ci, low_sample}]}`.
+  The two exclusion counts are separate fields rather than one number with two
+  meanings: `excluded_backdated` is a timestamp problem the record itself
+  carries, `excluded_unlabelled` is an adapter drop (no realised outcome, or no
+  constraint state). The markdown form prints both next to `n`; a reader must
+  not have to subtract.
 - An outcome without `realised_success`, or one whose idea has no constraint
   state, is excluded and counted: an unlabelled record is not a failure, and
   scoring it as one would make every unresolved idea look mis-calibrated.

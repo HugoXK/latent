@@ -465,7 +465,8 @@ function renderCalibrationMarkdown(report: CalibrationReport): string {
     "# Calibration",
     "",
     `- observations: ${report.n}`,
-    `- excluded (backdated or unlabelled): ${report.excluded_backdated}`,
+    `- excluded, timestamp (backdated or unreadable): ${report.excluded_backdated}`,
+    `- excluded, unlabelled (no outcome or no constraint state): ${report.excluded_unlabelled}`,
     `- brier: ${report.brier.toFixed(3)}`,
     "",
   ];
