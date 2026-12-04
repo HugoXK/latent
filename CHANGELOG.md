@@ -839,6 +839,25 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
   `Number(true)` is `1`: an empty value became "no floor" and a bare flag became
   "floor 1". `docs/retrieval.md` and `docs/api.md` state the cap and the floor
   rule.
+- **#340** — cli: an undersupplied command no longer prints `usage:` twice (#340)
+  The failure printer writes `${code}: ${message}`, and fifteen message literals
+  already began with `usage: `, so a forgotten argument rendered
+  `USAGE: usage: latent capture <text>`. The renderer is right; the literals were
+  wrong. Each message now names the command once, and the one literal that is
+  deliberately prefixed — `PREVIEW_USAGE` — is kept as a continuation line,
+  unchanged. A new test pins the whole first stderr line for every command in the
+  table, and a source guard keeps the doubled form from returning: the cli may hold
+  exactly one `usage: ` literal, that continuation line.
+- **#341** — cli: `eval replay --format` refuses a value it cannot render (#341)
+  `--format html` printed the JSON envelope and exited `0`: the replay branch
+  switched on `md` and sent everything else to `emit()`, so a caller asking for
+  HTML silently received JSON. The flag is now checked against `md` and `json`:
+  any other value, including an empty one, is `USAGE` with exit `1` and no
+  payload. `--format md`, `--format json` and `--json` are unchanged.
+  The check guards the rendering choice, not the cost: it runs after the case is
+  read and replayed, so a missing or invalid case still reports `NOT_FOUND` or
+  `INVALID_REPLAY_CASE` first, and a bogus `--format` on a valid case exits `1`
+  with nothing emitted.
 
 ### Fixed
 
@@ -955,6 +974,20 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
   any difference in a base `test_*.py` (that is what stopped the previous head),
   and it runs a new test file at the head by design. No base gate test is touched
   by this pull request.
+- **#342** — cli: `confirm --all` refuses an assumption id instead of ignoring it (#342)
+  `latent confirm <idea> <id> --all` confirmed every assumption and exited `0`;
+  `--all` won and the id was never read, so a caller believing they confirmed one
+  assumption had in fact confirmed all of them. The combination is now `USAGE`
+  with exit `1`, refused before any write, so the idea's version and every status
+  stay as they were. `--all` alone keeps its dry-run warning, and a single id
+  still changes only that assumption.
+- **#350** — Correct ADR 0030's accept-set ledger: the up list counted multi-line runs of any
+  length but single-line ones only at exactly three backticks, so the
+  `single-line four-backtick` shape the fence scanner already reads was missing
+  from it. The rationale's "single-line fences keep the old reading" is narrowed
+  to exactly three backticks, since the old strip could not parse a four-backtick
+  single-line shape at all. A characterization test pins both variants; it is green
+  at the base tip and asserts present behaviour rather than a regression.
 
 ### Security
 
