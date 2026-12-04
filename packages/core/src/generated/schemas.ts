@@ -1,4 +1,4 @@
-// Generated from data/schemas by scripts/generate-schema-types.ts. (break)
+// Generated from data/schemas by scripts/generate-schema-types.ts.
 // Do not edit by hand. Run `pnpm schema:types`.
 
 export interface Brief {
