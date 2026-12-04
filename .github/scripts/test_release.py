@@ -38,6 +38,17 @@ class FoldTests(unittest.TestCase):
             with self.assertRaises(release.ReleaseError):
                 release.read_fragments(Path(directory))
 
+    def test_read_fragments_accepts_an_issue_slug_name(self) -> None:
+        # The board's fragments are `<issue>-<slug>.<type>.md` (159-core.changed.md)
+        # beside the older `<issue>.<type>.md`. Both name an issue; refusing the
+        # slug form meant no weekly release could fold changelog.d at all.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "159-core.changed.md").write_text("changed: x", encoding="utf-8")
+            (root / "160.fixed.md").write_text("fixed: y", encoding="utf-8")
+            fragments = release.read_fragments(root)
+            self.assertEqual([f["issue"] for f in fragments], [159, 160])
+
     def test_read_fragments_skips_readme_and_empty_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -59,6 +70,37 @@ class InsertTests(unittest.TestCase):
 
 
 class WriteTests(unittest.TestCase):
+    def test_write_moves_the_openapi_info_version_with_the_packages(self) -> None:
+        # #153: `apps/server` asserts the spec's info.version equals the root
+        # package version, so a release that moved package.json and left the
+        # spec behind made the release pull request red.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "changelog.d").mkdir()
+            (root / "changelog.d" / "9.changed.md").write_text(
+                "changed: a thing", encoding="utf-8"
+            )
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n", encoding="utf-8"
+            )
+            (root / "package.json").write_text(
+                json.dumps({"name": "root", "version": "0.2.0"}), encoding="utf-8"
+            )
+            (root / "openapi").mkdir()
+            spec = root / "openapi" / "latent.openapi.json"
+            spec.write_text(
+                json.dumps({"openapi": "3.1.0", "info": {"version": "0.2.0"}}),
+                encoding="utf-8",
+            )
+
+            _, changed = release.write(root, "0.3.0", "2026-12-04")
+
+            self.assertIn(spec, changed)
+            self.assertEqual(
+                json.loads(spec.read_text(encoding="utf-8"))["info"]["version"],
+                "0.3.0",
+            )
+
     def test_write_updates_versions_deletes_fragments_and_folds_changelog(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
