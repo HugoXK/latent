@@ -93,6 +93,19 @@ userinfo is rejected and requests use `redirect: "error"`, so the runtime token 
 carried over clear text or a redirect. `LATENT_RUNTIME` accepts only an empty kind
 with a URL pair, `flybot`, `none` or `local`; anything else fails closed.
 
+## Core seam
+
+The use case is `createApplication({ runtime })` then
+`startIncubation(ideaId)`. It requires the idea to exist, generates one
+`job_<...>` id, and calls `runtime.schedule` with only `{ id, kind: "incubate",
+payload: { seed: { type: "idea", id }, since } }` — no model key, no user token,
+no fragment text. Only after the runtime accepts the job does the core write one
+`job.scheduled` event (`data: { job_id, ref }`, at the injected clock value). A
+rejected `schedule` rejects the use case and writes no event, and a core with no
+runtime configured refuses with `RUNTIME_UNAVAILABLE` instead of queueing a local
+job nobody runs. Queueing, the job state machine and the signed callback route
+stay outside this seam (`#183`, `#184`, `#197`, `#202`).
+
 ## Boundary
 
 - The runtime receives the runtime-scoped token and a job descriptor.

@@ -19,8 +19,10 @@ import { verifyEvidence } from "./evidence.js";
 import { validateLedger } from "./ledger.js";
 import { decideGate as applyGateDecision } from "./gates.js";
 import { newId } from "./ids.js";
+import { observationsFromOutcomes, questionPriors } from "./priors.js";
+import type { QuestionPrior } from "./priors.js";
 import { developEdges } from "./memory.js";
-import type { Reconstructor } from "./ports.js";
+import type { AgentRuntime, Reconstructor } from "./ports.js";
 import { transition } from "./state.js";
 import type {
   Brief,
@@ -31,6 +33,7 @@ import type {
   Idea,
   IdeaStatus,
   MemoryEdge,
+  Outcome,
   Privacy,
 } from "./types.js";
 import type { VerticalPack } from "./vertical.js";
@@ -54,6 +57,8 @@ export interface ApplicationStore {
   getBriefByIdea(ideaId: string): Brief | null;
   putConstraintState(ideaId: string, state: ConstraintState): void;
   getConstraintState(ideaId: string): ConstraintState | null;
+  /** Every outcome, for the cross-idea prior; ordered by (idea_id, decided_at). */
+  listOutcomes(): Outcome[];
   putEdge(edge: MemoryEdge): void;
   appendEvent(type: string, subject: string, data?: unknown, at?: string): string;
   /**
@@ -123,6 +128,12 @@ export interface ApplicationOptions {
   store: ApplicationStore;
   reconstructor: Reconstructor;
   vertical: VerticalPack;
+  /**
+   * The long-lived runtime that carries incubation. Optional: a core without a
+   * configured runtime refuses `startIncubation` instead of pretending the job
+   * was queued locally.
+   */
+  runtime?: AgentRuntime;
   /** Injectable clock so a test can pin every timestamp in one use case. */
   clock?: () => string;
 }
@@ -166,6 +177,12 @@ export interface ConstraintView {
   ready: boolean;
   blocking: string[];
   question: QuestionDefinition | null;
+  /**
+   * Outcome-backed priors, one per vertical question. Global across ideas, not
+   * this idea's own history: an idea with no realised outcome is not evidence.
+   * Attached to the view only; question selection keeps its declared priors.
+   */
+  priors: QuestionPrior[];
 }
 
 export interface IdeaView {
@@ -213,6 +230,12 @@ export interface Application {
   getIdeaView(ideaId: string): IdeaView;
   getBriefView(ideaId: string): Brief | null;
   nextQuestion(ideaId: string): ConstraintView;
+  /**
+   * Hand one idea to the configured runtime. The only side effect is one
+   * `job.scheduled` event after the runtime accepts the job; a rejected
+   * `schedule` writes nothing and rejects with the runtime's error.
+   */
+  startIncubation(ideaId: string): Promise<{ job_id: string; ref: string }>;
   listFragments(limit?: number): Fragment[];
   listIdeas(options?: ListIdeasOptions): Idea[];
   counts(): ApplicationCounts;
@@ -601,6 +624,28 @@ export function createApplication(options: ApplicationOptions): Application {
       return gates;
     },
 
+    async startIncubation(
+      ideaId: string,
+    ): Promise<{ job_id: string; ref: string }> {
+      requireIdea(ideaId);
+      const runtime = options.runtime;
+      if (!runtime) {
+        throw new ApplicationValidationError(
+          "RUNTIME_UNAVAILABLE",
+          "no agent runtime is configured; incubation was not scheduled",
+        );
+      }
+      const at = now();
+      const jobId = newId("job");
+      const { ref } = await runtime.schedule({
+        id: jobId,
+        kind: "incubate",
+        payload: { seed: { type: "idea", id: ideaId }, since: at },
+      });
+      store.appendEvent("job.scheduled", ideaId, { job_id: jobId, ref }, at);
+      return { job_id: jobId, ref };
+    },
+
     async compileBrief(ideaId: string): Promise<Brief> {
       const idea = requireIdea(ideaId);
       const at = now();
@@ -703,12 +748,28 @@ export function createApplication(options: ApplicationOptions): Application {
       const blocking = blockingQuestions(state, vertical.questions).map(
         (q) => q.variable,
       );
+      // An outcome without a realised result is not evidence: it has not
+      // happened yet, so it must not shift a prior.
+      const outcomes = store.listOutcomes().filter(
+        (outcome): outcome is Outcome & { realised_success: boolean } =>
+          typeof outcome.realised_success === "boolean",
+      );
+      const states = new Map<string, ConstraintState>();
+      for (const outcome of outcomes) {
+        if (states.has(outcome.idea_id)) continue;
+        const answered = store.getConstraintState(outcome.idea_id);
+        if (answered) states.set(outcome.idea_id, answered);
+      }
       return {
         idea_id: idea.id,
         state,
         ready: blocking.length === 0,
         blocking,
         question: selectNextQuestion(state, vertical.questions),
+        priors: questionPriors(
+          vertical.questions,
+          observationsFromOutcomes(outcomes, states, vertical.questions),
+        ),
       };
     },
 

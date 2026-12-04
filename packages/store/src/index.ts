@@ -396,6 +396,20 @@ export class Store {
     return parse<Outcome>(row);
   }
 
+  /**
+   * Every outcome, ordered by (idea_id, decided_at) so a global prior can be
+   * recomputed deterministically. Read-only: the append-only writer above is
+   * the only mutation path.
+   */
+  listOutcomes(): Outcome[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT data FROM outcomes ORDER BY idea_id ASC, decided_at ASC, id ASC`,
+      )
+      .all() as Row[];
+    return rows.map((r) => JSON.parse(r.data) as Outcome);
+  }
+
   readOutcomes(ideaId: string): Outcome[] {
     const rows = this.#db
       .prepare(

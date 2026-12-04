@@ -67,7 +67,7 @@ with a `path:line`, otherwise it names the issue that will land it.
 | --- | --- | --- | --- |
 | **S** — Spoofing | the loopback HTTP API has no caller identity | any local process can act as the owner | planned #164 |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:22` `isHard` |
-| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` (the field, `packages/core/src/gates.ts:46`; the `GateDecider` enum, `packages/core/src/types.ts:87`) and writes an audit event (`appendEvent("gate.decided"`, `packages/core/src/application.ts:566`) |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` (the field, `packages/core/src/gates.ts:46`; the `GateDecider` enum, `packages/core/src/types.ts:87`) and writes an audit event (`appendEvent("gate.decided"`, `packages/core/src/application.ts:589`) |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` `isHard` |
@@ -231,7 +231,7 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
   and the memory graph (`latent memory export`) export today. A whole-idea
   directory export is `planned #187`.
 - **Delete**: deleting a fragment deletes it and its derived rows; derived ideas
-  are marked `orphaned` and require an explicit decision (`orphanedIdeas`, `packages/store/src/index.ts:725-731`).
+  are marked `orphaned` and require an explicit decision (`orphanedIdeas`, `packages/store/src/index.ts:739-745`).
 - **Retention**: audit events expire on a 90-day window
   (`LATENT_AUDIT_RETENTION_DAYS`, default 90, at most 36500). Nothing purges on
   its own: `latent audit purge` deletes the events past the window and the outbox

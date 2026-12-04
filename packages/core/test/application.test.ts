@@ -81,6 +81,7 @@ function memoryStore(): ApplicationStore & {
     getBriefByIdea: (id) => briefs.get(id) ?? null,
     putConstraintState: (id, s) => void constraints.set(id, s),
     getConstraintState: (id) => constraints.get(id) ?? null,
+    listOutcomes: () => [],
     putEdge: (edge: MemoryEdge) => void edge,
     appendEvent(type, subject, _data, at) {
       events.push(`${type}:${subject}`);

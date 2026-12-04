@@ -818,6 +818,7 @@ async function main(): Promise<number> {
           ready: view.ready,
           blocking: view.blocking,
           question: view.question,
+          priors: view.priors,
         });
         return 0;
       }
