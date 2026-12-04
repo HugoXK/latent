@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildServer } from "../src/index.js";
@@ -234,4 +234,24 @@ test("the OpenAPI 3.1 spec matches the Fastify routes", async () => {
     await app.close();
     store.close();
   }
+});
+
+// #345: every workspace package must ship the root version. `packages/client`
+// was created after the last release and shipped `0.2.0-alpha.0` until this
+// card; a matrix test names the stale package instead of leaving it to a bump.
+test("every workspace package carries the root package version", () => {
+  const rootVersion = JSON.parse(readFileSync(ROOT_PACKAGE, "utf8")).version as string;
+  const stale: string[] = [];
+  for (const group of ["apps", "packages"]) {
+    const dir = join(ROOT, group);
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const manifest = join(dir, entry.name, "package.json");
+      if (!existsSync(manifest)) continue;
+      const version = JSON.parse(readFileSync(manifest, "utf8")).version as string;
+      if (version !== rootVersion) stale.push(`${group}/${entry.name}: ${version}`);
+    }
+  }
+  assert.deepEqual(stale, [], `stale package versions, root is ${rootVersion}`);
 });
