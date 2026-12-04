@@ -37,6 +37,15 @@ def body(text: str, head: str = "a" * 40) -> str:
 
 
 class QualityTests(unittest.TestCase):
+    def test_a_heading_form_of_diff_review_passes(self) -> None:
+        text = body(GOOD).replace("Diff review:", "## Diff review")
+        self.assertEqual(review_gate.verdict_quality_problems(text, 120, False), [])
+
+    def test_a_bold_opener_is_not_a_section(self) -> None:
+        text = body(GOOD).replace("Diff review:", "**Diff review:**")
+        problems = review_gate.verdict_quality_problems(text, 120, False)
+        self.assertTrue(any("Diff review:" in p for p in problems), problems)
+
     def test_a_numbered_diff_review_passes(self) -> None:
         self.assertEqual(review_gate.verdict_quality_problems(body(GOOD), 120, False), [])
 

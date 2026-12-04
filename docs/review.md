@@ -55,11 +55,11 @@ these is not a PASS, and the check summary names the missing piece:
 
 | Rule | Why |
 |---|---|
-| a `Diff review:` section | a verdict with no diff review has not read the diff |
+| a `Diff review:` section, bare or as a heading | a verdict with no diff review has not read the diff |
 | at least two distinct `file:line` references under it | one line is an impression; two are a reading. The same reference twice counts once. |
 | a backticked command after `Ran:` | `Ran: tests pass` is not evidence; the command is |
-| `Addressed:` when a `CHANGES_REQUESTED` came before this PASS | otherwise the review answers nothing |
-| a `## Split` note when the diff exceeds 800 lines | the size rule is not enforced by asking the reviewer to be careful |
+| `Addressed:` when a `CHANGES_REQUESTED` came before this PASS, bare or as a heading | otherwise the review answers nothing |
+| a `## Split` heading when the diff exceeds 800 lines | the size rule is not enforced by asking the reviewer to be careful |
 
 `#375` is the case that produced this: it merged on an 820-character `APPROVED`
 review with no `Diff review:` line, no command and no answer to the earlier

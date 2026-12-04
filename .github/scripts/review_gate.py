@@ -223,9 +223,13 @@ def section_lines(body: str, marker: str) -> list[str] | None:
     section, so a `file:line` mentioned in `Ran:` or in a closing note cannot
     stand in for a reviewed line.
     """
+    label = marker.rstrip(":")
+    opener = re.compile(
+        rf"^(?:#{{1,6}}\s*)?{re.escape(label)}:?\s*$", re.IGNORECASE
+    )
     lines = (body or "").splitlines()
     for index, line in enumerate(lines):
-        if line.strip() == marker:
+        if opener.match(line.strip()):
             block: list[str] = []
             for follow in lines[index + 1 :]:
                 if SECTION_END_RE.match(follow.strip()) and follow.strip():
