@@ -37,6 +37,7 @@ import {
   reconstructorFromEnv,
 } from "@latent/adapters";
 import { Store, auditRetentionDays } from "@latent/store";
+import { buildStoreIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 
 // "verify" is still accepted so existing invocations parse; `brief` verifies the
@@ -115,6 +116,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   ledger: [],
   "ledger export": ["format"],
   show: [],
+  search: ["min-score"],
   eval: [],
   "eval validate": [],
   "eval replay": ["format"],
@@ -412,6 +414,7 @@ Usage:
   latent audit retention [--json]             report the audit-event retention window (JSON output)
   latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]
                                               delete events past the window and their outbox rows
+  latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -948,6 +951,51 @@ async function main(): Promise<number> {
         throw new CliError(
           "usage: latent audit retention [--json] | latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]",
         );
+      }
+
+      case "search": {
+        const query = positionals.join(" ").trim();
+        if (!query) throw new CliError("usage: latent search <query>");
+        let minScore: number | undefined;
+        if (flags["min-score"] !== undefined) {
+          const value = Number(flags["min-score"]);
+          if (!Number.isFinite(value) || value < 0 || value > 1) {
+            throw new CliError("minScore must be between 0 and 1");
+          }
+          minScore = value;
+        }
+        // #172: the same corpus and the same call site as the server route —
+        // the store's fragments and claims, indexed in process for this one
+        // command. Nothing is persisted; that is #171's card.
+        const index = await buildStoreIndex(store);
+        const evidence = index
+          ? await index.searchEvidence({
+              text: query,
+              ...(minScore === undefined ? {} : { minScore }),
+            })
+          : { hits: [], weak: [], no_match: true, evidence_sufficiency: "none" as const };
+        if (jsonOutput) {
+          emit({
+            query,
+            hits: evidence.hits,
+            weak: evidence.weak,
+            no_match: evidence.no_match,
+            evidence_sufficiency: evidence.evidence_sufficiency,
+          });
+          return 0;
+        }
+        if (evidence.evidence_sufficiency === "none") {
+          console.log("No evidence found for this query");
+          return 0;
+        }
+        const shown = evidence.hits.length > 0 ? evidence.hits : evidence.weak;
+        if (evidence.hits.length === 0) {
+          console.log("No evidence above the floor; weak matches only:");
+        }
+        for (const hit of shown) {
+          console.log(`${hit.score.toFixed(3)}  ${hit.title}  ${hit.url}`);
+        }
+        return 0;
       }
 
       default:

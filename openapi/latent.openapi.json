@@ -3,7 +3,7 @@
   "info": {
     "title": "Latent local API",
     "version": "0.2.0-alpha.1",
-    "description": "The local, loopback-only API, describing the fourteen operations this server serves today. It has no authentication yet: token scopes, bearer auth and the 401/403 responses are a target tracked in #164. Five further operations from the priors stack (priors, calibration, outcome capture, outcome listing and constraint undo) are tracked in #262. The canonical object schemas live in data/schemas/ and are referenced below.",
+    "description": "The local, loopback-only API, describing the fifteen operations this server serves today. It has no authentication yet: token scopes, bearer auth and the 401/403 responses are a target tracked in #164. Five further operations from the priors stack (priors, calibration, outcome capture, outcome listing and constraint undo) are tracked in #262. The canonical object schemas live in data/schemas/ and are referenced below.",
     "license": {
       "name": "Apache-2.0"
     }
@@ -31,6 +31,9 @@
     },
     {
       "name": "brief"
+    },
+    {
+      "name": "retrieval"
     }
   ],
   "components": {
@@ -109,6 +112,129 @@
                 }
               }
             }
+          }
+        }
+      },
+      "RetrievalEvidence": {
+        "type": "object",
+        "required": [
+          "hits",
+          "weak",
+          "no_match",
+          "evidence_sufficiency"
+        ],
+        "properties": {
+          "hits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "url",
+                "snippet",
+                "snapshot_hash",
+                "score",
+                "bm25",
+                "vector",
+                "rerank",
+                "metadata"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "snippet": {
+                  "type": "string"
+                },
+                "snapshot_hash": {
+                  "type": "string"
+                },
+                "score": {
+                  "type": "number"
+                },
+                "bm25": {
+                  "type": "number"
+                },
+                "vector": {
+                  "type": "number"
+                },
+                "rerank": {
+                  "type": "number"
+                },
+                "metadata": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "weak": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "title",
+                "url",
+                "snippet",
+                "snapshot_hash",
+                "score",
+                "bm25",
+                "vector",
+                "rerank",
+                "metadata"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "snippet": {
+                  "type": "string"
+                },
+                "snapshot_hash": {
+                  "type": "string"
+                },
+                "score": {
+                  "type": "number"
+                },
+                "bm25": {
+                  "type": "number"
+                },
+                "vector": {
+                  "type": "number"
+                },
+                "rerank": {
+                  "type": "number"
+                },
+                "metadata": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "no_match": {
+            "type": "boolean"
+          },
+          "evidence_sufficiency": {
+            "enum": [
+              "sufficient",
+              "weak",
+              "none"
+            ]
           }
         }
       }
@@ -919,6 +1045,56 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/retrieval/search": {
+      "post": {
+        "tags": [
+          "retrieval"
+        ],
+        "operationId": "searchRetrieval",
+        "summary": "Answer whether the local corpus supports a query",
+        "description": "Runs an in-process index over the store's own fragments and claims; nothing is persisted and the index is rebuilt per server. An empty corpus answers with `evidence_sufficiency: none` rather than an error.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "query"
+                ],
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "minScore": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "Overrides the default 0.15 floor for this query only."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The evidence this corpus offers for the query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetrievalEvidence"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }

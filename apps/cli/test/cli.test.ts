@@ -598,6 +598,19 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     dataOf(replay.stdout, "eval replay");
     pinEnvelope("eval replay");
 
+    // #172: `search` answers in the same envelope as every other command; an
+    // empty corpus is "no evidence", not an error, so this probe needs no
+    // fixture. The hit shapes live in `apps/cli/test/search.test.ts`.
+    const corpusSearch = run(["search", "the weather in Shanghai", "--json"]);
+    assert.equal(corpusSearch.status, 0, corpusSearch.stderr);
+    const corpusEvidence = dataOf<{
+      no_match: boolean;
+      evidence_sufficiency: string;
+    }>(corpusSearch.stdout, "search");
+    assert.equal(corpusEvidence.evidence_sufficiency, "none");
+    assert.equal(corpusEvidence.no_match, true);
+    pinEnvelope("search");
+
     // Domain refusals keep their family: exit 3, empty stdout, a code.
     const blockedBrief = run(["brief", ideaId, "--json"]);
     assert.equal(blockedBrief.status, 3, blockedBrief.stderr);
