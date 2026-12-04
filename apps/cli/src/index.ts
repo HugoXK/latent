@@ -140,6 +140,16 @@ const GROUPED_COMMANDS = new Set(["memory", "eval", "ledger", "audit"]);
  */
 const REPEATABLE_FLAGS = new Set(["exclude"]);
 
+/**
+ * Flags that take a value. A new value flag belongs here: outside this set the
+ * parser would hand it the boolean `true`, and a consumer that tests
+ * `typeof flags.x === "string"` would then silently keep its default instead of
+ * seeing the value the caller forgot to pass. `min-score` joined on `main` with
+ * `latent search` (#172); the card that pinned this fix named five flags because
+ * it was written before that merge.
+ */
+const VALUE_FLAGS = new Set(["owner", "format", "reason", "depth", "bsl", "min-score"]);
+
 interface Parsed {
   positionals: string[];
   flags: Record<string, string | boolean>;
@@ -197,6 +207,9 @@ function parseArgs(args: string[]): Parsed {
           (repeated[key] ??= []).push(value);
           continue;
         }
+        if (VALUE_FLAGS.has(key) && value === "") {
+          throw new CliError(`--${key} needs a value`, "USAGE");
+        }
         if (!BOOLEAN_FLAGS.has(key)) {
           flags[key] = value;
           continue;
@@ -215,21 +228,23 @@ function parseArgs(args: string[]): Parsed {
         continue;
       }
       const next = args[i + 1];
-      if (REPEATABLE_FLAGS.has(key)) {
+      if (REPEATABLE_FLAGS.has(key) || VALUE_FLAGS.has(key)) {
         if (next === undefined || next.startsWith("--") || next === "-h") {
           throw new CliError(`--${key} needs a value`, "USAGE");
         }
-        (repeated[key] ??= []).push(next);
+        if (REPEATABLE_FLAGS.has(key)) {
+          (repeated[key] ??= []).push(next);
+        } else {
+          flags[key] = next;
+        }
         i += 1;
         continue;
       }
-      if (next !== undefined && !next.startsWith("--") && next !== "-h") {
-        flags[key] = next;
-        i += 1;
-      } else {
-        flags[key] = true;
-      }
-      continue;
+      // A bare flag no set claims is refused here, not handed `true`: that is
+      // how a value flag with a forgotten value reached a consumer as `1` or
+      // `"local"`. Same code and message `validateFlags` uses for a flag the
+      // command does not declare, so the envelope is unchanged.
+      throw new CliError(`unknown flag: --${key}\nrun "latent help"`, "UNKNOWN_FLAG");
     }
     if (arg.startsWith("-") && arg !== "-") {
       throw new CliError(`unknown option: ${arg}\nrun "latent help"`, "UNKNOWN_FLAG");
@@ -867,8 +882,10 @@ async function main(): Promise<number> {
               "usage: latent memory connect <from-id> <to-id> [--depth N]",
             );
           }
-          const rawDepth = typeof flags.depth === "string" ? Number(flags.depth) : 3;
-          const depth = Number.isFinite(rawDepth) ? rawDepth : 3;
+          const depth = flags.depth === undefined ? 3 : Number(flags.depth);
+          if (!Number.isInteger(depth) || depth < 1) {
+            throw new CliError("--depth needs a positive integer", "USAGE");
+          }
           emit(
             store.connectionExplanation(
               { type: nodeTypeFromId(fromId), id: fromId },
