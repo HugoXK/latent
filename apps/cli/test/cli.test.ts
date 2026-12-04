@@ -1359,6 +1359,68 @@ test("confirm refuses --all combined with an assumption id", () => {
   }
 });
 
+// #342 AC1 and AC4, the two forms the test above does not reach: `--all` reads
+// the parsed flag, so argv order must not decide whether the guard runs, and
+// `--refute` must not make the combination legal. AC4 keeps the named form
+// working in the same test, so the guard cannot pass by refusing too much.
+test("confirm refuses --all in either position, and --refute never widens it", () => {
+  try {
+    const captured = run(["capture", "a confirm-combination-positions sample", "--json"]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+    const developed = run(["develop", fragmentId, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const ideaId = dataOf<{ id: string }>(developed.stdout, "develop").id;
+
+    const assumptions = (): Array<{ id: string; status: string }> => {
+      const shown = run(["show", ideaId, "--json"]);
+      assert.equal(shown.status, 0, shown.stderr);
+      const data = dataOf<{ idea: { assumptions: Array<{ id: string; status: string }> } }>(
+        shown.stdout,
+        "show",
+      );
+      return data.idea.assumptions.map((a) => ({ id: a.id, status: a.status }));
+    };
+
+    const before = assumptions();
+    assert.ok(before.length >= 2);
+    const target = before[1]!.id;
+    const baseline = rowCounts();
+    const refusal = "USAGE: --all cannot be combined with an assumption id\n";
+
+    const beforeId = run(["confirm", ideaId, "--all", target]);
+    assert.equal(beforeId.status, 1);
+    assert.equal(beforeId.stdout, "");
+    assert.equal(
+      beforeId.stderr,
+      refusal,
+      `--all written before the id was not refused: ${beforeId.stderr}`,
+    );
+
+    const refuting = run(["confirm", ideaId, target, "--all", "--refute"]);
+    assert.equal(refuting.status, 1);
+    assert.equal(refuting.stdout, "");
+    assert.equal(
+      refuting.stderr,
+      refusal,
+      `--all with --refute was not refused: ${refuting.stderr}`,
+    );
+
+    assert.deepEqual(rowCounts(), baseline, "a refused confirm wrote rows");
+    assert.deepEqual(assumptions(), before, "a refused confirm changed a status");
+
+    const refuted = run(["confirm", ideaId, target, "--refute", "--json"]);
+    assert.equal(refuted.status, 0, refuted.stderr);
+    dataOf(refuted.stdout, "confirm");
+    assert.deepEqual(
+      assumptions(),
+      before.map((a) => (a.id === target ? { ...a, status: "refuted" } : a)),
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 test("confirm --all still confirms every assumption and keeps its warning", () => {
   try {
     const captured = run(["capture", "a confirm-all sample", "--json"]);
