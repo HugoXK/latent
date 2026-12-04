@@ -103,32 +103,8 @@ test("UI: the two list reads answer as GET through the same service", async () =
   }
 });
 
-test("UI: the question renderer has a control for every kind core can ask", async () => {
-  const app = buildServer({ store: new Store(":memory:") });
-  try {
-    const res = await app.inject({ method: "GET", url: "/assets/app.js" });
-    assert.equal(res.statusCode, 200);
-    const source = res.body;
-    // #189 added `boolean` and `number` to `QuestionKind`. A kind without a
-    // branch falls through to the single-select renderer, which shows an empty
-    // option list and no way to answer, so the branches are pinned as text.
-    for (const marker of [
-      'kind === "text"',
-      'kind === "boolean"',
-      'kind === "number"',
-      'kind === "multi"',
-    ]) {
-      assert.ok(source.includes(marker), marker);
-    }
-    // The number control mirrors the server bounds instead of accepting a value
-    // the API will refuse after the round trip.
-    assert.match(source, /type: "number"/);
-    assert.match(source, /input\.min = String\(question\.min\)/);
-    assert.match(source, /input\.max = String\(question\.max\)/);
-    // A boolean is posted as a JSON boolean, not as the string "true".
-    assert.match(source, /value: true/);
-    assert.match(source, /value: false/);
-  } finally {
-    app.close();
-  }
-});
+// #389 N3: this used to assert the *source text* of `app.js` (`kind === "boolean"`
+// and friends), which a dead branch behind an early `return` still satisfied. The
+// question renderer now lives behind the render seam, and
+// `render.test.ts` drives each kind's control with a fake document — that test is
+// the one that fails when a branch stops being reachable.

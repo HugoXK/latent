@@ -9,6 +9,12 @@ export interface Renderers {
   num(value: unknown, digits?: number): string;
   renderLedger(claims: any[], brief?: any): void;
   renderBrief(brief: any, box: any, actions?: Record<string, any>): void;
+  renderQuestion(
+    box: any,
+    question: any,
+    blocking?: any[],
+    actions?: Record<string, any>,
+  ): void;
 }
 
 export function createRenderers(doc?: any): Renderers;

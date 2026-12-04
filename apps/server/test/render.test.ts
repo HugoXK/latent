@@ -26,7 +26,13 @@ function makeDoc() {
       setAttribute(key: string, value: string) {
         n.attrs[key] = value;
       },
-      addEventListener() {},
+      focus() {
+        n.focused = true;
+      },
+      listeners: {} as Record<string, ((event?: any) => void)[]>,
+      addEventListener(type: string, handler: (event?: any) => void) {
+        (n.listeners[type] ??= []).push(handler);
+      },
     };
     return n;
   };
@@ -245,4 +251,101 @@ test("E4: < and & in span and snapshot_hash stay literal text", () => {
   ]);
   assert.match(text(box), /p < 0\.05 & n = 3/);
   assert.match(text(box), /sha256:a&b<c/);
+});
+
+/* ------------------------------------------------ #389 N3: the question control
+   The console used to render the question from `app.js`, so the only test was a
+   source-text pin — `if (kind) return;` placed above every branch kept it green
+   while the page rendered nothing. `renderQuestion` now sits in this module, and
+   these tests click the control it builds: a dead branch renders no clickable
+   answer and the recorded call never arrives. */
+
+function click(node: any): void {
+  for (const handler of node.listeners?.click ?? []) handler({ key: "" });
+}
+
+function questionRun(question: any) {
+  const { doc } = makeDoc();
+  const renderers = createRenderers(doc);
+  const box = doc.createElement("section");
+  const calls: [string, unknown][] = [];
+  const notes: string[] = [];
+  renderers.renderQuestion(box, question, [], {
+    answer: (variable: string, value: unknown) => calls.push([variable, value]),
+    stageNote: (line: string) => notes.push(line),
+  });
+  return { box, calls, notes };
+}
+
+test("N3: a text question renders an input whose Record posts the typed value", () => {
+  const { box, calls } = questionRun({ variable: "candidate.a", prompt: "candidate?", kind: "text" });
+  const input = findByTag(box, "input")[0];
+  assert.ok(input, "a text question needs an input");
+  input.value = "soil biosensor";
+  const record = findByTag(box, "button").at(-1);
+  click(record);
+  assert.deepEqual(calls, [["candidate.a", "soil biosensor"]]);
+});
+
+test("N3: a boolean question posts JSON booleans, not the strings", () => {
+  const yes = questionRun({ variable: "nogo.pathogen", prompt: "pathogens?", kind: "boolean" });
+  const buttons = findByTag(yes.box, "button");
+  assert.deepEqual(buttons.map((b) => text(b)), ["Yes", "No"]);
+  click(buttons[0]);
+  assert.deepEqual(yes.calls, [["nogo.pathogen", true]]);
+  const no = questionRun({ variable: "nogo.pathogen", prompt: "pathogens?", kind: "boolean" });
+  click(findByTag(no.box, "button")[1]);
+  assert.deepEqual(no.calls, [["nogo.pathogen", false]]);
+});
+
+test("N3: a number question mirrors the bounds and refuses an out-of-range value", () => {
+  const { box, calls, notes } = questionRun({
+    variable: "lab.weeks",
+    prompt: "weeks?",
+    kind: "number",
+    min: 2,
+    max: 8,
+  });
+  const input = findByTag(box, "input")[0];
+  assert.equal(input.min, "2", "the control carries the server's lower bound");
+  assert.equal(input.max, "8", "the control carries the server's upper bound");
+  input.value = "12";
+  click(findByTag(box, "button").at(-1));
+  assert.deepEqual(calls, [], "an out-of-range value must not be posted");
+  assert.match(notes.at(-1) ?? "", /at most 8/);
+  input.value = "5";
+  click(findByTag(box, "button").at(-1));
+  assert.deepEqual(calls, [["lab.weeks", 5]]);
+});
+
+test("N3: a multi question toggles options and posts the chosen values", () => {
+  const { box, calls } = questionRun({
+    variable: "lab.readers",
+    prompt: "readers?",
+    kind: "multi",
+    options: [
+      { label: "flow", value: "flow" },
+      { label: "plate", value: "plate" },
+    ],
+  });
+  const options = findByTag(box, "button").filter((b) => b.className === "option");
+  click(options[0]);
+  click(options[1]);
+  click(options[0]); // toggled back off
+  click(findByTag(box, "button").find((b) => text(b) === "Record answer"));
+  assert.deepEqual(calls, [["lab.readers", ["plate"]]]);
+});
+
+test("N3: a single question posts the option it was clicked for", () => {
+  const { box, calls } = questionRun({
+    variable: "success.metric",
+    prompt: "metric?",
+    kind: "single",
+    options: [
+      { label: "detection limit", value: "detection_limit" },
+      { label: "yield", value: "yield" },
+    ],
+  });
+  click(findByTag(box, "button")[0]);
+  assert.deepEqual(calls, [["success.metric", "detection_limit"]]);
 });

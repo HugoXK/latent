@@ -1,6 +1,7 @@
 import {
   ConstraintAnswerError,
   constraintSummary,
+  questionApplies,
   questionKind,
 } from "@latent/core";
 import type { ConstraintView, QuestionDefinition } from "@latent/core";
@@ -125,11 +126,16 @@ export function interviewProgress(view: ConstraintView): {
   complete: boolean;
 } {
   if (view.question === null) return { remaining: 0, complete: true };
-  const summary = constraintSummary(view.state);
-  return {
-    remaining: Math.max(0, summary.total - summary.answered),
-    complete: false,
-  };
+  // #389: the count is the askable-and-unanswered set, not `total - answered`.
+  // `total` includes variables a `dependsOn` rule never asks (`lab.flow_model`),
+  // so the open range has to filter on `questionApplies` — the same predicate
+  // the loop uses to skip — and on the variable being unanswered.
+  const remaining = view.questions.filter(
+    (question) =>
+      questionApplies(question, view.state) &&
+      view.state.variables[question.variable] === undefined,
+  ).length;
+  return { remaining, complete: false };
 }
 
 /**
