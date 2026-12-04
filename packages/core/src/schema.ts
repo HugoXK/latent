@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ErrorObject, ValidateFunction } from "ajv";
@@ -9,12 +9,20 @@ import addFormats from "ajv-formats";
  * The schemas are canonical. Runtime validation happens at the store boundary
  * so a hand-written TypeScript type cannot drift silently from the contract.
  *
- * This loader reads `data/schemas/` from the repository. A packaged build must
- * copy the schemas into the package; that is a v0.3 packaging task.
+ * A packaged build cannot read `data/schemas/` from the repository: inside an
+ * installed tarball that path is `node_modules/../data/schemas`, which does not
+ * exist. `pnpm build` therefore copies the schema files next to the compiled
+ * module (`dist/schemas/`), and this loader prefers that copy, falling back to
+ * the repository layout so an unbuilt checkout keeps working.
  */
-const SCHEMA_DIR = fileURLToPath(
+const REPO_SCHEMA_DIR = fileURLToPath(
   new URL("../../../data/schemas/", import.meta.url),
 );
+const PACKAGED_SCHEMA_DIR = fileURLToPath(new URL("./schemas/", import.meta.url));
+
+const SCHEMA_DIR = existsSync(join(PACKAGED_SCHEMA_DIR, "fragment.schema.json"))
+  ? PACKAGED_SCHEMA_DIR
+  : REPO_SCHEMA_DIR;
 
 function load(name: string): Record<string, unknown> {
   return JSON.parse(readFileSync(join(SCHEMA_DIR, name), "utf8")) as Record<
