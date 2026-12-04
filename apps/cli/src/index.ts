@@ -786,11 +786,11 @@ async function main(): Promise<number> {
         const ideaId = positionals[0];
         // #340: the printer adds `USAGE: `, so this literal never does.
         if (!ideaId) throw new CliError("latent interview <idea-id>");
-        // A completed interview is a success even without a TTY: nothing needs
-        // to be typed, so refusing there would invent an error.
-        if (!app.nextQuestion(ideaId).question) {
+        // Nothing needs typing, so a finished interview is a success without a TTY.
+        const done = app.nextQuestion(ideaId);
+        if (!done.question) {
           if (flags.json) {
-            emit({ idea_id: ideaId, remaining: 0, complete: true });
+            emit({ idea_id: ideaId, ...interviewProgress(done) });
           } else {
             console.log("interview complete: 0 questions remaining");
           }

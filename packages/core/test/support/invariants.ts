@@ -1,5 +1,5 @@
 /**
- * The invariant ledger â€?one row per rule that must hold at every entry point
+ * The invariant ledger â€” one row per rule that must hold at every entry point
  * (core functions, the store, the HTTP API, the CLI).
  *
  * The ledger is the single source of truth. `packages/core/test/invariants.test.ts`
