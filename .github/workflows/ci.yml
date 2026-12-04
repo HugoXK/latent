@@ -127,7 +127,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # One step, so CI runs the same command a developer runs locally: a
-      # step added to `pnpm check` is a step CI enforces (package.json:13).
+      # step added to `pnpm check` is a step CI enforces (package.json:15).
       - name: Check
         run: pnpm check
 
