@@ -42,6 +42,7 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 | Claim | `/v1/ideas/{id}/claims` | List, verify, contradict |
 | Gate | `/v1/ideas/{id}/gates` | Run, decide, waive |
 | Brief | `/v1/ideas/{id}/brief` | Compile, get, export |
+| Retrieval | `/v1/retrieval/search` | Read-only: does the corpus support a query? (#172) |
 | Memory | `/v1/memory` | Search, connection explanations, owner-scoped export; fragment delete blocks on references |
 | Jobs | `/v1/jobs` | Incubation and research jobs |
 | Health | `/healthz`, `/readyz` | Liveness, readiness |
@@ -238,6 +239,39 @@ The compiler refuses to write if any of the four validators fails:
 }
 ```
 
+### Search retrieval evidence
+
+```http
+POST /v1/retrieval/search
+{ "query": "arsenic biosensor", "minScore": 0.2 }
+```
+
+`minScore` is optional; the process default (`LATENT_RETRIEVAL_MIN_SCORE`, else
+`0.15`) applies when it is absent. The answer is the retrieval library's own
+classification, so the field names are the ones `searchEvidence()` returns:
+
+```json
+{
+  "hits": [{ "id": "fragment:frg_…", "score": 0.82, "title": "…", "url": "latent://fragment/frg_…" }],
+  "weak": [],
+  "no_match": false,
+  "evidence_sufficiency": "sufficient"
+}
+```
+
+The corpus is the server's own store — the fragments and the claims attached to
+their ideas — indexed in process and never written to disk; a persistent index
+is still #171. An empty corpus, or a query it says nothing about, answers
+`200` with `evidence_sufficiency: "none"` and no hits: "no evidence" is an
+answer, not an error.
+
+Refusals are `400` with a stable code:
+
+| code | when |
+|---|---|
+| `INVALID_QUERY` | `query` is missing, not a string, or blank |
+| `INVALID_MIN_SCORE` | `minScore` is not a number in `[0, 1]`; it is refused, never clamped |
+
 ## CLI
 
 Shipped in `v0.2 alpha` (this list is checked against `apps/cli/src/index.ts`; the
@@ -255,6 +289,7 @@ latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "...
 latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent spec <idea-id> [--format md|json]
 latent ledger export <idea-id> [--format jsonl|md] [--json]
+latent search <query...> [--min-score 0..1] [--json]   # variadic query; `no evidence` is an answer
 latent show <id>
 latent eval validate <fixture.json>
 latent eval replay <fixture.json> [--format md]
@@ -346,6 +381,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent brief <idea-id> --json` | `data` is the compiled brief | `--format md|json|html` prints that document instead |
 | `latent spec <idea-id> --json` | `data` is the compiled spec | `--format md|json` prints that document instead |
 | `latent ledger export <idea-id> --json` | `data: {claims}` | JSONL is still the default, `--format md` a table |
+| `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0` |
 | `latent show <id> --json` | `data` is the fragment, the brief, or `{idea, claims, gates, brief}` | — |
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |

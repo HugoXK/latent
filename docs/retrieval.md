@@ -105,3 +105,21 @@ through ingestion.
 below-floor candidates are not returned. `search(query, { limit, minScore })` takes
 an explicit floor for one call. `searchDetailed` stays the raw ranking for a
 caller that wants to classify the results itself.
+
+## Where the corpus comes from (#172 exposure)
+
+The library can classify evidence; this section is the surface that exposes it.
+`POST /v1/retrieval/search` (body `{query, minScore?}`) and
+`latent search <query...> [--min-score 0..1]` both call `searchEvidence()` over
+one corpus: the store's own fragments, plus the claims attached to their ideas.
+
+The index is built **in process** — once per server, once per CLI command — and
+never written to disk. Persisting or incrementally maintaining it is #171's
+card; this one deliberately does not. A document's snapshot hash is the hash of
+the text the store holds, so a hit still names the text it was read from
+(#174).
+
+An empty corpus is not an error: it is `evidence_sufficiency: "none"`, exactly
+like a query the corpus says nothing about. The CLI prints one line for it —
+`No evidence found for this query` — and exits `0`, because "no evidence" is the
+honest answer and a failure exit would make a script treat it as broken.

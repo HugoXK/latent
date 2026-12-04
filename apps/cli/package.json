@@ -10,6 +10,7 @@
   "dependencies": {
     "@latent/adapters": "workspace:*",
     "@latent/core": "workspace:*",
+    "@latent/retrieval": "workspace:*",
     "@latent/store": "workspace:*",
     "@latent/vertical-igem": "workspace:*"
   }

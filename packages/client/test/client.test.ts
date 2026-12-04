@@ -43,6 +43,32 @@ test("the client sends the bearer token and JSON body", async () => {
   });
 });
 
+test("search posts the query and the optional floor to the retrieval route", async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const client = new LatentClient({
+    token: "test-token",
+    baseUrl: "http://127.0.0.1:4310",
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return jsonResponse({
+        hits: [],
+        weak: [],
+        no_match: true,
+        evidence_sufficiency: "none",
+      });
+    },
+  });
+
+  const evidence = await client.search({ query: "arsenic", minScore: 0.2 });
+  assert.equal(evidence.evidence_sufficiency, "none");
+  assert.equal(calls[0]?.url, "http://127.0.0.1:4310/v1/retrieval/search");
+  assert.equal(calls[0]?.init?.method, "POST");
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), {
+    query: "arsenic",
+    minScore: 0.2,
+  });
+});
+
 test("the client turns an API error into a typed error", async () => {
   const client = new LatentClient({
     token: "test-token",

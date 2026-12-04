@@ -58,6 +58,28 @@ export interface Ready {
   counts: Record<string, number>;
 }
 
+/** One ranked document, as `searchEvidence()` returns it (#172). */
+export interface RetrievalHit {
+  id: string;
+  title: string;
+  url: string;
+  snippet: string;
+  snapshot_hash: string;
+  score: number;
+  bm25: number;
+  vector: number;
+  rerank: number;
+  metadata: Record<string, unknown>;
+}
+
+/** The retrieval classification; `none` is an answer, not an error (#172). */
+export interface RetrievalEvidence {
+  hits: RetrievalHit[];
+  weak: RetrievalHit[];
+  no_match: boolean;
+  evidence_sufficiency: "sufficient" | "weak" | "none";
+}
+
 export interface ApiErrorBody {
   error: {
     code: string;
@@ -120,6 +142,7 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "decideGate", method: "post", path: "/v1/ideas/{id}/gates/{gateId}/decide" },
   { operationId: "compileBrief", method: "post", path: "/v1/ideas/{id}/brief" },
   { operationId: "getBrief", method: "get", path: "/v1/ideas/{id}/brief" },
+  { operationId: "searchRetrieval", method: "post", path: "/v1/retrieval/search" },
 ];
 
 /**
@@ -274,6 +297,14 @@ export class LatentClient {
     return this.#request<Brief>(
       "GET",
       `/v1/ideas/${encodeURIComponent(id)}/brief`,
+    );
+  }
+
+  search(input: { query: string; minScore?: number }): Promise<RetrievalEvidence> {
+    return this.#request<RetrievalEvidence>(
+      "POST",
+      "/v1/retrieval/search",
+      input,
     );
   }
 

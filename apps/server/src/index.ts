@@ -20,6 +20,8 @@ import {
   reconstructorFromEnv,
 } from "@latent/adapters";
 import { Store } from "@latent/store";
+import { buildStoreIndex } from "@latent/retrieval";
+import type { LocalRetrievalIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import type { Reconstructor } from "@latent/core";
 
@@ -84,6 +86,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const reconstructor = options.reconstructor ?? new TemplateReconstructor();
   const service = createApplication({ store, reconstructor, vertical: igem });
 
+  // #172: the corpus this server answers from is the store's own fragments and
+  // claims, read once per server and never written to disk — a persistent index
+  // is #171's card, not this one. `null` means the store holds nothing to
+  // search, which is "no evidence", not an error.
+  let retrievalIndex: Promise<LocalRetrievalIndex | null> | undefined;
+  const retrieval = (): Promise<LocalRetrievalIndex | null> =>
+    (retrievalIndex ??= buildStoreIndex(store));
+
   app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
   app.get("/readyz", async () => ({ status: "ok", counts: service.counts() }));
 
@@ -106,6 +116,53 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   app.get("/v1/fragments", async (req) => {
     const query = req.query as { limit?: string };
     return { items: service.listFragments(limitFrom(query.limit, 50)), next_cursor: null };
+  });
+
+  // #172: one read-only answer to "does the corpus support this query?".
+  // Field names are the retrieval library's, so a caller cannot read one shape
+  // here and a different one from `searchEvidence()`.
+  app.post("/v1/retrieval/search", async (req, reply) => {
+    const body = req.body as { query?: unknown; minScore?: unknown } | null;
+    const query = typeof body?.query === "string" ? body.query.trim() : "";
+    if (query === "") {
+      return reply
+        .code(400)
+        .send({ error: { code: "INVALID_QUERY", message: "query is required" } });
+    }
+    let minScore: number | undefined;
+    if (body?.minScore !== undefined) {
+      const value = body.minScore;
+      // A floor outside [0, 1] cannot mean anything: refuse it instead of
+      // clamping to a value the caller did not ask for.
+      if (
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        value < 0 ||
+        value > 1
+      ) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_MIN_SCORE",
+            message: "minScore must be between 0 and 1",
+          },
+        });
+      }
+      minScore = value;
+    }
+    const index = await retrieval();
+    if (!index) {
+      return { hits: [], weak: [], no_match: true, evidence_sufficiency: "none" };
+    }
+    const evidence = await index.searchEvidence({
+      text: query,
+      ...(minScore === undefined ? {} : { minScore }),
+    });
+    return {
+      hits: evidence.hits,
+      weak: evidence.weak,
+      no_match: evidence.no_match,
+      evidence_sufficiency: evidence.evidence_sufficiency,
+    };
   });
 
   app.get("/v1/ideas", async (req) => {

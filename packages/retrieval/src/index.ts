@@ -409,3 +409,5 @@ export class LocalRetrievalIndex implements SearchProvider {
 }
 
 export * from "./corpus.js";
+
+export * from "./store-corpus.js";
