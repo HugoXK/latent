@@ -119,11 +119,10 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Test
-        run: pnpm test
+      # One step, so CI runs the same command a developer runs locally: a
+      # step added to `pnpm check` is a step CI enforces (package.json:13).
+      - name: Check
+        run: pnpm check
 
   gate-tests:
     name: gate-tests
