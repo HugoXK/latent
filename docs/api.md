@@ -324,7 +324,7 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `INTERNAL` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
@@ -341,11 +341,12 @@ The code → exit mapping lives in one table in `apps/cli/src/index.ts`
 (`EXIT_BY_CODE`), and a command cannot invent an exit number. Only part of that
 table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
-`BIOSAFETY_BLOCKED` and `FRAGMENT_IN_USE`, exit `2` for `NOT_FOUND`, and exit `3`
-for `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`. `INVALID_JSON`, `INVALID_ANSWER`,
-`INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED` are not driven by any test, so
-those rows rest on a read of `failureOf` and `EXIT_BY_CODE` rather than on a
-check: an edit that flipped one would keep `pnpm check` green. `2` is produced by
+`BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE` and `UNREACHABLE`, exit `2` for
+`NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`.
+`INVALID_JSON`, `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
+are not driven by any test, so those rows rest on a read of `failureOf` and
+`EXIT_BY_CODE` rather than on a check: an edit that flipped one would keep
+`pnpm check` green. `2` is produced by
 `CliError(…, "NOT_FOUND")` rather than a literal `process.exit(2)`, so a `grep`
 for exit literals is not the contract — the mapping and the tests are.
 
