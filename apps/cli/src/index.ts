@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { computeSlo } from "./slo.js";
 import { dirname, join, resolve } from "node:path";
 import {
   ApplicationNotFoundError,
@@ -1276,43 +1275,6 @@ async function main(): Promise<number> {
         throw new CliError(
           "latent audit retention [--json] | latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]",
         );
-      }
-
-      case "ops": {
-        const sub = positionals[0];
-        const usage = "latent ops slo [--url http://127.0.0.1:4310] [--json]";
-        if (sub !== "slo") throw new CliError(usage);
-        if (positionals.length > 1) {
-          throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
-        }
-        // #205 AC5: the counters live in the server process, so this reads the
-        // scrape the server already serves. `LATENT_PORT` is the same default
-        // the server listens on; a different host is `--url`.
-        const port = process.env.LATENT_PORT ?? "4310";
-        const rawUrl = flags.url;
-        if (rawUrl !== undefined && typeof rawUrl !== "string") {
-          throw new CliError(usage);
-        }
-        const url = (rawUrl ?? `http://127.0.0.1:${port}`).replace(/\/+$/, "");
-        let text: string;
-        try {
-          const response = await fetch(`${url}/metrics`, {
-            signal: AbortSignal.timeout(5000),
-          });
-          if (!response.ok) {
-            throw new CliError(`GET ${url}/metrics -> HTTP ${response.status}`);
-          }
-          text = await response.text();
-        } catch (error) {
-          if (error instanceof CliError) throw error;
-          throw new CliError(
-            `cannot reach ${url}/metrics: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-        const day = new Date().toISOString().slice(0, 10);
-        const usageTotals = store.totals({ day });
-        emit(computeSlo(text, usageTotals.cost_cny, new Date().toISOString()));
-        return 0;
       }
 
       case "search": {
