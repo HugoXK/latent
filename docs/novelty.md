@@ -34,9 +34,10 @@ The canonical tuple is the unit of a collision, not a free-text description.
 **A field is `unknown` unless both sides state it.** An omitted `host` is not a
 shared host, and two absences are not a shared interface: unknown axes never
 count as equal and never contribute to a blocking verdict (ADR
-[0046](decisions/0046-collision-semantics.md)). `substrate` is the one optional
-axis; absent on both sides means "not applicable", stated on one side only means
-unknown.
+[0047](decisions/0047-collision-semantics.md)). `substrate` is the one optional
+axis: absent on both sides means "not applicable", and stating it on one side
+never weakens a verdict — it only adds a clause to the hit's `note`, so a more
+specific candidate is not a less blocked one.
 
 ## Collision kinds
 
@@ -52,7 +53,10 @@ collision is. This is the rule the iGEM vertical already states in
 
 Each hit says both facts: `matched` (a prior carries the same mechanism) and
 `blocks` (this hit alone makes the report `blocked`). A hit blocks only when the
-mechanism and every core axis are stated on both sides and equal. Every hit
+mechanism and every core axis (`interface`, `host`, `readout`) are stated on both
+sides and equal; `substrate` is never part of that test. A `sequence` hit is
+`matched: false` because no mechanism was compared — `matched_axes: ["sequence"]`
+and `blocks` say what it does mean. Every hit
 carries `evidence: {prior_id, snapshot_hash?, span?}`; a hit with neither a
 snapshot hash nor a span is `unverified: true`, not silently trusted.
 
@@ -89,8 +93,10 @@ latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--fo
 
 The candidate must state `mechanism`, `interface`, `host` and `readout`
 (`--json` refusal: `INVALID_CANDIDATE` with `details.issues`); `--prior` takes a
-JSON array of prior-art entries (each with `id`, `label` and the same core
-fields, optional `substrate`, `sequence_hash`, `snapshot_hash`, `span`, `url`);
+JSON array of prior-art entries that each need only `id` and `label` — every
+tuple field (`mechanism`, `interface`, `host`, `readout`, `substrate`) is
+optional and, when present, must be a non-empty string, which is how the
+incomplete priors above are expressible (`INVALID_PRIOR` otherwise);
 `--blast` takes BLAST tabular output. Sequences are compared on letters only
 (upper case, whitespace removed). The report leaves `--json` unwrapped by
 default and is printed as Markdown with `--format md`.

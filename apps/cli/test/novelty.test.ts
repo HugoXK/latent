@@ -58,6 +58,7 @@ test("a candidate and a BLAST fixture produce a sequence collision", () => {
         prior_id: string;
         blocks: boolean;
         evidence: { snapshot_hash?: string };
+        unverified?: boolean;
       }>;
     };
   };
@@ -67,9 +68,56 @@ test("a candidate and a BLAST fixture produce a sequence collision", () => {
   assert.equal(envelope.data.verdict, "blocked");
   assert.equal(envelope.data.hits[0]?.prior_id, "BBa_B0034");
   assert.equal(envelope.data.hits[0]?.blocks, true);
+  // The BLAST line names the subject and nothing else, so the hit must not
+  // borrow the candidate's own hash as the prior's evidence (review finding 1).
+  assert.equal(envelope.data.hits[0]?.evidence.snapshot_hash, undefined);
+  assert.equal(envelope.data.hits[0]?.unverified, true);
+});
+
+test("a prior that omits a core axis is accepted and skipped, not refused", () => {
+  const priors = write("incomplete.json", [
+    {
+      id: "pa_partial",
+      label: "A prior that never stated its host",
+      mechanism: "arsenic-responsive repressor",
+      interface: "whole-cell fluorescence",
+      readout: "colorimetric",
+    },
+  ]);
+  const result = run([
+    "--json",
+    "novelty",
+    "check",
+    write("complete.json", candidate),
+    "--prior",
+    priors,
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  const envelope = JSON.parse(result.stdout) as {
+    data: { verdict: string; hits: Array<{ blocks: boolean; note: string }> };
+  };
+  // The mechanism collides, but `host` is unknown, so no block can be claimed.
+  assert.equal(envelope.data.verdict, "interface");
+  assert.equal(envelope.data.hits.length, 1);
+  assert.equal(envelope.data.hits[0]?.blocks, false);
+});
+
+test("a prior with a non-string tuple field is still refused", () => {
+  const priors = write("bad-prior.json", [
+    { id: "pa_bad", label: "Bad", host: 42 },
+  ]);
+  const result = run([
+    "--json",
+    "novelty",
+    "check",
+    write("ok2.json", candidate),
+    "--prior",
+    priors,
+  ]);
+  assert.equal(result.status, 1);
   assert.equal(
-    envelope.data.hits[0]?.evidence.snapshot_hash,
-    createHash("sha256").update("ACGTACGTACGT").digest("hex"),
+    (JSON.parse(result.stderr) as { error: { code: string } }).error.code,
+    "INVALID_PRIOR",
   );
 });
 

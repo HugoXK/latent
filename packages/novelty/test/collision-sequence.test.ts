@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import {
   NoveltyGraph,
   collisionReport,
@@ -41,10 +40,15 @@ test("a high-confidence BLAST hit becomes a blocking sequence collision", () => 
   assert.equal(hit?.prior_id, "BBa_B0034");
   assert.equal(hit?.blocks, true);
   assert.equal(hit?.matched, false, "a sequence hit is not a mechanism match");
-  assert.equal(hit?.unverified, undefined);
+  assert.equal(
+    hit?.unverified,
+    true,
+    "a BLAST line carries nothing about the subject, so it is unverified",
+  );
   assert.equal(
     hit?.evidence.snapshot_hash,
-    createHash("sha256").update("ACGTACGTACGT").digest("hex"),
+    undefined,
+    "the candidate's own hash must never stand in as the prior's evidence",
   );
 });
 

@@ -1249,9 +1249,12 @@ main()
     } else {
       console.error(`${failure.code}: ${failure.plain ?? failure.message}`);
       const details = failure.details as
-        | { issues?: string[]; variables?: string[] }
+        | { issues?: unknown[]; variables?: string[] }
         | undefined;
       for (const line of details?.issues ?? details?.variables ?? []) {
+        // A structured record is already rendered into the message; a plain
+        // string the message also carries would print twice (review finding 6).
+        if (typeof line !== "string" || failure.message.includes(line)) continue;
         console.error(`  - ${line}`);
       }
     }

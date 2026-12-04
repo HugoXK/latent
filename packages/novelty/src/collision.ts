@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { canonicalize, normalizeSequence } from "./canon.js";
+import { canonicalize } from "./canon.js";
 import { highConfidenceHits } from "./blast.js";
 import type { SequenceHit } from "./blast.js";
 import type { NoveltyGraph } from "./graph.js";
@@ -133,20 +132,25 @@ function projectHits(
   const matchedAxes: string[] = ["mechanism"];
   const different: TupleAxis[] = [];
   const unknown: TupleAxis[] = [];
+  // AC4: blocking rests on the mechanism plus the three core axes. Substrate
+  // is optional, so one side stating it must not weaken the verdict — the
+  // more specific the candidate, the less it could ever be blocked otherwise
+  // (review finding 2).
   for (const axis of TUPLE_AXES) {
-    if (!candidateStated[axis] && !priorStated[axis]) {
-      // Substrate is optional: absent on both sides is "not applicable", not
-      // a claim that it is shared. The four core axes are never optional.
-      if (axis === "substrate") continue;
-      unknown.push(axis);
-      continue;
-    }
+    if (axis === "substrate") continue;
     if (!candidateStated[axis] || !priorStated[axis]) {
       unknown.push(axis);
       continue;
     }
     if (tuple[axis] === priorTuple[axis]) matchedAxes.push(axis);
     else different.push(axis);
+  }
+  let substrateNote = "";
+  if (candidateStated.substrate && priorStated.substrate) {
+    if (tuple.substrate === priorTuple.substrate) matchedAxes.push("substrate");
+    else substrateNote = "; substrate differs, which is optional";
+  } else if (candidateStated.substrate || priorStated.substrate) {
+    substrateNote = "; substrate is stated on one side only, which is optional";
   }
 
   const list = (axes: readonly string[]): string => axes.join(", ");
@@ -158,7 +162,7 @@ function projectHits(
           prior_id: node.id,
           prior_label: node.label,
           severity: "high",
-          note: "every stated axis of the mechanism and interface collides",
+          note: `the mechanism and every core axis collide${substrateNote}`,
           matched: true,
           blocks: true,
           matched_axes: matchedAxes,
@@ -169,9 +173,10 @@ function projectHits(
     return;
   }
   const note =
-    different.length > 0
+    (different.length > 0
       ? `mechanism collides; the interface differs on ${list(different)}`
-      : `mechanism collides; ${list(unknown)} is unknown, so identity cannot be claimed`;
+      : `mechanism collides; ${list(unknown)} is unknown, so identity cannot be claimed`) +
+    substrateNote;
   hits.push(
     withEvidence(
       {
@@ -236,7 +241,7 @@ function typedNodeHit(
             prior_label: node.label,
             severity: "high",
             note: "the part carries the candidate's sequence hash",
-            matched: true,
+            matched: false,
             blocks: true,
             matched_axes: ["sequence"],
           },
@@ -285,18 +290,12 @@ function sequenceHitsFromBlast(
   out: CollisionHit[],
 ): void {
   const strong = highConfidenceHits([...sequenceHits]);
-  const snapshot_hash = stated(candidate.sequence)
-    ? createHash("sha256")
-        .update(normalizeSequence(candidate.sequence))
-        .digest("hex")
-    : stated(candidate.sequence_hash)
-      ? candidate.sequence_hash
-      : undefined;
   for (const hit of strong) {
-    const evidence: CollisionEvidence = {
-      prior_id: hit.part_id,
-      ...(snapshot_hash ? { snapshot_hash } : {}),
-    };
+    // A BLAST tabular line names the subject; it carries nothing about that
+    // subject's own record. Hashing the candidate's sequence here would claim
+    // prior evidence that was never checked (review finding 1), so the hit is
+    // reported with `unverified: true` until the prior states its own span.
+    const evidence: CollisionEvidence = { prior_id: hit.part_id };
     out.push(
       withEvidence(
         {

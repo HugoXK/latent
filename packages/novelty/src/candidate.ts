@@ -41,14 +41,14 @@ export function candidateFrom(value: unknown): CandidateMechanism {
   return value as CandidateMechanism;
 }
 
-const PRIOR_REQUIRED = [
-  "id",
-  "label",
-  "mechanism",
-  "interface",
-  "host",
-  "readout",
-] as const;
+/**
+ * A prior only has to be *identifiable*. Its tuple axes stay optional: the
+ * unknown-vs-equal rule exists for incomplete prior art, so refusing a prior
+ * that omits `host` would put the case the semantics are for out of reach
+ * (review finding 3).
+ */
+const PRIOR_REQUIRED = ["id", "label"] as const;
+const PRIOR_TUPLE = ["mechanism", "interface", "host", "readout", "substrate"] as const;
 
 export function validatePriors(value: unknown): string[] {
   if (!Array.isArray(value)) return ["prior art must be a JSON array"];
@@ -71,7 +71,16 @@ export function validatePriors(value: unknown): string[] {
         issues.push(`prior[${index}].${field} must be a non-empty string`);
       }
     }
-    for (const field of ["substrate", "url", "sequence_hash", "snapshot_hash", "span"]) {
+    for (const field of PRIOR_TUPLE) {
+      const fieldValue = record[field];
+      if (fieldValue === undefined) continue;
+      if (typeof fieldValue !== "string" || fieldValue.trim() === "") {
+        issues.push(
+          `prior[${index}].${field} must be a non-empty string when present`,
+        );
+      }
+    }
+    for (const field of ["url", "sequence_hash", "snapshot_hash", "span"]) {
       const fieldValue = record[field];
       if (fieldValue === undefined) continue;
       if (typeof fieldValue !== "string" || fieldValue.trim() === "") {

@@ -63,6 +63,12 @@ export interface CollisionHit {
   /**
    * `true` when a prior carries the same mechanism as the candidate. This is
    * the fact; whether that fact blocks the candidate is `blocks`.
+   *
+   * A `sequence` hit is the one exception: it compares sequences, not
+   * mechanisms, so it is always `matched: false` and says what it shares in
+   * `matched_axes` (`["sequence"]`) and `note`. `blocks` alone carries the
+   * verdict, so the two sequence paths (a project's `sequence_hash` and a
+   * `part` node) cannot disagree (review finding 5).
    */
   matched: boolean;
   /** `true` when this hit alone makes the report `blocked`. */

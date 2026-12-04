@@ -43,7 +43,7 @@ test("a missing host does not block a complete candidate", () => {
   assert.ok(!hit?.matched_axes.includes("host"));
 });
 
-test("a substrate stated on one side only is unknown, not a shared substrate", () => {
+test("a substrate stated on one side only does not weaken a block", () => {
   const candidate: CandidateMechanism = {
     mechanism: "arsenic-responsive repressor",
     interface: "whole-cell fluorescence",
@@ -60,10 +60,13 @@ test("a substrate stated on one side only is unknown, not a shared substrate", (
       readout: "fluorescence",
     }),
   );
-  assert.equal(report.verdict, "interface");
-  assert.equal(report.mechanism_collisions, 0);
-  assert.equal(report.hits[0]?.kind, "interface");
-  assert.equal(report.hits[0]?.blocks, false);
+  // AC4: substrate is optional, so a candidate that states one is not a
+  // weaker match than a candidate that omits it.
+  assert.equal(report.verdict, "blocked");
+  assert.equal(report.mechanism_collisions, 1);
+  assert.equal(report.hits[0]?.kind, "mechanism");
+  assert.equal(report.hits[0]?.blocks, true);
+  assert.match(report.hits[0]?.note ?? "", /substrate is stated on one side only/);
   assert.ok(!report.hits[0]?.matched_axes.includes("substrate"));
 });
 
