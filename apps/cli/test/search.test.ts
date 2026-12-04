@@ -82,7 +82,9 @@ test("no query is a usage refusal that names the shape", () => {
   assert.equal(result.status, 1);
   const first = result.stderr.split("\n")[0] ?? "";
   assert.ok(first.startsWith("USAGE"), `first stderr line must be USAGE, got ${JSON.stringify(first)}`);
-  assert.match(result.stderr, /usage: latent search <query>/);
+  // #340: the prefix the renderer adds is the only one; the literal no longer
+  // carries one, so the line is pinned whole rather than matched as a substring.
+  assert.match(result.stderr, /^USAGE: latent search <query>$/m);
 });
 
 test("--min-score outside [0, 1] is refused with the range", () => {
