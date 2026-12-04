@@ -56,6 +56,8 @@ export function traceAwareStore(store: Store): Store {
   });
 }
 
-export async function runWithTrace<T>(traceId: string, run: () => Promise<T>): Promise<T> {
+export function runWithTrace<T>(traceId: string, run: () => T): T {
+  // Sync or async: the request hook passes `done` (a plain callback), routes pass
+  // a promise. `storage.run` returns whatever the callback returns.
   return storage.run(traceId, run);
 }

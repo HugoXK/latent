@@ -25,13 +25,14 @@ Prometheus server would add two services to a deployment that today has one.
 2. **p95 is a bucket bound, and `null` past the last bucket.** The 95th
    percentile is reported as the upper bound of the bucket that covers it. When
    the percentile falls past 2500 ms the answer is `null`: reporting 2500 would
-   state a latency the service did not meet. Both the server's `p95()` and the
-   CLI's `computeSlo()` apply the same rule, and both have a test for the
-   outlier case.
+   state a latency the service did not meet. The server's `p95()` applies it and
+   has a test for the outlier case; the CLI reader (`computeSlo()`, `latent ops
+   slo`) applies the same rule and ships in the stacked pull request named below.
 3. **The trace id rides an `AsyncLocalStorage` and a store proxy.** The `onRequest`
    hook takes `x-request-id` when it matches `^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$`
-   and generates one otherwise, echoes it in the response, and the route that
-   writes ledger events opens `runWithTrace`. A proxy around `Store.appendEvent`
+   and generates one otherwise, echoes it in the response, and opens
+   `runWithTrace` around the rest of the request, so every route that writes a
+   ledger event is inside the context without wrapping itself. A proxy around `Store.appendEvent`
    merges `trace_id` into the event's `data` while a trace is open. Outside a
    request (the CLI) no id is invented: an event with a made-up trace is worse
    than one without.
@@ -42,7 +43,12 @@ Prometheus server would add two services to a deployment that today has one.
    level and one level down, censored as `[Redacted]`. Matching values such as
    `Bearer …` would only catch the shapes we happened to think of; a key is
    either sensitive or it is not.
-5. **`jobs_total` is not exposed.** The card lists it, but this codebase has no
+5. **The CLI reader is a follow-up, in a stacked pull request.** `latent ops slo`
+   and `docs/ops/slo.md` are not in this diff: after the size triage the CLI half
+   moved to a stacked pull request based on this branch, and this record is the
+   design it implements. The server endpoint and the p95 rule land here; the
+   command that reads them does not exist on `main` until that pull request does.
+6. **`jobs_total` is not exposed.** The card lists it, but this codebase has no
    in-process job runner — the only job boundary is the runtime adapter, which
    the server does not construct. A counter with no producer reads zero forever
    and looks like a healthy system. It ships with the first job runner.

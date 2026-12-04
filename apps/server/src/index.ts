@@ -31,9 +31,6 @@ import { loggerOptions, resolveLogLevel } from "./logging.js";
 import type { LogSink } from "./logging.js";
 import type { FastifyServerOptions } from "fastify";
 
-/** Set by the `onRequest` hook; never absent for a request the app served. */
-const traceIdOf = (req: unknown): string => (req as { traceId?: string }).traceId ?? "";
-
 export interface ServerOptions {
   store: Store;
   logger?: boolean;
@@ -208,11 +205,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     reply.type("text/plain; version=0.0.4; charset=utf-8").send(metrics.render()),
   );
 
-  app.addHook("onRequest", async (req, reply) => {
+  // Callback style on purpose: `runWithTrace` opens an AsyncLocalStorage around
+  // `done()`, so every handler and every ledger write downstream of this hook —
+  // not only the one route that remembered to wrap itself — sees the id.
+  app.addHook("onRequest", (req, reply, done) => {
     (req as unknown as { startedAtNs?: bigint }).startedAtNs = process.hrtime.bigint();
     const traceId = traceIdFrom(req.headers["x-request-id"]);
     (req as unknown as { traceId?: string }).traceId = traceId;
     reply.header("x-request-id", traceId);
+    runWithTrace(traceId, done);
   });
   app.addHook("onResponse", async (req, reply) => {
     const route = req.routeOptions?.url ?? "unmatched";
@@ -392,11 +393,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
     const fragmentId = body.fragment_id;
     try {
-      const result = await runWithTrace(traceIdOf(req), () =>
-        service.develop(fragmentId, {
-          teamBsl: body.bsl,
-        }),
-      );
+      const result = await service.develop(fragmentId, {
+        teamBsl: body.bsl,
+      });
       return reply
         .code(201)
         .send({ idea: result.idea, claims: result.claims, gates: result.gates });

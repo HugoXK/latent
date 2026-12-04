@@ -80,3 +80,57 @@ test("a second request carries a different trace, and a bad header is replaced",
     await app.close();
   }
 });
+
+test("capture and answer carry the trace id too, not only develop", async () => {
+  // AC3 says "the ledger events a request writes", not "the one request that
+  // wrapped itself". The develop-only test above passed while two write paths
+  // were writing trace_id: null, so this one drives both of them.
+  const store = new Store(":memory:");
+  const app = buildServer({ store });
+  try {
+    const captured = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "A promoter that responds to caffeine." },
+      headers: { "x-request-id": "req-capture-0001" },
+    });
+    assert.equal(captured.statusCode, 201);
+    const fragmentId = (captured.json() as { id: string }).id;
+    const captureEvent = store
+      .listEvents()
+      .find((event) => event.type === "fragment.captured" && event.subject === fragmentId);
+    assert.ok(captureEvent, "capture must write a ledger event");
+    assert.equal(
+      (captureEvent.data as { trace_id?: string }).trace_id,
+      "req-capture-0001",
+      "fragment.captured lost the trace id",
+    );
+
+    const developed = await app.inject({
+      method: "POST",
+      url: "/v1/ideas",
+      payload: { fragment_id: fragmentId },
+      headers: { "x-request-id": "req-answer-0001" },
+    });
+    assert.equal(developed.statusCode, 201);
+    const ideaId = (developed.json() as { idea: { id: string } }).idea.id;
+    const answered = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${ideaId}/constraints/answer`,
+      payload: { variable: "lab.bsl", value: 1 },
+      headers: { "x-request-id": "req-answer-0001" },
+    });
+    assert.equal(answered.statusCode, 200);
+    const answerEvent = store
+      .listEvents()
+      .find((event) => event.type === "constraint.answered" && event.subject === ideaId);
+    assert.ok(answerEvent, "answer must write a ledger event");
+    assert.equal(
+      (answerEvent.data as { trace_id?: string }).trace_id,
+      "req-answer-0001",
+      "constraint.answered lost the trace id",
+    );
+  } finally {
+    await app.close();
+  }
+});
