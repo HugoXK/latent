@@ -134,7 +134,7 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/store/src/index.ts:585",
       guardNeedle: "options.ownerId !== undefined",
-      caller: "apps/cli/src/index.ts:1056",
+      caller: "apps/cli/src/index.ts:1075",
       callerNeedle: "ownerFlag === undefined ? {}",
     },
     // #165 (W2-02) makes owner scoping mandatory on every read and write.

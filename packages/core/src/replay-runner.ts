@@ -65,7 +65,12 @@ export interface ReplayResult {
 
 const VARIANTS = ["conservative", "ambitious", "cross_domain"] as const;
 const SEED_OVERLAP_THRESHOLD = 0.2;
-const GATE_AGREEMENT_THRESHOLD = 0.75;
+/**
+ * The one agreement threshold the replay pass rule uses. Exported so the CLI's
+ * named-miss report scores with this number instead of a copy that could drift
+ * (review of `#16` at `79dd032`).
+ */
+export const GATE_AGREEMENT_THRESHOLD = 0.75;
 
 const STOPWORDS = new Set([
   "the",

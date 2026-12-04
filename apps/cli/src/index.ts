@@ -15,6 +15,7 @@ import {
   createApplication,
   compileSpec,
   createConstraintState,
+  GATE_AGREEMENT_THRESHOLD,
   exportBriefHtml,
   findQuestion,
   questionKind,
@@ -411,7 +412,6 @@ function parseAnswerValues(
   return parseOptionValue(question, raw);
 }
 
-const REPLAY_GATE_THRESHOLD = 0.75;
 
 interface ReplayMiss {
   case_id: string;
@@ -445,12 +445,12 @@ function replayMisses(result: ReplayResult): ReplayMiss[] {
   }
   if (
     result.gate.available &&
-    (result.gate.agreement ?? 0) < REPLAY_GATE_THRESHOLD
+    (result.gate.agreement ?? 0) < GATE_AGREEMENT_THRESHOLD
   ) {
     misses.push({
       case_id: result.case_id,
       axis: "gate",
-      expected: `agreement >= ${REPLAY_GATE_THRESHOLD}`,
+      expected: `agreement >= ${GATE_AGREEMENT_THRESHOLD}`,
       actual: `agreement ${(result.gate.agreement ?? 0).toFixed(2)} over ${result.gate.compared} gate(s)`,
     });
   }
@@ -506,7 +506,7 @@ Usage:
   latent spec <idea-id> [--format md|json]            compile an implementation spec
   latent ledger export <idea-id> [--format jsonl|md]   export the claim ledger
   latent eval validate <file>                 validate a replay case
-  latent eval replay <file> [--format md]     run one replay case
+  latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
@@ -845,6 +845,10 @@ async function main(): Promise<number> {
           }
         } else if (!file) {
           throw new CliError(evalUsage);
+        } else if (flags.out !== undefined) {
+          // `--out` names the suite report; accepting it for one case would
+          // silently write nothing (review finding 5 at `79dd032`).
+          throw new CliError("--out only applies to --cases <dir>");
         } else if (format !== undefined && !["md", "json"].includes(format)) {
           throw new CliError(`--format must be one of md, json, got "${format}"`);
         }
@@ -876,7 +880,9 @@ async function main(): Promise<number> {
             // Name the case so a suite cannot fail without saying which file
             // was broken; a skip here would be the silent drop #16 forbids.
             throw new CliError(
-              `replay case is invalid: ${id}\n${issues.map((issue) => `  - ${issue}`).join("\n")}`,
+              `replay case is invalid: ${id}\n${issues
+                .map((issue) => `  - ${issue.code} at ${issue.path}: ${issue.message}`)
+                .join("\n")}`,
               "INVALID_REPLAY_CASE",
               { issues, case_id: id },
             );
@@ -910,7 +916,17 @@ async function main(): Promise<number> {
               vertical: igem,
               reconstructor,
             });
-            cases.push({ ...result, misses: replayMisses(result) });
+            const caseMisses = replayMisses(result);
+            // The named misses are the report's contract, but `result.passed`
+            // is the core's. If the two ever disagree the CLI is judging by a
+            // stale rule, so say so instead of printing a confident number.
+            if ((caseMisses.length === 0) !== result.passed) {
+              throw new CliError(
+                `replay scoring disagrees with @latent/core for ${result.case_id}`,
+                "INTERNAL",
+              );
+            }
+            cases.push({ ...result, misses: caseMisses });
           }
           const misses = cases.flatMap((result) => result.misses);
           const passed = cases.filter((result) => result.misses.length === 0)
@@ -934,15 +950,18 @@ async function main(): Promise<number> {
           mkdirSync(dirname(outPath), { recursive: true });
           writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`);
 
+          // A suite that prints `failed: 1` and exits 0 is not a gate; the
+          // status is the one thing a caller sees (review finding 1).
+          const status = report.totals.failed === 0 ? 0 : 1;
           if (format === "md") {
             console.log(renderReplaySuiteMarkdown(report));
-            return 0;
+            return status;
           }
           console.log(`cases: ${report.totals.cases}`);
           console.log(`passed: ${report.totals.passed}`);
           console.log(`failed: ${report.totals.failed}`);
           console.log(`report: ${out}`);
-          return 0;
+          return status;
         }
 
         // The suite branch returned above, so only the file form is left; the
@@ -1311,10 +1330,14 @@ main()
     } else {
       console.error(`${failure.code}: ${failure.plain ?? failure.message}`);
       const details = failure.details as
-        | { issues?: string[]; variables?: string[] }
+        | { issues?: unknown[]; variables?: string[] }
         | undefined;
+      // `brief`/`spec` issues are whole sentences and print as lines; a
+      // structured record (replay/prior/candidate validation) is already
+      // rendered into the message, so repeating it here only printed
+      // `[object Object]` (review finding 2 at `79dd032`).
       for (const line of details?.issues ?? details?.variables ?? []) {
-        console.error(`  - ${line}`);
+        if (typeof line === "string") console.error(`  - ${line}`);
       }
     }
     process.exit(EXIT_BY_CODE[failure.code]);
