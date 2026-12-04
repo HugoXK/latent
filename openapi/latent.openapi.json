@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Latent local API",
-    "version": "0.2.0-alpha.1",
+    "version": "0.2.0",
     "description": "The local, loopback-only API, describing the fifteen operations this server serves today. It has no authentication yet: token scopes, bearer auth and the 401/403 responses are a target tracked in #164. Five further operations from the priors stack (priors, calibration, outcome capture, outcome listing and constraint undo) are tracked in #262. The canonical object schemas live in data/schemas/ and are referenced below.",
     "license": {
       "name": "Apache-2.0"
@@ -414,7 +414,9 @@
           }
         ],
         "responses": {
-          "400": { "$ref": "#/components/responses/BadRequest" },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "200": {
             "description": "Fragments, newest first",
             "content": {
@@ -566,7 +568,9 @@
           }
         ],
         "responses": {
-          "400": { "$ref": "#/components/responses/BadRequest" },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "200": {
             "description": "Ideas, most recently updated first",
             "content": {
