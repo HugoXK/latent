@@ -9,7 +9,8 @@ export type IdPrefix =
   | "spec"
   | "evt"
   | "use"
-  | "edg";
+  | "edg"
+  | "job";
 
 export function newId(prefix: IdPrefix): string {
   const time = Date.now().toString(36);
