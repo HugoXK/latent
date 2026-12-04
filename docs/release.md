@@ -153,6 +153,7 @@ changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal 
 | `RELEASE-EXISTS-PUBLISHED` | The version is already published. Bump the version; do not move or delete the existing tag or release. |
 | `TAG-EXISTS-UNVERIFIED` | A tag with this version exists but its signature does not verify. Stop; never re-sign or delete a tag a release may point at. |
 | Fragments remain in publish mode | The release PR did not fold them; fix it. |
+| A fragment repeats a bullet `CHANGELOG.md` already carries | The fold refuses: `release.py` compares each fragment's emitted bullet, after link rebasing and whitespace collapsing, with every bullet already in the changelog, and names the fragment and the `CHANGELOG.md` line. Nothing is written, no version is bumped and no fragment is deleted. Delete the fragment — the change is already published — and do not retitle it to get past the guard. |
 | `package.json` version differs | The release PR did not merge the bump; fix it. |
 | `VERSION-INVALID` | The `version` input is not a semantic version (`MAJOR.MINOR.PATCH`, optionally `-prerelease`). The refusal happens in `verify`, before a key is imported or a tag exists, so nothing was signed and nothing was pushed; dispatch again with the fixed version. |
 | SBOM generation fails | Inspect `pnpm list --json` output; do not hand-write an SBOM. |
