@@ -45,6 +45,11 @@ const cases: Array<{ args: string[]; line: string }> = [
   },
   { args: ["eval"], line: "USAGE: latent eval <validate|replay> <file>" },
   {
+    args: ["novelty"],
+    line:
+      "USAGE: latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]",
+  },
+  {
     args: ["ledger", "export"],
     line: "USAGE: latent ledger export <idea-id> [--format jsonl|md]",
   },

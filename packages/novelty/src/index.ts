@@ -8,6 +8,7 @@ export * from "./graph.js";
 export * from "./collision.js";
 export * from "./render.js";
 export * from "./blast.js";
+export * from "./candidate.js";
 
 export interface PriorArtEntry {
   id: string;
@@ -18,6 +19,12 @@ export interface PriorArtEntry {
   readout: string;
   substrate?: string;
   url?: string;
+  /** Sequence hash of the prior part, when one is known. */
+  sequence_hash?: string;
+  /** Snapshot hash of the prior record, carried into collision evidence. */
+  snapshot_hash?: string;
+  /** The source span (figure, page, quote) for the prior. */
+  span?: string;
 }
 
 /** Build the typed novelty graph from a simple prior-art list. */
@@ -32,6 +39,10 @@ export function graphFromPriorArt(
       host: entry.host,
       readout: entry.readout,
       ...(entry.substrate ? { substrate: entry.substrate } : {}),
+      ...(entry.sequence_hash ? { sequence_hash: entry.sequence_hash } : {}),
+      ...(entry.snapshot_hash ? { snapshot_hash: entry.snapshot_hash } : {}),
+      ...(entry.span ? { span: entry.span } : {}),
+      ...(entry.url ? { url: entry.url } : {}),
     });
   }
   return graph;

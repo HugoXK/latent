@@ -54,3 +54,11 @@ export function canonicalize(input: {
     substrate: input.substrate ? normalize(input.substrate) : "",
   };
 }
+
+/**
+ * Sequences compare on their letters alone: case and whitespace are not
+ * differences (#177 AC3). Used before hashing and before a BLAST query.
+ */
+export function normalizeSequence(sequence: string): string {
+  return sequence.replace(/\s+/g, "").toUpperCase();
+}

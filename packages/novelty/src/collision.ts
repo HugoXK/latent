@@ -1,11 +1,36 @@
-import { canonicalize } from "./canon.js";
+import { createHash } from "node:crypto";
+import { canonicalize, normalizeSequence } from "./canon.js";
+import { highConfidenceHits } from "./blast.js";
+import type { SequenceHit } from "./blast.js";
 import type { NoveltyGraph } from "./graph.js";
 import type {
   CandidateMechanism,
+  CollisionEvidence,
   CollisionHit,
   CollisionReport,
 } from "./types.js";
 import type { NoveltyNode } from "./types.js";
+
+/**
+ * Collision semantics (#177):
+ *
+ * - A tuple axis is `unknown` unless **both** sides state it. Unknown is not
+ *   equality: two absences are not evidence of a shared interface, and an axis
+ *   only the candidate states cannot make a prior "the same".
+ * - `matched` says a prior carries the same mechanism. `blocks` says that fact
+ *   alone blocks the candidate. A hit never blocks on an unknown axis.
+ * - Every hit names its evidence; a hit with neither a snapshot hash nor a span
+ *   is marked `unverified` instead of being dropped or trusted.
+ */
+
+const TUPLE_AXES = ["interface", "host", "readout", "substrate"] as const;
+type TupleAxis = (typeof TUPLE_AXES)[number];
+
+const AXIS_BY_KIND: Record<string, TupleAxis> = {
+  host: "host",
+  readout: "readout",
+  substrate: "substrate",
+};
 
 function stringProperty(
   node: NoveltyNode,
@@ -13,6 +38,11 @@ function stringProperty(
 ): string | undefined {
   const value = node.properties?.[key];
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+/** A value the record actually states; blank is unknown, not empty. */
+function stated(value: string | undefined): value is string {
+  return typeof value === "string" && value.trim() !== "";
 }
 
 function priorFromNode(
@@ -29,87 +59,324 @@ function priorFromNode(
   };
 }
 
-export function findCollisions(
+function evidenceFor(node: NoveltyNode): CollisionEvidence {
+  const snapshot_hash = stringProperty(node, "snapshot_hash");
+  const span = stringProperty(node, "span") ?? stringProperty(node, "url");
+  return {
+    prior_id: node.id,
+    ...(snapshot_hash ? { snapshot_hash } : {}),
+    ...(span ? { span } : {}),
+  };
+}
+
+function withEvidence(
+  hit: Omit<CollisionHit, "evidence" | "unverified">,
+  evidence: CollisionEvidence,
+): CollisionHit {
+  return {
+    ...hit,
+    evidence,
+    ...(evidence.snapshot_hash || evidence.span ? {} : { unverified: true }),
+  };
+}
+
+function projectHits(
   candidate: CandidateMechanism,
-  graph: NoveltyGraph,
-): CollisionHit[] {
+  node: NoveltyNode,
+  hits: CollisionHit[],
+): void {
+  const prior = priorFromNode(node);
+
+  // A sequence hash needs no mechanism: the same part is the same part.
+  if (
+    stated(candidate.sequence_hash) &&
+    stated(prior.sequence_hash) &&
+    candidate.sequence_hash === prior.sequence_hash
+  ) {
+    hits.push(
+      withEvidence(
+        {
+          kind: "sequence",
+          prior_id: node.id,
+          prior_label: node.label,
+          severity: "high",
+          note: "the prior carries the candidate's sequence hash",
+          matched: false,
+          blocks: true,
+          matched_axes: ["sequence"],
+        },
+        evidenceFor(node),
+      ),
+    );
+  }
+
+  // A prior that does not state a mechanism cannot collide on one.
+  if (!stated(prior.mechanism)) return;
+
   const tuple = canonicalize(candidate);
-  const hits: CollisionHit[] = [];
+  const priorTuple = canonicalize(prior);
+  if (tuple.mechanism !== priorTuple.mechanism) return;
 
-  for (const node of graph.nodes("project")) {
-    const prior = priorFromNode(node);
-    if (prior.mechanism === "") continue;
-    const priorTuple = canonicalize(prior);
+  const candidateStated: Record<TupleAxis, boolean> = {
+    interface: stated(candidate.interface),
+    host: stated(candidate.host),
+    readout: stated(candidate.readout),
+    substrate: stated(candidate.substrate),
+  };
+  const priorStated: Record<TupleAxis, boolean> = {
+    interface: stated(prior.interface),
+    host: stated(prior.host),
+    readout: stated(prior.readout),
+    substrate: stated(prior.substrate),
+  };
 
-    if (
-      candidate.sequence_hash &&
-      prior.sequence_hash &&
-      candidate.sequence_hash === prior.sequence_hash
-    ) {
-      hits.push({
-        kind: "sequence",
-        prior_id: node.id,
-        prior_label: node.label,
-        severity: "high",
-        note: "sequence-level collision; treat it as the same part",
-        matched: ["sequence"],
-      });
+  const matchedAxes: string[] = ["mechanism"];
+  const different: TupleAxis[] = [];
+  const unknown: TupleAxis[] = [];
+  for (const axis of TUPLE_AXES) {
+    if (!candidateStated[axis] && !priorStated[axis]) {
+      // Substrate is optional: absent on both sides is "not applicable", not
+      // a claim that it is shared. The four core axes are never optional.
+      if (axis === "substrate") continue;
+      unknown.push(axis);
       continue;
     }
+    if (!candidateStated[axis] || !priorStated[axis]) {
+      unknown.push(axis);
+      continue;
+    }
+    if (tuple[axis] === priorTuple[axis]) matchedAxes.push(axis);
+    else different.push(axis);
+  }
 
-    const sameMechanism = tuple.mechanism === priorTuple.mechanism;
-    if (!sameMechanism) continue;
-
-    const sameInterface =
-      tuple.interface === priorTuple.interface &&
-      tuple.host === priorTuple.host &&
-      tuple.readout === priorTuple.readout &&
-      tuple.substrate === priorTuple.substrate;
-
-    const matched = ["mechanism"];
-    if (sameInterface) matched.push("interface");
-    if (tuple.host !== priorTuple.host) matched.push("host");
-    if (tuple.readout !== priorTuple.readout) matched.push("readout");
-    if (tuple.substrate !== priorTuple.substrate) matched.push("substrate");
-
-    if (sameInterface) {
-      hits.push({
-        kind: "mechanism",
-        prior_id: node.id,
-        prior_label: node.label,
-        severity: "high",
-        note: "mechanism and interface collide",
-        matched,
-      });
-    } else {
-      hits.push({
+  const list = (axes: readonly string[]): string => axes.join(", ");
+  if (different.length === 0 && unknown.length === 0) {
+    hits.push(
+      withEvidence(
+        {
+          kind: "mechanism",
+          prior_id: node.id,
+          prior_label: node.label,
+          severity: "high",
+          note: "every stated axis of the mechanism and interface collides",
+          matched: true,
+          blocks: true,
+          matched_axes: matchedAxes,
+        },
+        evidenceFor(node),
+      ),
+    );
+    return;
+  }
+  const note =
+    different.length > 0
+      ? `mechanism collides; the interface differs on ${list(different)}`
+      : `mechanism collides; ${list(unknown)} is unknown, so identity cannot be claimed`;
+  hits.push(
+    withEvidence(
+      {
         kind: "interface",
         prior_id: node.id,
         prior_label: node.label,
         severity: "medium",
-        note: "mechanism collides; the interface differs",
-        matched,
-      });
+        note,
+        matched: true,
+        blocks: false,
+        matched_axes: matchedAxes,
+      },
+      evidenceFor(node),
+    ),
+  );
+}
+
+function typedNodeHit(
+  candidate: CandidateMechanism,
+  node: NoveltyNode,
+  hits: CollisionHit[],
+): void {
+  if (node.kind === "mechanism") {
+    const priorMechanism = stringProperty(node, "mechanism") ?? node.label;
+    if (!stated(candidate.mechanism) || !stated(priorMechanism)) return;
+    if (
+      canonicalize(candidate).mechanism !==
+      canonicalize({ ...candidate, mechanism: priorMechanism }).mechanism
+    ) {
+      return;
     }
+    hits.push(
+      withEvidence(
+        {
+          kind: "interface",
+          prior_id: node.id,
+          prior_label: node.label,
+          severity: "medium",
+          note: "a mechanism node carries the candidate's mechanism; its interface is not stated",
+          matched: true,
+          blocks: false,
+          matched_axes: ["mechanism"],
+        },
+        evidenceFor(node),
+      ),
+    );
+    return;
   }
 
-  return hits;
+  if (node.kind === "part") {
+    const priorHash = stringProperty(node, "sequence_hash");
+    if (
+      stated(candidate.sequence_hash) &&
+      priorHash !== undefined &&
+      candidate.sequence_hash === priorHash
+    ) {
+      hits.push(
+        withEvidence(
+          {
+            kind: "sequence",
+            prior_id: node.id,
+            prior_label: node.label,
+            severity: "high",
+            note: "the part carries the candidate's sequence hash",
+            matched: true,
+            blocks: true,
+            matched_axes: ["sequence"],
+          },
+          evidenceFor(node),
+        ),
+      );
+    }
+    return;
+  }
+
+  const axis = AXIS_BY_KIND[node.kind];
+  if (axis === undefined) return;
+  const value = candidate[axis];
+  const priorValue = stringProperty(node, axis) ?? node.label;
+  if (!stated(value) || !stated(priorValue)) return;
+  const same =
+    canonicalize({ ...candidate, [axis]: priorValue } as CandidateMechanism)[
+      axis
+    ] === canonicalize(candidate)[axis];
+  if (!same) return;
+  hits.push(
+    withEvidence(
+      {
+        kind: "interface",
+        prior_id: node.id,
+        prior_label: node.label,
+        severity: "medium",
+        note: `the same ${axis} is already used by this prior`,
+        matched: false,
+        blocks: false,
+        matched_axes: [axis],
+      },
+      evidenceFor(node),
+    ),
+  );
+}
+
+export interface CollisionOptions {
+  /** BLAST hits for the candidate's sequence (the adapter's output). */
+  sequenceHits?: SequenceHit[];
+}
+
+function sequenceHitsFromBlast(
+  candidate: CandidateMechanism,
+  sequenceHits: readonly SequenceHit[],
+  out: CollisionHit[],
+): void {
+  const strong = highConfidenceHits([...sequenceHits]);
+  const snapshot_hash = stated(candidate.sequence)
+    ? createHash("sha256")
+        .update(normalizeSequence(candidate.sequence))
+        .digest("hex")
+    : stated(candidate.sequence_hash)
+      ? candidate.sequence_hash
+      : undefined;
+  for (const hit of strong) {
+    const evidence: CollisionEvidence = {
+      prior_id: hit.part_id,
+      ...(snapshot_hash ? { snapshot_hash } : {}),
+    };
+    out.push(
+      withEvidence(
+        {
+          kind: "sequence",
+          prior_id: hit.part_id,
+          prior_label: hit.description || hit.part_id,
+          severity: "high",
+          note: `BLAST aligns the candidate to this part at ${(hit.identity * 100).toFixed(1)}% identity over ${(hit.coverage * 100).toFixed(0)}% coverage`,
+          matched: false,
+          blocks: true,
+          matched_axes: ["sequence"],
+        },
+        evidence,
+      ),
+    );
+  }
+}
+
+function dedupe(hits: CollisionHit[]): CollisionHit[] {
+  const byKey = new Map<string, CollisionHit>();
+  for (const hit of hits) {
+    const key = `${hit.kind}:${hit.prior_id}`;
+    const seen = byKey.get(key);
+    if (!seen) {
+      byKey.set(key, hit);
+      continue;
+    }
+    const mergedEvidence: CollisionEvidence = {
+      ...seen.evidence,
+      ...(seen.evidence.snapshot_hash || seen.evidence.span
+        ? {}
+        : {
+            ...(hit.evidence.snapshot_hash
+              ? { snapshot_hash: hit.evidence.snapshot_hash }
+              : {}),
+            ...(hit.evidence.span ? { span: hit.evidence.span } : {}),
+          }),
+    };
+    byKey.set(key, {
+      ...seen,
+      severity:
+        seen.severity === "high" || hit.severity === "high" ? "high" : "medium",
+      blocks: seen.blocks || hit.blocks,
+      matched: seen.matched || hit.matched,
+      matched_axes: [...new Set([...seen.matched_axes, ...hit.matched_axes])],
+      evidence: mergedEvidence,
+      ...(mergedEvidence.snapshot_hash || mergedEvidence.span
+        ? { unverified: undefined }
+        : { unverified: true }),
+    });
+  }
+  return [...byKey.values()];
+}
+
+export function findCollisions(
+  candidate: CandidateMechanism,
+  graph: NoveltyGraph,
+  options: CollisionOptions = {},
+): CollisionHit[] {
+  const hits: CollisionHit[] = [];
+  for (const node of graph.nodes()) {
+    if (node.kind === "project") projectHits(candidate, node, hits);
+    else typedNodeHit(candidate, node, hits);
+  }
+  sequenceHitsFromBlast(candidate, options.sequenceHits ?? [], hits);
+  return dedupe(hits);
 }
 
 export function collisionReport(
   candidate: CandidateMechanism,
   graph: NoveltyGraph,
+  options: CollisionOptions = {},
 ): CollisionReport {
-  const hits = findCollisions(candidate, graph);
+  const hits = findCollisions(candidate, graph, options);
   const mechanism = hits.filter((hit) => hit.kind === "mechanism").length;
   const sequence = hits.filter((hit) => hit.kind === "sequence").length;
   const iface = hits.filter((hit) => hit.kind === "interface").length;
+  const blocking = hits.filter((hit) => hit.blocks).length;
   const verdict =
-    mechanism > 0 || sequence > 0
-      ? "blocked"
-      : iface > 0
-        ? "interface"
-        : "novel";
+    blocking > 0 ? "blocked" : iface > 0 ? "interface" : "novel";
   const noveltyArgument =
     verdict === "blocked"
       ? "The mechanism and interface collide with prior work; change the mechanism or kill it."

@@ -12,7 +12,9 @@ export type NoveltyEdgeKind =
   | "uses"
   | "improves"
   | "collides_with"
-  | "requires";
+  | "requires"
+  /** A BLAST hit links a candidate part to the prior part it aligns to. */
+  | "blast";
 
 export interface NoveltyNode {
   id: string;
@@ -36,10 +38,21 @@ export interface CandidateMechanism {
   readout: string;
   substrate?: string;
   sequence_hash?: string;
+  /** Raw sequence letters, used to hash the snapshot and to query BLAST. */
+  sequence?: string;
 }
 
 export type CollisionKind = "mechanism" | "interface" | "sequence";
 export type CollisionSeverity = "high" | "medium";
+
+/** Where a collision came from; a hit without one is reported as unverified. */
+export interface CollisionEvidence {
+  prior_id: string;
+  /** Hash of the prior's sequence (or of the prior record), when one is known. */
+  snapshot_hash?: string;
+  /** The source span or URL that carries the prior, when one is known. */
+  span?: string;
+}
 
 export interface CollisionHit {
   kind: CollisionKind;
@@ -47,7 +60,18 @@ export interface CollisionHit {
   prior_label: string;
   severity: CollisionSeverity;
   note: string;
-  matched: string[];
+  /**
+   * `true` when a prior carries the same mechanism as the candidate. This is
+   * the fact; whether that fact blocks the candidate is `blocks`.
+   */
+  matched: boolean;
+  /** `true` when this hit alone makes the report `blocked`. */
+  blocks: boolean;
+  /** The tuple axes that were stated on both sides and agree. */
+  matched_axes: string[];
+  evidence: CollisionEvidence;
+  /** Set when the hit carries no snapshot or span evidence. */
+  unverified?: boolean;
 }
 
 export type CollisionVerdict = "novel" | "interface" | "blocked";

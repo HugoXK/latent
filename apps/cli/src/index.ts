@@ -39,6 +39,20 @@ import {
 import { Store, auditRetentionDays } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
+import {
+  NoveltyGraph,
+  collisionReport,
+  graphFromPriorArt,
+  parseBlastTabular,
+  renderCollisionMarkdown,
+  validateCandidate,
+  validatePriors,
+} from "@latent/novelty";
+import type {
+  CandidateMechanism,
+  PriorArtEntry,
+  SequenceHit,
+} from "@latent/novelty";
 
 // "verify" is still accepted so existing invocations parse; `brief` verifies the
 // evidence unconditionally, so the flag no longer changes the result.
@@ -68,6 +82,8 @@ type CliCode =
   | "INVALID_JSON"
   | "INVALID_ANSWER"
   | "INVALID_REPLAY_CASE"
+  | "INVALID_CANDIDATE"
+  | "INVALID_PRIOR"
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
   | "FRAGMENT_IN_USE"
@@ -84,6 +100,8 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_JSON: 1,
   INVALID_ANSWER: 1,
   INVALID_REPLAY_CASE: 1,
+  INVALID_CANDIDATE: 1,
+  INVALID_PRIOR: 1,
   INTERNAL: 1,
   BIOSAFETY_BLOCKED: 1,
   FRAGMENT_IN_USE: 1,
@@ -120,6 +138,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   eval: [],
   "eval validate": [],
   "eval replay": ["format"],
+  novelty: [],
+  "novelty check": ["prior", "blast", "format"],
   memory: [],
   "memory search": ["owner"],
   "memory connect": ["owner", "depth"],
@@ -131,7 +151,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   help: [],
 };
 
-const GROUPED_COMMANDS = new Set(["memory", "eval", "ledger", "audit"]);
+const GROUPED_COMMANDS = new Set(["memory", "eval", "ledger", "audit", "novelty"]);
 
 /**
  * Flags a command may repeat; the parser collects them instead of overwriting.
@@ -148,7 +168,16 @@ const REPEATABLE_FLAGS = new Set(["exclude"]);
  * `latent search` (#172); the card that pinned this fix named five flags because
  * it was written before that merge.
  */
-const VALUE_FLAGS = new Set(["owner", "format", "reason", "depth", "bsl", "min-score"]);
+const VALUE_FLAGS = new Set([
+  "owner",
+  "format",
+  "reason",
+  "depth",
+  "bsl",
+  "min-score",
+  "prior",
+  "blast",
+]);
 
 interface Parsed {
   positionals: string[];
@@ -422,6 +451,8 @@ Usage:
   latent ledger export <idea-id> [--format jsonl|md]   export the claim ledger
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md]     run the replay harness
+  latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
+                                              compare a candidate with prior art and BLAST hits
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
   latent memory export [--owner <id>]         export the owner's memory graph
@@ -439,8 +470,8 @@ Global flags (accepted before or after the command):
   --                stop flag parsing; everything after it is positional
 
 Exit codes:
-  0 success | 1 usage, unknown flag/command, invalid JSON or answer, a fragment
-  still in use, a biosafety refusal
+  0 success | 1 usage, unknown flag/command, invalid JSON or answer, an invalid
+  candidate or prior file, a fragment still in use, a biosafety refusal
   2 not found | 3 blocked (gate, constraint, spec, brief)
 
 Status: pass | fail | unknown | waive
@@ -793,6 +824,87 @@ async function main(): Promise<number> {
         } else {
           emit(result);
         }
+        return 0;
+      }
+
+      case "novelty": {
+        const sub = positionals[0];
+        const file = positionals[1];
+        if (sub !== "check" || !file) {
+          // #340: the printer adds `USAGE: `, so this literal never does.
+          throw new CliError(
+            "latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]",
+          );
+        }
+        let raw: string;
+        try {
+          raw = readFileSync(resolve(file), "utf8");
+        } catch {
+          throw new CliError(`candidate not found: ${file}`, "NOT_FOUND");
+        }
+        let value: unknown;
+        try {
+          value = JSON.parse(raw) as unknown;
+        } catch {
+          throw new CliError(
+            `candidate is not valid JSON: ${file}`,
+            "INVALID_JSON",
+          );
+        }
+        const issues = validateCandidate(value);
+        if (issues.length > 0) {
+          throw new CliError(
+            `candidate is invalid:\n${issues.map((issue) => `  - ${issue}`).join("\n")}`,
+            "INVALID_CANDIDATE",
+            { issues },
+          );
+        }
+        const candidate = value as CandidateMechanism;
+        const graph = new NoveltyGraph();
+        if (typeof flags.prior === "string") {
+          let priorRaw: string;
+          try {
+            priorRaw = readFileSync(resolve(flags.prior), "utf8");
+          } catch {
+            throw new CliError(`prior file not found: ${flags.prior}`, "NOT_FOUND");
+          }
+          let priorValue: unknown;
+          try {
+            priorValue = JSON.parse(priorRaw) as unknown;
+          } catch {
+            throw new CliError(
+              `prior file is not valid JSON: ${flags.prior}`,
+              "INVALID_JSON",
+            );
+          }
+          const priorIssues = validatePriors(priorValue);
+          if (priorIssues.length > 0) {
+            throw new CliError(
+              `prior file is invalid:\n${priorIssues.map((issue) => `  - ${issue}`).join("\n")}`,
+              "INVALID_PRIOR",
+              { issues: priorIssues },
+            );
+          }
+          const built = graphFromPriorArt(priorValue as PriorArtEntry[]);
+          for (const node of built.nodes()) graph.addNode(node);
+        }
+        let sequenceHits: SequenceHit[] = [];
+        if (typeof flags.blast === "string") {
+          let blastRaw: string;
+          try {
+            blastRaw = readFileSync(resolve(flags.blast), "utf8");
+          } catch {
+            throw new CliError(`BLAST file not found: ${flags.blast}`, "NOT_FOUND");
+          }
+          sequenceHits = parseBlastTabular(blastRaw);
+        }
+        const format = typeof flags.format === "string" ? flags.format : undefined;
+        if (format !== undefined && !["md", "json"].includes(format)) {
+          throw new CliError(`--format must be one of md, json, got "${format}"`);
+        }
+        const report = collisionReport(candidate, graph, { sequenceHits });
+        if (format === "md") console.log(renderCollisionMarkdown(report));
+        else emit(report);
         return 0;
       }
 
