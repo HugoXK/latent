@@ -113,6 +113,49 @@ test("a correction is a new row that supersedes the old one, and both stay reada
   store.close();
 });
 
+test("listOutcomes reads every idea in (idea_id, decided_at) order, not insert order", () => {
+  const store = new Store();
+  const second: Idea = { ...ideaV1, id: "idea_other0002" };
+  store.putIdea(ideaV1);
+  store.putIdea(second);
+
+  // Insertion order is deliberately the reverse of the documented order: a
+  // query that forgot the ORDER BY would still look plausible on one idea.
+  const late: Outcome = {
+    ...outcome,
+    id: "out_test0010",
+    idea_id: second.id,
+    decided_at: "2026-04-01T00:00:00Z",
+  };
+  const early: Outcome = {
+    ...outcome,
+    id: "out_test0002",
+    decided_at: "2026-02-01T00:00:00Z",
+  };
+  const middle: Outcome = {
+    ...outcome,
+    id: "out_test0011",
+    idea_id: second.id,
+    decided_at: "2026-03-01T00:00:00Z",
+  };
+  store.putOutcome(late);
+  store.putOutcome(early);
+  store.putOutcome(middle);
+
+  assert.deepEqual(
+    store.listOutcomes().map((row) => row.id),
+    [middle.id, late.id, early.id],
+  );
+  assert.throws(
+    () => store.putOutcome({ ...early, decision: "abandoned" }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "STORE_OUTCOME_DUPLICATE");
+      return true;
+    },
+  );
+  store.close();
+});
+
 test("putIdea keeps every version: v1 stays readable after v2, and a version cannot be rewritten", () => {
   const store = new Store();
   store.putIdea(ideaV1);

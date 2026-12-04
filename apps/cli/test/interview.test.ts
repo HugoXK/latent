@@ -438,6 +438,7 @@ test("interview progress: a finished view reports zero, not the unasked variable
     blocking: [],
     questions: [],
     question: null,
+    priors: [],
   };
   assert.deepEqual(interviewProgress(finished), { remaining: 0, complete: true });
 });
@@ -473,6 +474,7 @@ test("interview progress: an open view counts the questions left", () => {
         dependsOn: [{ variable: "lab.readers", equals: "flow" }],
       },
     ] as never,
+    priors: [],
   };
   assert.deepEqual(interviewProgress(open), { remaining: 1, complete: false });
 });
