@@ -26,6 +26,10 @@ FRAGMENT_RE = re.compile(
     r"^(\d+)(?:-[a-z0-9][a-z0-9-]*)?\.(added|changed|fixed|security|removed)\.md$"
 )
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
+# A fragment lives one level below the root, but it is folded into a root-level
+# CHANGELOG.md, where `../docs/x` resolves above the repository. Rebase inline
+# links by one level so a folded entry points where the fragment pointed.
+RELATIVE_LINK_RE = re.compile(r"\]\(\.\./")
 DATE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 
 
@@ -55,6 +59,11 @@ def read_fragments(directory: Path) -> list[dict]:
     return fragments
 
 
+def normalize_fragment_links(body: str) -> str:
+    """Rebase a fragment body's inline repo-relative links to the repository root."""
+    return RELATIVE_LINK_RE.sub("](", body)
+
+
 def fold(fragments: list[dict], version: str, date: str) -> str:
     lines = [f"## [{version}] - {date}", ""]
     for kind in TYPES:
@@ -66,7 +75,7 @@ def fold(fragments: list[dict], version: str, date: str) -> str:
             continue
         lines.extend([f"### {HEADINGS[kind]}", ""])
         for fragment in items:
-            body_lines = fragment["body"].splitlines()
+            body_lines = normalize_fragment_links(fragment["body"]).splitlines()
             lines.append(f"- **#{fragment['issue']}** — {body_lines[0]}")
             for extra in body_lines[1:]:
                 lines.append(f"  {extra}" if extra else "")
