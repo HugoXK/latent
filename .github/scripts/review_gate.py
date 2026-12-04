@@ -203,6 +203,90 @@ def parse_verdict(body: str) -> str | None:
     return verdict
 
 
+SPLIT_CEILING = 800
+
+FILE_REF_RE = re.compile(
+    r"([A-Za-z0-9_][\w./-]*\.(?:ts|tsx|js|mjs|cjs|py|md|json|ya?ml|sh|sql|html|css|toml))"
+    r":(\d+)"
+)
+
+SECTION_END_RE = re.compile(r"^(?:#{1,6}\s|Ran:|Not run:|Written-by:|\*\*Ran:)")
+RAN_RE = re.compile(r"^\s*(?:[-*]\s*)?Ran:\s*(?P<tail>.+)$", re.MULTILINE)
+ADDRESSED_RE = re.compile(r"^(?:#{1,6}\s*Addressed\b|Addressed:)", re.MULTILINE)
+SPLIT_RE = re.compile(r"^#{1,6}\s*Split\b", re.MULTILINE)
+
+
+def section_lines(body: str, marker: str) -> list[str] | None:
+    """The lines under a `Diff review:` style marker, or None when it is absent.
+
+    The block ends at the next heading or at a line that starts a different
+    section, so a `file:line` mentioned in `Ran:` or in a closing note cannot
+    stand in for a reviewed line.
+    """
+    lines = (body or "").splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() == marker:
+            block: list[str] = []
+            for follow in lines[index + 1 :]:
+                if SECTION_END_RE.match(follow.strip()) and follow.strip():
+                    break
+                block.append(follow)
+            return block
+    return None
+
+
+def verdict_quality_problems(
+    body: str, changed_lines: int, after_changes_requested: bool
+) -> list[str]:
+    """Why a PASS is not a review a person can check, or an empty list.
+
+    `#375` merged on an APPROVED review that named no file, no command and said
+    nothing about the review before it. The state of a review says who clicked
+    which button; this says whether the body behind the button holds up.
+    """
+    problems: list[str] = []
+    review_block = section_lines(body, "Diff review:")
+    if review_block is None:
+        problems.append("missing 'Diff review:' section")
+    else:
+        refs = {
+            f"{match.group(1)}:{match.group(2)}"
+            for line in review_block
+            for match in FILE_REF_RE.finditer(line)
+        }
+        if len(refs) < 2:
+            problems.append(
+                f"'Diff review:' names {len(refs)} distinct file:line reference(s); "
+                "two are required"
+            )
+
+    ran = RAN_RE.search(body or "")
+    tail = ran.group("tail") if ran else ""
+    if not ran or "`" not in tail:
+        problems.append("'Ran:' names no backticked command")
+
+    if after_changes_requested and not ADDRESSED_RE.search(body or ""):
+        problems.append(
+            "'Addressed:' is missing although a CHANGES_REQUESTED came before this PASS"
+        )
+
+    if changed_lines > SPLIT_CEILING and not SPLIT_RE.search(body or ""):
+        problems.append(
+            f"the diff is {changed_lines} lines, past the {SPLIT_CEILING}-line ceiling, "
+            "and there is no '## Split' note"
+        )
+
+    return problems
+
+
+def changed_lines(number: int) -> int:
+    """Effective size of the change, additions plus deletions, as the review reads it."""
+    total = 0
+    for entry in api(f"/pulls/{number}/files?per_page=300") or []:
+        total += int(entry.get("additions") or 0) + int(entry.get("deletions") or 0)
+    return total
+
+
 def references_head(body: str, head: str) -> bool:
     lowered = (body or "").lower()
     return head.lower() in lowered or head[:7].lower() in lowered
@@ -270,21 +354,27 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
     verdicts: list[tuple[str, str, str]] = []
 
     reviews = api(f"/pulls/{number}/reviews?per_page=100")
+    bodies: dict[str, str] = {}
+    earlier_changes: list[str] = []
     for review in reviews:
         if str(review.get("user", {}).get("login", "")) != reviewer:
             continue
-        if str(review.get("commit_id", "")) != head:
-            continue
         state = str(review.get("state", "")).upper()
         stamp = str(review.get("submitted_at") or "")
+        if state == "CHANGES_REQUESTED":
+            earlier_changes.append(stamp)
+        if str(review.get("commit_id", "")) != head:
+            continue
         if state == "APPROVED":
             verdicts.append((stamp, "PASS", "approving review"))
+            bodies[stamp] = str(review.get("body") or "")
         elif state == "CHANGES_REQUESTED":
             verdicts.append((stamp, "REQUEST_CHANGES", "changes-requested review"))
         elif state == "COMMENTED":
             verdict = parse_verdict(str(review.get("body") or ""))
             if verdict:
                 verdicts.append((stamp, verdict, "review comment"))
+                bodies[stamp] = str(review.get("body") or "")
 
     comments = api(f"/issues/{number}/comments?per_page=100")
     for comment in comments:
@@ -295,9 +385,9 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
             continue
         verdict = parse_verdict(body)
         if verdict:
-            verdicts.append(
-                (str(comment.get("created_at") or ""), verdict, "pull request comment")
-            )
+            stamp = str(comment.get("created_at") or "")
+            verdicts.append((stamp, verdict, "pull request comment"))
+            bodies[stamp] = body
 
     commit_comments = api(f"/commits/{head}/comments?per_page=100")
     for comment in commit_comments:
@@ -305,9 +395,9 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
             continue
         verdict = parse_verdict(str(comment.get("body") or ""))
         if verdict:
-            verdicts.append(
-                (str(comment.get("created_at") or ""), verdict, "commit comment")
-            )
+            stamp = str(comment.get("created_at") or "")
+            verdicts.append((stamp, verdict, "commit comment"))
+            bodies[stamp] = str(comment.get("body") or "")
 
     if not verdicts:
         return None, f"no verdict from {reviewer} at {head[:7]}"
@@ -315,6 +405,16 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
     verdicts.sort(key=lambda item: item[0])
     stamp, verdict, source = verdicts[-1]
     if verdict == "PASS":
+        problems = verdict_quality_problems(
+            bodies.get(stamp, ""),
+            changed_lines(number),
+            any(change < stamp for change in earlier_changes),
+        )
+        if problems:
+            return (
+                False,
+                f"{reviewer} PASS at {head[:7]} is not checkable: " + "; ".join(problems),
+            )
         return True, f"{reviewer} PASS at {head[:7]} ({source}, {stamp})"
     return False, f"{reviewer} REQUEST_CHANGES at {head[:7]} ({source}, {stamp})"
 

@@ -48,18 +48,16 @@ class QualityTests(unittest.TestCase):
 
     def test_one_file_reference_is_not_enough(self) -> None:
         text = body(MINIMAL).replace(
-            "- `packages/store/src/index.ts:12` — one file is enough to be checkable.\n", ""
+            "Diff review:\n- `packages/store/src/index.ts:12` — one file is enough to be checkable.\n",
+            "Diff review:\n- `packages/store/src/index.ts:12` — only one.\n",
         )
-        text = text.replace(
-            "Diff review:\n", "Diff review:\n- `packages/store/src/index.ts:12` — only one.\n"
-        )
-        self.assertTrue(
-            any("two distinct" in p for p in review_gate.verdict_quality_problems(text, 9, False))
-        )
+        problems = review_gate.verdict_quality_problems(text, 9, False)
+        self.assertTrue(any("two are required" in p for p in problems), problems)
 
     def test_the_same_reference_twice_counts_once(self) -> None:
+        text = body(MINIMAL) + "- `packages/store/src/index.ts:12` — again.\n"
         problems = review_gate.verdict_quality_problems(text, 9, False)
-        self.assertTrue(any("two distinct" in p for p in problems), problems)
+        self.assertTrue(any("1 distinct" in p for p in problems), problems)
 
     def test_ran_without_a_backticked_command_is_rejected(self) -> None:
         text = body(GOOD).replace(
