@@ -176,11 +176,11 @@ to the option's typed value.
 
 ### Where gates come from
 
-Gates are not a route of their own. `POST /v1/ideas` answers
-`{ idea, claims, gates }` (`apps/server/src/index.ts:207`), and the idea view
-`GET /v1/ideas/{id}` returns `claims` and `gates` beside the idea (`:254`). A gate
-is decided at `POST /v1/ideas/{id}/gates/{gateId}/decide` (`:325`). There is no
-gate re-run route: a re-run is a new `POST /v1/ideas`.
+Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
+and `gates: result.gates` in one body (`apps/server/src/index.ts:296`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:314`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:385`).
+There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
 

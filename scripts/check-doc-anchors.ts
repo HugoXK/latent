@@ -75,17 +75,22 @@ function isAnchorSpan(span: string): boolean {
   return new RegExp(ANCHOR_SOURCE).test(span);
 }
 
-/** Lines of a doc that are not inside a fenced code block. */
-function proseLines(docPath: string): string[] {
-  const out: string[] = [];
+/**
+ * Lines of a doc that are not inside a fenced code block, each with its real
+ * 1-based number. Keeping the number is what makes an `::error line=` point at
+ * the citation in the file rather than at its position among the prose lines.
+ */
+function proseLines(docPath: string): Array<{ text: string; line: number }> {
+  const out: Array<{ text: string; line: number }> = [];
   let inFence = false;
-  for (const line of readFileSync(resolve(ROOT, docPath), "utf8").split("\n")) {
+  const lines = readFileSync(resolve(ROOT, docPath), "utf8").split("\n");
+  lines.forEach((line, index) => {
     if (FENCE.test(line)) {
       inFence = !inFence;
-      continue;
+      return;
     }
-    if (!inFence) out.push(line);
-  }
+    if (!inFence) out.push({ text: line, line: index + 1 });
+  });
   return out;
 }
 
@@ -94,8 +99,7 @@ function checkDoc(docPath: string): DocResult {
   const targets = new Set<string>();
   let citations = 0;
 
-  proseLines(docPath).forEach((line, index) => {
-    const docLine = index + 1;
+  proseLines(docPath).forEach(({ text: line, line: docLine }) => {
     const lineSpans = spans(line);
     for (const anchor of anchorsOn(line)) {
       citations += 1;
