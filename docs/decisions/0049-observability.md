@@ -42,11 +42,7 @@ Prometheus server would add two services to a deployment that today has one.
    level and one level down, censored as `[Redacted]`. Matching values such as
    `Bearer …` would only catch the shapes we happened to think of; a key is
    either sensitive or it is not.
-5. **`latent ops slo` scrapes rather than reads memory.** The counters live in
-   the server process; the CLI is a different process. The command fetches
-   `/metrics`, reads the day's `model_usage` from the store, and prints the four
-   objectives plus their targets. `docs/ops/slo.md` is the human page.
-6. **`jobs_total` is not exposed.** The card lists it, but this codebase has no
+5. **`jobs_total` is not exposed.** The card lists it, but this codebase has no
    in-process job runner — the only job boundary is the runtime adapter, which
    the server does not construct. A counter with no producer reads zero forever
    and looks like a healthy system. It ships with the first job runner.
