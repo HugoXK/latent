@@ -480,6 +480,11 @@ function holdWriteTransaction(path: string, holdMs: number, ideaId: string) {
     ["--input-type=module", "-e", HOLD_SCRIPT, path, String(holdMs), ideaId],
     { stdio: ["ignore", "pipe", "inherit"] },
   );
+  // Capture the exit code at spawn: a caller that blocks synchronously past the
+  // holder's exit (the store transaction below does) otherwise attaches its
+  // listener after the event has fired and waits forever (#408, the macOS
+  // `cancelledByParent` in job 145424121584).
+  const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
   const ready = new Promise<void>((resolve, reject) => {
     let seen = "";
     child.stdout.setEncoding("utf8");
@@ -487,11 +492,11 @@ function holdWriteTransaction(path: string, holdMs: number, ideaId: string) {
       seen += chunk;
       if (seen.includes("locked")) resolve();
     });
-    child.on("exit", (code) => {
+    void exited.then((code) => {
       if (!seen.includes("locked")) reject(new Error(`holder exited ${code} before taking the lock: ${seen}`));
     });
   });
-  return { child, ready };
+  return { child, ready, exited };
 }
 
 test("a second connection's write transaction does not lose the first one's event", async () => {
@@ -500,19 +505,39 @@ test("a second connection's write transaction does not lose the first one's even
   const subject = "idea_txconcurrent";
   const store = new Store(path);
   try {
-    const { child, ready } = holdWriteTransaction(path, 250, subject);
+    const { ready, exited } = holdWriteTransaction(path, 250, subject);
     await ready;
     await new Promise((resolve) => setTimeout(resolve, 100));
     store.transaction(() => {
       store.putIdea({ ...idea, id: subject, version: 9 });
       store.appendEvent("idea.revised", subject);
     });
-    const exitCode = await new Promise<number | null>((resolve) =>
-      child.on("exit", (code) => resolve(code)),
-    );
+    const exitCode = await exited;
     assert.equal(exitCode, 0, "neither writer hit SQLITE_BUSY");
     assert.equal(store.listEvents(subject).length, 2, "both events survived");
     assert.equal(store.getIdea(subject)?.version, 9, "the later commit wins the row");
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the holder's exit is captured at spawn, so a synchronous block cannot lose it (#408)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-159-exit-"));
+  const path = join(dir, "exit.sqlite");
+  const store = new Store(path);
+  try {
+    const { ready, exited } = holdWriteTransaction(path, 50, "idea_txexitcapture");
+    await ready;
+    // The macOS red in #408 was this window: the store transaction blocked
+    // synchronously past the holder's exit, so the listener attached afterwards
+    // never saw the event. Spin past the whole hold to make the window
+    // deterministic instead of a race.
+    const until = Date.now() + 1000;
+    while (Date.now() < until) {
+      // deliberately empty: the point is that no event-loop turn runs here
+    }
+    assert.equal(await exited, 0, "the holder's exit is observed after a synchronous block");
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -539,12 +564,10 @@ test("develop's await does not hold the write lock: another connection writes me
     const fragment = app.capture("arsenic in soil");
     const pending = app.develop(fragment.id);
     await new Promise((resolve) => setTimeout(resolve, 100));
-    const { child, ready } = holdWriteTransaction(path, 50, subject);
+    const { ready, exited } = holdWriteTransaction(path, 50, subject);
     await ready;
     const started = Date.now();
-    const exitCode = await new Promise<number | null>((resolve) =>
-      child.on("exit", (code) => resolve(code)),
-    );
+    const exitCode = await exited;
     assert.equal(exitCode, 0, "the other writer finished instead of hitting busy_timeout");
     assert.ok(Date.now() - started < 2000, "it did not wait out the 5s busy_timeout");
     await pending;
