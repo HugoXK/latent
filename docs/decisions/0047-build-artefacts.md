@@ -49,8 +49,9 @@ fails the moment it is not:
    checks both, and imports the packed tree to prove the artefact runs.
 5. **The container is the same build.** A multi-stage `Dockerfile` runs
    `pnpm install --frozen-lockfile` and `pnpm build`, then copies the compiled
-   tree into `node:22-slim` and runs as `USER node`. No `tsx` and no TypeScript
-   in the runtime stage.
+   tree into `node:22-slim` and runs as `USER node`. The runtime command loads
+   only `dist`. The image copies the build stage's `node_modules` unpruned, so
+   `tsx` and TypeScript are still on disk; they are never loaded at runtime.
 
 ## Consequences
 
