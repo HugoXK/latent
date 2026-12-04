@@ -31,25 +31,6 @@ class FoldTests(unittest.TestCase):
         self.assertIn("- **#3** — added: a feature", section)
         self.assertIn("  more detail", section)
 
-    def test_links_are_rebased_for_a_root_level_changelog(self) -> None:
-        # A fragment lives in changelog.d/, so `../docs/x` is correct there; once
-        # folded into a root CHANGELOG.md the same link would resolve above the
-        # repository. #371 published `../docs/decisions/0035-...` that way and the
-        # spec check failed on it, so the fold rebases the link instead.
-        section = release.fold(
-            [
-                fragment(
-                    7,
-                    "added",
-                    "added: spend accounting\n\nDecision: [ADR 0035](../docs/decisions/0035-spend-accounting.md).",
-                )
-            ],
-            "0.3.0",
-            "2026-11-27",
-        )
-        self.assertIn("(docs/decisions/0035-spend-accounting.md)", section)
-        self.assertNotIn("(../docs/", section)
-
     def test_read_fragments_rejects_an_unexpected_name(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "notes.md"

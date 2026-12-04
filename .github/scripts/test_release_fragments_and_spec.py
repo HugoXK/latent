@@ -35,6 +35,30 @@ class FragmentNameTests(unittest.TestCase):
                 release.read_fragments(root)
 
 
+class FoldLinkTests(unittest.TestCase):
+    def test_inline_links_are_rebased_for_a_root_level_changelog(self) -> None:
+        # A fragment lives in changelog.d/, so `../docs/x` is right there; once
+        # folded into a root CHANGELOG.md the same link resolves above the
+        # repository. The v0.2.0 fold published exactly that and `spec` failed.
+        section = release.fold(
+            [
+                {
+                    "path": Path("7.added.md"),
+                    "issue": 7,
+                    "type": "added",
+                    "body": (
+                        "added: spend accounting\n\nDecision: "
+                        "[ADR 0035](../docs/decisions/0035-spend-accounting.md)."
+                    ),
+                }
+            ],
+            "0.3.0",
+            "2026-11-27",
+        )
+        self.assertIn("(docs/decisions/0035-spend-accounting.md)", section)
+        self.assertNotIn("(../docs/", section)
+
+
 class OpenApiVersionTests(unittest.TestCase):
     def test_write_moves_the_openapi_info_version_with_the_packages(self) -> None:
         # #153: `apps/server` asserts the spec's info.version equals the root
