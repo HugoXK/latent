@@ -55,12 +55,14 @@ test("search posts the query and the optional floor to the retrieval route", asy
         weak: [],
         no_match: true,
         evidence_sufficiency: "none",
+        corpus_truncated: false,
       });
     },
   });
 
   const evidence = await client.search({ query: "arsenic", minScore: 0.2 });
   assert.equal(evidence.evidence_sufficiency, "none");
+  assert.equal(evidence.corpus_truncated, false);
   assert.equal(calls[0]?.url, "http://127.0.0.1:4310/v1/retrieval/search");
   assert.equal(calls[0]?.init?.method, "POST");
   assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), {

@@ -78,6 +78,11 @@ export interface RetrievalEvidence {
   weak: RetrievalHit[];
   no_match: boolean;
   evidence_sufficiency: "sufficient" | "weak" | "none";
+  /**
+   * #356: whether the index read only the newest 200 fragments. `true` means a
+   * `none` on this answer is "not in those 200", not "not in the store".
+   */
+  corpus_truncated: boolean;
 }
 
 export interface ApiErrorBody {

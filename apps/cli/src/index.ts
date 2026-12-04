@@ -531,7 +531,7 @@ async function main(): Promise<number> {
     switch (command) {
       case "capture": {
         const content = positionals.join(" ").trim();
-        if (!content) throw new CliError("usage: latent capture <text>");
+        if (!content) throw new CliError("latent capture <text>");
         const fragment = app.capture(content, { source: "cli" });
         emit({ id: fragment.id, status: "captured" });
         return 0;
@@ -539,7 +539,7 @@ async function main(): Promise<number> {
 
       case "develop": {
         const fragmentId = positionals[0];
-        if (!fragmentId) throw new CliError("usage: latent develop <fragment-id>");
+        if (!fragmentId) throw new CliError("latent develop <fragment-id>");
         if (flags.preview === true) {
           const excludes = repeated.exclude ?? [];
           const known = new Set<string>(PROMPT_FIELDS);
@@ -616,7 +616,10 @@ async function main(): Promise<number> {
         const target = positionals[1];
 
         if (!all && !target) {
-          throw new CliError("usage: latent confirm <idea-id> <assumption-id> | --all");
+          throw new CliError("latent confirm <idea-id> <assumption-id> | --all");
+        }
+        if (all && target !== undefined) {
+          throw new CliError("--all cannot be combined with an assumption id");
         }
 
         const updated: Idea = all
@@ -646,7 +649,7 @@ async function main(): Promise<number> {
         const reason = typeof flags.reason === "string" ? flags.reason : null;
 
         if (!all && !gateId) {
-          throw new CliError("usage: latent decide <idea-id> <gate-id> <status>");
+          throw new CliError("latent decide <idea-id> <gate-id> <status>");
         }
 
         const updated = all
@@ -682,7 +685,7 @@ async function main(): Promise<number> {
         const raws = positionals.slice(2);
         if (!variable || raws.length === 0) {
           throw new CliError(
-            "usage: latent answer <idea-id> <variable> <value>",
+            "latent answer <idea-id> <variable> <value>",
           );
         }
         const question = findQuestion(igem.questions, variable);
@@ -739,7 +742,7 @@ async function main(): Promise<number> {
         const sub = positionals[0];
         const file = positionals[1];
         if ((sub !== "validate" && sub !== "replay") || !file) {
-          throw new CliError("usage: latent eval <validate|replay> <file>");
+          throw new CliError("latent eval <validate|replay> <file>");
         }
         let raw: string;
         try {
@@ -778,6 +781,13 @@ async function main(): Promise<number> {
           vertical: igem,
           reconstructor,
         });
+        const replayFormat =
+          typeof flags.format === "string" ? flags.format : undefined;
+        if (replayFormat !== undefined && !["md", "json"].includes(replayFormat)) {
+          throw new CliError(
+            `--format must be one of md, json, got "${replayFormat}"`,
+          );
+        }
         if (flags.format === "md") {
           console.log(renderReplayMarkdown(result));
         } else {
@@ -810,7 +820,7 @@ async function main(): Promise<number> {
         const ideaId = positionals[1];
         if (sub !== "export" || !ideaId) {
           throw new CliError(
-            "usage: latent ledger export <idea-id> [--format jsonl|md]",
+            "latent ledger export <idea-id> [--format jsonl|md]",
           );
         }
         const idea = requireIdea(store, ideaId);
@@ -834,7 +844,7 @@ async function main(): Promise<number> {
 
       case "show": {
         const id = positionals[0];
-        if (!id) throw new CliError("usage: latent show <id>");
+        if (!id) throw new CliError("latent show <id>");
         if (id.startsWith("frg_")) {
           const fragment = store.getFragment(id);
           if (!fragment) throw new CliError(`fragment not found: ${id}`, "NOT_FOUND");
@@ -866,7 +876,7 @@ async function main(): Promise<number> {
         const ownerId = ownerFlag ?? "local";
         if (sub === "search") {
           const query = positionals.slice(1).join(" ").trim();
-          if (!query) throw new CliError("usage: latent memory search <query>");
+          if (!query) throw new CliError("latent memory search <query>");
           const hits = store.searchMemory(
             query,
             ownerFlag === undefined ? {} : { ownerId: ownerFlag },
@@ -879,7 +889,7 @@ async function main(): Promise<number> {
           const toId = positionals[2];
           if (!fromId || !toId) {
             throw new CliError(
-              "usage: latent memory connect <from-id> <to-id> [--depth N]",
+              "latent memory connect <from-id> <to-id> [--depth N]",
             );
           }
           const depth = flags.depth === undefined ? 3 : Number(flags.depth);
@@ -902,7 +912,7 @@ async function main(): Promise<number> {
         if (sub === "delete") {
           const fragmentId = positionals[1];
           if (!fragmentId) {
-            throw new CliError("usage: latent memory delete <fragment-id> [--mark]");
+            throw new CliError("latent memory delete <fragment-id> [--mark]");
           }
           const result = store.deleteFragment(fragmentId, {
             ownerId,
@@ -922,7 +932,7 @@ async function main(): Promise<number> {
           emit(result);
           return 0;
         }
-        throw new CliError("usage: latent memory <search|connect|export|delete>");
+        throw new CliError("latent memory <search|connect|export|delete>");
       }
 
       case "audit": {
@@ -931,7 +941,7 @@ async function main(): Promise<number> {
         // disagree with itself about what "90 days" means.
         const { windowDays, configured } = auditRetentionDays(process.env);
         if (sub === "retention") {
-          const usage = "usage: latent audit retention [--json]";
+          const usage = "latent audit retention [--json]";
           if (positionals.length > 1) {
             throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
           }
@@ -942,7 +952,7 @@ async function main(): Promise<number> {
         }
         if (sub === "purge") {
           const usage =
-            "usage: latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]";
+            "latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]";
           if (positionals.length > 1) {
             throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
           }
@@ -966,13 +976,13 @@ async function main(): Promise<number> {
           return 0;
         }
         throw new CliError(
-          "usage: latent audit retention [--json] | latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]",
+          "latent audit retention [--json] | latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]",
         );
       }
 
       case "search": {
         const query = positionals.join(" ").trim();
-        if (!query) throw new CliError("usage: latent search <query>");
+        if (!query) throw new CliError("latent search <query>");
         let minScore: number | undefined;
         const rawMinScore = flags["min-score"];
         if (rawMinScore !== undefined) {
@@ -1001,6 +1011,10 @@ async function main(): Promise<number> {
               ...(minScore === undefined ? {} : { minScore }),
             })
           : { hits: [], weak: [], no_match: true, evidence_sufficiency: "none" as const };
+        // #356: a cut corpus must say so on every answer, or `none` reads as
+        // "the store holds nothing" when it means "we did not read all of it".
+        const truncationWarning =
+          "Corpus truncated to the newest 200 fragments; older fragments were not searched.";
         if (jsonOutput) {
           emit({
             query,
@@ -1012,11 +1026,7 @@ async function main(): Promise<number> {
           });
           return 0;
         }
-        if (truncated) {
-          console.log(
-            "Corpus truncated to the newest 200 fragments; older fragments were not searched.",
-          );
-        }
+        if (truncated) console.log(truncationWarning);
         if (evidence.evidence_sufficiency === "none") {
           console.log("No evidence found for this query");
           return 0;
