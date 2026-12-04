@@ -28,6 +28,11 @@ the validator is [`packages/core/src/pack.ts`](../packages/core/src/pack.ts).
   falsifier; `fallback` is one of `change_readout`, `change_host`,
   `reduce_scope`, `compute_only`, `none`.
 
+Coercion is a boundary concern. `normalizeBoolean`/`normalizeNumber` accept
+`yes`/`no`/`1`/`0` and numeric strings when a pack prompt is answered, while
+`answerConstraint` takes only the typed value and refuses anything else with
+`INVALID_CONSTRAINT_ANSWER`.
+
 ## Validate
 
 ```ts
