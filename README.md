@@ -22,11 +22,14 @@
 
 ---
 
-> **Status:** `v0.2.0-alpha.0` is an early, working vertical slice. It ships the
+> **Status:** `0.2.0-alpha.1` is an early, working vertical slice. It ships the
 > core state machine, the claim ledger, the gate engine, the brief compiler, an
 > information-gain interviewer, a SQLite store, a CLI, a local Fastify API and the
 > iGEM pack. Reconstruction is a
-> deterministic template, **not a model**; a real model adapter is next. Nothing
+> deterministic template by default, **not a model**; a model adapter ships in the
+> package and is opt-in (`LATENT_RECONSTRUCTOR=model` plus
+> `LATENT_MODEL_BASE_URL`, `LATENT_MODEL_API_KEY`, `LATENT_MODEL_NAME`;
+> `LATENT_MODEL_REPLAY=1` replays offline). Nothing
 > here claims a production agent, and the schemas and decisions remain the
 > contract the runtime is held to.
 

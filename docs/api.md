@@ -16,8 +16,9 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 - Timestamps: RFC 3339, UTC.
 - Versioning: the path carries the major version (`/v1`); additive fields do not
   bump it.
-- Idempotency: mutating requests accept `Idempotency-Key`; a replay returns the
-  first result.
+- Idempotency: `Idempotency-Key` on mutating requests is **not implemented yet**
+  (`planned #170`); the header is accepted and ignored, so a retried write creates
+  a second resource. When `#170` lands, a replay returns the first result.
 - Pagination: `?limit=50`. `limit` is an integer from 1 to 200 (default 50); `status` is one of the nine idea statuses. A present value outside those sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response carries `next_cursor`, always `null` today: cursor paging is not implemented and is not in the OpenAPI document.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
   `code`.
@@ -35,19 +36,23 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 
 | Resource | Path | Notes |
 |---|---|---|
-| Fragment | `/v1/fragments` | Capture, list, get, delete |
-| Idea | `/v1/ideas` | Develop, get, list, transition |
-| Constraint state | `/v1/ideas/{id}/constraints` | Read, answer a question |
+| Fragment | `/v1/fragments` | Capture `POST`, list `GET`; a fragment is read at `/v1/fragments/{id}` |
+| Idea | `/v1/ideas` | Develop `POST`, list `GET`; an idea is read at `/v1/ideas/{id}` |
+| Constraint state | `/v1/ideas/{id}/constraints` | Read `GET`; answer a question at `POST /v1/ideas/{id}/constraints/answer` |
 | Assumption | `/v1/ideas/{id}/assumptions/{assumptionId}/decide` | Confirm or refute (human) |
-| Claim | `/v1/ideas/{id}/claims` | List, verify, contradict |
-| Gate | `/v1/ideas/{id}/gates` | Run, decide, waive |
-| Brief | `/v1/ideas/{id}/brief` | Compile, get, export |
-| Retrieval | `/v1/retrieval/search` | Read-only: does the corpus support a query? (#172) |
-| Memory | `/v1/memory` | Search, connection explanations, owner-scoped export; fragment delete blocks on references |
-| Jobs | `/v1/jobs` | Incubation and research jobs |
+| Claim | `/v1/ideas/{id}` | Claims come back in the idea view; there is no separate claims route |
+| Gate | `/v1/ideas/{id}` | Produced by `POST /v1/ideas` and returned in the idea view; decide or waive at `POST /v1/ideas/{id}/gates/{gateId}/decide` |
+| Brief | `/v1/ideas/{id}/brief` | Compile `POST`, get `GET` |
+| Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
 | Health | `/healthz`, `/readyz` | Liveness, readiness |
 
+Memory is CLI-only today (`latent memory search|connect|export|delete`, see
+`## CLI`); there is no HTTP memory route.
+
 ### Capture a fragment
+
+The `Idempotency-Key` line in this example is the target contract (`planned #170`),
+not current behavior: the server ignores the header today.
 
 ```http
 POST /v1/fragments
@@ -56,9 +61,7 @@ Idempotency-Key: 8f2c...
 {
   "kind": "voice",
   "content": "夜里想到：用土壤菌群做重金属现场检测，但读出还不清楚",
-  "language": "zh",
-  "privacy": "private",
-  "source": "cli"
+  "privacy": "private"
 }
 ```
 
@@ -68,8 +71,7 @@ Idempotency-Key: 8f2c...
   "captured_at": "2026-11-25T02:10:00Z",
   "kind": "voice",
   "content": "夜里想到：用土壤菌群做重金属现场检测，但读出还不清楚",
-  "privacy": "private",
-  "status": "captured"
+  "privacy": "private"
 }
 ```
 
@@ -172,27 +174,13 @@ The response returns the updated state, the remaining blocking variables and the
 next question. A string value that matches an option value or label is normalised
 to the option's typed value.
 
-### Run gates
+### Where gates come from
 
-```http
-POST /v1/ideas/{id}/gates/run
-{ "vertical": "igem" }
-```
-
-```json
-{
-  "gates": [
-    {
-      "id": "gate_01",
-      "name": "measurable readout",
-      "status": "unknown",
-      "falsifier": "No dose response above 2× background across 8 concentrations",
-      "fallback": "change_readout",
-      "decided_by": "rule"
-    }
-  ]
-}
-```
+Gates are not a route of their own. `POST /v1/ideas` answers
+`{ idea, claims, gates }` (`apps/server/src/index.ts:207`), and the idea view
+`GET /v1/ideas/{id}` returns `claims` and `gates` beside the idea (`:254`). A gate
+is decided at `POST /v1/ideas/{id}/gates/{gateId}/decide` (`:325`). There is no
+gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
 
@@ -437,7 +425,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:118` |
 | authentication, sessions and token handling | planned #164 | — |
 | encryption at rest for fragments, blobs and provider keys | planned #168 | — |
-| owner isolation across tenants | planned #170 | — |
+| owner scoping on every read and write | planned #165 | — |
 | idempotency keys and pagination on the HTTP API | planned #170 | — |
 | `latent export <idea-id> --out <dir>` | planned #187 | — |
 | `latent job list [--status running]` | planned #187 | — |
@@ -461,28 +449,20 @@ reader can tell a missing feature from an undocumented one.
 
 ## Jobs and callbacks
 
-Incubation and research run as jobs:
+Incubation and research run as jobs, but the API registers no jobs route today.
+The outbound contract an adapter implements is `docs/runtime.md`.
+
+A runtime adapter may call back (`planned #183`):
 
 ```http
-POST /v1/jobs
-{
-  "kind": "incubate",
-  "idea_id": "idea_01h...",
-  "budget_cny": 1.0
-}
-```
-
-A runtime adapter may call back:
-
-```http
-POST /v1/jobs/{job_id}/callback
+POST /v1/jobs/callback
 X-Latent-Signature: <hmac>
 
 { "status": "succeeded", "result": { "connections": [] } }
 ```
 
-The callback is signed, job-scoped and revoked when the job ends. The core never
-writes to a user repository.
+The signature covers the job id, so a callback for another job fails verification.
+The core never writes to a user repository.
 
 ## Rate limits and quotas
 
