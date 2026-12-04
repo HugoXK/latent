@@ -19,6 +19,7 @@ import type { ConstraintView, Idea, QuestionDefinition } from "@latent/core";
 import { createApplication } from "@latent/core";
 import {
   parseInterviewAnswer,
+  interviewProgress,
   runInterview,
 } from "../src/interview.js";
 import type { InterviewIO } from "../src/interview.js";
@@ -402,6 +403,38 @@ test("interview: a finished idea exits 0 outside a TTY and says it is complete",
   assert.equal(envelope.data.idea_id, id);
   assert.equal(envelope.data.remaining, 0);
   assert.equal(envelope.data.complete, true);
+});
+
+test("interview progress: a finished view reports zero, not the unasked variables", () => {
+  // `lab.flow_model` is a variable the pack's `dependsOn` rule never asks and
+  // never answers, so `total - answered` counts it forever. `complete` comes
+  // from the loop's own predicate, so a finished interview must say zero.
+  const state = {
+    version: 1,
+    vertical: "igem",
+    variables: { "candidate.a": "soil biosensor" },
+    unknowns: ["candidate.a", "lab.flow_model", "nogo.pathogen"],
+    blocking_unknowns: [],
+    updated_at: NOW,
+    schema_version: "1.0.0",
+  } as unknown as Parameters<typeof interviewProgress>[0]["state"];
+  const finished = { idea_id: "idea_x", state, ready: true, blocking: [], question: null };
+  assert.deepEqual(interviewProgress(finished), { remaining: 0, complete: true });
+});
+
+test("interview progress: an open view counts the questions left", () => {
+  const state = {
+    version: 1,
+    vertical: "igem",
+    variables: { "candidate.a": "soil biosensor" },
+    unknowns: ["candidate.a", "lab.flow_model", "nogo.pathogen"],
+    blocking_unknowns: [],
+    updated_at: NOW,
+    schema_version: "1.0.0",
+  } as unknown as Parameters<typeof interviewProgress>[0]["state"];
+  const question = { variable: "nogo.pathogen", prompt: "pathogens?", kind: "boolean" };
+  const open = { idea_id: "idea_x", state, ready: false, blocking: [], question: question as never };
+  assert.deepEqual(interviewProgress(open), { remaining: 2, complete: false });
 });
 
 test("interview: an open idea refuses without a TTY, with an empty stdout", () => {

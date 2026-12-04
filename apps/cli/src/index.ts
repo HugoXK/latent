@@ -13,7 +13,6 @@ import {
   GateError,
   TransitionError,
   screenBiosafety,
-  constraintSummary,
   createApplication,
   compileSpec,
   createConstraintState,
@@ -57,7 +56,7 @@ import type {
   PriorArtEntry,
   SequenceHit,
 } from "@latent/novelty";
-import { runInterview } from "./interview.js";
+import { interviewProgress, runInterview } from "./interview.js";
 
 // "verify" is still accepted so existing invocations parse; `brief` verifies the
 // evidence unconditionally, so the flag no longer changes the result.
@@ -829,13 +828,12 @@ async function main(): Promise<number> {
             say,
           });
           if (flags.json) {
-            // #189 review N2: `remaining` is a count of unanswered constraint
-            // variables, not "is there another question". A `q` pause after one
-            // of five must report 4, which is what `docs/api.md` promises.
-            const view = app.nextQuestion(ideaId);
-            const summary = constraintSummary(view.state);
-            const remaining = Math.max(0, summary.total - summary.answered);
-            emit({ idea_id: ideaId, remaining, complete: view.question === null });
+            // #189 review B1: one source for both fields, so a finished run
+            // cannot say `remaining > 0` while `complete` is true.
+            emit({
+              idea_id: ideaId,
+              ...interviewProgress(app.nextQuestion(ideaId)),
+            });
           }
           return code;
         } finally {

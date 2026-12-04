@@ -114,6 +114,25 @@ function hintFor(question: QuestionDefinition): string {
 }
 
 /**
+ * The envelope's progress, from one place: `complete` is the loop's own
+ * predicate (`question === null`), and `remaining` counts only the questions
+ * that can still be asked. `total` counts every constraint variable, including
+ * ones a `dependsOn` rule never asks, so a finished idea would otherwise report
+ * one question left while the same command prints "0 questions remaining".
+ */
+export function interviewProgress(view: ConstraintView): {
+  remaining: number;
+  complete: boolean;
+} {
+  if (view.question === null) return { remaining: 0, complete: true };
+  const summary = constraintSummary(view.state);
+  return {
+    remaining: Math.max(0, summary.total - summary.answered),
+    complete: false,
+  };
+}
+
+/**
  * Ask until no question remains. Returns 0 for both a completed interview and
  * a `q` pause; `q` is a user choice, not a failure.
  */
