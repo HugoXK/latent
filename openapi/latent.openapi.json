@@ -121,7 +121,8 @@
           "hits",
           "weak",
           "no_match",
-          "evidence_sufficiency"
+          "evidence_sufficiency",
+          "corpus_truncated"
         ],
         "properties": {
           "hits": {
@@ -235,6 +236,10 @@
               "weak",
               "none"
             ]
+          },
+          "corpus_truncated": {
+            "type": "boolean",
+            "description": "True when the index read only the newest 200 fragments, so `evidence_sufficiency: none` means \"not in those 200\", not \"not in the store\"."
           }
         }
       }
