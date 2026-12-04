@@ -145,3 +145,36 @@ test("number bounds must be finite and ordered, and only on a number", () => {
   });
   assert.ok(wrongKind.some((issue) => issue.code === "BOUNDS_NOT_NUMBER"));
 });
+
+test("a null bound is a malformed pack, not an absent bound", () => {
+  const numberQuestion = kinds.questions[1]!;
+  // JSON has no `undefined`: a pack that writes `"max": null` must not load as
+  // "no upper bound", and must not fall back to 0 either.
+  const nullMax = validateVerticalPack({
+    ...kinds,
+    questions: [
+      kinds.questions[0]!,
+      { ...numberQuestion, max: null as unknown as number },
+    ],
+  });
+  assert.ok(nullMax.some((issue) => issue.code === "INVALID_RANGE"));
+  assert.ok(!nullMax.some((issue) => issue.code === "NO_OPTIONS"));
+
+  const nullMin = validateVerticalPack({
+    ...kinds,
+    questions: [
+      kinds.questions[0]!,
+      { ...numberQuestion, min: null as unknown as number },
+    ],
+  });
+  assert.ok(nullMin.some((issue) => issue.code === "INVALID_RANGE"));
+
+  const absent = validateVerticalPack({
+    ...kinds,
+    questions: [
+      kinds.questions[0]!,
+      { ...numberQuestion, min: undefined, max: undefined },
+    ],
+  });
+  assert.ok(!absent.some((issue) => issue.code === "INVALID_RANGE"));
+});

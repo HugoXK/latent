@@ -99,7 +99,12 @@ export function validateVerticalPack(pack: VerticalPack): PackIssue[] {
         message: "a single or multi question needs options",
       });
     }
-    if (question.min !== undefined || question.max !== undefined) {
+    // A declared bound is a number or nothing: `null` is a malformed pack, not
+    // an absent bound, so it fails here instead of silently becoming `0` and
+    // refusing every positive answer with "must be at most null".
+    const declaredMin = question.min !== undefined;
+    const declaredMax = question.max !== undefined;
+    if (declaredMin || declaredMax) {
       if (kind !== "number") {
         issues.push({
           code: "BOUNDS_NOT_NUMBER",
@@ -107,16 +112,15 @@ export function validateVerticalPack(pack: VerticalPack): PackIssue[] {
           message: "min/max are only meaningful on a number question",
         });
       } else if (
-        !Number.isFinite(question.min ?? 0) ||
-        !Number.isFinite(question.max ?? 0) ||
-        (question.min !== undefined &&
-          question.max !== undefined &&
-          question.min > question.max)
+        (declaredMin && !Number.isFinite(question.min)) ||
+        (declaredMax && !Number.isFinite(question.max)) ||
+        (declaredMin && declaredMax && question.min! > question.max!)
       ) {
         issues.push({
           code: "INVALID_RANGE",
           path: `${path}/min`,
-          message: "min/max must be finite and min must not exceed max",
+          message:
+            "min/max must be finite numbers and min must not exceed max",
         });
       }
     }
