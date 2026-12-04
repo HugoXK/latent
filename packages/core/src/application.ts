@@ -166,6 +166,13 @@ export interface ConstraintView {
   ready: boolean;
   blocking: string[];
   question: QuestionDefinition | null;
+  /**
+   * The pack's question definitions, so a caller can count what the loop can
+   * still ask (#389). `state.unknowns` alone cannot tell an askable variable
+   * from one a `dependsOn` rule never asks, and the envelope's `remaining` is
+   * defined as the askable-and-unanswered count.
+   */
+  questions: QuestionDefinition[];
 }
 
 export interface IdeaView {
@@ -709,6 +716,7 @@ export function createApplication(options: ApplicationOptions): Application {
         ready: blocking.length === 0,
         blocking,
         question: selectNextQuestion(state, vertical.questions),
+        questions: vertical.questions,
       };
     },
 

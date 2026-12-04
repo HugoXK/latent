@@ -16,6 +16,7 @@ import {
   nextQuestion,
   setConstraintVariable,
   questionKind,
+  questionApplies,
 } from "@latent/core";
 import type {
   ConstraintState,
@@ -425,7 +426,14 @@ test("interview progress: a finished view reports zero, not the unasked variable
     updated_at: NOW,
     schema_version: "1.0.0",
   } as unknown as Parameters<typeof interviewProgress>[0]["state"];
-  const finished = { idea_id: "idea_x", state, ready: true, blocking: [], question: null };
+  const finished = {
+    idea_id: "idea_x",
+    state,
+    ready: true,
+    blocking: [],
+    questions: [],
+    question: null,
+  };
   assert.deepEqual(interviewProgress(finished), { remaining: 0, complete: true });
 });
 
@@ -440,8 +448,28 @@ test("interview progress: an open view counts the questions left", () => {
     schema_version: "1.0.0",
   } as unknown as Parameters<typeof interviewProgress>[0]["state"];
   const question = { variable: "nogo.pathogen", prompt: "pathogens?", kind: "boolean" };
-  const open = { idea_id: "idea_x", state, ready: false, blocking: [], question: question as never };
-  assert.deepEqual(interviewProgress(open), { remaining: 2, complete: false });
+  const open = {
+    idea_id: "idea_x",
+    state,
+    ready: false,
+    blocking: [],
+    question: question as never,
+    // #389: the count is askable-and-unanswered, so the view has to carry the
+    // pack's questions — `state.unknowns` alone cannot tell `lab.flow_model`
+    // (a `dependsOn` rule never asks it) from a question waiting for an answer.
+    questions: [
+      { id: "q_candidate_a", variable: "candidate.a", prompt: "candidate?", kind: "text" },
+      { id: "q_pathogen", variable: "nogo.pathogen", prompt: "pathogens?", kind: "boolean" },
+      {
+        id: "q_flow",
+        variable: "lab.flow_model",
+        prompt: "flow model?",
+        kind: "single",
+        dependsOn: [{ variable: "lab.readers", equals: "flow" }],
+      },
+    ] as never,
+  };
+  assert.deepEqual(interviewProgress(open), { remaining: 1, complete: false });
 });
 
 test("interview: an open idea refuses without a TTY, with an empty stdout", () => {
@@ -503,19 +531,31 @@ test("interview: --json keeps the prompts off stdout (#189 review B1)", () => {
 test("interview: --json reports how many questions remain (#189 review N2)", () => {
   const dbPath = join(dir, "json-remaining.sqlite");
   const id = seedOpen(dbPath, "idea_remaining0");
-  const total = constraintSummary(
-    createConstraintState("igem", igem.questions),
-  ).total;
-  assert.ok(total > 1, "the fixture needs more than one open question");
+  const state = createConstraintState("igem", igem.questions);
+  // The expected count is the review's predicate, not `total - answered`:
+  // `total` includes variables a `dependsOn` rule never asks (`lab.flow_model`),
+  // so a pause before any answer must report the askable-and-unanswered set.
+  const askable = igem.questions.filter(
+    (question) =>
+      questionApplies(question, state) &&
+      state.variables[question.variable] === undefined,
+  ).length;
+  const total = constraintSummary(state).total;
+  assert.ok(askable > 1, "the fixture needs more than one open question");
+  assert.ok(
+    askable < total,
+    "the fixture needs a variable the pack's `dependsOn` never asks, or this " +
+      "test cannot tell the askable count from `total - answered`",
+  );
 
   const res = runTty(["interview", id, "--json"], dbPath, "q\n");
   assert.equal(res.status, 0, res.stderr);
   const envelope = JSON.parse(res.stdout) as {
     data: { remaining: number; complete: boolean };
   };
-  // A pause before answering anything leaves every question open: `remaining`
-  // is that count, not "is there another question" (which was 0|1).
-  assert.equal(envelope.data.remaining, total);
+  // A pause before answering anything leaves every askable question open:
+  // `remaining` is that count, not "is there another question" (which was 0|1).
+  assert.equal(envelope.data.remaining, askable);
   assert.equal(envelope.data.complete, false);
 });
 
@@ -607,4 +647,24 @@ test("interview: the envelope says remaining 0 after a run that finishes the int
 
 test.after(() => {
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("N1: EOF pauses the interview; it is not a silent exit", () => {
+  // #389 N1: before the fix the pending `question()` never settled, so the
+  // process drained with no pause line and no envelope — exit 0 and nothing
+  // written, while `docs/api.md:388` promises both.
+  const dbPath = join(dir, "eof.sqlite");
+  const id = seedOpen(dbPath, "idea_eof00000");
+  const res = runTty(["interview", id, "--json"], dbPath, "");
+  assert.equal(res.status, 0, res.stderr);
+  const envelope = JSON.parse(res.stdout) as {
+    ok: boolean;
+    command: string;
+    data: { idea_id: string; remaining: number; complete: boolean };
+  };
+  assert.equal(envelope.command, "interview");
+  assert.equal(envelope.data.idea_id, id);
+  assert.ok(envelope.data.remaining > 0, "an EOFed interview still has questions");
+  assert.equal(envelope.data.complete, false);
+  assert.match(res.stderr, /interview paused; answers so far are saved/);
 });

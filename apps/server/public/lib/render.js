@@ -244,5 +244,147 @@ export function createRenderers(doc = globalThis.document) {
     box.append(article);
   }
 
-  return { el, clear, safeUrl, num, renderLedger, renderBrief };
+  function renderQuestion(box, question, blocking, actions = {}) {
+    const { answer = () => {}, stageNote = () => {} } = actions;
+    clear(box);
+    if (!question) {
+      box.append(
+        el("p", { class: "kicker", text: "next question" }),
+        el("p", { class: "question-done", text: "No question is blocking. Decide the gates, then compile the brief." }),
+      );
+      return;
+    }
+    const kind = question.kind || (question.freeText ? "text" : "single");
+    box.append(
+      el("p", { class: "kicker", text: blocking.length ? `blocking · ${blocking.join(", ")}` : "next question" }),
+      el("p", { class: "question-prompt", text: question.prompt }),
+    );
+
+    if (kind === "text") {
+      const input = el("input", { type: "text", "aria-label": question.prompt, placeholder: "your answer" });
+      const submit = el("button", {
+        type: "button",
+        text: "Record",
+        onclick: () => {
+          const value = input.value.trim();
+          if (!value) return input.focus();
+          answer(question.variable, value, submit);
+        },
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") submit.click();
+      });
+      box.append(el("div", { class: "answer-text" }, input, submit));
+      return;
+    }
+
+    if (kind === "boolean") {
+      const options = el("div", { class: "options" });
+      for (const entry of [
+        { label: "Yes", value: true },
+        { label: "No", value: false },
+      ]) {
+        options.append(el("button", {
+          type: "button",
+          class: "option",
+          text: entry.label,
+          onclick: () => answer(question.variable, entry.value),
+        }));
+      }
+      box.append(options);
+      return;
+    }
+
+    if (kind === "number") {
+      const input = el("input", { type: "number", "aria-label": question.prompt, placeholder: "a number" });
+      // Mirror the server bounds so the browser refuses an out-of-range value
+      // before the round trip; the server still validates it.
+      if (question.min !== undefined) input.min = String(question.min);
+      if (question.max !== undefined) input.max = String(question.max);
+      const submit = el("button", {
+        type: "button",
+        text: "Record",
+        onclick: () => {
+          const raw = input.value.trim();
+          if (!raw) return input.focus();
+          const value = Number(raw);
+          if (!Number.isFinite(value)) {
+            stageNote("Answer must be a number.", { error: true });
+            return input.focus();
+          }
+          if (question.min !== undefined && value < question.min) {
+            stageNote(`Answer must be at least ${question.min}.`, { error: true });
+            return input.focus();
+          }
+          if (question.max !== undefined && value > question.max) {
+            stageNote(`Answer must be at most ${question.max}.`, { error: true });
+            return input.focus();
+          }
+          answer(question.variable, value, submit);
+        },
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") submit.click();
+      });
+      box.append(el("div", { class: "answer-text" }, input, submit));
+      return;
+    }
+
+    if (kind === "multi") {
+      const chosen = new Set();
+      const options = el("div", { class: "options" });
+      for (const option of question.options || []) {
+        const button = el("button", {
+          type: "button",
+          class: "option",
+          text: option.label,
+          "aria-pressed": "false",
+        });
+        button.addEventListener("click", () => {
+          if (chosen.has(option.value)) chosen.delete(option.value);
+          else chosen.add(option.value);
+          button.setAttribute("aria-pressed", String(chosen.has(option.value)));
+        });
+        options.append(button);
+      }
+      const submit = el("button", {
+        type: "button",
+        class: "option",
+        text: "Record answer",
+        onclick: () => {
+          if (chosen.size === 0) return inputFallback.focus();
+          answer(question.variable, [...chosen], submit);
+        },
+      });
+      const inputFallback = el("input", { type: "text", "aria-label": "Other answer", placeholder: "other" });
+      box.append(options, el("div", { class: "answer-text" }, inputFallback, submit));
+      return;
+    }
+
+    const options = el("div", { class: "options" });
+    for (const option of question.options || []) {
+      options.append(el("button", {
+        type: "button",
+        class: "option",
+        text: option.label,
+        onclick: () => answer(question.variable, option.value),
+      }));
+    }
+    box.append(options);
+    if (question.allowOther !== false) {
+      const input = el("input", { type: "text", "aria-label": "Other answer", placeholder: "other" });
+      const submit = el("button", {
+        type: "button",
+        text: "Record",
+        onclick: () => {
+          const value = input.value.trim();
+          if (!value) return input.focus();
+          answer(question.variable, value, submit);
+        },
+      });
+      box.append(el("div", { class: "answer-text" }, input, submit));
+    }
+  }
+
+  return { el, clear, safeUrl, num, renderLedger, renderBrief, renderQuestion };
 }
