@@ -58,8 +58,9 @@ model could not be understood when it could, and the adapter lost a job outright
    two-sided strip the verifier used read it, so the helper still reads it.
    Keeping a working input working is not a scope increase; it is why this is a
    helper and not a stricter grammar. The qualifier "exactly three" is a later
-   correction: the strip at `:149-150` removed exactly three backticks at each
-   end, so a single-line four-backtick shape kept one backtick on each side and
+   correction: the two one-sided replaces recorded under Consequences removed
+   exactly three backticks at each end, so a single-line four-backtick shape kept
+   one backtick on each side and
    `JSON.parse` failed on it. That shape is not read by the old strip; it is read
    by the fence scanner, and the paragraph after the up list states where the
    corpus stands on it.
@@ -94,9 +95,12 @@ model could not be understood when it could, and the adapter lost a job outright
   is read. Measured by running the base and the head verifier against the same
   claim over 32 reply shapes × 2 verdict bodies (64 runs): **10 runs flip
   unsupported → supported, in ten shapes** (shapes 5, 6, 7, 12, 13, 14, 15, 16,
-  26 and 27, each on the supporting body; six families), and in every one of them
-  the accepted text is exactly the reply's one fenced block body — nothing is
-  lifted from the middle of a reply:
+  26 and 27, each on the supporting body; six families). The corpus holds only
+  multi-line runs above three backticks, so it does not count the `single-line
+  four-backtick` shape, which unwraps too — two more runs in two shapes, measured
+  below. The widened accept set is therefore **at least 12 runs in 12 shapes**,
+  and in every one of them the accepted text is exactly the reply's one fenced
+  block body — nothing is lifted from the middle of a reply:
   - a backtick fence whose info string is not `json` (` ```js `, ` ```jsonc `);
   - a backtick fence with whitespace between the run and the info string
     (` ``` json `);
@@ -107,18 +111,18 @@ model could not be understood when it could, and the adapter lost a job outright
   - a single-line tilde fence (` ~~~json{…}~~~ `);
   - a single-line backtick fence with a non-`json` info string.
 
-The corpus above is narrower than the accept set, and the gap is one family:
-the backtick blocks in the corpus cover a **multi-line** run of any length,
-while their single-line cases cover exactly three backticks. A single-line
-backtick run longer than three — the `single-line four-backtick` shape, with or
-without an info string — is also unwrapped, and its body is still taken only
-from the fence body: measured on `0e209fc1`, two shapes / two runs, each
-returning exactly `{"a":1}` and parsing as JSON:
+  The corpus above is narrower than the accept set, and the gap is one class of
+  shape: the backtick blocks in the corpus cover a **multi-line** run of any
+  length, while their single-line cases cover exactly three backticks. A
+  single-line backtick run longer than three — the `single-line four-backtick`
+  shape, with or without an info string — is also unwrapped, and its body is still
+  taken only from the fence body: measured on `0e209fc1`, two shapes / two runs,
+  each returning exactly `{"a":1}` and parsing as JSON:
 
-```
-with-info: "{\"a\":1}" true parsed: {"a":1}
-no-info:   "{\"a\":1}" true parsed: {"a":1}
-```
+  ```
+  with-info: "{\"a\":1}" true parsed: {"a":1}
+  no-info:   "{\"a\":1}" true parsed: {"a":1}
+  ```
 
   The same 64 runs flip **5 runs in 5 shapes** the other way,
   `supported: true` → `false`: an unclosed backtick opener, a closing fence with
