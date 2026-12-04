@@ -53,11 +53,16 @@ model could not be understood when it could, and the adapter lost a job outright
    then fails, so a truncated reply is `MODEL_INVALID_OUTPUT` in the adapter and
    `supported: false, reason: "model returned invalid JSON"` in the verifier —
    never a half-read verdict. Nothing is extracted from the middle of the text.
-4. **Single-line fences keep the old reading.** A one-line
-   ```` ```json{"a":1}``` ```` is not a CommonMark block, but the two-sided strip
-   the verifier used read it, so the helper still reads it. Keeping a working
-   input working is not a scope increase; it is why this is a helper and not a
-   stricter grammar.
+4. **Single-line fences of exactly three backticks keep the old reading.** A
+   one-line ```` ```json{"a":1}``` ```` is not a CommonMark block, but the
+   two-sided strip the verifier used read it, so the helper still reads it.
+   Keeping a working input working is not a scope increase; it is why this is a
+   helper and not a stricter grammar. The qualifier "exactly three" is a later
+   correction: the strip at `:149-150` removed exactly three backticks at each
+   end, so a single-line four-backtick shape kept one backtick on each side and
+   `JSON.parse` failed on it. That shape is not read by the old strip; it is read
+   by the fence scanner, and the paragraph after the up list states where the
+   corpus stands on it.
 5. **Scope.** Claim semantics, the `ClaimVerification` shape, the `verifier`
    string (`model-span-v1`), the prompt and the repair attempt are unchanged.
    Nothing renders Markdown, and no stored claim is re-verified. The **set of
@@ -101,6 +106,19 @@ model could not be understood when it could, and the adapter lost a job outright
     opener;
   - a single-line tilde fence (` ~~~json{…}~~~ `);
   - a single-line backtick fence with a non-`json` info string.
+
+The corpus above is narrower than the accept set, and the gap is one family:
+the backtick blocks in the corpus cover a **multi-line** run of any length,
+while their single-line cases cover exactly three backticks. A single-line
+backtick run longer than three — the `single-line four-backtick` shape, with or
+without an info string — is also unwrapped, and its body is still taken only
+from the fence body: measured on `0e209fc1`, two shapes / two runs, each
+returning exactly `{"a":1}` and parsing as JSON:
+
+```
+with-info: "{\"a\":1}" true parsed: {"a":1}
+no-info:   "{\"a\":1}" true parsed: {"a":1}
+```
 
   The same 64 runs flip **5 runs in 5 shapes** the other way,
   `supported: true` → `false`: an unclosed backtick opener, a closing fence with
