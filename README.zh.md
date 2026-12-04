@@ -22,7 +22,7 @@
 
 ---
 
-> **状态：** `v0.2.0-alpha.0` 是一个可运行的早期垂直切片。它包含核心状态机、陈述台账、闸门引擎、简报编译器、信息增益访谈器、SQLite 存储、CLI、本地 Fastify API 和 iGEM pack。复原器是确定性模板，**不是模型**；真正的模型适配器是下一步。这里不宣称生产级 agent；Schema 与决策记录仍是运行时必须遵守的契约。
+> **状态：** `0.2.0-alpha.1` 是一个可运行的早期垂直切片。它包含核心状态机、陈述台账、闸门引擎、简报编译器、信息增益访谈器、SQLite 存储、CLI、本地 Fastify API 和 iGEM pack。复原器默认是确定性模板，**不是模型**；模型适配器随包提供、按需开启（`LATENT_RECONSTRUCTOR=model` 加 `LATENT_MODEL_BASE_URL`、`LATENT_MODEL_API_KEY`、`LATENT_MODEL_NAME`，`LATENT_MODEL_REPLAY=1` 为离线回放）。这里不宣称生产级 agent；Schema 与决策记录仍是运行时必须遵守的契约。
 
 **显影（Latent）是一个证据驱动的想法开发平台，不是想法生成器。** 大多数工具优化“产出更多文本”；显影优化的是一个人在半成品想法出现之后真正需要的东西：**一个看得见、问得动、测得了、能动手的版本。**
 
