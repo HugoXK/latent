@@ -1109,6 +1109,29 @@
           }
         }
       }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "ops"
+        ],
+        "operationId": "metrics",
+        "summary": "Prometheus scrape endpoint",
+        "description": "Process-local counters and a duration histogram in Prometheus text format. Aggregates only: no fragment, claim, idea or key content is exposed, so this route needs no auth.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Prometheus text exposition format",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "x-latent-note": "The canonical object schemas are referenced from data/schemas; a client must bundle them or treat them as external refs."

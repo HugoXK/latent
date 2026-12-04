@@ -1,11 +1,12 @@
-# 0047 — A package ships compiled `dist/`, and the schemas travel inside it
+# 0048 — A package ships compiled `dist/`, and the schemas travel inside it
 
 - Status: accepted (T2; a PASS at the tip is the gate)
 - Date: 2026-12-04
 - Owner: HugoXK
 - Issue: #204 (with #205 as the second commit of the same slice)
-- Numbering: `0046` is `#182`'s verifier-ensemble record, open in `#373`; this
-  decision takes the next free number rather than colliding with it.
+- Numbering: `0046` is `#182`'s verifier-ensemble record, open in `#373`;
+  `0047` is `#177`'s collision semantics, merged the same day as this record
+  was written. This one moved to `0048` rather than share the number.
 
 ## Context
 
