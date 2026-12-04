@@ -123,3 +123,20 @@ An empty corpus is not an error: it is `evidence_sufficiency: "none"`, exactly
 like a query the corpus says nothing about. The CLI prints one line for it —
 `No evidence found for this query` — and exits `0`, because "no evidence" is the
 honest answer and a failure exit would make a script treat it as broken.
+
+The corpus is capped: one build reads the newest `STORE_CORPUS_LIMIT` (200)
+fragments, so a store past the cap would answer `none` about a fragment it never
+read. The cap is declared instead of implied — every answer carries
+`corpus_truncated`, `true` exactly when the store held more than the index read.
+The CLI prints
+`Corpus truncated to the newest 200 fragments; older fragments were not searched.`
+before any result when the flag is set, so a person is not told "no evidence" by
+a corpus that did not look. An empty index (`null`) is not cached: the next
+search re-reads the store, while a built index stays for the process. The cut is
+by recency, so the oldest fragment is the first to leave the corpus; a persistent
+index (#171) is what removes the ceiling.
+
+`--min-score` takes a plain decimal in `[0, 1]` — digits with an optional
+fractional part. `--min-score=`, whitespace, an exponent, a hex prefix, a signed
+value or a bare flag is `USAGE` with exit `1`; `Number("")` and `Number(true)`
+are not accepted as floors.

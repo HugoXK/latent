@@ -144,9 +144,20 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // claims, read once per server and never written to disk — a persistent index
   // is #171's card, not this one. `null` means the store holds nothing to
   // search, which is "no evidence", not an error.
-  let retrievalIndex: Promise<LocalRetrievalIndex | null> | undefined;
-  const retrieval = (): Promise<LocalRetrievalIndex | null> =>
-    (retrievalIndex ??= buildStoreIndex(store));
+  let retrievalIndex: { index: LocalRetrievalIndex; truncated: boolean } | undefined;
+  // #356: a `null` build is not a result to freeze — an empty store today can
+  // hold a fragment a second later. Only a built index is cached; `truncated`
+  // is cached with it so the answer never disagrees with the corpus it read.
+  const retrieval = async (): Promise<{
+    index: LocalRetrievalIndex | null;
+    truncated: boolean;
+  }> => {
+    if (retrievalIndex) return retrievalIndex;
+    const built = await buildStoreIndex(store);
+    if (built.index === null) return { index: null, truncated: false };
+    retrievalIndex = { index: built.index, truncated: built.truncated };
+    return retrievalIndex;
+  };
 
   app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
   app.get("/readyz", async () => ({ status: "ok", counts: service.counts() }));
@@ -210,9 +221,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
       minScore = value;
     }
-    const index = await retrieval();
+    const { index, truncated } = await retrieval();
     if (!index) {
-      return { hits: [], weak: [], no_match: true, evidence_sufficiency: "none" };
+      return {
+        hits: [],
+        weak: [],
+        no_match: true,
+        evidence_sufficiency: "none",
+        corpus_truncated: false,
+      };
     }
     const evidence = await index.searchEvidence({
       text: query,
@@ -223,6 +240,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       weak: evidence.weak,
       no_match: evidence.no_match,
       evidence_sufficiency: evidence.evidence_sufficiency,
+      corpus_truncated: truncated,
     };
   });
 
@@ -244,8 +262,20 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.post("/v1/fragments", async (req, reply) => {
     const body = req.body as
-      | { kind?: string; content?: string; privacy?: string }
+      | { kind?: unknown; content?: string; privacy?: string }
       | null;
+    // #348: the route only ever stores text. A present `kind` that is not the
+    // string "text" used to be dropped on the floor, so a caller asking for
+    // voice got a 201 and a text fragment. Refuse it before capture.
+    const kind = body === null ? undefined : body.kind;
+    if (kind !== undefined && kind !== "text") {
+      return reply.code(400).send({
+        error: {
+          code: "UNSUPPORTED_KIND",
+          message: 'only kind "text" is captured today (#190)',
+        },
+      });
+    }
     if (!body?.content || typeof body.content !== "string") {
       return reply
         .code(400)
