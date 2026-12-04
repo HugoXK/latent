@@ -43,7 +43,11 @@ const cases: Array<{ args: string[]; line: string }> = [
     args: ["answer", "idea_x"],
     line: "USAGE: latent answer <idea-id> <variable> <value>",
   },
-  { args: ["eval"], line: "USAGE: latent eval <validate|replay> <file>" },
+  {
+    args: ["eval"],
+    line:
+      "USAGE: latent eval <validate|replay> <file> | latent eval replay --cases <dir>",
+  },
   {
     args: ["ledger", "export"],
     line: "USAGE: latent ledger export <idea-id> [--format jsonl|md]",

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import {
   ApplicationNotFoundError,
   ApplicationValidationError,
@@ -30,6 +30,7 @@ import type {
   MemoryNodeType,
   QuestionDefinition,
   ReplayCase,
+  ReplayResult,
 } from "@latent/core";
 import {
   ModelReconstructor,
@@ -119,7 +120,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   search: ["min-score"],
   eval: [],
   "eval validate": [],
-  "eval replay": ["format"],
+  "eval replay": ["format", "cases", "out"],
   memory: [],
   "memory search": ["owner"],
   "memory connect": ["owner", "depth"],
@@ -148,7 +149,16 @@ const REPEATABLE_FLAGS = new Set(["exclude"]);
  * `latent search` (#172); the card that pinned this fix named five flags because
  * it was written before that merge.
  */
-const VALUE_FLAGS = new Set(["owner", "format", "reason", "depth", "bsl", "min-score"]);
+const VALUE_FLAGS = new Set([
+  "owner",
+  "format",
+  "reason",
+  "depth",
+  "bsl",
+  "min-score",
+  "cases",
+  "out",
+]);
 
 interface Parsed {
   positionals: string[];
@@ -401,6 +411,81 @@ function parseAnswerValues(
   return parseOptionValue(question, raw);
 }
 
+const REPLAY_GATE_THRESHOLD = 0.75;
+
+interface ReplayMiss {
+  case_id: string;
+  axis: "candidate" | "claims" | "gate";
+  expected: string;
+  actual: string;
+}
+
+/**
+ * The pass rule `runReplayCase()` ships (seed recovered, no claim that blocks
+ * the brief, gate agreement at the threshold) turned into named misses. A miss
+ * that is not named here is a pass, not an average that hides the reason.
+ */
+function replayMisses(result: ReplayResult): ReplayMiss[] {
+  const misses: ReplayMiss[] = [];
+  if (!result.candidate.seed_found) {
+    misses.push({
+      case_id: result.case_id,
+      axis: "candidate",
+      expected: "seed candidate recovered",
+      actual: `best overlap ${result.candidate.best_overlap.toFixed(2)}, variant coverage ${result.candidate.variant_coverage.toFixed(2)}`,
+    });
+  }
+  if (result.claims.unsupported > 0) {
+    misses.push({
+      case_id: result.case_id,
+      axis: "claims",
+      expected: "no unsupported claim",
+      actual: `${result.claims.unsupported} unsupported of ${result.claims.total}`,
+    });
+  }
+  if (
+    result.gate.available &&
+    (result.gate.agreement ?? 0) < REPLAY_GATE_THRESHOLD
+  ) {
+    misses.push({
+      case_id: result.case_id,
+      axis: "gate",
+      expected: `agreement >= ${REPLAY_GATE_THRESHOLD}`,
+      actual: `agreement ${(result.gate.agreement ?? 0).toFixed(2)} over ${result.gate.compared} gate(s)`,
+    });
+  }
+  return misses;
+}
+
+function renderReplaySuiteMarkdown(report: {
+  suite: string;
+  cases: Array<ReplayResult & { misses: ReplayMiss[] }>;
+  misses: ReplayMiss[];
+  totals: { cases: number; passed: number; failed: number };
+}): string {
+  const lines = [
+    `# Replay suite ${report.suite}`,
+    "",
+    `- cases: ${report.totals.cases}`,
+    `- passed: ${report.totals.passed}`,
+    `- failed: ${report.totals.failed}`,
+    "",
+    "## Cases",
+  ];
+  for (const result of report.cases) {
+    lines.push(
+      `- ${result.case_id}: ${result.passed ? "pass" : "fail"} (${result.misses.length} miss(es))`,
+    );
+  }
+  lines.push("", "## Misses");
+  for (const miss of report.misses) {
+    lines.push(
+      `- ${miss.case_id} [${miss.axis}] expected ${miss.expected}; actual ${miss.actual}`,
+    );
+  }
+  return lines.join("\n");
+}
+
 const PREVIEW_USAGE =
   "usage: latent develop <fragment-id> --preview [--exclude <field>]... [--bsl <1-4>]";
 
@@ -421,7 +506,8 @@ Usage:
   latent spec <idea-id> [--format md|json]            compile an implementation spec
   latent ledger export <idea-id> [--format jsonl|md]   export the claim ledger
   latent eval validate <file>                 validate a replay case
-  latent eval replay <file> [--format md]     run the replay harness
+  latent eval replay <file> [--format md]     run one replay case
+  latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
   latent memory export [--owner <id>]         export the owner's memory graph
@@ -741,33 +827,128 @@ async function main(): Promise<number> {
       case "eval": {
         const sub = positionals[0];
         const file = positionals[1];
-        if ((sub !== "validate" && sub !== "replay") || !file) {
-          throw new CliError("latent eval <validate|replay> <file>");
+        const casesDir =
+          typeof flags.cases === "string" ? flags.cases : undefined;
+        const format = typeof flags.format === "string" ? flags.format : undefined;
+        // #340: the printer adds `USAGE: `, so the literal never does. The
+        // suite form is named here so an undersupplied `--cases` prints the
+        // whole contract once instead of a misleading single-file usage.
+        const evalUsage =
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir>";
+        if (sub !== "validate" && sub !== "replay") {
+          throw new CliError(evalUsage);
         }
-        let raw: string;
-        try {
-          raw = readFileSync(resolve(file), "utf8");
-        } catch {
-          throw new CliError(`replay case not found: ${file}`, "NOT_FOUND");
+        if (casesDir !== undefined) {
+          if (sub !== "replay") throw new CliError(evalUsage);
+          if (format !== undefined && format !== "md") {
+            throw new CliError(`--format must be one of md, got "${format}"`);
+          }
+        } else if (!file) {
+          throw new CliError(evalUsage);
+        } else if (format !== undefined && !["md", "json"].includes(format)) {
+          throw new CliError(`--format must be one of md, json, got "${format}"`);
         }
-        let value: unknown;
-        try {
-          value = JSON.parse(raw) as unknown;
-        } catch {
-          throw new CliError(
-            `replay case is not valid JSON: ${file}`,
-            "INVALID_JSON",
-          );
+        const readCase = (path: string, label: string): ReplayCase => {
+          let raw: string;
+          try {
+            raw = readFileSync(resolve(path), "utf8");
+          } catch {
+            throw new CliError(`replay case not found: ${label}`, "NOT_FOUND");
+          }
+          let value: unknown;
+          try {
+            value = JSON.parse(raw) as unknown;
+          } catch {
+            throw new CliError(
+              `replay case is not valid JSON: ${label}`,
+              "INVALID_JSON",
+            );
+          }
+          const issues = validateReplayCase(value);
+          if (issues.length > 0) {
+            const id =
+              typeof value === "object" &&
+              value !== null &&
+              typeof (value as { metadata?: { id?: unknown } }).metadata
+                ?.id === "string"
+                ? (value as { metadata: { id: string } }).metadata.id
+                : label;
+            // Name the case so a suite cannot fail without saying which file
+            // was broken; a skip here would be the silent drop #16 forbids.
+            throw new CliError(
+              `replay case is invalid: ${id}\n${issues.map((issue) => `  - ${issue}`).join("\n")}`,
+              "INVALID_REPLAY_CASE",
+              { issues, case_id: id },
+            );
+          }
+          return value as ReplayCase;
+        };
+
+        // Directory mode: `latent eval replay --cases <dir>`. One bad case
+        // fails the whole run instead of being skipped and averaged away.
+        if (sub === "replay" && casesDir !== undefined) {
+          const dir = resolve(casesDir);
+          let names: string[];
+          try {
+            names = readdirSync(dir)
+              .filter((name) => name.endsWith(".json"))
+              .sort();
+          } catch {
+            throw new CliError(`replay suite not found: ${casesDir}`, "NOT_FOUND");
+          }
+          if (names.length === 0) {
+            throw new CliError(
+              `replay suite has no cases: ${casesDir}`,
+              "INVALID_REPLAY_CASE",
+            );
+          }
+          const cases: Array<ReplayResult & { misses: ReplayMiss[] }> = [];
+          for (const name of names) {
+            const replay = readCase(join(dir, name), name);
+            const result = await runReplayCase({
+              case: replay,
+              vertical: igem,
+              reconstructor,
+            });
+            cases.push({ ...result, misses: replayMisses(result) });
+          }
+          const misses = cases.flatMap((result) => result.misses);
+          const passed = cases.filter((result) => result.misses.length === 0)
+            .length;
+          const report = {
+            generated_at: new Date().toISOString(),
+            suite: dir,
+            cases,
+            misses,
+            totals: {
+              cases: cases.length,
+              passed,
+              failed: cases.length - passed,
+            },
+          };
+          const out =
+            typeof flags.out === "string"
+              ? flags.out
+              : "data/runtime/replay-report.json";
+          const outPath = resolve(out);
+          mkdirSync(dirname(outPath), { recursive: true });
+          writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`);
+
+          if (format === "md") {
+            console.log(renderReplaySuiteMarkdown(report));
+            return 0;
+          }
+          console.log(`cases: ${report.totals.cases}`);
+          console.log(`passed: ${report.totals.passed}`);
+          console.log(`failed: ${report.totals.failed}`);
+          console.log(`report: ${out}`);
+          return 0;
         }
-        const issues = validateReplayCase(value);
-        if (issues.length > 0) {
-          throw new CliError(
-            `replay case is invalid:\n${issues.map((issue) => `  - ${issue}`).join("\n")}`,
-            "INVALID_REPLAY_CASE",
-            { issues },
-          );
-        }
-        const replay = value as ReplayCase;
+
+        // The suite branch returned above, so only the file form is left; the
+        // repeat check is what narrows `file` for the reader below.
+        if (!file) throw new CliError(evalUsage);
+        const replay = readCase(file, file);
         if (sub === "validate") {
           emit({
             id: replay.metadata.id,
@@ -781,14 +962,7 @@ async function main(): Promise<number> {
           vertical: igem,
           reconstructor,
         });
-        const replayFormat =
-          typeof flags.format === "string" ? flags.format : undefined;
-        if (replayFormat !== undefined && !["md", "json"].includes(replayFormat)) {
-          throw new CliError(
-            `--format must be one of md, json, got "${replayFormat}"`,
-          );
-        }
-        if (flags.format === "md") {
+        if (format === "md") {
           console.log(renderReplayMarkdown(result));
         } else {
           emit(result);
