@@ -151,6 +151,34 @@ test("number: out of range, non-finite and empty input are refused", () => {
   );
 });
 
+test("number: a radix or exponent string is refused, not reinterpreted", () => {
+  const { store, app } = makeApp();
+  // `Number()` reads `0x`/`0b`/`0o` prefixes and exponents. A person answering
+  // "what is the total budget?" did not mean 256 when they typed `0x100`, and
+  // rewriting it into a plausible decimal is the silent reinterpretation #352
+  // and #363 already refused elsewhere.
+  for (const value of ["0x100", "0b111110100", "0o1000", "1e3", " 0x100 ", "+1e3"]) {
+    assert.throws(
+      () => app.answerConstraint(IDEA_ID, "budget.total", value),
+      (error: unknown) =>
+        error instanceof ConstraintAnswerError &&
+        error.code === "INVALID_CONSTRAINT_ANSWER" &&
+        error.variable === "budget.total",
+      JSON.stringify(value),
+    );
+  }
+  // A refused answer writes nothing, so none of the six reached the state.
+  assert.equal(store.getConstraintState(IDEA_ID)?.variables["budget.total"], undefined);
+  assert.equal(
+    store.listEvents(IDEA_ID).filter((event) => event.type === "constraint.answered").length,
+    0,
+  );
+  // Decimal literals, including a padded and a signed one, still answer.
+  assert.equal(app.answerConstraint(IDEA_ID, "budget.total", " 2500 ").value, 2500);
+  assert.equal(app.answerConstraint(IDEA_ID, "budget.total", "+2500").value, 2500);
+  assert.equal(app.answerConstraint(IDEA_ID, "budget.total", "2500.5").value, 2500.5);
+});
+
 test("validateAnswer is the last line even without the REPL parser", () => {
   // `answerConstraint` on a raw state is what a non-CLI caller reaches; the
   // string "yes" is not a boolean there, so the state cannot be poisoned.

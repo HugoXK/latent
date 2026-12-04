@@ -10,6 +10,7 @@ import {
   blockingQuestions,
   createConstraintState,
   findQuestion,
+  isDecimalLiteral,
   nextQuestion as selectNextQuestion,
   questionKind,
 } from "./constraints.js";
@@ -261,11 +262,12 @@ function normalizeNumber(
   question: QuestionDefinition,
   value: unknown,
 ): number {
+  const text = typeof value === "string" ? value.trim() : "";
   const numeric =
     typeof value === "number"
       ? value
-      : typeof value === "string" && value.trim() !== ""
-        ? Number(value)
+      : isDecimalLiteral(text)
+        ? Number(text)
         : Number.NaN;
   if (!Number.isFinite(numeric)) {
     throw new ConstraintAnswerError(
