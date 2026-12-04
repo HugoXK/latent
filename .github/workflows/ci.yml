@@ -143,6 +143,16 @@ jobs:
       - name: Check
         run: pnpm check
 
+      # A stale `dist/` hides a missing project reference: `tsc -b` finds the
+      # last run's declarations and passes on a tree that cannot build from
+      # scratch. Wipe it and build once, as a fresh clone and the Dockerfile's
+      # build stage both do (#388).
+      - name: Build from a clean tree
+        run: rm -rf apps/*/dist packages/*/dist && pnpm build
+
+      - name: Pack
+        run: node scripts/check-pack.mjs
+
   gate-tests:
     name: gate-tests
     runs-on: ubuntu-latest

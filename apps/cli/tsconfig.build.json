@@ -19,6 +19,9 @@
       "path": "../../packages/core/tsconfig.build.json"
     },
     {
+      "path": "../../packages/novelty/tsconfig.build.json"
+    },
+    {
       "path": "../../packages/retrieval/tsconfig.build.json"
     },
     {
