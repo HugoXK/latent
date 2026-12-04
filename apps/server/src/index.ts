@@ -74,10 +74,58 @@ function serveStatic(reply: FastifyReply, route: keyof typeof STATIC_ROUTES) {
   }
 }
 
-function limitFrom(raw: unknown, fallback: number, max = 200): number {
-  const value = Number.parseInt(String(raw ?? fallback), 10);
-  if (!Number.isFinite(value)) return fallback;
-  return Math.min(Math.max(value, 1), max);
+/**
+ * A list-query parameter that is present and outside the domain the published
+ * contract declares (`openapi/latent.openapi.json`: `limit` is an integer from
+ * 1 to 200, `status` is one of the nine idea statuses). Absence is a default,
+ * never a rewrite: a caller's mistake must not become a plausible-looking page.
+ */
+class InvalidQuery extends Error {
+  constructor(
+    readonly parameter: "limit" | "status",
+    message: string,
+  ) {
+    super(message);
+    this.name = "InvalidQuery";
+  }
+}
+
+const LIST_LIMIT_DEFAULT = 50;
+const LIST_LIMIT_MAX = 200;
+
+function invalidQueryBody(error: InvalidQuery) {
+  return {
+    error: {
+      code: "INVALID_QUERY",
+      message: error.message,
+      details: { parameter: error.parameter },
+    },
+  };
+}
+
+/** Absent → the default. Present → digits only, 1..200, or 400. */
+function limitFrom(raw: unknown): number {
+  if (raw === undefined) return LIST_LIMIT_DEFAULT;
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) {
+    throw new InvalidQuery(
+      "limit",
+      `limit must be an integer from 1 to ${LIST_LIMIT_MAX}`,
+    );
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > LIST_LIMIT_MAX) {
+    throw new InvalidQuery("limit", `limit must be between 1 and ${LIST_LIMIT_MAX}`);
+  }
+  return value;
+}
+
+/** Absent → no filter. Present → membership in the nine statuses, or 400. */
+function statusFrom(raw: unknown): IdeaStatus | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !IDEA_STATUSES.includes(raw as IdeaStatus)) {
+    throw new InvalidQuery("status", `status must be one of: ${IDEA_STATUSES.join(", ")}`);
+  }
+  return raw as IdeaStatus;
 }
 
 export function buildServer(options: ServerOptions): FastifyInstance {
@@ -113,9 +161,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     serveStatic(reply, "assets/favicon.svg"),
   );
 
-  app.get("/v1/fragments", async (req) => {
-    const query = req.query as { limit?: string };
-    return { items: service.listFragments(limitFrom(query.limit, 50)), next_cursor: null };
+  app.get("/v1/fragments", async (req, reply) => {
+    try {
+      const limit = limitFrom((req.query as { limit?: unknown }).limit);
+      return { items: service.listFragments(limit), next_cursor: null };
+    } catch (error) {
+      if (error instanceof InvalidQuery) {
+        return reply.code(400).send(invalidQueryBody(error));
+      }
+      throw error;
+    }
   });
 
   // #172: one read-only answer to "does the corpus support this query?".
@@ -165,15 +220,20 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     };
   });
 
-  app.get("/v1/ideas", async (req) => {
-    const query = req.query as { limit?: string; status?: string };
-    const status = IDEA_STATUSES.includes(query.status as IdeaStatus)
-      ? (query.status as IdeaStatus)
-      : undefined;
-    return {
-      items: service.listIdeas({ status, limit: limitFrom(query.limit, 50) }),
-      next_cursor: null,
-    };
+  app.get("/v1/ideas", async (req, reply) => {
+    try {
+      // `status` is validated first so a request that gets both wrong is told
+      // about `status`; the order is part of the card's contract.
+      const query = req.query as { limit?: unknown; status?: unknown };
+      const status = statusFrom(query.status);
+      const limit = limitFrom(query.limit);
+      return { items: service.listIdeas({ status, limit }), next_cursor: null };
+    } catch (error) {
+      if (error instanceof InvalidQuery) {
+        return reply.code(400).send(invalidQueryBody(error));
+      }
+      throw error;
+    }
   });
 
   app.post("/v1/fragments", async (req, reply) => {
