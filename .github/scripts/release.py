@@ -22,7 +22,9 @@ HEADINGS = {
     "security": "Security",
     "removed": "Removed",
 }
-FRAGMENT_RE = re.compile(r"^(\d+)\.(added|changed|fixed|security|removed)\.md$")
+FRAGMENT_RE = re.compile(
+    r"^(\d+)(?:-[a-z0-9][a-z0-9-]*)?\.(added|changed|fixed|security|removed)\.md$"
+)
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
 DATE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 
@@ -131,6 +133,16 @@ def update_versions(root: Path, version: str) -> list[Path]:
         data["version"] = version
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         changed.append(path)
+    spec = root / "openapi" / "latent.openapi.json"
+    if spec.exists():
+        data = json.loads(spec.read_text(encoding="utf-8"))
+        info = data.get("info")
+        if not isinstance(info, dict):
+            raise ReleaseError(f"{spec} has no info object")
+        if info.get("version") != version:
+            info["version"] = version
+            spec.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            changed.append(spec)
     return changed
 
 
