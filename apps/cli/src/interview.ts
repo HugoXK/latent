@@ -1,6 +1,7 @@
 import {
   ConstraintAnswerError,
   constraintSummary,
+  isDecimalLiteral,
   questionApplies,
   questionKind,
 } from "@latent/core";
@@ -63,11 +64,13 @@ export function parseInterviewAnswer(
     );
   }
   if (kind === "number") {
-    const numeric = text === "" ? Number.NaN : Number(text);
+    // #390: `Number()` reads `0x100`, `0b…`, `0o…` and exponents; the REPL must
+    // refuse those here, or it would hand `answerConstraint` a number it accepts.
+    const numeric = isDecimalLiteral(text) ? Number(text) : Number.NaN;
     if (!Number.isFinite(numeric)) {
       throw new ConstraintAnswerError(
         question.variable,
-        `${question.variable} needs a finite number, got ${JSON.stringify(raw)}`,
+        `${question.variable} needs a decimal number, got ${JSON.stringify(raw)}`,
       );
     }
     return numeric;

@@ -149,6 +149,19 @@ function optionMatches(
   );
 }
 
+/**
+ * A number answer is a decimal literal. `Number()` also reads `0x100`,
+ * `0b111110100`, `0o1000` and `1e3`, which are not answers a person typed to a
+ * question: rewriting one into a confident decimal is the silent
+ * reinterpretation #352 refused for `limit` and #363 refused for CLI flags.
+ */
+const DECIMAL_LITERAL = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+/** True when `value` is a decimal literal a person could have typed. */
+export function isDecimalLiteral(value: string): boolean {
+  return DECIMAL_LITERAL.test(value.trim());
+}
+
 function validateAnswer(
   question: QuestionDefinition,
   value: unknown,

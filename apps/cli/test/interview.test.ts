@@ -319,6 +319,11 @@ test("interview: parsing refuses what it cannot type, with the variable named", 
     [boolean, ""],
     [numeric, "abc"],
     [numeric, ""],
+    // #390: `Number()` syntax is not an answer a person gave.
+    [numeric, "0x100"],
+    [numeric, "0b111110100"],
+    [numeric, "0o1000"],
+    [numeric, "1e3"],
   ] as const) {
     assert.throws(
       () => parseInterviewAnswer(question, raw),
