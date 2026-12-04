@@ -47,6 +47,25 @@ blocked like any other.
 The gate also requires that the PR author is not `HugoXK-bot`. A reviewer cannot
 approve its own tip.
 
+### What makes that PASS checkable
+
+A verdict is a claim, so the gate reads the body behind it — the same rule the
+lead applies by hand, now at the tip and in CI (`#386`). A PASS that fails any of
+these is not a PASS, and the check summary names the missing piece:
+
+| Rule | Why |
+|---|---|
+| a `Diff review:` marker — bare or as a heading, with the references on it or under it — opening a section that runs to the next heading | a verdict with no diff review has not read the diff |
+| at least two distinct `file:line` references under it | one line is an impression; two are a reading. The same reference twice counts once. |
+| a backticked command on a `Ran:` line at column 0 | `Ran: tests pass` is not evidence; the command is, and an indented `Ran:` is inside a quote |
+| `Addressed:` when a `CHANGES_REQUESTED` came before this PASS, bare or as a heading | otherwise the review answers nothing |
+| a `## Split` heading when the diff exceeds 800 lines (`pnpm-lock.yaml` excluded, since a lockfile is regenerated rather than read) | the size rule is not enforced by asking the reviewer to be careful |
+
+`#375` is the case that produced this: it merged on an 820-character `APPROVED`
+review with no `Diff review:` line, no command and no answer to the earlier
+`CHANGES_REQUESTED`, at 1330 lines. The gate had asked only "is there a PASS at
+the tip?" and answered correctly; the question was incomplete.
+
 ## Required checks
 
 | Context | Workflow | What it proves |

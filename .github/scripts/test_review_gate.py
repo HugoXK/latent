@@ -109,6 +109,12 @@ class EvaluateTests(unittest.TestCase):
                     "commit_id": HEAD,
                     "state": "APPROVED",
                     "submitted_at": "2026-11-25T00:00:00Z",
+                    "body": (
+                        "Diff review:\n"
+                        "- `packages/core/src/state.ts:12` — the guard returns early.\n"
+                        "- `packages/core/test/state.test.ts:40` — the case is red first.\n\n"
+                        "Ran: `pnpm check` -> `# pass 12`.\n"
+                    ),
                 }
             ],
             files=[{"filename": "packages/core/src/state.ts"}],
@@ -117,6 +123,24 @@ class EvaluateTests(unittest.TestCase):
             ok, detail = review_gate.evaluate(pull(), "HugoXK-bot")
         self.assertTrue(ok)
         self.assertIn("PASS", detail)
+
+    def test_an_approval_with_an_empty_body_blocks(self) -> None:
+        fake = FakeApi(
+            reviews=[
+                {
+                    "user": {"login": "HugoXK-bot"},
+                    "commit_id": HEAD,
+                    "state": "APPROVED",
+                    "submitted_at": "2026-11-25T00:00:00Z",
+                }
+            ],
+            files=[{"filename": "packages/core/src/state.ts"}],
+        )
+        with patch.object(review_gate, "api", fake):
+            ok, detail = review_gate.evaluate(pull(), "HugoXK-bot")
+        self.assertFalse(ok)
+        self.assertIn("not checkable", detail)
+        self.assertIn("Diff review:", detail)
 
     def test_reviewer_cannot_approve_its_own_tip(self) -> None:
         fake = FakeApi(files=[{"filename": "docs/review.md"}])
