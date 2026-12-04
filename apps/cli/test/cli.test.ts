@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -610,6 +610,24 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.equal(corpusEvidence.evidence_sufficiency, "none");
     assert.equal(corpusEvidence.no_match, true);
     pinEnvelope("search");
+
+    // #177: novelty answers in the same envelope; a candidate with no prior art
+    // is "novel", not an error, so the probe needs one small file and no corpus.
+    const noveltyDir = mkdtempSync(join(tmpdir(), "latent-novelty-envelope-"));
+    const candidatePath = join(noveltyDir, "candidate.json");
+    writeFileSync(
+      candidatePath,
+      JSON.stringify({
+        mechanism: "RNA thermosensor",
+        interface: "whole-cell fluorescence",
+        host: "E. coli",
+        readout: "fluorescence",
+      }),
+    );
+    const novelty = run(["novelty", "check", candidatePath, "--json"]);
+    assert.equal(novelty.status, 0, novelty.stderr);
+    dataOf(novelty.stdout, "novelty check");
+    pinEnvelope("novelty check");
 
     // Domain refusals keep their family: exit 3, empty stdout, a code.
     const blockedBrief = run(["brief", ideaId, "--json"]);

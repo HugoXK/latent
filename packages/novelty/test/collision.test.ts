@@ -28,7 +28,9 @@ test("a known mechanism with a new interface is interface whitespace", () => {
   assert.equal(report.verdict, "interface");
   assert.equal(report.interface_whitespace, 1);
   assert.equal(report.mechanism_collisions, 0);
-  assert.ok(report.hits[0]?.matched.includes("host"));
+  assert.deepEqual(report.hits[0]?.matched_axes, ["mechanism", "interface"]);
+  assert.equal(report.hits[0]?.matched, true);
+  assert.equal(report.hits[0]?.blocks, false);
   assert.match(renderCollisionMarkdown(report), /Novelty and collisions/);
 });
 
@@ -63,6 +65,7 @@ test("a sequence hash collision is a high-severity hit", () => {
   assert.equal(report.sequence_collisions, 1);
   assert.equal(report.verdict, "blocked");
   assert.equal(report.hits[0]?.severity, "high");
+  assert.equal(report.hits[0]?.blocks, true);
 });
 
 test("a collision report maps into the structured brief field", () => {

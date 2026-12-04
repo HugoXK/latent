@@ -26,6 +26,9 @@ importers:
       '@latent/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@latent/novelty':
+        specifier: workspace:*
+        version: link:../../packages/novelty
       '@latent/retrieval':
         specifier: workspace:*
         version: link:../../packages/retrieval
