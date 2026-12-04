@@ -812,6 +812,33 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
   line, and exits non-zero. `scripts/doc-anchors.json` is the file list, one page
   today. `pnpm check` and the `node` CI job run the check and a five-fixture
   self-test, so neither the EOF branch nor the no-needle branch can die quietly.
+- **#175** — The HTTP embedding provider is now bounded and its failures are typed
+  (`EmbeddingError` with a code): a long input fans out into `maxBatch`-sized
+  requests, `timeoutMs` covers the response body as well as the headers, a
+  transient fault (429, 5xx, network) retries with exponential backoff, honours
+  `Retry-After` and yields to an abort during the backoff, and a vector is mapped
+  to its input by the provider's `index` rather than by array position. An
+  oversized input, a non-string input, a vector whose width disagrees with the
+  configured `dimensions`, or an error body is refused instead of silently entering
+  the index or the message, and `embed(texts, { signal })` is reachable through
+  `EmbeddingProvider`, not only through the concrete class.
+- **#356** — retrieval: a capped corpus declares the cap, and an empty answer is not frozen (#356)
+  `documentsFromStore()` indexed the newest 200 fragments and said nothing about
+  it, so with 201 fragments the oldest — the first row the recency cut drops —
+  answered `evidence_sufficiency: "none"` exactly like a store that never held it.
+  The builder now reads one past the cap, returns `{documents, truncated}` and
+  `buildStoreIndex()` returns `{index, truncated}`. `POST /v1/retrieval/search`
+  always answers `corpus_truncated`, `latent search --json` carries it in `data`,
+  and the human output prints one warning line before any result when it is true.
+  The typed client's `RetrievalEvidence` gains the field in `#363`.
+  The server no longer memoizes a `null` index: an empty store used to answer
+  `none` for the life of the process, so a fragment captured afterwards was never
+  found. Only a built index is cached.
+  `latent search --min-score` now accepts digits with an optional fractional part
+  in `[0, 1]` and refuses everything else, because `Number("")` is `0` and
+  `Number(true)` is `1`: an empty value became "no floor" and a bare flag became
+  "floor 1". `docs/retrieval.md` and `docs/api.md` state the cap and the floor
+  rule.
 
 ### Fixed
 
@@ -906,6 +933,28 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
   boolean `true` and silently keeping their defaults — which let a bare `--bsl`
   develop at BSL-1. `--depth` is validated as a positive integer where it is used,
   so `abc`, `2.5`, `0` and `-1` refuse instead of widening or clamping the search.
+- **#348** — server: `POST /v1/fragments` refuses a `kind` it cannot store (#348)
+  The route always captures text, but a present `kind` was dropped on the floor:
+  `{kind: "voice"}` returned `201` with `kind: "text"`, so the caller believed a
+  voice fragment had been stored. A present value that is not the string `text`
+  — another enum value, a number, `null` — is now `400 UNSUPPORTED_KIND`, refused
+  before `service.capture`, so a rejected request writes nothing. Absent `kind`
+  and `kind: "text"` still return `201`; `privacy` is unchanged. The example in
+  `docs/api.md` now says `text` and the Capture section states the refusal. The
+  schema enum and the OpenAPI spec are untouched: the enum is #190's target, the
+  route was the gap.
+- **#371** — release: fold changelog links relative to the repository root
+  A fragment lives in `changelog.d/`, so `../docs/x` is correct there, but
+  `release.py` copied fragment bodies verbatim into a root-level `CHANGELOG.md`,
+  where that link resolves above the repository and the `spec` check rejects it.
+  The fold now rebases inline repo-relative links by one level, and the v0.2.0
+  section is regenerated from the base fragments through the fixed fold instead of
+  a hand edit — the hand edit passed `spec` but failed `gate-tests`, because the
+  gate recomputes the same fold.
+  The pin is a new test file, `test_release_fold_links.py`: `gate-tests` refuses
+  any difference in a base `test_*.py` (that is what stopped the previous head),
+  and it runs a new test file at the head by design. No base gate test is touched
+  by this pull request.
 
 ### Security
 
