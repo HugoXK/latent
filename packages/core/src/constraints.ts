@@ -28,7 +28,7 @@ export interface QuestionOption {
   prior?: number;
 }
 
-export type QuestionKind = "single" | "multi" | "text";
+export type QuestionKind = "single" | "multi" | "text" | "boolean" | "number";
 
 /**
  * Derived from the question schema (`$defs/question_dependency`) so the schema
@@ -50,6 +50,9 @@ export interface QuestionDefinition {
   freeText?: boolean;
   kind?: QuestionKind;
   allowOther?: boolean;
+  /** Bounds for `kind: "number"`; an out-of-range answer is refused, not clamped. */
+  min?: number;
+  max?: number;
   dependsOn?: QuestionDependency[];
 }
 
@@ -156,6 +159,36 @@ function validateAnswer(
       throw new ConstraintAnswerError(
         question.variable,
         `${question.variable} needs a non-empty text answer`,
+      );
+    }
+    return;
+  }
+  if (kind === "boolean") {
+    if (typeof value !== "boolean") {
+      throw new ConstraintAnswerError(
+        question.variable,
+        `${question.variable} needs a boolean answer`,
+      );
+    }
+    return;
+  }
+  if (kind === "number") {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new ConstraintAnswerError(
+        question.variable,
+        `${question.variable} needs a finite number`,
+      );
+    }
+    if (question.min !== undefined && value < question.min) {
+      throw new ConstraintAnswerError(
+        question.variable,
+        `${question.variable} must be at least ${question.min}`,
+      );
+    }
+    if (question.max !== undefined && value > question.max) {
+      throw new ConstraintAnswerError(
+        question.variable,
+        `${question.variable} must be at most ${question.max}`,
       );
     }
     return;
@@ -312,7 +345,12 @@ export function questionInformationGain(
   const confidence = known?.confidence ?? 0;
   if (confidence >= 0.999) return 0;
 
-  if (questionKind(question) === "text") return 1 - confidence;
+  const kind = questionKind(question);
+  if (kind === "text" || kind === "boolean" || kind === "number") {
+    // These kinds have no option distribution; the confidence in the answer is
+    // the only information signal, so they stay askable.
+    return 1 - confidence;
+  }
 
   const weights = question.options.map((option) => option.prior ?? 1);
   const base = entropy(weights) * (1 - confidence);

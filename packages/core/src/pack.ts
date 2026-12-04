@@ -87,12 +87,38 @@ export function validateVerticalPack(pack: VerticalPack): PackIssue[] {
     }
 
     const kind = questionKind(question);
-    if (kind !== "text" && question.options.length === 0) {
+    if (
+      kind !== "text" &&
+      kind !== "boolean" &&
+      kind !== "number" &&
+      question.options.length === 0
+    ) {
       issues.push({
         code: "NO_OPTIONS",
         path: `${path}/options`,
         message: "a single or multi question needs options",
       });
+    }
+    if (question.min !== undefined || question.max !== undefined) {
+      if (kind !== "number") {
+        issues.push({
+          code: "BOUNDS_NOT_NUMBER",
+          path: `${path}/min`,
+          message: "min/max are only meaningful on a number question",
+        });
+      } else if (
+        !Number.isFinite(question.min ?? 0) ||
+        !Number.isFinite(question.max ?? 0) ||
+        (question.min !== undefined &&
+          question.max !== undefined &&
+          question.min > question.max)
+      ) {
+        issues.push({
+          code: "INVALID_RANGE",
+          path: `${path}/min`,
+          message: "min/max must be finite and min must not exceed max",
+        });
+      }
     }
     const optionValues = new Set(
       question.options.map((option) => JSON.stringify(option.value)),

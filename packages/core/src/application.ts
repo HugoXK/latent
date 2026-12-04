@@ -4,6 +4,7 @@ import {
   compileBrief as compileBriefDocument,
 } from "./compiler.js";
 import {
+  ConstraintAnswerError,
   ConstraintError,
   answerConstraint as applyConstraintAnswer,
   blockingQuestions,
@@ -232,6 +233,54 @@ function normalizeSingle(
   return value;
 }
 
+function normalizeBoolean(
+  question: QuestionDefinition,
+  value: unknown,
+): boolean {
+  if (typeof value === "boolean") return value;
+  if (value === 1 || value === 0) return value === 1;
+  if (typeof value === "string") {
+    const text = value.trim().toLowerCase();
+    if (["true", "yes", "y", "1"].includes(text)) return true;
+    if (["false", "no", "n", "0"].includes(text)) return false;
+  }
+  throw new ConstraintAnswerError(
+    question.variable,
+    `${question.variable} needs yes or no, got ${JSON.stringify(value)}`,
+  );
+}
+
+function normalizeNumber(
+  question: QuestionDefinition,
+  value: unknown,
+): number {
+  const numeric =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : Number.NaN;
+  if (!Number.isFinite(numeric)) {
+    throw new ConstraintAnswerError(
+      question.variable,
+      `${question.variable} needs a finite number, got ${JSON.stringify(value)}`,
+    );
+  }
+  if (question.min !== undefined && numeric < question.min) {
+    throw new ConstraintAnswerError(
+      question.variable,
+      `${question.variable} must be at least ${question.min}`,
+    );
+  }
+  if (question.max !== undefined && numeric > question.max) {
+    throw new ConstraintAnswerError(
+      question.variable,
+      `${question.variable} must be at most ${question.max}`,
+    );
+  }
+  return numeric;
+}
+
 function normalizeAnswer(
   question: QuestionDefinition | null,
   value: unknown,
@@ -239,6 +288,8 @@ function normalizeAnswer(
   if (!question) return value;
   const kind = questionKind(question);
   if (kind === "text") return value;
+  if (kind === "boolean") return normalizeBoolean(question, value);
+  if (kind === "number") return normalizeNumber(question, value);
   if (kind === "multi") {
     const raw = Array.isArray(value)
       ? value
