@@ -21,6 +21,10 @@ on:
         description: "semantic version, e.g. 0.3.0"
         required: true
         type: string
+      sha:
+        description: commit to publish (must be green on main; defaults to the newest green main)
+        required: false
+        type: string
 
 permissions: {}
 
@@ -44,15 +48,31 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          REQUESTED_SHA: ${{ inputs.sha }}
         run: |
           # This step runs before checkout, so gh has no repository context:
           # every call needs -R or it dies with "not a git repository".
-          SHA=$(gh run list -R "$GITHUB_REPOSITORY" --branch main --workflow ci --limit 1 --json headSha,conclusion --jq '.[0].headSha // empty')
-          CONCLUSION=$(gh run list -R "$GITHUB_REPOSITORY" --branch main --workflow ci --limit 1 --json conclusion --jq '.[0].conclusion // empty')
-          echo "main head $SHA: $CONCLUSION"
-          if [ "$CONCLUSION" != "success" ]; then
-            echo "release refused: main is not green"
-            exit 1
+          #
+          # A release names the commit it ships. Without `sha`, a dispatch at
+          # main ships whatever the newest green head is when the job starts,
+          # so a merge that lands in between silently changes the release.
+          if [ -n "${REQUESTED_SHA}" ]; then
+            SHA="$REQUESTED_SHA"
+            STATE=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci --commit "$SHA" --limit 1 \
+              --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')
+            if [ "$STATE" != "completed success" ]; then
+              echo "release refused: CI on $SHA is ${STATE:-missing}; a release ships a green commit"
+              exit 1
+            fi
+            echo "main commit $SHA: completed success"
+          else
+            SHA=$(gh run list -R "$GITHUB_REPOSITORY" --branch main --workflow ci --limit 1 --json headSha,conclusion --jq '.[0].headSha // empty')
+            CONCLUSION=$(gh run list -R "$GITHUB_REPOSITORY" --branch main --workflow ci --limit 1 --json conclusion --jq '.[0].conclusion // empty')
+            echo "main head $SHA: $CONCLUSION"
+            if [ "$CONCLUSION" != "success" ]; then
+              echo "release refused: main is not green"
+              exit 1
+            fi
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
@@ -60,6 +80,18 @@ jobs:
         with:
           ref: ${{ steps.green.outputs.sha }}
           fetch-depth: 0
+
+      # The gate above runs before a checkout; ancestry needs the fetched
+      # repository, so it is checked here, on the commit that will ship.
+      - name: Require the requested commit on main
+        if: inputs.sha != ''
+        run: |
+          set -euo pipefail
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "release refused: $GITHUB_SHA is not on main"
+            exit 1
+          fi
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
