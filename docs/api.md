@@ -403,7 +403,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas}` | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
-| `latent ops slo [--url <base-url>] [--json]` | `data: {scraped_at, requests, availability, error_rate, p95_ms, cost_cny, targets}` | without `--json` prints four lines; `p95_ms` is `null` past the last bucket, and a dead endpoint is `UNREACHABLE`, exit `1`, empty stdout |
+| `latent ops slo [--url <base-url>] [--json]` | `data: {window: {scraped_at}, requests, availability, error_rate, p95_ms, cost_cny, targets}` | one envelope with or without `--json`; `availability` and `error_rate` are `null` when nothing was served, `p95_ms` is `null` past the last bucket, and a dead endpoint is `UNREACHABLE`, exit `1`, empty stdout |
 | any command, missing id | — | exit `2`, empty stdout, `NOT_FOUND: idea not found: <id>` / `NOT_FOUND: fragment not found: <id>` on stderr |
 
 The matching tests are `apps/cli/test/cli.test.ts` › *every command answers the
