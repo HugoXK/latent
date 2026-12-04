@@ -205,13 +205,19 @@ def parse_verdict(body: str) -> str | None:
 
 SPLIT_CEILING = 800
 
+# The same table `verdict-lint.sh` counts, so a PASS that is lint-clean is not
+# gate-invalid on the same citation. Extensionless build files are named
+# explicitly because a Dockerfile or a Makefile has no suffix to match.
 FILE_REF_RE = re.compile(
-    r"([A-Za-z0-9_][\w./-]*\.(?:ts|tsx|js|mjs|cjs|py|md|json|ya?ml|sh|sql|html|css|toml))"
-    r":(\d+)"
+    r"(?:(?P<bare>Makefile|Dockerfile)|(?P<path>[A-Za-z0-9_][\w./-]*\.(?:ts|tsx|js|jsx|mjs|cjs"
+    r"|py|md|rst|json|ya?ml|sh|bash|sql|html|css|scss|go|rs|toml|cfg|ini|mk|proto)))"
+    r":(?P<line>\d+)"
 )
 
 SECTION_END_RE = re.compile(r"^(?:#{1,6}\s|Ran:|Not run:|Written-by:|\*\*Ran:)")
-RAN_RE = re.compile(r"^\s*(?:[-*]\s*)?Ran:\s*(?P<tail>.+)$", re.MULTILINE)
+# Anchored at column 0, like the lint: an indented `Ran:` sits inside a quote, not
+# in the verdict, and a sentence that mentions the label is not the evidence.
+RAN_RE = re.compile(r"^(?:- )?Ran:\s*(?P<tail>.+)$", re.MULTILINE)
 ADDRESSED_RE = re.compile(r"^(?:#{1,6}\s*Addressed\b|Addressed:)", re.MULTILINE)
 SPLIT_RE = re.compile(r"^#{1,6}\s*Split\b", re.MULTILINE)
 
@@ -224,13 +230,22 @@ def section_lines(body: str, marker: str) -> list[str] | None:
     stand in for a reviewed line.
     """
     label = marker.rstrip(":")
+    # The marker line opens the section and may carry the first reference itself:
+    # `Diff review: one file at \`a.ts:1\` and \`b.ts:2\`.` is what the lint counts,
+    # so the remainder of the line is the block's first line.
     opener = re.compile(
-        rf"^(?:#{{1,6}}\s*)?{re.escape(label)}:?\s*$", re.IGNORECASE
+        rf"^(?:#{{1,6}}\s*)?{re.escape(label)}:(?P<rest>.*)$|"
+        rf"^(?:#{{1,6}}\s*)?{re.escape(label)}$",
+        re.IGNORECASE,
     )
     lines = (body or "").splitlines()
     for index, line in enumerate(lines):
-        if opener.match(line.strip()):
+        found = opener.match(line.strip())
+        if found:
             block: list[str] = []
+            rest = (found.groupdict().get("rest") or "").strip()
+            if rest:
+                block.append(rest)
             for follow in lines[index + 1 :]:
                 if SECTION_END_RE.match(follow.strip()) and follow.strip():
                     break
@@ -254,7 +269,7 @@ def verdict_quality_problems(
         problems.append("missing 'Diff review:' section")
     else:
         refs = {
-            f"{match.group(1)}:{match.group(2)}"
+            f"{match.group('bare') or match.group('path')}:{match.group('line')}"
             for line in review_block
             for match in FILE_REF_RE.finditer(line)
         }
@@ -283,10 +298,18 @@ def verdict_quality_problems(
     return problems
 
 
+# A lockfile is regenerated, not reviewed, so it does not count toward the ceiling a
+# reviewer must answer with `## Split`. Everything else is the raw diff: the rule is
+# about how much a person has to read, and this is the closest cheap proxy.
+UNREVIEWED_FILES = frozenset({"pnpm-lock.yaml"})
+
+
 def changed_lines(number: int) -> int:
-    """Effective size of the change, additions plus deletions, as the review reads it."""
+    """Size of the change a reviewer actually reads, additions plus deletions."""
     total = 0
     for entry in api(f"/pulls/{number}/files?per_page=300") or []:
+        if str(entry.get("filename") or "") in UNREVIEWED_FILES:
+            continue
         total += int(entry.get("additions") or 0) + int(entry.get("deletions") or 0)
     return total
 
