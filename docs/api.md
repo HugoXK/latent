@@ -18,7 +18,7 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   bump it.
 - Idempotency: mutating requests accept `Idempotency-Key`; a replay returns the
   first result.
-- Pagination: `?limit=50&cursor=...`; the response carries `next_cursor`.
+- Pagination: `?limit=50`. `limit` is an integer from 1 to 200 (default 50); `status` is one of the nine idea statuses. A present value outside those sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response carries `next_cursor`, always `null` today: cursor paging is not implemented and is not in the OpenAPI document.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
   `code`.
 
