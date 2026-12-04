@@ -8,6 +8,12 @@ importers:
 
   .:
     devDependencies:
+      '@latent/core':
+        specifier: workspace:*
+        version: link:packages/core
+      '@latent/store':
+        specifier: workspace:*
+        version: link:packages/store
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7

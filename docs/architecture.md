@@ -497,6 +497,29 @@ sequenceDiagram
 - The core never runs user code. Scientific experiments go through the research
   adapter's sandbox, with explicit consent.
 
+### Build artefacts
+
+A production process runs compiled output, not `tsx` on source. One command,
+`pnpm build`, drives a single `tsc -b` project-reference build:
+
+- Every package emits `dist/` (`ES2022`, `.js` + `.d.ts`) from `src/`, and its
+  `main`/`types`/`exports` point at `./dist/…`. `tsc` emits the relative
+  specifiers unchanged, so the output is ordinary ESM.
+- The `exports` map carries three conditions: `types` for compilers,
+  `development` for `tsx`, and `default` for `node`. `tsx` selects
+  `development`, so `pnpm test` and `pnpm dev` keep loading `src/` with no build
+  step; plain `node` selects `default` and therefore `dist/`.
+- The canonical `data/schemas/*.json` are copied to
+  `packages/core/dist/schemas/` because an installed package can no longer read
+  the repository. The loader prefers that copy and falls back to the repository
+  path, so an unbuilt checkout still works.
+- `pnpm pack` tarballs install and import outside the repository
+  (`scripts/check-pack.mjs`), and two builds — or two packs at a fixed
+  `SOURCE_DATE_EPOCH` — are byte-identical.
+- `Dockerfile` is multi-stage: `build` runs the same `pnpm install --frozen-lockfile`
+  and `pnpm build`; `runtime` starts from `node:22-slim`, copies the compiled
+  tree and runs as `USER node`.
+
 ## Open questions
 
 1. How do we version a source snapshot when the source changes?

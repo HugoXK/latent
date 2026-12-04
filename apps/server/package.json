@@ -3,9 +3,13 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "main": "./src/index.ts",
+  "main": "./dist/index.js",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
   },
   "dependencies": {
     "@latent/adapters": "workspace:*",
@@ -14,5 +18,6 @@
     "@latent/store": "workspace:*",
     "@latent/vertical-igem": "workspace:*",
     "fastify": "^5.2.0"
-  }
+  },
+  "types": "./dist/index.d.ts"
 }

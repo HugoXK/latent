@@ -18,11 +18,15 @@
     "schema:types": "tsx scripts/generate-schema-types.ts",
     "schema:types:check": "tsx scripts/generate-schema-types.ts --check",
     "bench:baseline": "tsx scripts/bench/perf-baseline.ts",
+    "build": "tsc -b tsconfig.build.json && node scripts/copy-schemas.mjs",
+    "build:clean": "tsc -b tsconfig.build.json --clean",
     "eval:replay": "tsx apps/cli/src/index.ts eval replay --cases data/replay/fixtures/valid"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
     "tsx": "^4.19.2",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "@latent/core": "workspace:*",
+    "@latent/store": "workspace:*"
   }
 }

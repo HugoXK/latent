@@ -84,7 +84,7 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "Every primitive is validated against the canonical JSON Schema before it is accepted or stored; an invalid shape is refused, never persisted.",
     enforcement: {
-      guard: "packages/core/src/schema.ts:85",
+      guard: "packages/core/src/schema.ts:93",
       guardNeedle: "export function assertValid",
       caller: "packages/store/src/index.ts:288",
       callerNeedle: 'assertValid("idea", idea)',
