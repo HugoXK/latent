@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -100,4 +101,25 @@ test("the --json envelope carries the message once, without the code", () => {
   assert.equal(envelope.ok, false);
   assert.equal(envelope.error.code, "USAGE");
   assert.equal(envelope.error.message, "latent capture <text>");
+});
+
+/**
+ * #340: the table pins the commands that exist today. A new message literal that
+ * opens with `usage: ` would still render the word twice and pass every row, so
+ * the source itself is guarded: the renderer is the only place the prefix
+ * belongs, and `PREVIEW_USAGE` is the single deliberate continuation line.
+ */
+test("the cli source keeps one deliberate `usage: ` literal", () => {
+  const source = readFileSync(cli, "utf8");
+  const hits = source
+    .split("\n")
+    .map((line, index) => ({ number: index + 1, line: line.trim() }))
+    .filter(({ line }) => line.includes("usage: "))
+    .map(({ number, line }) => `${number}: ${line}`);
+  assert.equal(
+    hits.length,
+    1,
+    `expected exactly one literal \`usage: \` in the cli, found ${JSON.stringify(hits)}`,
+  );
+  assert.match(hits[0] ?? "", /latent develop <fragment-id> --preview/);
 });
