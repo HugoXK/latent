@@ -62,9 +62,18 @@ test("four spaces or a tab before the run is an indented code block, not a fence
   assert.equal(stripCodeFences(tabbed), tabbed.trim());
 });
 
-test("a single-line fence is still read the way the old two-sided strip read it", () => {
+test("a single-line 3/3 fence is still read the way the old two-sided strip read it", () => {
   assert.equal(stripCodeFences("```" + payload + "```"), payload);
   assert.equal(stripCodeFences("~~~json\n" + payload + "\n~~~"), payload);
+});
+
+// #350: the ADR's up list covered multi-line runs of any length but counted
+// single-line runs only at exactly three backticks. This shape is already read
+// on `main`; the test is a characterization, not a fix, and it fails if the
+// scanner is ever narrowed back to three.
+test("a single-line fence with a four-backtick run is read", () => {
+  assert.equal(stripCodeFences("````json" + payload + "````"), payload);
+  assert.equal(stripCodeFences("````" + payload + "````"), payload);
 });
 
 test("a CRLF reply is unwrapped like the LF one", () => {
