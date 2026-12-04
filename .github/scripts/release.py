@@ -155,15 +155,55 @@ def update_versions(root: Path, version: str) -> list[Path]:
     return changed
 
 
+BULLET_RE = re.compile(r"^-\s+\*\*#\d+\*\*\s+\u2014\s+(?P<text>.+)$")
+
+
+def bullet_of(fragment: dict) -> str:
+    """The bullet text `fold` would emit for this fragment, whitespace-collapsed."""
+    first = normalize_fragment_links(fragment["body"]).splitlines()[0]
+    return " ".join(first.split())
+
+
+def published_bullets(changelog: str) -> dict[str, int]:
+    """Every `- **#N** — text` already in the changelog, keyed by its text, with its line."""
+    published: dict[str, int] = {}
+    for number, line in enumerate(changelog.splitlines(), start=1):
+        match = BULLET_RE.match(line.strip())
+        if match:
+            published.setdefault(" ".join(match.group("text").split()), number)
+    return published
+
+
+def find_duplicate_bullet(changelog: str, fragments: list[dict]) -> str | None:
+    """Name the first fragment that repeats a bullet already published (#391).
+
+    `CHANGELOG.md` is append-only: every section above `[Unreleased]` is a
+    released record, so a matching bullet anywhere means "already shipped". The
+    comparison is on the emitted bullet text, after link rebasing and whitespace
+    collapsing, so a copy that keeps the title is caught; a retitled copy is not.
+    """
+    published = published_bullets(changelog)
+    for fragment in fragments:
+        bullet = bullet_of(fragment)
+        if bullet in published:
+            return (
+                f"changelog fragment {fragment['path'].name} repeats a bullet already "
+                f"in CHANGELOG.md:{published[bullet]}: {bullet}"
+            )
+    return None
+
+
 def prepare(root: Path, version: str, date: str) -> tuple[list[dict], str, str]:
     fragments = read_fragments(root / "changelog.d")
     if not fragments:
         raise ReleaseError("no changelog fragments to release")
-    section = fold(fragments, version, date)
     changelog_path = root / "CHANGELOG.md"
-    updated = insert_release_section(
-        changelog_path.read_text(encoding="utf-8"), section
-    )
+    changelog = changelog_path.read_text(encoding="utf-8")
+    duplicate = find_duplicate_bullet(changelog, fragments)
+    if duplicate:
+        raise ReleaseError(duplicate)
+    section = fold(fragments, version, date)
+    updated = insert_release_section(changelog, section)
     return fragments, section, updated
 
 
