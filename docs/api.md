@@ -59,17 +59,20 @@ POST /v1/fragments
 Idempotency-Key: 8f2c...
 
 {
-  "kind": "voice",
+  "kind": "text",
   "content": "夜里想到：用土壤菌群做重金属现场检测，但读出还不清楚",
   "privacy": "private"
 }
 ```
 
+Only `kind: "text"` is accepted today: the other kinds in the fragment schema
+are refused with `400 UNSUPPORTED_KIND` until `#190` lands.
+
 ```json
 {
   "id": "frg_01h...",
   "captured_at": "2026-11-25T02:10:00Z",
-  "kind": "voice",
+  "kind": "text",
   "content": "夜里想到：用土壤菌群做重金属现场检测，但读出还不清楚",
   "privacy": "private"
 }
@@ -243,15 +246,19 @@ classification, so the field names are the ones `searchEvidence()` returns:
   "hits": [{ "id": "fragment:frg_…", "score": 0.82, "title": "…", "url": "latent://fragment/frg_…" }],
   "weak": [],
   "no_match": false,
-  "evidence_sufficiency": "sufficient"
+  "evidence_sufficiency": "sufficient",
+  "corpus_truncated": false
 }
 ```
 
 The corpus is the server's own store — the fragments and the claims attached to
-their ideas — indexed in process and never written to disk; a persistent index
-is still #171. An empty corpus, or a query it says nothing about, answers
-`200` with `evidence_sufficiency: "none"` and no hits: "no evidence" is an
-answer, not an error.
+their ideas — indexed in process; a persistent index is still #171. The index
+reads the newest 200 fragments, so `corpus_truncated: true` means a `none` on
+this answer is "not in those 200", never "not in the store". An empty index is
+not cached: a fragment captured after an empty search is found by the next one.
+An empty corpus, or a query it says nothing about, answers `200` with
+`evidence_sufficiency: "none"` and no hits: "no evidence" is an answer, not an
+error.
 
 Refusals are `400` with a stable code:
 
@@ -272,15 +279,15 @@ latent develop <fragment-id> [--json]
 latent ask <idea-id>                        # highest-information-gain question
 latent answer <idea-id> <variable> <value>  # answer a blocking constraint
 latent constraints <idea-id> [--json]       # state, blocking set, next question
-latent confirm <idea-id> <assumption-id> | --all [--refute]
+latent confirm <idea-id> <assumption-id> | --all [--refute]   # --all cannot be combined with an id
 latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."]
 latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent spec <idea-id> [--format md|json]
 latent ledger export <idea-id> [--format jsonl|md] [--json]
-latent search <query...> [--min-score 0..1] [--json]   # variadic query; `no evidence` is an answer
+latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
 latent show <id>
 latent eval validate <fixture.json>
-latent eval replay <fixture.json> [--format md]
+latent eval replay <fixture.json> [--format md|json]   # any other value is USAGE
 latent memory search <query> [--owner <id>]
 latent memory connect <from-id> <to-id> [--depth N]
 latent memory export [--owner <id>]
@@ -369,7 +376,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent brief <idea-id> --json` | `data` is the compiled brief | `--format md|json|html` prints that document instead |
 | `latent spec <idea-id> --json` | `data` is the compiled spec | `--format md|json` prints that document instead |
 | `latent ledger export <idea-id> --json` | `data: {claims}` | JSONL is still the default, `--format md` a table |
-| `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0` |
+| `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency, corpus_truncated}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0`; a capped index prints `Corpus truncated to the newest 200 fragments; older fragments were not searched.` before the result |
 | `latent show <id> --json` | `data` is the fragment, the brief, or `{idea, claims, gates, brief}` | — |
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |

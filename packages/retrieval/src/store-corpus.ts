@@ -35,9 +35,17 @@ function firstLine(text: string, limit = 80): string {
  * A document needs a `snapshot_hash` to survive ranking (#174); for text the
  * store holds directly, the hash of that text is the snapshot it names.
  */
-export function documentsFromStore(store: StoreCorpusSource): RetrievalDocument[] {
+export function documentsFromStore(store: StoreCorpusSource): {
+  documents: RetrievalDocument[];
+  truncated: boolean;
+} {
   const documents: RetrievalDocument[] = [];
-  for (const fragment of store.listFragments(STORE_CORPUS_LIMIT)) {
+  // #356: read one past the cap so the cut is declared instead of inferred
+  // later. `listFragments` orders by recency, so the rows past the cap are the
+  // oldest ones and the signal is deterministic, not a race.
+  const rows = store.listFragments(STORE_CORPUS_LIMIT + 1);
+  const truncated = rows.length > STORE_CORPUS_LIMIT;
+  for (const fragment of rows.slice(0, STORE_CORPUS_LIMIT)) {
     documents.push({
       id: `fragment:${fragment.id}`,
       title: firstLine(fragment.content),
@@ -59,18 +67,21 @@ export function documentsFromStore(store: StoreCorpusSource): RetrievalDocument[
       });
     }
   }
-  return documents;
+  return { documents, truncated };
 }
 
 /**
  * Build the in-process index over the store, or `null` when the store holds
  * nothing to search. `null` is not an error: an empty corpus answers "no
- * evidence", which is the honest answer, not a 5xx (#172).
+ * evidence", which is the honest answer, not a 5xx (#172). `truncated` says
+ * whether the store held more fragments than the cap, so a caller can tell
+ * "nothing matched in what we read" from "nothing matched anywhere" (#356).
  */
-export async function buildStoreIndex(
-  store: StoreCorpusSource,
-): Promise<LocalRetrievalIndex | null> {
-  const documents = documentsFromStore(store);
-  if (documents.length === 0) return null;
-  return LocalRetrievalIndex.build(documents);
+export async function buildStoreIndex(store: StoreCorpusSource): Promise<{
+  index: LocalRetrievalIndex | null;
+  truncated: boolean;
+}> {
+  const { documents, truncated } = documentsFromStore(store);
+  if (documents.length === 0) return { index: null, truncated: false };
+  return { index: await LocalRetrievalIndex.build(documents), truncated };
 }

@@ -974,8 +974,18 @@ async function main(): Promise<number> {
         const query = positionals.join(" ").trim();
         if (!query) throw new CliError("usage: latent search <query>");
         let minScore: number | undefined;
-        if (flags["min-score"] !== undefined) {
-          const value = Number(flags["min-score"]);
+        const rawMinScore = flags["min-score"];
+        if (rawMinScore !== undefined) {
+          // #356: `Number("")` is 0 and `Number(true)` is 1, so the old check
+          // turned a missing argument into "no floor" and a bare flag into
+          // "floor 1". A floor is a plain decimal in [0, 1] or a refusal.
+          if (
+            typeof rawMinScore !== "string" ||
+            !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(rawMinScore)
+          ) {
+            throw new CliError("minScore must be between 0 and 1");
+          }
+          const value = Number(rawMinScore);
           if (!Number.isFinite(value) || value < 0 || value > 1) {
             throw new CliError("minScore must be between 0 and 1");
           }
@@ -984,7 +994,7 @@ async function main(): Promise<number> {
         // #172: the same corpus and the same call site as the server route —
         // the store's fragments and claims, indexed in process for this one
         // command. Nothing is persisted; that is #171's card.
-        const index = await buildStoreIndex(store);
+        const { index, truncated } = await buildStoreIndex(store);
         const evidence = index
           ? await index.searchEvidence({
               text: query,
@@ -998,8 +1008,14 @@ async function main(): Promise<number> {
             weak: evidence.weak,
             no_match: evidence.no_match,
             evidence_sufficiency: evidence.evidence_sufficiency,
+            corpus_truncated: truncated,
           });
           return 0;
+        }
+        if (truncated) {
+          console.log(
+            "Corpus truncated to the newest 200 fragments; older fragments were not searched.",
+          );
         }
         if (evidence.evidence_sufficiency === "none") {
           console.log("No evidence found for this query");

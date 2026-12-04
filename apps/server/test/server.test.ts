@@ -219,3 +219,81 @@ test("API: a contradicted claim blocks the brief with its own code", async () =>
     store.close();
   }
 });
+
+// #348: a present `kind` that is not "text" used to be silently dropped, so
+// `{kind:"voice"}` returned 201 with `kind:"text"`. The guard now refuses
+// before `service.capture`, and a rejected request writes nothing.
+test("API: POST /v1/fragments refuses a kind it cannot store", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store });
+  try {
+    const before = (
+      (await app.inject({ method: "GET", url: "/v1/fragments" })).json() as {
+        items: unknown[];
+      }
+    ).items.length;
+
+    const voice = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "a voice capture the route cannot store", kind: "voice" },
+    });
+    assert.equal(voice.statusCode, 400);
+    assert.equal(
+      (voice.json() as { error: { code: string } }).error.code,
+      "UNSUPPORTED_KIND",
+    );
+
+    const numeric = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "a numeric kind", kind: 5 },
+    });
+    assert.equal(numeric.statusCode, 400);
+    assert.equal(
+      (numeric.json() as { error: { code: string } }).error.code,
+      "UNSUPPORTED_KIND",
+    );
+
+    const after = (
+      (await app.inject({ method: "GET", url: "/v1/fragments" })).json() as {
+        items: unknown[];
+      }
+    ).items.length;
+    assert.equal(after, before, "a refused capture wrote a fragment");
+  } finally {
+    await app.close();
+  }
+});
+
+test("API: POST /v1/fragments still stores text with and without kind", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store });
+  try {
+    const absent = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "no kind field at all" },
+    });
+    assert.equal(absent.statusCode, 201);
+    assert.equal((absent.json() as { kind: string }).kind, "text");
+
+    const explicit = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "an explicit text kind", kind: "text" },
+    });
+    assert.equal(explicit.statusCode, 201);
+    assert.equal((explicit.json() as { kind: string }).kind, "text");
+
+    const publicOne = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "a public capture", privacy: "public" },
+    });
+    assert.equal(publicOne.statusCode, 201);
+    assert.equal((publicOne.json() as { privacy: string }).privacy, "public");
+  } finally {
+    await app.close();
+  }
+});
