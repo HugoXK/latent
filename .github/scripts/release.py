@@ -30,6 +30,10 @@ VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
 # CHANGELOG.md, where `../docs/x` resolves above the repository. Rebase inline
 # links by one level so a folded entry points where the fragment pointed.
 RELATIVE_LINK_RE = re.compile(r"\]\(\.\./")
+# A released bullet: `- **#186** — cli: one JSON envelope ...` (em dash U+2014).
+# Only that shape is compared; every bullet in CHANGELOG.md uses it, and a bullet
+# in another shape has no title to compare against.
+CHANGELOG_BULLET_RE = re.compile(r"^- \*\*#\d+\*\* — (?P<title>.+)$")
 DATE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 
 
@@ -155,15 +159,79 @@ def update_versions(root: Path, version: str) -> list[Path]:
     return changed
 
 
+def bullet_title(text: str) -> str:
+    """The title a folded bullet carries, as the comparison sees it.
+
+    The fold prints the fragment body's first line after the `- **#N** —`
+    marker, so the two sides of a duplicate comparison are that line and the
+    text a released bullet already carries. Whitespace is collapsed because a
+    reflowed line is the same sentence; a leading list marker is dropped because
+    a fragment body may keep the `- ` its author typed, and the fold does not
+    strip it (the emitted bullet then carries it too).
+    """
+    title = " ".join(text.split())
+    if title.startswith("- "):
+        title = title[2:].strip()
+    return title
+
+
+def released_bullets(changelog: str) -> dict[str, int]:
+    """Map each released bullet's title to the first `CHANGELOG.md` line holding it."""
+    bullets: dict[str, int] = {}
+    for number, line in enumerate(changelog.splitlines(), start=1):
+        match = CHANGELOG_BULLET_RE.match(line)
+        if not match:
+            continue
+        bullets.setdefault(bullet_title(match.group("title")), number)
+    return bullets
+
+
+def find_duplicate_bullets(
+    fragments: list[dict], changelog: str
+) -> list[str]:
+    """Every fragment bullet that a released bullet or an earlier fragment repeats.
+
+    #331 was the live case: its fragment's first line was byte-identical to the
+    `#186` bullet already released at `CHANGELOG.md:514`, so the fold would have
+    published that bullet twice. The fold and `write()` both go through
+    `prepare()`, so refusing here refuses before `CHANGELOG.md`, the versions or
+    the fragments are touched.
+    """
+    released = released_bullets(changelog)
+    seen: dict[str, str] = {}
+    problems: list[str] = []
+    for fragment in fragments:
+        first = normalize_fragment_links(fragment["body"]).splitlines()[0]
+        title = bullet_title(first)
+        if not title:
+            continue
+        name = fragment["path"].name
+        if title in released:
+            problems.append(
+                f'duplicate changelog bullet in changelog.d/{name}: "{title}" '
+                f"already at CHANGELOG.md:{released[title]}"
+            )
+        elif title in seen:
+            problems.append(
+                f'duplicate changelog bullet in changelog.d/{name}: "{title}" '
+                f"is also in changelog.d/{seen[title]}"
+            )
+        else:
+            seen[title] = name
+    return problems
+
+
 def prepare(root: Path, version: str, date: str) -> tuple[list[dict], str, str]:
     fragments = read_fragments(root / "changelog.d")
     if not fragments:
         raise ReleaseError("no changelog fragments to release")
-    section = fold(fragments, version, date)
     changelog_path = root / "CHANGELOG.md"
-    updated = insert_release_section(
-        changelog_path.read_text(encoding="utf-8"), section
-    )
+    changelog = changelog_path.read_text(encoding="utf-8")
+    duplicates = find_duplicate_bullets(fragments, changelog)
+    if duplicates:
+        raise ReleaseError("\n".join(duplicates))
+    section = fold(fragments, version, date)
+    updated = insert_release_section(changelog, section)
     return fragments, section, updated
 
 
