@@ -385,7 +385,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"` | a human decision; `decided_by` is `human` |
 | `latent ask <idea-id> --json` | `data: {idea_id, ready, blocking, question}` | — |
 | `latent answer <idea-id> <variable> <value> --json` | `data: {idea_id, variable, value, blocking, next_question}` | — |
-| `latent interview <idea-id> --json` | `data: {idea_id, remaining, complete}` after the loop | progress lines go to stderr so stdout is one document; an open interview without a TTY is `NEEDS_TTY`, exit `1`, empty stdout |
+| `latent interview <idea-id> --json` | `data: {idea_id, remaining, complete}` after the loop, where `remaining` is the number of unanswered constraint variables | the prompts and progress lines go to stderr so stdout is one document; an open interview without a TTY is `NEEDS_TTY`, exit `1`, empty stdout |
 | `latent constraints <idea-id> --json` | `data: {idea_id, state, blocking, next_question}` | — |
 | `latent brief <idea-id> --json` | `data` is the compiled brief | `--format md|json|html` prints that document instead |
 | `latent spec <idea-id> --json` | `data` is the compiled spec | `--format md|json` prints that document instead |

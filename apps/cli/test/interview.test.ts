@@ -1,15 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Store } from "@latent/store";
 import { TemplateReconstructor } from "@latent/adapters";
 import { igem } from "@latent/vertical-igem";
 import {
   ConstraintAnswerError,
+  constraintSummary,
   createConstraintState,
   setConstraintVariable,
   questionKind,
@@ -40,6 +41,30 @@ function run(args: string[], dbPath = join(dir, "interview.sqlite")) {
     env: { ...process.env, LATENT_DB_PATH: dbPath, LATENT_NOW: NOW },
     encoding: "utf8",
   });
+}
+
+/**
+ * The guard reads `process.stdin.isTTY`, which `spawnSync` cannot make true: a
+ * piped stdin is not a TTY. The preload sets it on the child's stdin so the
+ * prompt path runs, and the scripted answers arrive on that same pipe.
+ */
+function ttyPreload(): string {
+  const file = join(dir, "fake-tty.mjs");
+  writeFileSync(file, "process.stdin.isTTY = true;\n");
+  return pathToFileURL(file).href;
+}
+
+function runTty(args: string[], dbPath: string, input: string) {
+  return spawnSync(
+    process.execPath,
+    ["--import", ttyPreload(), "--import", "tsx", cli, ...args],
+    {
+      cwd: root,
+      env: { ...process.env, LATENT_DB_PATH: dbPath, LATENT_NOW: NOW },
+      encoding: "utf8",
+      input,
+    },
+  );
 }
 
 function idea(id: string): Idea {
@@ -410,6 +435,48 @@ test("interview: a missing or unknown idea is a refusal, not a prompt", () => {
     error: { code: string };
   };
   assert.equal(envelope.error.code, "NOT_FOUND");
+});
+
+test("interview: --json keeps the prompts off stdout (#189 review B1)", () => {
+  const dbPath = join(dir, "json-stdout.sqlite");
+  const id = seedOpen(dbPath, "idea_jsonprompt");
+  // `q` pauses before any answer, so the loop returns without waiting for more
+  // input — but the first prompt has already been written by `question()`.
+  const res = runTty(["interview", id, "--json"], dbPath, "q\n");
+  assert.equal(res.status, 0, res.stderr);
+
+  // The whole point: stdout is exactly one document, so a pipe to `jq` parses.
+  const envelope = JSON.parse(res.stdout) as {
+    ok: boolean;
+    command: string;
+    data: { idea_id: string; remaining: number; complete: boolean };
+  };
+  assert.equal(envelope.ok, true);
+  assert.equal(envelope.command, "interview");
+  assert.equal(envelope.data.idea_id, id);
+  assert.equal(envelope.data.complete, false);
+  // The prompt went to stderr: position marker plus the pause line.
+  assert.match(res.stderr, /\[\d+\/\d+\]/);
+  assert.match(res.stderr, /interview paused; answers so far are saved/);
+});
+
+test("interview: --json reports how many questions remain (#189 review N2)", () => {
+  const dbPath = join(dir, "json-remaining.sqlite");
+  const id = seedOpen(dbPath, "idea_remaining0");
+  const total = constraintSummary(
+    createConstraintState("igem", igem.questions),
+  ).total;
+  assert.ok(total > 1, "the fixture needs more than one open question");
+
+  const res = runTty(["interview", id, "--json"], dbPath, "q\n");
+  assert.equal(res.status, 0, res.stderr);
+  const envelope = JSON.parse(res.stdout) as {
+    data: { remaining: number; complete: boolean };
+  };
+  // A pause before answering anything leaves every question open: `remaining`
+  // is that count, not "is there another question" (which was 0|1).
+  assert.equal(envelope.data.remaining, total);
+  assert.equal(envelope.data.complete, false);
 });
 
 test.after(() => {

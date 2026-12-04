@@ -13,6 +13,7 @@ import {
   GateError,
   TransitionError,
   screenBiosafety,
+  constraintSummary,
   createApplication,
   compileSpec,
   createConstraintState,
@@ -804,7 +805,11 @@ async function main(): Promise<number> {
         }
         const rl = createInterface({
           input: process.stdin,
-          output: process.stdout,
+          // #189 review B1: `question()` writes the prompt (and echoes input in
+          // terminal mode) to this stream, so under `--json` it must be stderr —
+          // otherwise stdout is prompts followed by the envelope and
+          // `latent interview <id> --json | jq` cannot parse it.
+          output: flags.json ? process.stderr : process.stdout,
         });
         const onSigint = () => {
           // Each answer is already persisted; closing the loop loses nothing.
@@ -824,8 +829,13 @@ async function main(): Promise<number> {
             say,
           });
           if (flags.json) {
-            const remaining = app.nextQuestion(ideaId).question ? 1 : 0;
-            emit({ idea_id: ideaId, remaining, complete: remaining === 0 });
+            // #189 review N2: `remaining` is a count of unanswered constraint
+            // variables, not "is there another question". A `q` pause after one
+            // of five must report 4, which is what `docs/api.md` promises.
+            const view = app.nextQuestion(ideaId);
+            const summary = constraintSummary(view.state);
+            const remaining = Math.max(0, summary.total - summary.answered);
+            emit({ idea_id: ideaId, remaining, complete: view.question === null });
           }
           return code;
         } finally {
