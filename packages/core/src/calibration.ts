@@ -1,0 +1,202 @@
+/**
+ * Calibration v2 (#196): does the confidence we publish match what happened?
+ *
+ * The input is a flat list of `(prediction, outcome)` records, one per recorded
+ * decision. Three口径 the caller cannot get wrong by accident:
+ *
+ * - **Dedup.** `outcomes` is append-only, so a corrected idea contributes more
+ *   than one row. Calibration scores the *first* decision: the confidence the
+ *   brief published is the thing being calibrated, and a later correction moves
+ *   the idea, not the forecast. Ties on `decided_at` keep the earlier input
+ *   entry, so the caller's order is the tie-break and the result is stable.
+ * - **Backdating.** A decision cannot precede its prediction, so a record whose
+ *   `decided_at` is before `predicted_at` is counted in `excluded_backdated`
+ *   and kept out of the denominator. A missing or unparseable timestamp on
+ *   either side is excluded the same way: guessing a date would put a
+ *   hand-entered record into the curve silently.
+ * - **Intervals.** Every bin carries a Wilson 95 % interval, which stays inside
+ *   `[0, 1]` at small n where a normal approximation does not. Under five
+ *   samples the bin is flagged `low_sample`; the interval is still reported,
+ *   because hiding it is worse than showing its width.
+ */
+
+const Z_95 = 1.96;
+const DEFAULT_BINS = 5;
+const LOW_SAMPLE = 5;
+
+export interface CalibrationRecord {
+  /** The idea the prediction was about; one idea contributes one observation. */
+  idea_id: string;
+  /** The confidence the brief published, in `[0, 1]`. */
+  confidence: number;
+  /** Whether the decision was realised. */
+  success: boolean;
+  /** When the outcome was recorded. */
+  decided_at?: string | null;
+  /** When the prediction was made. */
+  predicted_at?: string | null;
+}
+
+export interface CalibrationBin {
+  /** Mean predicted confidence of the records in this bin. */
+  confidence: number;
+  /** Observed success rate, `successes / n`. */
+  observed: number;
+  n: number;
+  /** Wilson 95 % interval over `observed`. */
+  ci: [number, number];
+  /** Fewer than five records: the interval is reported, never extrapolated. */
+  low_sample: boolean;
+}
+
+export interface CalibrationReport {
+  /** Distinct ideas that count: duplicates collapsed, backdated excluded. */
+  n: number;
+  excluded_backdated: number;
+  /** Brier score over the counted records, three decimals. */
+  brier: number;
+  bins: CalibrationBin[];
+}
+
+export class CalibrationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CalibrationError";
+  }
+}
+
+function round(value: number, places = 3): number {
+  const factor = 10 ** places;
+  return Math.round(value * factor) / factor;
+}
+
+/**
+ * Wilson score interval for `successes` out of `n` at 95 %.
+ *
+ * Unlike `p ± z·sqrt(p(1-p)/n)`, the bounds stay inside `[0, 1]` for small `n`
+ * and for `p` at 0 or 1, which is where a reliability diagram with five bins
+ * actually lives.
+ */
+export function wilsonInterval(successes: number, n: number): [number, number] {
+  if (n <= 0) return [0, 1];
+  const p = successes / n;
+  const z2 = Z_95 * Z_95;
+  const denominator = 1 + z2 / n;
+  const centre = (p + z2 / (2 * n)) / denominator;
+  const spread =
+    (Z_95 * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n))) / denominator;
+  const low = Math.max(0, centre - spread);
+  const high = Math.min(1, centre + spread);
+  return [round(low), round(high)];
+}
+
+function dateValue(value: string | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Collapse repeated outcomes to one record per idea and drop backdated ones.
+ * The returned order is stable: sorted by `idea_id`, so bins and the Brier score
+ * do not depend on the caller's iteration order.
+ */
+function counted(records: readonly CalibrationRecord[]): {
+  kept: CalibrationRecord[];
+  excluded_backdated: number;
+} {
+  let excluded = 0;
+  const firstDecision = new Map<string, CalibrationRecord>();
+  for (const record of records) {
+    if (!Number.isFinite(record.confidence) || record.confidence < 0 || record.confidence > 1) {
+      throw new CalibrationError(
+        `confidence must be a number in [0, 1], received ${String(record.confidence)} for idea ${record.idea_id}`,
+      );
+    }
+    const decidedAt = dateValue(record.decided_at);
+    const predictedAt = dateValue(record.predicted_at);
+    if (decidedAt === null || (record.predicted_at != null && predictedAt === null)) {
+      excluded += 1;
+      continue;
+    }
+    if (predictedAt !== null && decidedAt < predictedAt) {
+      excluded += 1;
+      continue;
+    }
+    const existing = firstDecision.get(record.idea_id);
+    if (!existing) {
+      firstDecision.set(record.idea_id, record);
+      continue;
+    }
+    const existingAt = dateValue(existing.decided_at) ?? Number.POSITIVE_INFINITY;
+    if (decidedAt < existingAt) firstDecision.set(record.idea_id, record);
+  }
+  const kept = [...firstDecision.values()].sort((a, b) =>
+    a.idea_id.localeCompare(b.idea_id),
+  );
+  return { kept, excluded_backdated: excluded };
+}
+
+/**
+ * Reliability bins over the counted records. Empty bins are omitted: a bin with
+ * no prediction is not evidence of anything and would flatten the diagram.
+ */
+export function reliabilityBins(
+  records: readonly CalibrationRecord[],
+  binCount = DEFAULT_BINS,
+): CalibrationBin[] {
+  if (!Number.isInteger(binCount) || binCount < 1) {
+    throw new CalibrationError(`bins must be a positive integer, received ${String(binCount)}`);
+  }
+  const buckets = new Map<number, CalibrationRecord[]>();
+  for (const record of records) {
+    const index = Math.min(Math.floor(record.confidence * binCount), binCount - 1);
+    const bucket = buckets.get(index);
+    if (bucket) bucket.push(record);
+    else buckets.set(index, [record]);
+  }
+  return [...buckets.entries()]
+    .sort(([left], [right]) => left - right)
+    .map(([, bucket]) => {
+      const successes = bucket.filter((record) => record.success).length;
+      const confidence =
+        bucket.reduce((sum, record) => sum + record.confidence, 0) / bucket.length;
+      return {
+        confidence: round(confidence),
+        observed: round(successes / bucket.length),
+        n: bucket.length,
+        ci: wilsonInterval(successes, bucket.length),
+        low_sample: bucket.length < LOW_SAMPLE,
+      };
+    });
+}
+
+/**
+ * The report the `latent eval calibration` command prints.
+ *
+ * `brier` is the mean squared error of the published confidence against the
+ * realised outcome; a perfectly calibrated set cannot reach 0 unless every
+ * prediction is 0 or 1 and right, which is the point of the number.
+ */
+export function calibration(
+  records: readonly CalibrationRecord[],
+  options: { bins?: number } = {},
+): CalibrationReport {
+  const { kept, excluded_backdated } = counted(records);
+  const brier =
+    kept.length === 0
+      ? 0
+      : round(
+          kept.reduce(
+            (sum, record) =>
+              sum + (record.confidence - (record.success ? 1 : 0)) ** 2,
+            0,
+          ) / kept.length,
+        );
+  return {
+    n: kept.length,
+    excluded_backdated,
+    brier,
+    bins: reliabilityBins(kept, options.bins ?? DEFAULT_BINS),
+  };
+}
