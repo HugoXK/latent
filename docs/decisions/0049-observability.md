@@ -43,11 +43,11 @@ Prometheus server would add two services to a deployment that today has one.
    level and one level down, censored as `[Redacted]`. Matching values such as
    `Bearer …` would only catch the shapes we happened to think of; a key is
    either sensitive or it is not.
-5. **The CLI reader is a follow-up, in a stacked pull request.** `latent ops slo`
-   and `docs/ops/slo.md` are not in this diff: after the size triage the CLI half
-   moved to a stacked pull request based on this branch, and this record is the
-   design it implements. The server endpoint and the p95 rule land here; the
-   command that reads them does not exist on `main` until that pull request does.
+5. **The CLI reader scrapes the endpoint instead of reading memory.** `latent ops
+   slo` fetches `/metrics`, parses it, and reads the day's spend from the store;
+   `docs/ops/slo.md` states the targets and what the numbers do not cover. It
+   lands in the stacked pull request based on the server half, so the endpoint
+   exists before the command that reads it.
 6. **`jobs_total` is not exposed.** The card lists it, but this codebase has no
    in-process job runner — the only job boundary is the runtime adapter, which
    the server does not construct. A counter with no producer reads zero forever

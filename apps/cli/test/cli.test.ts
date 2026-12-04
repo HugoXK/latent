@@ -520,6 +520,16 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.equal(failureOf(interview.stderr).error.code, "NEEDS_TTY");
     pinEnvelope("interview");
 
+    // #205: `ops slo` is pinned here so its HELP line, its docs/api.md row and
+    // its refusal code are tied to the binary (review B1 was exactly this gap).
+    const ops = run(["ops", "slo", "--url", "http://127.0.0.1:1", "--json"]);
+    assert.equal(ops.status, 1, ops.stderr);
+    assert.equal(ops.stdout, "", "a refusal writes nothing to stdout");
+    const opsRefusal = failureOf(ops.stderr);
+    assert.equal(opsRefusal.command, "ops slo");
+    assert.equal(opsRefusal.error.code, "UNREACHABLE");
+    pinEnvelope("ops slo");
+
     const shown = run(["show", ideaId, "--json"]);
     assert.equal(shown.status, 0, shown.stderr);
     const shownBody = dataOf<{ idea: { id: string } }>(shown.stdout, "show");

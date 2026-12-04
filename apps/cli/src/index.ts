@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { computeSlo } from "./slo.js";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
@@ -96,7 +97,8 @@ type CliCode =
   | "GATE_BLOCKED"
   | "CONSTRAINT_BLOCKED"
   | "SPEC_BLOCKED"
-  | "BRIEF_BLOCKED";
+  | "BRIEF_BLOCKED"
+  | "UNREACHABLE";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -115,6 +117,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   GATE_BLOCKED: 3,
   CONSTRAINT_BLOCKED: 3,
   SPEC_BLOCKED: 3,
+  UNREACHABLE: 1,
   BRIEF_BLOCKED: 3,
 };
 
@@ -147,6 +150,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval replay": ["format", "cases", "out"],
   novelty: [],
   "novelty check": ["prior", "blast", "format"],
+  ops: ["url"],
   memory: [],
   "memory search": ["owner"],
   "memory connect": ["owner", "depth"],
@@ -158,7 +162,14 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   help: [],
 };
 
-const GROUPED_COMMANDS = new Set(["memory", "eval", "ledger", "audit", "novelty"]);
+const GROUPED_COMMANDS = new Set([
+  "memory",
+  "eval",
+  "ledger",
+  "audit",
+  "novelty",
+  "ops",
+]);
 
 /**
  * Flags a command may repeat; the parser collects them instead of overwriting.
@@ -186,6 +197,7 @@ const VALUE_FLAGS = new Set([
   "out",
   "prior",
   "blast",
+  "url",
 ]);
 
 interface Parsed {
@@ -544,6 +556,7 @@ Usage:
   latent audit retention [--json]             report the audit-event retention window (JSON output)
   latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]
                                               delete events past the window and their outbox rows
+  latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
@@ -555,7 +568,8 @@ Global flags (accepted before or after the command):
 
 Exit codes:
   0 success | 1 usage, unknown flag/command, invalid JSON or answer, an invalid
-  candidate or prior file, a fragment still in use, a biosafety refusal
+  candidate or prior file, a fragment still in use, a biosafety refusal, an
+  unreachable metrics endpoint
   2 not found | 3 blocked (gate, constraint, spec, brief)
 
 Status: pass | fail | unknown | waive
@@ -1371,6 +1385,48 @@ async function main(): Promise<number> {
         throw new CliError(
           "latent audit retention [--json] | latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]",
         );
+      }
+
+      case "ops": {
+        const sub = positionals[0];
+        const usage = "latent ops slo [--url http://127.0.0.1:4310] [--json]";
+        if (sub !== "slo") throw new CliError(usage);
+        if (positionals.length > 1) {
+          throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
+        }
+        // #205 AC5: the counters live in the server process, so this reads the
+        // scrape the server already serves. `LATENT_PORT` is the same default
+        // the server listens on; a different host is `--url`.
+        const port = process.env.LATENT_PORT ?? "4310";
+        const rawUrl = flags.url;
+        if (rawUrl !== undefined && typeof rawUrl !== "string") {
+          throw new CliError(usage);
+        }
+        // `--url` is a base URL: a scraper that is handed the endpoint itself
+        // would otherwise ask for `/metrics/metrics` and read the 404 as an outage.
+        const url = (rawUrl ?? `http://127.0.0.1:${port}`)
+          .replace(/\/+$/, "")
+          .replace(/\/metrics$/, "");
+        let text: string;
+        try {
+          const response = await fetch(`${url}/metrics`, {
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!response.ok) {
+            throw new CliError(`GET ${url}/metrics -> HTTP ${response.status}`);
+          }
+          text = await response.text();
+        } catch (error) {
+          if (error instanceof CliError) throw error;
+          throw new CliError(
+            `metrics endpoint did not answer at ${url}/metrics: ${error instanceof Error ? error.message : String(error)}`,
+            "UNREACHABLE",
+          );
+        }
+        const day = new Date().toISOString().slice(0, 10);
+        const usageTotals = store.totals({ day });
+        emit(computeSlo(text, usageTotals.cost_cny, new Date().toISOString()));
+        return 0;
       }
 
       case "search": {
