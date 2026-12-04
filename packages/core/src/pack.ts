@@ -87,12 +87,42 @@ export function validateVerticalPack(pack: VerticalPack): PackIssue[] {
     }
 
     const kind = questionKind(question);
-    if (kind !== "text" && question.options.length === 0) {
+    if (
+      kind !== "text" &&
+      kind !== "boolean" &&
+      kind !== "number" &&
+      question.options.length === 0
+    ) {
       issues.push({
         code: "NO_OPTIONS",
         path: `${path}/options`,
         message: "a single or multi question needs options",
       });
+    }
+    // A declared bound is a number or nothing: `null` is a malformed pack, not
+    // an absent bound, so it fails here instead of silently becoming `0` and
+    // refusing every positive answer with "must be at most null".
+    const declaredMin = question.min !== undefined;
+    const declaredMax = question.max !== undefined;
+    if (declaredMin || declaredMax) {
+      if (kind !== "number") {
+        issues.push({
+          code: "BOUNDS_NOT_NUMBER",
+          path: `${path}/min`,
+          message: "min/max are only meaningful on a number question",
+        });
+      } else if (
+        (declaredMin && !Number.isFinite(question.min)) ||
+        (declaredMax && !Number.isFinite(question.max)) ||
+        (declaredMin && declaredMax && question.min! > question.max!)
+      ) {
+        issues.push({
+          code: "INVALID_RANGE",
+          path: `${path}/min`,
+          message:
+            "min/max must be finite numbers and min must not exceed max",
+        });
+      }
     }
     const optionValues = new Set(
       question.options.map((option) => JSON.stringify(option.value)),
