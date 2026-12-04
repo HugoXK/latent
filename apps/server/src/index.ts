@@ -31,7 +31,13 @@ export interface ServerOptions {
   reconstructor?: Reconstructor;
 }
 
-const VERSION = "0.2.0-alpha.0";
+// #345: the served version is read from the root `package.json` instead of a
+// literal, so a release bump cannot leave `/healthz` reporting the last one.
+const VERSION = (
+  JSON.parse(
+    readFileSync(new URL("../../../package.json", import.meta.url), "utf8"),
+  ) as { version: string }
+).version;
 
 const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "public");
 const WEB_CSP =
