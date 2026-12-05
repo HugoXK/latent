@@ -7,6 +7,13 @@ export interface EmbeddingProvider {
     texts: string[],
     options?: { signal?: AbortSignal },
   ): Promise<number[][]>;
+  /**
+   * Embed a search query (#171). Optional, because most providers treat a query
+   * exactly like a document; a provider that wants a prefix or a different model
+   * implements it, and the index then counts query embeddings separately from
+   * corpus embeddings.
+   */
+  embedQuery?(text: string, options?: { signal?: AbortSignal }): Promise<number[]>;
 }
 
 function fnv1a(text: string): number {

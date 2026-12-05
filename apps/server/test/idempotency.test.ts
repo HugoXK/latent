@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import { buildServer } from "../src/index.js";
 import { Store } from "@latent/store";
 import { TemplateReconstructor } from "@latent/adapters";
@@ -189,4 +190,63 @@ test("a failed capture releases the key so the retry is a 201, not a 409", async
   assert.equal(retry.headers["idempotency-replayed"], undefined);
   const list = await app.inject({ method: "GET", url: "/v1/fragments" });
   assert.equal((list.json() as { items: unknown[] }).items.length, 1);
+});
+
+/**
+ * `#170` review B1 — a repeated `Idempotency-Key` header is refused, not joined.
+ * Node joins duplicate request headers with `", "`, so the old code stored a key
+ * that matched neither value: a retry that sent the header once was a different
+ * key and would write a second resource. `inject` cannot carry two header lines,
+ * so this case runs against a real socket.
+ */
+test("two Idempotency-Key headers are 400, not one joined key", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store });
+  await app.listen({ port: 0, host: "127.0.0.1" });
+  try {
+    const address = app.server.address();
+    assert.ok(address !== null && typeof address === "object");
+    const send = (path: string, payload: unknown, key: string | string[]) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: address.port,
+            path,
+            method: "POST",
+            headers: { "content-type": "application/json" },
+          },
+          (res) => {
+            let text = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk: string) => (text += chunk));
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text }));
+          },
+        );
+        // An array value sends the header once per entry: two header lines.
+        req.setHeader("idempotency-key", key);
+        req.on("error", reject);
+        req.end(JSON.stringify(payload));
+      });
+    const errorCode = (body: string) =>
+      (JSON.parse(body) as { error: { code: string } }).error.code;
+
+    const repeated = await send("/v1/fragments", { content: "two keys" }, ["first", "second"]);
+    assert.equal(repeated.status, 400, repeated.body);
+    assert.equal(errorCode(repeated.body), "INVALID_IDEMPOTENCY_KEY");
+    assert.equal(store.counts().fragments, 0, "the refused request writes nothing");
+
+    const single = await send("/v1/fragments", { content: "one key" }, "only-one");
+    assert.equal(single.status, 201, single.body);
+    assert.equal(store.counts().fragments, 1, "one header still captures");
+
+    // The idea route reads the header through the same guard.
+    const fragmentId = (JSON.parse(single.body) as { id: string }).id;
+    const idea = await send("/v1/ideas", { fragment_id: fragmentId }, ["one", "two"]);
+    assert.equal(idea.status, 400, idea.body);
+    assert.equal(errorCode(idea.body), "INVALID_IDEMPOTENCY_KEY");
+    assert.equal(store.counts().ideas, 0);
+  } finally {
+    await app.close();
+  }
 });

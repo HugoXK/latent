@@ -34,6 +34,7 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   | 400 | `MALFORMED_JSON` | the body is not JSON |
   | 400 | `INVALID_INPUT` | a field has the wrong type, with `details` naming each path |
   | 400 | `INVALID_QUERY` | a query parameter is outside its documented set |
+  | 400 | `INVALID_IDEMPOTENCY_KEY` | more than one `Idempotency-Key` header was sent |
   | 404 | `NOT_FOUND` | the fragment or idea does not exist |
   | 408 | `REQUEST_TIMEOUT` | the handler did not finish within its deadline |
   | 413 | `PAYLOAD_TOO_LARGE` | the body exceeds the limit |
@@ -81,11 +82,17 @@ writes nothing again. Without the header every request writes, as before.
 | Same key while the first request runs | the retry waits up to five seconds, then `409 IDEMPOTENCY_IN_PROGRESS` |
 | Same key after 24 hours | the row is dropped; the retry is a fresh request |
 
-The key is the caller's, scoped to one route; an empty header reads as absent. The
-body is fingerprinted as canonical JSON — object keys sorted, array order kept — so
-a retry re-serialized with another field order is still the same request. The key
-is reserved before the write it protects; a body refused before the reservation,
-or a write that throws, releases it, so a corrected retry is a fresh attempt.
+The key is the caller's, scoped to one route; the server never generates one, and
+an empty header reads as absent. The body is fingerprinted as canonical JSON —
+object keys sorted, array order kept — so a retry re-serialized with another field
+order is still the same request. The key is reserved **before** the work starts; a
+body refused before the reservation, or a write that throws, releases it, so a
+corrected retry is a fresh attempt.
+
+A well-formed request that carries more than one `Idempotency-Key` header is
+`400 INVALID_IDEMPOTENCY_KEY`: Node joins duplicate header lines before the
+handler sees them, so the joined string is a key that matches neither value, and
+a retry that sends the header once would be a new key. Send one header.
 
 ## Pagination
 
@@ -97,9 +104,12 @@ or a write that throws, releases it, so a corrected retry is a fresh attempt.
 - `next_cursor` — opaque base64url of `created_at,id`, the last row's position,
   `null` at the end; pass it back verbatim. The walk is keyset, not offset, so a
   row deleted between pages does not shift the next one.
-- A cursor that does not decode to `(created_at, id)`, or a `limit` that is not an
-  integer in range, is `400 INVALID_QUERY` with `details.parameter` naming it.
-- `status` on `/v1/ideas` filters before the page boundary.
+- A cursor that does not decode to `(created_at, id)` is `400 INVALID_QUERY` with
+  `details.parameter: "cursor"`; a `limit` that is not an integer in range is the
+  same code with `details.parameter: "limit"`.
+- `status` on `/v1/ideas` is one of the nine idea statuses and filters before the
+  page boundary; a value outside them is `400 INVALID_QUERY` with
+  `details.parameter: "status"`.
 
 The OpenAPI document does not describe `cursor` yet (`#262`).
 
@@ -600,7 +610,9 @@ The core never writes to a user repository.
 ## Quotas
 
 - Local install: no per-caller budget; the per-address limit in `## Rate limits`
-  still applies. There is a per-job budget and a global concurrency cap.
+  still applies. A per-job budget applies with `LATENT_JOB_BUDGET_CNY` and both
+  unit prices; no global concurrency cap is implemented — `openJobCount()`
+  reports open jobs, nothing refuses on it.
 - Hosted: per-token rate limit, per-user daily budget, and a hard stop with
   `402 QUOTA_EXHAUSTED`.
 - A budget overage requires an explicit human action.

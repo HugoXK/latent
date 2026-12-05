@@ -206,6 +206,26 @@ function idempotencyKeyFrom(headers: Record<string, unknown>): string | null {
   return typeof key === "string" && key.trim() !== "" ? key.trim() : null;
 }
 
+/**
+ * `docs/api.md`: one `Idempotency-Key` header per request. Node joins repeated
+ * headers with `", "` before Fastify sees them, so without this check two headers
+ * become one key that matches neither value, and a retry that sends the header
+ * once would write a second resource (#170 review B1).
+ *
+ * `headersDistinct` exists on a real `IncomingMessage` only; `app.inject` gives
+ * the handler a `Request` shim without it, which is why the test for this rule
+ * runs against a socket. `undefined` therefore means "not a real socket", not
+ * "no header": a single header still has to be read from `headers`.
+ */
+function repeatedIdempotencyKeyMessage(
+  distinct: NodeJS.Dict<string[]> | undefined,
+): string | null {
+  const values = distinct?.["idempotency-key"];
+  return values !== undefined && values.length > 1
+    ? `send one Idempotency-Key header, not ${String(values.length)}`
+    : null;
+}
+
 /** `docs/api.md`: a key is scoped to the route it was first used on (#170). */
 function scopedKey(key: string | null, route: string): string | null {
   return key === null ? null : `${route}:${key}`;
@@ -645,6 +665,12 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       body.privacy === "team" || body.privacy === "public"
         ? body.privacy
         : "private";
+    const repeatedKey = repeatedIdempotencyKeyMessage(req.raw.headersDistinct);
+    if (repeatedKey !== null) {
+      return reply
+        .code(400)
+        .send({ error: { code: "INVALID_IDEMPOTENCY_KEY", message: repeatedKey } });
+    }
     const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
     const scoped = scopedKey(key, "POST /v1/fragments");
     const fingerprint = fingerprintOf(body);
@@ -709,6 +735,12 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
     }
     const fragmentId = body.fragment_id;
+    const repeatedKey = repeatedIdempotencyKeyMessage(req.raw.headersDistinct);
+    if (repeatedKey !== null) {
+      return reply
+        .code(400)
+        .send({ error: { code: "INVALID_IDEMPOTENCY_KEY", message: repeatedKey } });
+    }
     const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
     const scoped = scopedKey(key, "POST /v1/ideas");
     const fingerprint = fingerprintOf(body);

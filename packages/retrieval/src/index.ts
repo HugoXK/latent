@@ -8,6 +8,7 @@ import { tokenize } from "./tokenize.js";
 
 export * from "./bm25.js";
 export * from "./embeddings.js";
+export * from "./persistent.js";
 export * from "./rerank.js";
 export * from "./tokenize.js";
 
@@ -234,6 +235,71 @@ export class LocalRetrievalIndex implements SearchProvider {
     );
   }
 
+  /**
+   * Assemble an index from documents whose vectors are already known (#171).
+   *
+   * This is what a reopened persistent index needs: the ranking must be the one
+   * `build()` produces, but the corpus must not be embedded again. It is public
+   * because the persistent index lives in another module, and it is the only way
+   * to enter the class without an embedding call — a caller that wants `build()`
+   * keeps using it.
+   */
+  static fromStored(
+    documents: RetrievalDocument[],
+    vectors: Map<string, number[]>,
+    options: LocalRetrievalIndexOptions = {},
+  ): LocalRetrievalIndex {
+    if (documents.length === 0) {
+      throw new Error("at least one retrieval document is required");
+    }
+    const unique = new Map<string, RetrievalDocument>();
+    for (const document of documents) {
+      if (unique.has(document.id)) {
+        throw new Error(`duplicate retrieval document ${document.id}`);
+      }
+      if (!vectors.has(document.id)) {
+        throw new Error(`missing vector for ${document.id}`);
+      }
+      unique.set(document.id, document);
+    }
+    const bm25 = new Bm25Index(
+      [...unique.values()].map((document) => ({
+        id: document.id,
+        tokens: [
+          ...tokenize(document.title),
+          ...tokenize(document.title),
+          ...tokenize(document.text),
+        ],
+      })),
+      options.bm25,
+    );
+    const tokenSets = new Map<string, Set<string>>();
+    const documentFrequency = new Map<string, number>();
+    const seen = new Map<string, Set<string>>();
+    for (const document of unique.values()) {
+      const tokens = new Set([
+        ...tokenize(document.title),
+        ...tokenize(document.text),
+      ]);
+      tokenSets.set(document.id, tokens);
+      for (const token of tokens) {
+        if (!seen.has(token)) seen.set(token, new Set());
+        seen.get(token)?.add(document.id);
+      }
+    }
+    for (const [token, ids] of seen) documentFrequency.set(token, ids.size);
+    return new LocalRetrievalIndex(
+      unique,
+      bm25,
+      vectors,
+      options.embedding ?? new HashingEmbeddingProvider(),
+      options.candidateLimit ?? 50,
+      options.minScore ?? minScoreFromEnv(),
+      tokenSets,
+      documentFrequency,
+    );
+  }
+
   async searchDetailed(query: RetrievalQuery): Promise<RetrievalHit[]> {
     return (await this.#rank(query)).hits;
   }
@@ -262,7 +328,12 @@ export class LocalRetrievalIndex implements SearchProvider {
         .sort((left, right) => right[1] - left[1])
         .slice(0, this.#candidateLimit),
     );
-    const queryVector = (await this.#embedding.embed([query.text]))[0];
+    // A provider may embed a query differently from a document (a prefix, an
+    // instruction, a different model); the persistent index counts the two
+    // separately for exactly that reason (#171).
+    const queryVector = this.#embedding.embedQuery
+      ? await this.#embedding.embedQuery(query.text)
+      : (await this.#embedding.embed([query.text]))[0];
     if (!queryVector) {
       throw new Error("embedding provider returned no query vector");
     }
