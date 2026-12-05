@@ -714,6 +714,76 @@ test("every command answers the same envelope, and a refusal is one too", () => 
   }
 });
 
+// #426: `renderCalibrationMarkdown` was untested, so the row drifted to
+// `## Calibration` while the command printed `# Calibration`. Run the markdown
+// form on a fresh store — the shared store is populated by earlier tests — and
+// hold the docs row to the heading and empty-store line the binary prints.
+test("eval calibration --format md prints the # Calibration document its docs row promises (#426)", () => {
+  const emptyDir = mkdtempSync(join(tmpdir(), "latent-calibration-md-"));
+  const emptyDb = join(emptyDir, "empty.sqlite");
+  try {
+    const md = runEnv({ LATENT_DB_PATH: emptyDb }, [
+      "eval",
+      "calibration",
+      "--format",
+      "md",
+    ]);
+    assert.equal(md.status, 0, md.stderr);
+    assert.match(
+      md.stdout,
+      /^# Calibration$/m,
+      "the markdown form starts with a level-one heading",
+    );
+    assert.doesNotMatch(
+      md.stdout,
+      /^##+ Calibration$/m,
+      "the heading is `# Calibration`, not `## Calibration`",
+    );
+    assert.match(md.stdout, /^- observations: 0$/m);
+    assert.match(
+      md.stdout,
+      /^No labelled observation: a bin with no outcome is not evidence\.$/m,
+      "an empty store names the missing label instead of printing an empty table",
+    );
+
+    const row = readFileSync(join(root, "docs/api.md"), "utf8")
+      .split("\n")
+      .find((line) => line.startsWith("| `latent eval calibration "));
+    assert.ok(row, "docs/api.md still carries the eval calibration row");
+    assert.match(
+      row,
+      /`# Calibration`/,
+      "the row names the heading the md form prints",
+    );
+    assert.doesNotMatch(
+      row,
+      /`## Calibration`/,
+      "the row no longer promises a level-two heading",
+    );
+  } finally {
+    rmSync(emptyDir, { recursive: true, force: true });
+  }
+});
+
+// #426: deleting the command-list line left every existing test green, because
+// the `--json` table row also contains `latent eval calibration`. Pin the list
+// line itself, including the comment that says what the command is for.
+test("the command list states `eval calibration`'s role, not only its name in the --json table (#426)", () => {
+  const doc = readFileSync(join(root, "docs/api.md"), "utf8");
+  const line = doc
+    .split("\n")
+    .find((candidate) => candidate.startsWith("latent eval calibration ["));
+  assert.ok(
+    line,
+    "docs/api.md command list still carries `latent eval calibration`",
+  );
+  assert.equal(
+    line,
+    "latent eval calibration [--format json|md]   # confidence vs outcomes, first decision per answered variable",
+    "the command-list line keeps the role comment; the --json table row is not the advertised surface",
+  );
+});
+
 // AC5 of #186: the envelope test must cover every command `HELP` lists, not the
 // subset someone happened to run. `HELP` minus `help` must equal the pinned set
 // exactly; a new command that ships without a pin fails here.
