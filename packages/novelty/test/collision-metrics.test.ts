@@ -196,3 +196,9 @@ test("the labelled set is traceable to the replay cases", () => {
     "an interface label is needed to measure interface-only misses",
   );
 });
+
+test("a non-array labels field is an issue, not a TypeError", () => {
+  const malformed = { version: 1, labels: 7 } as unknown as LabelledCollisions;
+  const issues = checkCollisionLabels(malformed, new Map());
+  assert.ok(issues.length > 0, "a malformed document must be refused, not thrown");
+});

@@ -1,4 +1,4 @@
-import { escapeMarkdownCell, wilsonInterval } from "@latent/core";
+import { wilsonInterval } from "@latent/core";
 import type { CollisionHit, CollisionKind } from "./types.js";
 
 /**
@@ -218,10 +218,11 @@ export function checkCollisionLabels(
   if (document.version !== 1) {
     issues.push(`version must be 1, got ${String(document.version)}`);
   }
-  if (!Array.isArray(document.labels) || document.labels.length < 30) {
-    issues.push(
-      `at least 30 labels are required, got ${Array.isArray(document.labels) ? document.labels.length : 0}`,
-    );
+  if (!Array.isArray(document.labels)) {
+    return [...issues, "labels must be an array of collision labels"];
+  }
+  if (document.labels.length < 30) {
+    issues.push(`at least 30 labels are required, got ${document.labels.length}`);
   }
   const seen = new Set<string>();
   for (const [index, entry] of (document.labels ?? []).entries()) {
@@ -257,41 +258,4 @@ export function checkCollisionLabels(
     seen.add(key);
   }
   return issues;
-}
-
-function percent(value: number | null): string {
-  return value === null ? "n/a" : `${(value * 100).toFixed(1)}%`;
-}
-
-function interval(ci: [number, number] | null): string {
-  return ci === null ? "n/a" : `[${ci[0].toFixed(3)}, ${ci[1].toFixed(3)}]`;
-}
-
-/** `latent eval collisions --format md`: the baseline as a document. */
-export function renderCollisionMetricsMarkdown(
-  metrics: CollisionMetrics,
-): string {
-  const rows =
-    metrics.misclassified.length > 0
-      ? metrics.misclassified
-          .map(
-            (entry) =>
-              `| ${escapeMarkdownCell(entry.candidate)} | ${escapeMarkdownCell(entry.prior_id)} | ${entry.kind} | ${entry.expected} | ${entry.actual} | ${escapeMarkdownCell(entry.evidence)} |`,
-          )
-          .join("\n")
-      : "| — | — | — | — | — | — |";
-  return [
-    "## Collision metrics",
-    "",
-    `Labelled pairs: **${metrics.labelled}**, checked: **${metrics.n}**, unchecked: **${percent(metrics.unchecked_share)}**`,
-    "",
-    `Recall: **${percent(metrics.recall)}** ${interval(metrics.ci.recall)} (Wilson 95 %)`,
-    "",
-    `False-positive rate: **${percent(metrics.false_positive_rate)}** ${interval(metrics.ci.fpr)} (Wilson 95 %)`,
-    "",
-    "| Candidate | Prior | Kind | Expected | Actual | Evidence |",
-    "|---|---|---|---|---|---|",
-    rows,
-    "",
-  ].join("\n");
 }

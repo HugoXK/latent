@@ -46,7 +46,7 @@ const cases: Array<{ args: string[]; line: string }> = [
   {
     args: ["eval"],
     line:
-      "USAGE: latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval collisions [--labels <file>] [--cases <dir>]",
+      "USAGE: latent eval <validate|replay> <file> | latent eval replay --cases <dir>",
   },
   { args: ["interview"], line: "USAGE: latent interview <idea-id>" },
   {
