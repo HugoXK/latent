@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SuggestionBook, SuggestionError } from "../src/suggestions.js";
-import type { AuditEvent, Principal } from "../src/suggestions.js";
+import type { Principal, SuggestionAuditEvent } from "../src/suggestions.js";
 
 /**
  * #201's red half: the suggestion state machine and the human check.
@@ -16,8 +16,8 @@ const MODEL: Principal = { id: "model_reconstructor", kind: "model" };
 const HUMAN: Principal = { id: "user_owner", kind: "human" };
 const NOW = "2026-12-05T03:10:00.000Z";
 
-function book(): { book: SuggestionBook; events: AuditEvent[] } {
-  const events: AuditEvent[] = [];
+function book(): { book: SuggestionBook; events: SuggestionAuditEvent[] } {
+  const events: SuggestionAuditEvent[] = [];
   const instance = new SuggestionBook({
     appendEvent: (event) => events.push(event),
     now: () => new Date(NOW),
