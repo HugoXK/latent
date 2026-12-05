@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 /**
  * `#203` AC3's CLI half: `latent followup add` records a note with a due date and
  * `latent followup list` prints the ones that are due. The clock is passed with
- * `--now`, so the 30/90-day boundaries are exact and the test does not sleep.
+ * `--now`, so the `now >= due_at` boundary is exact and the test does not sleep.
+ * Nothing here creates a 30/90-day follow-up: that scheduling does not exist yet.
  *
  * Red half at the unbroken tip: `followup` is not a known command, so the add
  * exits non-zero with "unknown command" and there is nothing to list.
@@ -86,4 +87,73 @@ test("followup add refuses a missing --due and a missing note (#203 AC3)", () =>
   const withoutNote = run(["followup", "add", ideaId, "--due", "2026-05-01T00:00:00.000Z", "--json"]);
   assert.notEqual(withoutNote.status, 0);
   assert.match(withoutNote.stderr, /--note/);
+});
+
+test("followup add is idempotent for the same idea, due date and note (#203 AC3)", () => {
+  const ideaId = anIdea();
+  const first = run([
+    "followup",
+    "add",
+    ideaId,
+    "--due",
+    "2026-07-01T00:00:00.000Z",
+    "--note",
+    "the same reminder",
+    "--json",
+  ]);
+  assert.equal(first.status, 0, first.stderr);
+  const second = run([
+    "followup",
+    "add",
+    ideaId,
+    "--due",
+    "2026-07-01T00:00:00.000Z",
+    "--note",
+    "the same reminder",
+    "--json",
+  ]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(
+    data<{ id: string }>(second.stdout).id,
+    data<{ id: string }>(first.stdout).id,
+  );
+});
+
+test("followup add refuses an unknown idea and writes no row (#203 AC3)", () => {
+  const refused = run([
+    "followup",
+    "add",
+    "idea_missing",
+    "--due",
+    "2026-07-01T00:00:00.000Z",
+    "--note",
+    "x",
+    "--json",
+  ]);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /NOT_FOUND/);
+
+  const listed = run(["followup", "list", "--now", "2026-01-01T00:00:00.000Z", "--json"]);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(data<unknown[]>(listed.stdout), []);
+});
+
+test("a bare --due date is UTC midnight; an offset keeps its instant (#203 AC3)", () => {
+  const ideaId = anIdea();
+  const bare = run(["followup", "add", ideaId, "--due", "2026-06-01", "--note", "bare", "--json"]);
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.equal(data<{ due_at: string }>(bare.stdout).due_at, "2026-06-01T00:00:00.000Z");
+
+  const offset = run([
+    "followup",
+    "add",
+    ideaId,
+    "--due",
+    "2026-06-01T00:00:00+08:00",
+    "--note",
+    "offset",
+    "--json",
+  ]);
+  assert.equal(offset.status, 0, offset.stderr);
+  assert.equal(data<{ due_at: string }>(offset.stdout).due_at, "2026-05-31T16:00:00.000Z");
 });
