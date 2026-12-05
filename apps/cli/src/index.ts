@@ -167,7 +167,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   ask: [],
   answer: [],
   constraints: [],
-  brief: ["format", "verify"],
+  brief: ["format", "verify", "to"],
   spec: ["format"],
   ledger: [],
   "ledger export": ["format"],
@@ -220,6 +220,9 @@ const REPEATABLE_FLAGS = new Set(["exclude"]);
 const VALUE_FLAGS = new Set([
   "owner",
   "format",
+  // `brief undo --to <version>` (#191): a version number is a value, so a bare
+  // `--to` without one is a usage error rather than a boolean.
+  "to",
   "reason",
   "depth",
   "bsl",
@@ -610,7 +613,8 @@ Usage:
   latent confirm <idea-id> --all [--refute]   confirm/refute every assumption (human)
   latent decide <idea-id> --all <status>      decide every gate (human)
   latent decide <idea-id> <gate-id> <status>  decide one gate (human)
-  latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked)
+  latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked);
+                                                  'brief undo <idea-id> [--to <version>]' appends a stored version
   latent spec <idea-id> [--format md|json]            compile an implementation spec
   latent ledger export <idea-id> [--format jsonl|md]   export the claim ledger
   latent eval validate <file>                 validate a replay case
@@ -1066,6 +1070,30 @@ async function main(): Promise<number> {
       }
 
       case "brief": {
+        // `latent brief undo <idea-id> [--to <version>]` (#191 AC3). The subcommand
+        // form is checked first because `undo` is a legal idea id otherwise, and a
+        // silent compile when the user asked to undo is worse than a usage error.
+        if (positionals[0] === "undo") {
+          const target = positionals[1];
+          if (!target) throw new CliError("latent brief undo <idea-id> [--to <version>]");
+          const rawTo = flags.to;
+          const to = rawTo === undefined ? undefined : Number(rawTo);
+          if (
+            to !== undefined &&
+            (!Number.isInteger(to) || to < 1 || String(to) !== String(rawTo))
+          ) {
+            throw new CliError(`--to must be a positive integer, got "${String(rawTo)}"`);
+          }
+          const undone = app.undoBrief(target, to);
+          if (jsonOutput) {
+            emit(undone);
+          } else {
+            console.log(
+              `brief ${target}: v${undone.from} -> v${undone.to} (appended as v${undone.version})`,
+            );
+          }
+          return 0;
+        }
         const ideaId = positionals[0];
         if (!ideaId) throw new CliError("missing idea id");
         const brief = await app.compileBrief(ideaId);
@@ -1380,6 +1408,10 @@ async function main(): Promise<number> {
         const claims = store.listClaims(idea.id);
         const gates = store.listGates(idea.id);
         const spec = compileSpec({ idea, claims, gates });
+        // `#191` AC1: a compile is appended to `spec_versions`, so the document a
+        // person was shown can be recovered after a recompile. The store refuses a
+        // spec that does not validate against `spec.schema.json`.
+        store.appendSpecVersion(spec);
         const format = typeof flags.format === "string" ? flags.format : undefined;
         if (format !== undefined && !["md", "json"].includes(format)) {
           throw new CliError(`--format must be one of md, json, got "${format}"`);

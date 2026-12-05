@@ -309,3 +309,40 @@ export interface ReplayCasePriorArt {
   interface: string;
   source_grade: "A" | "B" | "C";
 }
+
+export interface Spec {
+  id: string;
+  idea_id: string;
+  idea_version: number;
+  one_liner: string;
+  assumptions: ({
+    id: string;
+    statement: string;
+    risk: "low" | "medium" | "high";
+    status: "unconfirmed" | "confirmed" | "refuted";
+  })[];
+  interfaces: ({
+    name: string;
+    contract: string;
+    inputs: string[];
+    outputs: string[];
+  })[];
+  data_contracts: ({
+    name: string;
+    schema: string;
+    notes?: string | null;
+  })[];
+  tests: ({
+    name: string;
+    given: string;
+    when: string;
+    then: string;
+  })[];
+  milestones: ({
+    name: string;
+    weeks: number;
+    exit_criteria: string;
+  })[];
+  unknowns: string[];
+  created_at: string;
+}
