@@ -35,7 +35,7 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
-| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only (`127.0.0.1`, `apps/server/src/index.ts:1081`) |
+| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only (`127.0.0.1`, `apps/server/src/index.ts:1227`) |
 | `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:284` and `packages/adapters/src/index.ts:309`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:177`) |
@@ -67,7 +67,7 @@ with a `path:line`, otherwise it names the issue that will land it.
 | --- | --- | --- | --- |
 | **S** — Spoofing | the loopback HTTP API has no caller identity | any local process can act as the owner | planned #164 |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:22` `isHard` |
-| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` (the field, `packages/core/src/gates.ts:46`; the `GateDecider` enum, `packages/core/src/types.ts:97`) and writes an audit event (`appendEvent("gate.decided"`, `packages/core/src/application.ts:646`) | Suggestion decisions record the same `principal_kind`/`principal_id`, stated by the caller and unverified until `#166` — the **S** row covers the spoofing, and this row does not claim identity || **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` (the field, `packages/core/src/gates.ts:46`; the `GateDecider` enum, `packages/core/src/types.ts:97`) and writes an audit event (`appendEvent("gate.decided"`, `packages/core/src/application.ts:790`) | Suggestion decisions record the same `principal_kind`/`principal_id`, stated by the caller and unverified until `#166` — the **S** row covers the spoofing, and this row does not claim identity || **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` `isHard` |
 
@@ -79,7 +79,7 @@ exist in this repository yet, whatever a README says.
 
 | T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
-| auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1081`) and checks no identity |
+| auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1227`) and checks no identity |
 | encryption | **I** — Information disclosure | not implemented; `planned #168`. No encryption code exists under `packages/**` or `apps/**` |
 | promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`isHard`, `packages/core/src/gates.ts:22`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
 | frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`. A change needs an ADR and owner approval |
@@ -88,7 +88,7 @@ exist in this repository yet, whatever a README says.
 
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
-| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1081`: the server binds `127.0.0.1` and serves one local store |
+| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1227`: the server binds `127.0.0.1` and serves one local store |
 | hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | not implemented (#164, #165, #168); nothing in `apps/server` reads a tenant or a caller identity |
 
 ## Abuse cases
@@ -98,7 +98,7 @@ exist in this repository yet, whatever a README says.
 | prompt injection through retrieved content | the retrieval path is not wired yet: `packages/retrieval` is a library with no consumer under `apps/*`, so no retrieved text reaches a prompt today; the adapter JSON-encodes any text it is given and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
 | cross-tenant read | there is no tenant column and no caller identity, so there is nothing to scope today | the loopback bind is the only boundary; isolation is `planned #165` and caller identity `#164` |
 | fake citation | span-level citation verifier (`assessSpan`, `packages/core/src/verifier.ts:177`) | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
-| dual-use science direction | biosafety classifier on the shared reconstruction path: `checkBiosafety(` `packages/core/src/biosafety.ts:258`, called from `packages/core/src/develop.ts:55` | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `1`), with a content-free `biosafety.refused` event |
+| dual-use science direction | biosafety classifier on the shared reconstruction path: `checkBiosafety(` `packages/core/src/biosafety.ts:258`, called from `packages/core/src/develop.ts:54` | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `1`), with a content-free `biosafety.refused` event |
 | callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`Authorization`, `packages/adapters/src/http-runtime.ts:222`; `idempotencyHeader`, `packages/adapters/src/http-runtime.ts:269`) | there is no inbound callback route yet: a signed callback with a nonce and key rotation is `planned #183`, so a replayed callback has no endpoint to reach |
 
 ## Controls
