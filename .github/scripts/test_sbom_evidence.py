@@ -99,9 +99,16 @@ class BuildTests(unittest.TestCase):
             )
             self.assertEqual(by_name["a"]["licenses"], [{"license": {"name": "MIT"}}])
             self.assertEqual(by_name["@scope/b"]["purl"], "pkg:npm/%40scope/b@2.0.0")
+            self.assertNotIn("dependencies", by_name["a"])
+            self.assertEqual(by_name["a"]["bom-ref"], "pkg:npm/a@1.0.0")
             self.assertEqual(
-                by_name["a"]["dependencies"],
-                [{"ref": "pkg:npm/%40scope/b@2.0.0"}, {"ref": "pkg:npm/c@3.0.0"}],
+                document["dependencies"],
+                [
+                    {
+                        "ref": "pkg:npm/a@1.0.0",
+                        "dependsOn": ["pkg:npm/%40scope/b@2.0.0", "pkg:npm/c@3.0.0"],
+                    }
+                ],
             )
             self.assertEqual(sbom.verify(document), [])
         finally:
@@ -129,6 +136,11 @@ class BuildTests(unittest.TestCase):
                             "version": "1.0.0",
                             "dependencies": {
                                 "@latent/core": {"name": "@latent/core", "version": "0.2.0"},
+                                "zod": {
+                                    "name": "zod",
+                                    "version": "3.23.8",
+                                    "path": "/repo/node_modules/.pnpm/zod@3.23.8/node_modules/zod",
+                                },
                             },
                         }
                     },
@@ -157,9 +169,16 @@ class BuildTests(unittest.TestCase):
                 {entry["name"] for entry in by_name["a"].get("properties", [])},
             )
             self.assertNotIn("hashes", by_name["a"])
+            self.assertNotIn(
+                "latent:source",
+                {entry["name"] for entry in by_name["zod"].get("properties", [])},
+            )
             self.assertEqual(
                 sbom.verify(document),
-                ["pkg:npm/a@1.0.0: no hash and not marked as a workspace package"],
+                [
+                    "pkg:npm/a@1.0.0: no hash and not marked as a workspace package",
+                    "pkg:npm/zod@3.23.8: no hash and not marked as a workspace package",
+                ],
             )
         finally:
             tree.cleanup()
@@ -243,6 +262,7 @@ class VerifyWorkspaceTests(unittest.TestCase):
             "name": "@latent/core",
             "version": "0.2.0",
             "purl": "pkg:npm/%40latent/core@0.2.0",
+            "bom-ref": "pkg:npm/%40latent/core@0.2.0",
             "licenses": [{"license": {"name": "Apache-2.0"}}],
             "properties": [{"name": "latent:source", "value": "workspace"}],
         }
@@ -287,6 +307,7 @@ class VerifyTests(unittest.TestCase):
                     "name": "a",
                     "version": "1.0.0",
                     "purl": "pkg:npm/a@1.0.0",
+                    "bom-ref": "pkg:npm/a@1.0.0",
                     "hashes": [{"alg": "SHA-512", "content": hex_digest}],
                     "licenses": [{"license": {"name": "MIT"}}],
                 }
@@ -326,7 +347,9 @@ class VerifyTests(unittest.TestCase):
 
     def test_an_edge_to_an_absent_component_is_refused(self) -> None:
         document = self.document()
-        document["components"][0]["dependencies"] = [{"ref": "pkg:npm/ghost@9.9.9"}]
+        document["dependencies"] = [
+            {"ref": "pkg:npm/a@1.0.0", "dependsOn": ["pkg:npm/ghost@9.9.9"]}
+        ]
         self.assertEqual(
             sbom.verify(document),
             [
@@ -334,6 +357,35 @@ class VerifyTests(unittest.TestCase):
                 "which is not in the document"
             ],
         )
+
+    def test_a_component_level_dependency_is_refused(self) -> None:
+        document = self.document()
+        document["components"][0]["dependencies"] = [{"ref": "pkg:npm/ghost@9.9.9"}]
+        self.assertEqual(
+            sbom.verify(document),
+            [
+                "pkg:npm/a@1.0.0: component-level dependencies is not CycloneDX 1.5; "
+                "the graph belongs in the BOM-level array"
+            ],
+        )
+
+    def test_a_bom_level_edge_is_accepted(self) -> None:
+        document = self.document()
+        document["components"].append(
+            {
+                "type": "library",
+                "name": "b",
+                "version": "2.0.0",
+                "purl": "pkg:npm/b@2.0.0",
+                "bom-ref": "pkg:npm/b@2.0.0",
+                "hashes": [{"alg": "SHA-512", "content": "0" * 128}],
+                "licenses": [{"license": {"name": "MIT"}}],
+            }
+        )
+        document["dependencies"] = [
+            {"ref": "pkg:npm/a@1.0.0", "dependsOn": ["pkg:npm/b@2.0.0"]}
+        ]
+        self.assertEqual(sbom.verify(document), [])
 
     def test_an_empty_document_is_refused(self) -> None:
         document = self.document()

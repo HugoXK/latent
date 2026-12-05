@@ -261,6 +261,7 @@ def build(
     workspace = workspace or set()
     root_key = f"{root.get('name')}@{root.get('version')}"
     rendered: list[dict] = []
+    dependencies: list[dict] = []
     for key in sorted(components, key=lambda item: item.lower()):
         if key == root_key:
             continue
@@ -295,10 +296,19 @@ def build(
             for reference in edges.get(key, set())
             if reference in components and reference != root_key
         )
+        # CycloneDX 1.5 has no component-level `dependencies`: the graph lives
+        # in one BOM-level array of `{ref, dependsOn}` objects, and a component
+        # opts in by carrying a `bom-ref` that those objects name. Writing the
+        # edges inside a component made the file `specVersion: 1.5` without
+        # being one, so no consumer could read the graph.
+        component["bom-ref"] = component["purl"]
         if references:
-            component["dependencies"] = [
-                {"ref": components[reference]["purl"]} for reference in references
-            ]
+            dependencies.append(
+                {
+                    "ref": component["bom-ref"],
+                    "dependsOn": [components[reference]["purl"] for reference in references],
+                }
+            )
         rendered.append(component)
 
     return {
@@ -314,6 +324,7 @@ def build(
             },
         },
         "components": rendered,
+        "dependencies": dependencies,
     }
 
 
@@ -327,8 +338,14 @@ def verify(document: dict) -> list[str]:
         problems.append("no components: an SBOM with nothing in it proves nothing")
         return problems
 
-    if len(components) > 1 and not any(isinstance(c, dict) and c.get("dependencies") for c in components):
-        problems.append("no dependency edges: a component list without edges is not evidence")
+    if len(components) > 1:
+        dependencies = document.get("dependencies")
+        if not isinstance(dependencies, list) or not any(
+            isinstance(entry, dict) and entry.get("dependsOn") for entry in dependencies
+        ):
+            problems.append(
+                "no dependency edges: a component list without edges is not evidence"
+            )
     known = {
         component.get("purl")
         for component in components
@@ -342,6 +359,13 @@ def verify(document: dict) -> list[str]:
         label = reference if isinstance(reference, str) else str(component.get("name"))
         if not isinstance(reference, str) or PURL.match(reference) is None:
             problems.append(f"{label}: purl is not the canonical npm form")
+        elif component.get("bom-ref") != reference:
+            problems.append(f"{label}: bom-ref is not its purl, so an edge cannot resolve it")
+        if component.get("dependencies") is not None:
+            problems.append(
+                f"{label}: component-level dependencies is not CycloneDX 1.5; "
+                "the graph belongs in the BOM-level array"
+            )
 
         properties = {
             str(entry.get("name")): str(entry.get("value"))
@@ -376,14 +400,27 @@ def verify(document: dict) -> list[str]:
                 f"{label}: NOASSERTION without latent:license-note, which hides why"
             )
 
-        dependencies = component.get("dependencies") or []
-        if not isinstance(dependencies, list):
-            problems.append(f"{label}: dependencies is not a list")
-            continue
-        for edge in dependencies:
-            target = edge.get("ref") if isinstance(edge, dict) else None
-            if target not in known:
-                problems.append(f"{label}: depends on {target!r}, which is not in the document")
+    edges = document.get("dependencies")
+    if isinstance(edges, list):
+        for entry in edges:
+            if not isinstance(entry, dict):
+                problems.append("a dependencies entry is not an object")
+                continue
+            ref = entry.get("ref")
+            if ref not in known:
+                problems.append(
+                    f"{ref!r}: dependencies names a component that is not in the document"
+                )
+                continue
+            targets = entry.get("dependsOn")
+            if not isinstance(targets, list) or not targets:
+                problems.append(f"{ref}: dependsOn is not a non-empty list")
+                continue
+            for target in targets:
+                if target not in known:
+                    problems.append(
+                        f"{ref}: depends on {target!r}, which is not in the document"
+                    )
     return problems
 
 
