@@ -49,7 +49,7 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 
   | Status | `code` | Named by |
   |---|---|---|
-  | 400 | `UNSUPPORTED_KIND`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE` | the route or the use case that read the argument |
+  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE` | the route or the use case that read the argument |
   | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
   | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `HUMAN_REQUIRED`, `REASON_REQUIRED`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the gate engine, the model budget, the idempotency key |
   | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED` | the biosafety verdict, the brief compiler |
@@ -163,8 +163,15 @@ Idempotency-Key: 8f2c...
 }
 ```
 
-Only `kind: "text"` is accepted today: the other kinds in the fragment schema
-are refused with `400 UNSUPPORTED_KIND` until `#190` lands.
+`kind` accepts the five values in the fragment schema (`text`, `voice`, `image`,
+`link`, `sketch`) and defaults to `text`; `media` (a content-addressed sha256),
+`language` and `source` are stored as given. A kind outside the schema is
+`400 INVALID_KIND` — refused by name, never downgraded to `text` (#190).
+
+A media capture copies the original to `LATENT_MEDIA_DIR` (default
+`data/runtime/media/`) as `<sha256><ext>`; the same bytes twice is one blob, and
+`latent memory delete` removes it. The directory is runtime data, not a database
+table — see ADR 0057.
 
 ```json
 {
@@ -372,7 +379,7 @@ Shipped in `v0.2 alpha` (this list is checked against `apps/cli/src/index.ts`; t
 claim worth checking):
 
 ```
-latent capture <text> [--json]
+latent capture <text> [--kind text|voice|image|link|sketch] [--media <path>] [--language <tag>] [--privacy private|team|public] [--source <src>] [--json]
 latent develop <fragment-id> [--json]
 latent ask <idea-id>                        # highest-information-gain question
 latent interview <idea-id> [--json]         # ask every remaining question in one sitting
@@ -437,7 +444,7 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
@@ -456,7 +463,9 @@ table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
 `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE` and `UNREACHABLE`, exit `2` for
 `NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`.
-`INVALID_JSON`, `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
+`apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
+`MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`. `INVALID_JSON`,
+`INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
 are not driven by any test, so those rows rest on a read of `failureOf` and
 `EXIT_BY_CODE` rather than on a check: an edit that flipped one would keep
 `pnpm check` green. `2` is produced by
@@ -515,7 +524,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent memory search <query> [--owner <id>] --json` | `data: {owner_id, hits}` | — |
 | `latent memory connect <from-id> <to-id> [--depth N] --json` | `data` is the connection explanation | — |
 | `latent memory export [--owner <id>] --json` | `data` is the owner's memory graph | — |
-| `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas}` | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
+| `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas, media?}`; `media` is `removed <bytes>` when a retained blob was removed | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent digest [--json]` | `data: {items, generated_at}` | each item is a `rankResurfacing()` recommendation; `off` returns `items: []`, exit `0`, and an unknown frequency is `INVALID_FREQUENCY`, exit `1` |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
@@ -552,7 +561,8 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:518` |
+| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:722` |
+| `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts:1` |
 | `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:573` |
 | `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:685` |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/interview.ts:120` |
@@ -587,7 +597,6 @@ reader can tell a missing feature from an undocumented one.
 | `latent export <idea-id> --out <dir>` | write an idea as a portable directory | #187 |
 | `latent job list [--status running]` | list incubation and research jobs | #187 |
 | `latent list`, `latent status`, `latent verify` | finish the loop outside `show` | #187 |
-| `latent capture --voice/--image/--link` | non-text capture with local transcription | #190 |
 | `latent` with an auth token | a `--token` flag once the server authenticates | #164 |
 
 ## Jobs and callbacks
