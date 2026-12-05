@@ -14,7 +14,7 @@ import {
   TransitionError,
   createApplication,
 } from "@latent/core";
-import type { IdeaStatus, Privacy } from "@latent/core";
+import type { IdeaStatus, PageCursor, Privacy } from "@latent/core";
 import {
   BudgetExceededError,
   TemplateReconstructor,
@@ -25,6 +25,7 @@ import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import type { Reconstructor } from "@latent/core";
+import { classifyError } from "./errors.js";
 import { createMetrics } from "./metrics.js";
 import type { Metrics } from "./metrics.js";
 import { runWithTrace, traceAwareStore, traceIdFrom } from "./trace.js";
@@ -43,11 +44,15 @@ export interface ServerOptions {
   /** Test seam: collect the log lines this server writes. */
   logStream?: LogSink;
   /**
-   * #170 clock seam. The readiness cache expires after a second and the public
-   * rate-limit window after a minute; a test that had to sleep for either would
-   * be slow and flaky, so both read the clock through here.
+   * Test seam for the socket ceilings. The shipped values are the defaults in
+   * `buildServer`; a test that wants to see the 408 does not need to wait ten
+   * seconds for it, but the defaults stay pinned by their own assertion.
    */
-  now?: () => number;
+  timeouts?: {
+    requestTimeout?: number;
+    connectionTimeout?: number;
+    maxRequestsPerSocket?: number;
+  };
 }
 
 // #345: the served version is read from the root `package.json` instead of a
@@ -107,7 +112,8 @@ function serveStatic(reply: FastifyReply, route: keyof typeof STATIC_ROUTES) {
  */
 class InvalidQuery extends Error {
   constructor(
-    readonly parameter: "limit" | "status",
+    readonly parameter: "limit" | "status" | "cursor",
+    
     message: string,
   ) {
     super(message);
@@ -115,95 +121,8 @@ class InvalidQuery extends Error {
   }
 }
 
-/**
- * #170 AC2: a cursor that is not a position in the list. A caller's mistake is a
- * 400, never an empty page — an empty page reads as "that is all there is".
- */
-class InvalidCursor extends Error {
-  constructor(message = "cursor is not a valid position") {
-    super(message);
-    this.name = "InvalidCursor";
-  }
-}
-
-/** #170 AC1: a present but unusable `Idempotency-Key` header. */
-class InvalidIdempotencyKey extends Error {
-  constructor(message = "Idempotency-Key must be a non-empty string") {
-    super(message);
-    this.name = "InvalidIdempotencyKey";
-  }
-}
-
 const LIST_LIMIT_DEFAULT = 50;
 const LIST_LIMIT_MAX = 200;
-const READY_CACHE_MS = 1_000;
-const PUBLIC_RATE_LIMIT = 60;
-const PUBLIC_RATE_WINDOW_MS = 60_000;
-
-/**
- * A cursor is the `(created_at, id)` pair the order is built on, base64url'd so
- * it survives a query string. The round-trip is checked on the way in: a string
- * that decodes to something that would not encode back the same way is a
- * malformed cursor, not a position.
- */
-function encodeCursor(createdAt: string, id: string): string {
-  return Buffer.from(`${createdAt},${id}`, "utf8").toString("base64url");
-}
-
-function decodeCursor(raw: unknown): { createdAt: string; id: string } | undefined {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== "string" || raw === "" || !/^[A-Za-z0-9_-]+$/.test(raw)) {
-    throw new InvalidCursor();
-  }
-  const decoded = Buffer.from(raw, "base64url").toString("utf8");
-  if (Buffer.from(decoded, "utf8").toString("base64url") !== raw) {
-    throw new InvalidCursor();
-  }
-  const comma = decoded.lastIndexOf(",");
-  if (comma <= 0 || comma === decoded.length - 1) throw new InvalidCursor();
-  return { createdAt: decoded.slice(0, comma), id: decoded.slice(comma + 1) };
-}
-
-/**
- * JSON with object keys sorted. A body `{"a":1,"b":2}` and `{"b":2,"a":1}` are
- * the same request, and a client or proxy that re-serializes a retry must not
- * turn it into a conflict. Arrays keep their order; JSON has no other ordering
- * to normalize.
- */
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") {
-    return JSON.stringify(value) ?? "null";
-  }
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([name, item]) => `${JSON.stringify(name)}:${canonicalJson(item)}`);
-  return `{${entries.join(",")}}`;
-}
-
-/** The request identity a key is bound to: method, route and exact body. */
-function fingerprintOf(method: string, route: string, body: unknown): string {
-  return createHash("sha256")
-    .update(`${method} ${route}\n${canonicalJson(body ?? null)}`)
-    .digest("hex");
-}
-
-/**
- * The public surface #170 AC3 limits: the static UI, `/healthz` and `/readyz`.
- * `/v1/*` carries its own authentication and limits (#164) and is excluded on
- * purpose; `/metrics` is excluded because a scrape that counts itself makes
- * every reading depend on how often it is read.
- */
-function isPublicRoute(path: string): boolean {
-  return (
-    path === "/" ||
-    path === "/index.html" ||
-    path === "/healthz" ||
-    path === "/readyz" ||
-    path.startsWith("/ui") ||
-    path.startsWith("/assets/")
-  );
-}
 
 function invalidQueryBody(error: InvalidQuery) {
   return {
@@ -211,6 +130,184 @@ function invalidQueryBody(error: InvalidQuery) {
       code: "INVALID_QUERY",
       message: error.message,
       details: { parameter: error.parameter },
+    },
+  };
+}
+
+/**
+ * `#170`: the cursor is base64url of `created_at,id` — the position of the last
+ * row a caller saw. It is opaque by intent but decoded strictly: anything that is
+ * not two non-empty parts is a caller mistake, and answering it with the first
+ * page would silently replay rows the caller already has.
+ */
+function cursorFrom(raw: unknown): PageCursor | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw === "") {
+    throw new InvalidQuery("cursor", "cursor must be the next_cursor from a previous page");
+  }
+  let decoded: string;
+  try {
+    decoded = Buffer.from(raw, "base64url").toString("utf8");
+  } catch {
+    throw new InvalidQuery("cursor", "cursor is not valid base64url");
+  }
+  const parts = decoded.split(",");
+  const [stamp, id] = parts;
+  if (
+    parts.length !== 2 ||
+    stamp === undefined ||
+    id === undefined ||
+    !/^[\w:.+-]+$/.test(stamp) ||
+    !/^[A-Za-z0-9_.:-]+$/.test(id)
+  ) {
+    throw new InvalidQuery("cursor", "cursor does not decode to created_at,id");
+  }
+  return { created_at: stamp, id };
+}
+
+function encodeCursor(cursor: PageCursor): string {
+  return Buffer.from(`${cursor.created_at},${cursor.id}`, "utf8").toString("base64url");
+}
+
+/** A page of `limit` rows plus the cursor of the last one; `null` means done. */
+function page<T extends { id: string }>(
+  rows: T[],
+  limit: number,
+  position: (row: T) => PageCursor,
+): { items: T[]; next_cursor: string | null } {
+  const items = rows.slice(0, limit);
+  const last = items[items.length - 1];
+  const more = rows.length > limit;
+  return { items, next_cursor: more && last !== undefined ? encodeCursor(position(last)) : null };
+}
+
+/**
+ * `#170` AC1: the same retry is answered from the stored response; a different
+ * request under the same key is a conflict rather than a silent second write.
+ * The fingerprint is over the canonical body — key order in JSON is not part of
+ * what a caller asked for.
+ */
+function canonical(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, item]) => item !== undefined)
+    .sort(([left], [right]) => left.localeCompare(right));
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
+}
+
+function fingerprintOf(value: unknown): string {
+  return createHash("sha256").update(canonical(value)).digest("hex");
+}
+
+function idempotencyKeyFrom(headers: Record<string, unknown>): string | null {
+  const raw = headers["idempotency-key"];
+  const key = Array.isArray(raw) ? raw[0] : raw;
+  return typeof key === "string" && key.trim() !== "" ? key.trim() : null;
+}
+
+/**
+ * `docs/api.md`: one `Idempotency-Key` header per request. Node joins repeated
+ * headers with `", "` before Fastify sees them, so without this check two headers
+ * become one key that matches neither value, and a retry that sends the header
+ * once would write a second resource (#170 review B1).
+ *
+ * `headersDistinct` exists on a real `IncomingMessage` only; `app.inject` gives
+ * the handler a `Request` shim without it, which is why the test for this rule
+ * runs against a socket. `undefined` therefore means "not a real socket", not
+ * "no header": a single header still has to be read from `headers`.
+ */
+function repeatedIdempotencyKeyMessage(
+  distinct: NodeJS.Dict<string[]> | undefined,
+): string | null {
+  const values = distinct?.["idempotency-key"];
+  return values !== undefined && values.length > 1
+    ? `send one Idempotency-Key header, not ${String(values.length)}`
+    : null;
+}
+
+/** `docs/api.md`: a key is scoped to the route it was first used on (#170). */
+function scopedKey(key: string | null, route: string): string | null {
+  return key === null ? null : `${route}:${key}`;
+}
+
+/**
+ * A key is reserved before the work it guards, not after (#170 review B1). The
+ * first caller inserts `status: 0` and owns the work; a caller that finds that
+ * reservation waits for the answer instead of running the same `develop` twice.
+ * `409 IDEMPOTENCY_IN_PROGRESS` is the last resort if the owner outlives the wait.
+ */
+const IDEMPOTENCY_WAIT_MS = 5_000;
+/** A key replays for a day, then its row is dropped and a retry starts over. */
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1_000;
+
+type IdempotencyStart =
+  | { kind: "proceed" }
+  | { kind: "replay"; status: number; body: string }
+  | { kind: "conflict" }
+  | { kind: "in-progress" };
+
+async function beginIdempotent(
+  store: Store,
+  key: string,
+  fingerprint: string,
+): Promise<IdempotencyStart> {
+  const reserve = () =>
+    store.reserveIdempotency({
+      key,
+      fingerprint,
+      status: 0,
+      body: "",
+      created_at: new Date().toISOString(),
+    });
+  let record = store.getIdempotency(key);
+  if (record === null) {
+    record = reserve();
+    if (record.fingerprint !== fingerprint) return { kind: "conflict" };
+    if (record.status !== 0) return { kind: "replay", status: record.status, body: record.body };
+    return { kind: "proceed" };
+  }
+  if (Date.parse(record.created_at) < Date.now() - IDEMPOTENCY_TTL_MS) {
+    store.expireIdempotency(key);
+    record = null;
+  }
+  if (record === null) {
+    const fresh = reserve();
+    if (fresh.fingerprint !== fingerprint) return { kind: "conflict" };
+    if (fresh.status !== 0) return { kind: "replay", status: fresh.status, body: fresh.body };
+    return { kind: "proceed" };
+  }
+  const deadline = Date.now() + IDEMPOTENCY_WAIT_MS;
+  while (record !== null && record.status === 0) {
+    if (Date.now() >= deadline) return { kind: "in-progress" };
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    record = store.getIdempotency(key);
+  }
+  if (record === null) {
+    // The owner released the key (its work failed): this caller may take it.
+    record = reserve();
+    if (record.fingerprint !== fingerprint) return { kind: "conflict" };
+    if (record.status !== 0) return { kind: "replay", status: record.status, body: record.body };
+    return { kind: "proceed" };
+  }
+  if (record.fingerprint !== fingerprint) return { kind: "conflict" };
+  return { kind: "replay", status: record.status, body: record.body };
+}
+
+function inProgressBody() {
+  return {
+    error: {
+      code: "IDEMPOTENCY_IN_PROGRESS",
+      message: "a request with this Idempotency-Key is still running; retry shortly",
+    },
+  };
+}
+
+function conflictBody(key: string) {
+  return {
+    error: {
+      code: "IDEMPOTENCY_CONFLICT",
+      message: `Idempotency-Key ${key} was first used with a different body`,
     },
   };
 }
@@ -248,9 +345,44 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     options.logger === true
       ? (loggerOptions(logLevel, options.logStream) as FastifyServerOptions["logger"])
       : false;
-  const app = Fastify({ logger });
+  // #169: a body schema validates the shape the caller sent, it does not repair
+  // it. `coerceTypes` is off so `{"query": 42}` and `{"minScore": true}` reach the
+  // handler as the wrong types they are and keep their named refusals instead of
+  // being silently turned into a valid request.
+  // #169 AC3: a request that never finishes is a 408 the caller can read, not a
+  // socket held open until the process dies. Ten seconds is the ceiling for one
+  // handler; five seconds is the ceiling for a client that has not sent anything.
+  // `maxRequestsPerSocket` bounds keep-alive reuse, and `requestIdHeader` lets a
+  // caller correlate the id its gateway already assigned.
+  const app = Fastify({
+    logger,
+    ajv: { customOptions: { coerceTypes: false } },
+    requestTimeout: options.timeouts?.requestTimeout ?? 10_000,
+    connectionTimeout: options.timeouts?.connectionTimeout ?? 5_000,
+    maxRequestsPerSocket: options.timeouts?.maxRequestsPerSocket ?? 1_000,
+    requestIdHeader: "x-request-id",
+  });
   const { store } = options;
-  const now = options.now ?? (() => Date.now());
+  // Node's `requestTimeout` bounds how long a client may take to *send* a request;
+  // it says nothing about how long a handler may take to answer. `#169` AC3 asks
+  // for the second promise, so the deadline is enforced here and answered in the
+  // same envelope as every other refusal. A handler that finishes first clears it.
+  const handlerTimeout = options.timeouts?.requestTimeout ?? 10_000;
+  app.addHook("onRequest", (req, reply, done) => {
+    const timer = setTimeout(() => {
+      if (!reply.sent) {
+        void reply.code(408).send({
+          error: {
+            code: "REQUEST_TIMEOUT",
+            message: `the request did not finish within ${String(handlerTimeout)} ms`,
+          },
+        });
+      }
+    }, handlerTimeout);
+    timer.unref();
+    reply.raw.once("close", () => clearTimeout(timer));
+    done();
+  });
   const metrics = options.metrics ?? createMetrics();
   const provider = options.modelProvider ?? "template";
   const base = options.reconstructor ?? new TemplateReconstructor();
@@ -293,56 +425,6 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return retrievalIndex;
   };
 
-  // #170 AC1: a write is replayable only when it succeeded, and only when the
-  // key names the same request. `InvalidIdempotencyKey` is caught by the route,
-  // so a header that cannot mean anything is a 400 rather than a silent write.
-  const idempotencyFor = (
-    method: string,
-    route: string,
-    body: unknown,
-    raw: string | string[] | undefined,
-  ): { key: string; fingerprint: string } | null => {
-    if (raw === undefined) return null;
-    const key = typeof raw === "string" ? raw.trim() : "";
-    if (key === "") throw new InvalidIdempotencyKey();
-    if (key.length > 255) throw new InvalidIdempotencyKey("Idempotency-Key is at most 255 characters");
-    // #170 review B1: the stored key is route-scoped, so the same string on
-    // `/v1/fragments` and `/v1/ideas` are two keys, as the docs promise.
-    return { key: `${route}:${key}`, fingerprint: fingerprintOf(method, route, body) };
-  };
-
-  const replayResponse = (
-    reply: FastifyReply,
-    prior: { status: number; body: string },
-  ) =>
-    reply
-      .code(prior.status)
-      .header("idempotency-replayed", "true")
-      .type("application/json; charset=utf-8")
-      .send(prior.body);
-
-  const conflictResponse = (reply: FastifyReply) =>
-    reply.code(409).send({
-      error: {
-        code: "IDEMPOTENCY_CONFLICT",
-        message: "this Idempotency-Key was already used for a different request",
-      },
-    });
-
-  // #170 review B2: the key is reserved before the write it protects, so a
-  // retry that arrives while the first request is still developing gets a
-  // refusal it can retry, not a second idea.
-  const inFlightResponse = (reply: FastifyReply) =>
-    reply
-      .code(409)
-      .header("retry-after", "1")
-      .send({
-        error: {
-          code: "IDEMPOTENCY_IN_PROGRESS",
-          message: "an earlier request with this Idempotency-Key is still running",
-        },
-      });
-
   // #205 AC1: aggregates only — no fragment, claim or key ever reaches this
   // body, so the endpoint needs no auth. `onResponse` skips it: a scrape that
   // counts itself makes every reading depend on how often it is read.
@@ -353,41 +435,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // Callback style on purpose: `runWithTrace` opens an AsyncLocalStorage around
   // `done()`, so every handler and every ledger write downstream of this hook —
   // not only the one route that remembered to wrap itself — sees the id.
-  // #170 AC3: the public surface is limited per client address, one fixed
-  // window per address. The map lives with the server, so two servers in one
-  // process do not share a budget and a test cannot leak into another file.
-  const publicHits = new Map<string, { count: number; windowStart: number }>();
-
   app.addHook("onRequest", (req, reply, done) => {
     (req as unknown as { startedAtNs?: bigint }).startedAtNs = process.hrtime.bigint();
     const traceId = traceIdFrom(req.headers["x-request-id"]);
     (req as unknown as { traceId?: string }).traceId = traceId;
     reply.header("x-request-id", traceId);
-    const path = (req.url ?? "").split("?")[0] ?? "";
-    if (isPublicRoute(path)) {
-      const at = now();
-      const seen = publicHits.get(req.ip);
-      const windowStart =
-        seen === undefined || at - seen.windowStart >= PUBLIC_RATE_WINDOW_MS
-          ? at
-          : seen.windowStart;
-      const count = seen === undefined || windowStart !== seen.windowStart ? 0 : seen.count;
-      if (count >= PUBLIC_RATE_LIMIT) {
-        const retryAfter = Math.max(
-          1,
-          Math.ceil((windowStart + PUBLIC_RATE_WINDOW_MS - at) / 1_000),
-        );
-        reply.header("retry-after", String(retryAfter));
-        void reply.code(429).send({
-          error: {
-            code: "RATE_LIMITED",
-            message: `public routes allow ${PUBLIC_RATE_LIMIT} requests per minute; retry in ${retryAfter}s`,
-          },
-        });
-        return done();
-      }
-      publicHits.set(req.ip, { count: count + 1, windowStart });
-    }
     runWithTrace(traceId, done);
   });
   app.addHook("onResponse", async (req, reply) => {
@@ -399,24 +451,76 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     metrics.httpRequest(route, reply.statusCode, durationMs);
   });
 
-  app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
+  // #170 AC3: fixed window per address on the unauthenticated routes. A sliding
+  // log would be more precise and cost more memory than a loop should be able to
+  // spend; the contract is "sixty a minute", and a fixed window is that contract
+  // stated exactly. The map is swept when it grows past a page of addresses so a
+  // scanner rotating through them cannot make it the leak.
+  const PUBLIC_LIMIT = 60;
+  const PUBLIC_WINDOW_MS = 60_000;
+  const publicWindows = new Map<string, { started: number; count: number }>();
+  const PUBLIC_PREFIXES = ["/healthz", "/readyz", "/assets/", "/ui"];
 
-  // #170 AC4: readiness used to answer 200 with eight COUNTs on every request,
-  // including while the store was unreadable. It now answers from a one-second
-  // cache, and a store that throws is `503 NOT_READY` — "not ready yet" is an
-  // answer, a cheerful 200 from a dead database is not.
-  let readyCache: { at: number; counts: ReturnType<typeof service.counts> } | undefined;
-  app.get("/readyz", async (_req, reply) => {
-    const at = now();
-    try {
-      if (readyCache === undefined || at - readyCache.at >= READY_CACHE_MS) {
-        readyCache = { at, counts: service.counts() };
+  function publicRoute(url: string): boolean {
+    if (url === "/" || url === "/index.html") return true;
+    return PUBLIC_PREFIXES.some((prefix) => url.startsWith(prefix));
+  }
+
+  function throttle(url: string, address: string): number | null {
+    const now = Date.now();
+    const window = publicWindows.get(address);
+    if (window === undefined || now - window.started >= PUBLIC_WINDOW_MS) {
+      publicWindows.set(address, { started: now, count: 1 });
+      if (publicWindows.size > 1024) {
+        for (const [key, value] of publicWindows) {
+          if (now - value.started >= PUBLIC_WINDOW_MS) publicWindows.delete(key);
+        }
       }
-      return { status: "ok", counts: readyCache.counts };
-    } catch {
-      return reply.code(503).send({
-        error: { code: "NOT_READY", message: "the store is not readable" },
+      return null;
+    }
+    window.count += 1;
+    if (window.count <= PUBLIC_LIMIT) return null;
+    return Math.max(1, Math.ceil((window.started + PUBLIC_WINDOW_MS - now) / 1000));
+  }
+
+  app.addHook("onRequest", async (req, reply) => {
+    const url = req.url.split("?")[0] ?? req.url;
+    if (!publicRoute(url)) return;
+    const retry = throttle(url, req.ip);
+    if (retry === null) return;
+    return reply
+      .code(429)
+      .header("retry-after", String(retry))
+      .send({
+        error: {
+          code: "RATE_LIMITED",
+          message: `at most ${PUBLIC_LIMIT} requests a minute per address`,
+        },
       });
+  });
+
+  app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
+  // #170 AC4: a probe loop asks once a second, and eight `COUNT`s per probe were
+  // reading the whole store to answer "is it up". One second of cache is shorter
+  // than any deployment's patience and long enough that a loop costs one count.
+  const READY_TTL_MS = 1_000;
+  let ready: { at: number; counts: ReturnType<typeof service.counts> } | null = null;
+  app.get("/readyz", async (_req, reply) => {
+    const now = Date.now();
+    if (ready !== null && now - ready.at < READY_TTL_MS) {
+      return { status: "ok", counts: ready.counts };
+    }
+    try {
+      const counts = service.counts();
+      ready = { at: now, counts };
+      return { status: "ok", counts };
+    } catch (error) {
+      // A store that cannot be read is exactly what the route exists to report.
+      // The reason is passed through: an operator reading `503` needs the cause,
+      // and it is the operator's own database message, not caller input.
+      ready = null;
+      const message = error instanceof Error ? error.message : String(error);
+      return reply.code(503).send({ error: { code: "NOT_READY", message } });
     }
   });
 
@@ -440,25 +544,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     try {
       const query = req.query as { limit?: unknown; cursor?: unknown };
       const limit = limitFrom(query.limit);
-      const cursor = decodeCursor(query.cursor);
-      const page = store.listFragmentsPage(
-        limit,
-        cursor === undefined ? undefined : { capturedAt: cursor.createdAt, id: cursor.id },
-      );
-      const last = page.items[page.items.length - 1];
-      return {
-        items: page.items,
-        next_cursor:
-          page.hasMore && last !== undefined ? encodeCursor(last.captured_at, last.id) : null,
-      };
+      const cursor = cursorFrom(query.cursor);
+      // One extra row tells us there is a next page without a second query.
+      const rows = service.listFragments(limit + 1, cursor);
+      return page(rows, limit, (fragment) => ({
+        created_at: fragment.captured_at,
+        id: fragment.id,
+      }));
     } catch (error) {
       if (error instanceof InvalidQuery) {
         return reply.code(400).send(invalidQueryBody(error));
-      }
-      if (error instanceof InvalidCursor) {
-        return reply.code(400).send({
-          error: { code: "INVALID_CURSOR", message: error.message },
-        });
       }
       throw error;
     }
@@ -467,7 +562,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // #172: one read-only answer to "does the corpus support this query?".
   // Field names are the retrieval library's, so a caller cannot read one shape
   // here and a different one from `searchEvidence()`.
-  app.post("/v1/retrieval/search", async (req, reply) => {
+  app.post("/v1/retrieval/search", { schema: { body: { type: "object" } } }, async (req, reply) => {
     const body = req.body as { query?: unknown; minScore?: unknown } | null;
     const query = typeof body?.query === "string" ? body.query.trim() : "";
     if (query === "") {
@@ -528,45 +623,24 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       const query = req.query as { limit?: unknown; status?: unknown; cursor?: unknown };
       const status = statusFrom(query.status);
       const limit = limitFrom(query.limit);
-      const after = decodeCursor(query.cursor);
-      const page = store.listIdeasPage({
-        limit,
-        ...(status === undefined ? {} : { status }),
-        ...(after === undefined ? {} : { after }),
-      });
-      const last = page.items[page.items.length - 1];
-      return {
-        items: page.items,
-        next_cursor:
-          page.hasMore && last !== undefined
-            ? encodeCursor(last.created_at ?? "", last.id)
-            : null,
-      };
+      const cursor = cursorFrom(query.cursor);
+      const rows = service.listIdeas({ status, limit: limit + 1, cursor });
+      // The position is the idea's sort key: `updated_at` when it has one, else
+      // `created_at`. Naming it after `created_at` alone would resume a different
+      // order than the one a reader just saw.
+      return page(rows, limit, (idea) => ({
+        created_at: String(idea.updated_at ?? idea.created_at ?? ""),
+        id: idea.id,
+      }));
     } catch (error) {
       if (error instanceof InvalidQuery) {
         return reply.code(400).send(invalidQueryBody(error));
-      }
-      if (error instanceof InvalidCursor) {
-        return reply.code(400).send({
-          error: { code: "INVALID_CURSOR", message: error.message },
-        });
       }
       throw error;
     }
   });
 
-  app.post("/v1/fragments", async (req, reply) => {
-    let idem: { key: string; fingerprint: string } | null;
-    try {
-      idem = idempotencyFor(req.method, "/v1/fragments", req.body, req.headers["idempotency-key"]);
-    } catch (error) {
-      if (error instanceof InvalidIdempotencyKey) {
-        return reply.code(400).send({
-          error: { code: "INVALID_IDEMPOTENCY_KEY", message: error.message },
-        });
-      }
-      throw error;
-    }
+  app.post("/v1/fragments", { schema: { body: { type: "object", required: ["content"], properties: { kind: {}, content: { type: "string", minLength: 1 }, privacy: {} } } } }, async (req, reply) => {
     const body = req.body as
       | { kind?: unknown; content?: string; privacy?: string }
       | null;
@@ -591,32 +665,39 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       body.privacy === "team" || body.privacy === "public"
         ? body.privacy
         : "private";
-    if (idem !== null) {
-      const held = store.reserveIdempotency({
-        key: idem.key,
-        fingerprint: idem.fingerprint,
-        createdAt: new Date(now()).toISOString(),
-      });
-      if (held.outcome === "conflict") return conflictResponse(reply);
-      if (held.outcome === "in-flight") return inFlightResponse(reply);
-      if (held.outcome === "replayed") return replayResponse(reply, held);
+    const repeatedKey = repeatedIdempotencyKeyMessage(req.raw.headersDistinct);
+    if (repeatedKey !== null) {
+      return reply
+        .code(400)
+        .send({ error: { code: "INVALID_IDEMPOTENCY_KEY", message: repeatedKey } });
     }
-    let fragment: ReturnType<typeof service.capture>;
+    const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
+    const scoped = scopedKey(key, "POST /v1/fragments");
+    const fingerprint = fingerprintOf(body);
+    if (scoped !== null) {
+      const start = await beginIdempotent(store, scoped, fingerprint);
+      if (start.kind === "conflict") return reply.code(409).send(conflictBody(key!));
+      if (start.kind === "in-progress") return reply.code(409).send(inProgressBody());
+      if (start.kind === "replay") {
+        return reply
+          .code(start.status)
+          .header("idempotency-replayed", "true")
+          .send(JSON.parse(start.body) as unknown);
+      }
+    }
     try {
-      fragment = service.capture(body.content, { privacy, source: "api" });
+      const fragment = service.capture(body.content, { privacy, source: "api" });
+      if (scoped !== null) {
+        store.completeIdempotency(scoped, 201, JSON.stringify(fragment));
+      }
+      return reply.code(201).send(fragment);
     } catch (error) {
-      if (idem !== null) store.releaseIdempotency(idem.key, idem.fingerprint);
+      // A transient write failure must not hold the key: without this, a retry
+      // of the write that just failed waits out the 24-hour TTL and then gets
+      // `409 IDEMPOTENCY_IN_PROGRESS` (review on #421, finding 1).
+      if (scoped !== null) store.releaseIdempotency(scoped);
       throw error;
     }
-    if (idem !== null) {
-      store.completeIdempotency({
-        key: idem.key,
-        fingerprint: idem.fingerprint,
-        status: 201,
-        body: JSON.stringify(fragment),
-      });
-    }
-    return reply.code(201).send(fragment);
   });
 
   app.get("/v1/fragments/:id", async (req, reply) => {
@@ -630,18 +711,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return fragment;
   });
 
-  app.post("/v1/ideas", async (req, reply) => {
-    let idem: { key: string; fingerprint: string } | null;
-    try {
-      idem = idempotencyFor(req.method, "/v1/ideas", req.body, req.headers["idempotency-key"]);
-    } catch (error) {
-      if (error instanceof InvalidIdempotencyKey) {
-        return reply.code(400).send({
-          error: { code: "INVALID_IDEMPOTENCY_KEY", message: error.message },
-        });
-      }
-      throw error;
-    }
+  app.post("/v1/ideas", { schema: { body: { type: "object", required: ["fragment_id"], properties: { fragment_id: { type: "string", minLength: 1 }, vertical: {}, bsl: {} } } } }, async (req, reply) => {
     const body = req.body as
       | { fragment_id?: string; vertical?: string; bsl?: number }
       | null;
@@ -665,34 +735,37 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
     }
     const fragmentId = body.fragment_id;
-    if (idem !== null) {
-      const held = store.reserveIdempotency({
-        key: idem.key,
-        fingerprint: idem.fingerprint,
-        createdAt: new Date(now()).toISOString(),
-      });
-      if (held.outcome === "conflict") return conflictResponse(reply);
-      if (held.outcome === "in-flight") return inFlightResponse(reply);
-      if (held.outcome === "replayed") return replayResponse(reply, held);
+    const repeatedKey = repeatedIdempotencyKeyMessage(req.raw.headersDistinct);
+    if (repeatedKey !== null) {
+      return reply
+        .code(400)
+        .send({ error: { code: "INVALID_IDEMPOTENCY_KEY", message: repeatedKey } });
+    }
+    const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
+    const scoped = scopedKey(key, "POST /v1/ideas");
+    const fingerprint = fingerprintOf(body);
+    if (scoped !== null) {
+      const start = await beginIdempotent(store, scoped, fingerprint);
+      if (start.kind === "conflict") return reply.code(409).send(conflictBody(key!));
+      if (start.kind === "in-progress") return reply.code(409).send(inProgressBody());
+      if (start.kind === "replay") {
+        return reply
+          .code(start.status)
+          .header("idempotency-replayed", "true")
+          .send(JSON.parse(start.body) as unknown);
+      }
     }
     try {
       const result = await service.develop(fragmentId, {
         teamBsl: body.bsl,
       });
       const payload = { idea: result.idea, claims: result.claims, gates: result.gates };
-      if (idem !== null) {
-        store.completeIdempotency({
-          key: idem.key,
-          fingerprint: idem.fingerprint,
-          status: 201,
-          body: JSON.stringify(payload),
-        });
+      if (scoped !== null) {
+        store.completeIdempotency(scoped, 201, JSON.stringify(payload));
       }
       return reply.code(201).send(payload);
     } catch (error) {
-      // The reservation is released only after the failure is classified, so a
-      // corrected retry with the same key is a fresh attempt (4xx is not stored).
-      if (idem !== null) store.releaseIdempotency(idem.key, idem.fingerprint);
+      if (scoped !== null) store.releaseIdempotency(scoped);
       if (error instanceof BiosafetyError) {
         return reply.code(422).send({
           error: {
@@ -733,7 +806,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     };
   });
 
-  app.post("/v1/ideas/:id/constraints/answer", async (req, reply) => {
+  app.post("/v1/ideas/:id/constraints/answer", { schema: { body: { type: "object" } } }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = req.body as
       | { variable?: string; value?: unknown; confidence?: number }
@@ -760,7 +833,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     };
   });
 
-  app.post("/v1/ideas/:id/assumptions/:assumptionId/decide", async (req, reply) => {
+  app.post("/v1/ideas/:id/assumptions/:assumptionId/decide", { schema: { body: { type: "object" } } }, async (req, reply) => {
     const { id, assumptionId } = req.params as {
       id: string;
       assumptionId: string;
@@ -780,7 +853,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
-  app.post("/v1/ideas/:id/gates/:gateId/decide", async (req, reply) => {
+  app.post("/v1/ideas/:id/gates/:gateId/decide", { schema: { body: { type: "object" } } }, async (req, reply) => {
     const { id, gateId } = req.params as { id: string; gateId: string };
     const body = req.body as { status?: string; reason?: string } | null;
     const status = body?.status;
@@ -802,7 +875,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
-  app.post("/v1/ideas/:id/brief", async (req, reply) => {
+  app.post("/v1/ideas/:id/brief", { schema: { body: { type: ["object", "null"] } } }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const brief = await service.compileBrief(id);
     return reply.code(201).send(brief);
@@ -878,17 +951,65 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (error instanceof GateError) {
       return reply.code(409).send({ error: { code: error.code, message: error.message } });
     }
-    return reply
-      .code(500)
-      .send({
+    const classified = classifyError(error, handlerTimeout);
+    if (classified !== null) {
+      return reply.code(classified.status).send({
         error: {
-          code: "INTERNAL",
-          message: error instanceof Error ? error.message : String(error),
+          code: classified.code,
+          message: classified.message,
+          ...(classified.details === undefined ? {} : { details: classified.details }),
         },
       });
+    }
+    // A handler that threw a plain `Error` with a 4xx `statusCode` is making a
+    // deliberate refusal that no named branch above covers (#169 N1). Honouring
+    // its status and words is what `errors.ts` promises when it returns `null`;
+    // before this, the promise was documented and then rewritten to 500.
+    const status = (error as { statusCode?: unknown }).statusCode;
+    if (typeof status === "number" && status >= 400 && status < 500) {
+      const code = (error as { code?: unknown }).code;
+      const message = error instanceof Error ? error.message : "";
+      return reply.code(status).send({
+        error: {
+          code: typeof code === "string" && code !== "" ? code : "INVALID_INPUT",
+          message: message === "" ? "request not accepted" : message,
+        },
+      });
+    }
+    return reply.code(500).send({ error: { code: "INTERNAL", message: "internal error" } });
   });
 
   return app;
+}
+
+/**
+ * `#169` AC4: a deploy sends SIGTERM and expects the in-flight request to finish,
+ * then an orderly close. Without this the SQLite handle is dropped mid-write.
+ * Exported so the test can spawn a process that installs the same handlers the
+ * entry installs, rather than a copy of them.
+ */
+export function installShutdownHandlers(
+  app: FastifyInstance,
+  store: { close(): void },
+): void {
+  let closing = false;
+  const shutdown = (signal: string): void => {
+    if (closing) return;
+    closing = true;
+    console.error(`latent shutting down on ${signal}`);
+    void app
+      .close()
+      .then(() => {
+        store.close();
+        process.exit(0);
+      })
+      .catch((error: unknown) => {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exit(1);
+      });
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
 const isMain =
@@ -920,4 +1041,6 @@ if (isMain) {
       console.error(error instanceof Error ? error.message : String(error));
       process.exit(1);
     });
+
+  installShutdownHandlers(app, store);
 }

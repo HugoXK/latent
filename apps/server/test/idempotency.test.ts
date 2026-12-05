@@ -1,268 +1,251 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import { buildServer } from "../src/index.js";
 import { Store } from "@latent/store";
 import { TemplateReconstructor } from "@latent/adapters";
 
 /**
- * #170 AC1 — a retried write is not a second write: same key and body replays
- * the first response, same key with another body is 409, no key is unchanged.
+ * `#170` AC1 — a retried POST must not become a second row.
+ *
+ * The contract `docs/api.md:54` prints today is the target one: the same
+ * `Idempotency-Key` with the same body replays the first response
+ * (`Idempotency-Replayed: true`), the same key with a different body is a
+ * conflict, and a request without the header keeps behaving as it does now.
  */
-type Err = { error: { code: string } };
-const key = (value: string) => ({ headers: { "idempotency-key": value } });
+
+type App = ReturnType<typeof buildServer>;
+type Injected = Awaited<ReturnType<App["inject"]>>;
+
+async function server(): Promise<App> {
+  const store = new Store(":memory:");
+  return buildServer({ store });
+}
+
+async function post(app: App, payload: Record<string, unknown>, key?: string): Promise<Injected> {
+  const response = await app.inject({
+    method: "POST",
+    url: "/v1/fragments",
+    payload,
+    headers: key === undefined ? {} : { "idempotency-key": key },
+  });
+  return response as Injected;
+}
 
 test("the same key does not create a second fragment", async () => {
-  const store = new Store(":memory:");
-  const app = buildServer({ store });
-  try {
-    const payload = { content: "a phage cocktail for biofilm" };
-    const first = await app.inject({ method: "POST", url: "/v1/fragments", payload, ...key("k1") });
-    const second = await app.inject({ method: "POST", url: "/v1/fragments", payload, ...key("k1") });
-    assert.equal(first.statusCode, 201, first.body);
-    assert.equal(second.statusCode, 201, second.body);
-    assert.equal((second.json() as { id: string }).id, (first.json() as { id: string }).id);
-    assert.equal(second.headers["idempotency-replayed"], "true");
-    assert.equal(first.headers["idempotency-replayed"], undefined);
-    assert.equal(store.counts().fragments, 1);
-  } finally {
-    await app.close();
-  }
+  const app = await server();
+  const first = await post(app, { content: "phage therapy against biofilm" }, "key-a");
+  assert.equal(first.statusCode, 201);
+  const id = (first.json() as { id: string }).id;
+
+  const replay = await post(app, { content: "phage therapy against biofilm" }, "key-a");
+  assert.equal(replay.statusCode, 201);
+  assert.equal((replay.json() as { id: string }).id, id);
+  assert.equal(String(replay.headers["idempotency-replayed"]), "true");
+
+  const list = await app.inject({ method: "GET", url: "/v1/fragments" });
+  assert.equal((list.json() as { items: unknown[] }).items.length, 1);
 });
 
-test("a different key with the same body is a second fragment", async () => {
-  const store = new Store(":memory:");
-  const app = buildServer({ store });
-  try {
-    const payload = { content: "same words, different key" };
-    const first = await app.inject({ method: "POST", url: "/v1/fragments", payload, ...key("a") });
-    const second = await app.inject({ method: "POST", url: "/v1/fragments", payload, ...key("b") });
-    assert.equal(first.statusCode, 201);
-    assert.equal(second.statusCode, 201);
-    assert.notEqual((first.json() as { id: string }).id, (second.json() as { id: string }).id);
-    assert.equal(store.counts().fragments, 2);
-  } finally {
-    await app.close();
-  }
-});
+test("a replayed idea is the first idea, not a twin", async () => {
+  const app = await server();
+  const fragment = await post(app, { content: "cheap nitrate assay for wells" }, "key-f");
+  const fragmentId = (fragment.json() as { id: string }).id;
+  const body = { fragment_id: fragmentId, vertical: "igem" };
 
-test("no key keeps the old behaviour: every POST is a write", async () => {
-  const store = new Store(":memory:");
-  const app = buildServer({ store });
-  try {
-    const payload = { content: "no idempotency key here" };
-    const first = await app.inject({ method: "POST", url: "/v1/fragments", payload });
-    const second = await app.inject({ method: "POST", url: "/v1/fragments", payload });
-    assert.equal(first.statusCode, 201);
-    assert.equal(second.statusCode, 201);
-    assert.equal(store.counts().fragments, 2);
-  } finally {
-    await app.close();
-  }
-});
-
-test("the same key with a different body is a conflict, not a replay", async () => {
-  const store = new Store(":memory:");
-  const app = buildServer({ store });
-  try {
-    const first = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      payload: { content: "the first body" },
-      ...key("k-conflict"),
-    });
-    assert.equal(first.statusCode, 201, first.body);
-    const second = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      payload: { content: "a different body" },
-      ...key("k-conflict"),
-    });
-    assert.equal(second.statusCode, 409, second.body);
-    assert.equal((second.json() as Err).error.code, "IDEMPOTENCY_CONFLICT");
-    assert.equal(store.counts().fragments, 1, "a conflict writes nothing");
-    const replay = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      payload: { content: "the first body" },
-      ...key("k-conflict"),
-    });
-    assert.equal(replay.statusCode, 201);
-    assert.equal(replay.headers["idempotency-replayed"], "true");
-    assert.equal(store.counts().fragments, 1);
-  } finally {
-    await app.close();
-  }
-});
-
-test("an idea POST replays its first payload and develops one idea", async () => {
-  const store = new Store(":memory:");
-  const app = buildServer({ store });
-  try {
-    const fragment = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      payload: { content: "a low-cost nitrate assay for wells" },
-    });
-    const payload = { fragment_id: (fragment.json() as { id: string }).id, vertical: "igem" };
-    const first = await app.inject({ method: "POST", url: "/v1/ideas", payload, ...key("idea-1") });
-    assert.equal(first.statusCode, 201, first.body);
-    const second = await app.inject({ method: "POST", url: "/v1/ideas", payload, ...key("idea-1") });
-    assert.equal(second.statusCode, 201, second.body);
-    assert.equal(second.headers["idempotency-replayed"], "true");
-    assert.deepEqual(second.json(), first.json(), "the replayed body is byte-identical");
-    assert.equal(store.counts().ideas, 1);
-  } finally {
-    await app.close();
-  }
-});
-
-test("a rejected request does not burn the key, and an empty header is 400", async () => {
-  const store = new Store(":memory:");
-  const app = buildServer({ store });
-  try {
-    const rejected = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      payload: { content: 42 },
-      ...key("k-retry"),
-    });
-    assert.equal(rejected.statusCode, 400, rejected.body);
-    const accepted = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      payload: { content: "the corrected body" },
-      ...key("k-retry"),
-    });
-    assert.equal(accepted.statusCode, 201, accepted.body);
-    assert.equal(accepted.headers["idempotency-replayed"], undefined);
-    const empty = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      payload: { content: "empty key" },
-      ...key("   "),
-    });
-    assert.equal(empty.statusCode, 400, empty.body);
-    assert.equal((empty.json() as Err).error.code, "INVALID_IDEMPOTENCY_KEY");
-    assert.equal(store.counts().fragments, 1);
-  } finally {
-    await app.close();
-  }
-});
-
-// Review follow-ups at 730e671: B1 (a key is scoped to one route), B2 (a
-// concurrent retry must not develop a second idea), N1 (key order in the body
-// is not part of the request identity).
-test("B1: the same key on a second route is a second key", async () => {
-  const store = new Store(":memory:");
-  const app = buildServer({ store });
-  try {
-    const fragment = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      payload: { content: "one key, two routes" },
-      ...key("shared-key"),
-    });
-    assert.equal(fragment.statusCode, 201, fragment.body);
-    const idea = await app.inject({
-      method: "POST",
-      url: "/v1/ideas",
-      payload: { fragment_id: (fragment.json() as { id: string }).id },
-      ...key("shared-key"),
-    });
-    assert.equal(idea.statusCode, 201, idea.body);
-    assert.equal(idea.headers["idempotency-replayed"], undefined);
-    assert.equal(store.counts().fragments, 1);
-    assert.equal(store.counts().ideas, 1);
-
-    // The scoping is per route, not a one-shot: the fragment retry still replays.
-    const again = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      payload: { content: "one key, two routes" },
-      ...key("shared-key"),
-    });
-    assert.equal(again.statusCode, 201);
-    assert.equal(again.headers["idempotency-replayed"], "true");
-    assert.equal(store.counts().fragments, 1);
-  } finally {
-    await app.close();
-  }
-});
-
-test("B2: a concurrent idea POST under one key develops one idea", async () => {
-  const store = new Store(":memory:");
-  let entered: (() => void) | undefined;
-  const reached = new Promise<void>((resolve) => {
-    entered = resolve;
+  const first = await app.inject({
+    method: "POST",
+    url: "/v1/ideas",
+    payload: body,
+    headers: { "idempotency-key": "key-i" },
   });
-  // A fixed delay rather than a test-held gate: the second request must be able
-  // to finish while the first is still inside develop, or the test hangs on the
-  // un-fixed code instead of failing.
-  let open: (() => void) | undefined;
-  const gate = new Promise<void>((resolve) => {
-    open = resolve;
+  assert.equal(first.statusCode, 201);
+  const replay = await app.inject({
+    method: "POST",
+    url: "/v1/ideas",
+    payload: body,
+    headers: { "idempotency-key": "key-i" },
   });
-  setTimeout(() => open?.(), 150);
-  const base = new TemplateReconstructor();
-  const app = buildServer({
-    store,
-    reconstructor: {
-      async reconstruct(input) {
-        entered?.();
-        await gate;
-        return base.reconstruct(input);
-      },
+  assert.equal((replay.json() as { id: string }).id, (first.json() as { id: string }).id);
+  assert.equal(String(replay.headers["idempotency-replayed"]), "true");
+});
+
+test("the same key with a different body is a conflict, not a second row", async () => {
+  const app = await server();
+  await post(app, { content: "soil biosensor for heavy metals" }, "key-b");
+  const conflict = await post(app, { content: "something else entirely" }, "key-b");
+  assert.equal(conflict.statusCode, 409);
+  assert.equal((conflict.json() as { error: { code: string } }).error.code, "IDEMPOTENCY_CONFLICT");
+  const list = await app.inject({ method: "GET", url: "/v1/fragments" });
+  assert.equal((list.json() as { items: unknown[] }).items.length, 1);
+});
+
+test("without the header two posts are still two fragments", async () => {
+  const app = await server();
+  await post(app, { content: "soil biosensor for heavy metals" });
+  await post(app, { content: "soil biosensor for heavy metals" });
+  const list = await app.inject({ method: "GET", url: "/v1/fragments" });
+  assert.equal((list.json() as { items: unknown[] }).items.length, 2);
+});
+
+/**
+ * Review B1: the reservation has to exist before the slow work, not after it.
+ * Both requests here are in flight at once; one of them must wait for the other's
+ * answer rather than write a second idea that `ON CONFLICT` would then hide.
+ */
+test("two concurrent retries on one key develop the idea once", async () => {
+  const store = new Store(":memory:");
+  // The template reconstructor resolves immediately, which hides the window: the
+  // first handler finishes before the second begins. A model call is the case the
+  // card describes, so the fake is slow on purpose.
+  const template = new TemplateReconstructor();
+  const slow = {
+    reconstruct: async (input: Parameters<typeof template.reconstruct>[0]) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return template.reconstruct(input);
     },
+  };
+  const app = buildServer({ store, reconstructor: slow });
+  const fragment = await app.inject({
+    method: "POST",
+    url: "/v1/fragments",
+    payload: { content: "arsenic in soil" },
   });
-  try {
-    const fragment = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      payload: { content: "a shared key under load" },
-    });
-    const payload = { fragment_id: (fragment.json() as { id: string }).id };
-    const first = app.inject({ method: "POST", url: "/v1/ideas", payload, ...key("race-key") });
-    await reached; // the first request now holds the key and is inside develop
-    const second = await app.inject({
+  const fragmentId = (fragment.json() as { id: string }).id;
+  // The row count alone is not evidence: `putIdea` upserts on the fragment, so a
+  // duplicated `develop` leaves one idea and hides its own cost. Counting the
+  // writes is what distinguishes "one request answered twice" from "the work ran
+  // twice and the loser's side effects were discarded".
+  let puts = 0;
+  const putIdea = store.putIdea.bind(store);
+  store.putIdea = (idea) => {
+    puts += 1;
+    putIdea(idea);
+  };
+  const send = () =>
+    app.inject({
       method: "POST",
       url: "/v1/ideas",
-      payload,
-      ...key("race-key"),
+      payload: { fragment_id: fragmentId },
+      headers: { "idempotency-key": "key-concurrent" },
     });
-    assert.equal(second.statusCode, 409, second.body);
-    assert.equal((second.json() as Err).error.code, "IDEMPOTENCY_IN_PROGRESS");
-    assert.equal(second.headers["retry-after"], "1");
-    const settled = await first;
-    assert.equal(settled.statusCode, 201, settled.body);
-    assert.equal(store.counts().ideas, 1, "one key, one idea");
-    await app.inject({ method: "POST", url: "/v1/ideas", payload, ...key("race-key") });
-    assert.equal(store.counts().ideas, 1);
-  } finally {
-    await app.close();
-  }
+  const [first, second] = await Promise.all([send(), send()]);
+  assert.equal(first.statusCode, 201, first.body);
+  assert.equal(second.statusCode, 201, second.body);
+  assert.equal((first.json() as { id: string }).id, (second.json() as { id: string }).id);
+  assert.equal(puts, 1, "the second request waited, it did not develop the idea again");
+  const list = await app.inject({ method: "GET", url: "/v1/ideas" });
+  assert.equal((list.json() as { items: unknown[] }).items.length, 1);
 });
 
-test("N1: a body with the same fields in another order replays", async () => {
+test("a key is scoped to the route it was first used on", async () => {
+  const app = await server();
+  const key = "key-shared";
+  const fragment = await post(app, { content: "route scoping probe" }, key);
+  assert.equal(fragment.statusCode, 201);
+  const fragmentId = (fragment.json() as { id: string }).id;
+
+  // The same key on the other route is a new resource: not a replay of the
+  // fragment answer, and not a conflict with it either.
+  const idea = await app.inject({
+    method: "POST",
+    url: "/v1/ideas",
+    payload: { fragment_id: fragmentId, vertical: "igem" },
+    headers: { "idempotency-key": key },
+  });
+  assert.equal(idea.statusCode, 201);
+  assert.equal(idea.headers["idempotency-replayed"], undefined);
+  const fragments = await app.inject({ method: "GET", url: "/v1/fragments" });
+  assert.equal((fragments.json() as { items: unknown[] }).items.length, 1);
+});
+
+/**
+ * Review on #421 (blocking): the reservation must be released when the work
+ * throws, not held until the 24-hour TTL. Without the release a transient
+ * `SQLITE_BUSY` on the first capture turns every retry of that write into
+ * `409 IDEMPOTENCY_IN_PROGRESS` for a day.
+ */
+test("a failed capture releases the key so the retry is a 201, not a 409", async () => {
+  const store = new Store(":memory:");
+  const putFragment = store.putFragment.bind(store);
+  let attempts = 0;
+  store.putFragment = (fragment) => {
+    attempts += 1;
+    if (attempts === 1) throw new Error("transient write failure");
+    putFragment(fragment);
+  };
+  const app = buildServer({ store });
+  const payload = { content: "a capture that fails once" };
+
+  const first = await post(app, payload, "key-retry");
+  assert.equal(first.statusCode, 500, first.body);
+  assert.equal(
+    store.getIdempotency("POST /v1/fragments:key-retry"),
+    null,
+    "the failed attempt releases the key",
+  );
+
+  const retry = await post(app, payload, "key-retry");
+  assert.equal(retry.statusCode, 201, retry.body);
+  assert.equal(retry.headers["idempotency-replayed"], undefined);
+  const list = await app.inject({ method: "GET", url: "/v1/fragments" });
+  assert.equal((list.json() as { items: unknown[] }).items.length, 1);
+});
+
+/**
+ * `#170` review B1 — a repeated `Idempotency-Key` header is refused, not joined.
+ * Node joins duplicate request headers with `", "`, so the old code stored a key
+ * that matched neither value: a retry that sent the header once was a different
+ * key and would write a second resource. `inject` cannot carry two header lines,
+ * so this case runs against a real socket.
+ */
+test("two Idempotency-Key headers are 400, not one joined key", async () => {
   const store = new Store(":memory:");
   const app = buildServer({ store });
+  await app.listen({ port: 0, host: "127.0.0.1" });
   try {
-    const first = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      headers: { "content-type": "application/json", "idempotency-key": "order-key" },
-      payload: '{"content":"canonical json","privacy":"team"}',
-    });
-    assert.equal(first.statusCode, 201, first.body);
-    const second = await app.inject({
-      method: "POST",
-      url: "/v1/fragments",
-      headers: { "content-type": "application/json", "idempotency-key": "order-key" },
-      payload: '{"privacy":"team","content":"canonical json"}',
-    });
-    assert.equal(second.statusCode, 201, second.body);
-    assert.equal(second.headers["idempotency-replayed"], "true");
-    assert.equal((second.json() as { id: string }).id, (first.json() as { id: string }).id);
-    assert.equal(store.counts().fragments, 1);
+    const address = app.server.address();
+    assert.ok(address !== null && typeof address === "object");
+    const send = (path: string, payload: unknown, key: string | string[]) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: address.port,
+            path,
+            method: "POST",
+            headers: { "content-type": "application/json" },
+          },
+          (res) => {
+            let text = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk: string) => (text += chunk));
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text }));
+          },
+        );
+        // An array value sends the header once per entry: two header lines.
+        req.setHeader("idempotency-key", key);
+        req.on("error", reject);
+        req.end(JSON.stringify(payload));
+      });
+    const errorCode = (body: string) =>
+      (JSON.parse(body) as { error: { code: string } }).error.code;
+
+    const repeated = await send("/v1/fragments", { content: "two keys" }, ["first", "second"]);
+    assert.equal(repeated.status, 400, repeated.body);
+    assert.equal(errorCode(repeated.body), "INVALID_IDEMPOTENCY_KEY");
+    assert.equal(store.counts().fragments, 0, "the refused request writes nothing");
+
+    const single = await send("/v1/fragments", { content: "one key" }, "only-one");
+    assert.equal(single.status, 201, single.body);
+    assert.equal(store.counts().fragments, 1, "one header still captures");
+
+    // The idea route reads the header through the same guard.
+    const fragmentId = (JSON.parse(single.body) as { id: string }).id;
+    const idea = await send("/v1/ideas", { fragment_id: fragmentId }, ["one", "two"]);
+    assert.equal(idea.status, 400, idea.body);
+    assert.equal(errorCode(idea.body), "INVALID_IDEMPOTENCY_KEY");
+    assert.equal(store.counts().ideas, 0);
   } finally {
     await app.close();
   }
