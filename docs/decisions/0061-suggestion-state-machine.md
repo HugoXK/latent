@@ -133,6 +133,12 @@ the actor of a decision — so it carries a local shape rather than waiting.
   migration has run. After block 2 has been used, rollback also means dropping the
   `suggestions` table, which loses suggestions only.
 
+## Frozen path
+
+`#201` calls this a frozen path ("promotion/suggestion gate") while its risk line says
+T2; fail-closed that makes it T3, so a merge needs the normal PASS plus an Owner approval
+recorded on the pull request by the delegated Chief. Until it exists, the PR is draft.
+
 ## Reconsider when
 
 - **`#166` lands.** Replace the local `Principal` with the shared type and make

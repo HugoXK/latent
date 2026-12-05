@@ -46,6 +46,9 @@ export interface Suggestion {
   updated_at: string;
 }
 
+/** A row as storage hands it back: `status` is a raw string until it is checked. */
+export type StoredSuggestion = Omit<Suggestion, "status"> & { status: string };
+
 export interface SuggestionAuditEvent {
   type: SuggestionEventType;
   suggestion_id: string;
@@ -103,7 +106,7 @@ export interface SuggestionBookOptions {
   /** Injected for deterministic ids in tests; defaults to `newId("sug")`. */
   idFactory?: () => string;
   /** Rows restored from storage on a restart; seeding emits no audit event. */
-  initial?: readonly Suggestion[];
+  initial?: readonly StoredSuggestion[];
 }
 
 /**
@@ -122,8 +125,15 @@ export class SuggestionBook {
     this.#appendEvent = options.appendEvent;
     this.#now = options.now ?? (() => new Date());
     this.#idFactory = options.idFactory ?? (() => newId("sug"));
-    for (const suggestion of options.initial ?? []) {
-      this.#suggestions.set(suggestion.id, structuredClone(suggestion));
+    for (const row of options.initial ?? []) {
+      // Storage is untyped text: a row whose status is not one of the four is a
+      // corrupt table, not a suggestion we can honour.
+      const status = row.status as SuggestionStatus;
+      if (!(status in SUGGESTION_TRANSITIONS)) {
+        throw new SuggestionError("SUGGESTION_INVALID_TRANSITION", `stored status ${row.status}`);
+      }
+      const { edit_diff, ...rest } = row;
+      this.#suggestions.set(row.id, structuredClone(edit_diff ? { ...rest, status, edit_diff } : { ...rest, status }));
     }
   }
 

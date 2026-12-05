@@ -28,24 +28,17 @@ function book(): { book: SuggestionBook; events: SuggestionAuditEvent[] } {
 test("a book restored from storage lists its rows without re-emitting events", () => {
   // #201 R1 1: the server restarts with an empty book unless it is seeded.
   const stored: Suggestion = {
-    id: "sug_restored",
-    idea_id: "idea_arsenic",
-    kind: "hypothesis",
-    payload: { title: "restored" },
-    status: "accepted",
-    proposed_by: MODEL.id,
-    decided_by: HUMAN.id,
-    decided_at: NOW,
-    created_at: NOW,
-    updated_at: NOW,
+    id: "sug_restored", idea_id: "idea_arsenic", kind: "hypothesis",
+    payload: { title: "restored" }, status: "accepted", proposed_by: MODEL.id,
+    decided_by: HUMAN.id, decided_at: NOW, created_at: NOW, updated_at: NOW,
   };
   const events: SuggestionAuditEvent[] = [];
-  const restored = new SuggestionBook({
-    appendEvent: (event) => events.push(event),
-    initial: [stored],
-  });
+  const restored = new SuggestionBook({ appendEvent: (event) => events.push(event), initial: [stored] });
   assert.deepEqual(restored.list("idea_arsenic"), [stored]);
   assert.equal(events.length, 0);
+  // A status outside the four is a corrupt row, not a suggestion to honour.
+  const bogus = [{ ...stored, status: "bogus" }];
+  assert.throws(() => new SuggestionBook({ appendEvent: () => {}, initial: bogus }), SuggestionError);
 });
 
 function propose(target: SuggestionBook, payload: Record<string, unknown> = { title: "A cheaper arsenic sensor" }) {
