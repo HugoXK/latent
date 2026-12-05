@@ -698,44 +698,76 @@ export class Store {
   }
 
   /**
-   * Record the response for a key, and say what happened: `stored` when this
-   * call won, `replayed` when the same key/fingerprint was already there, and
-   * `conflict` when the key exists for a different request. The insert is
-   * `ON CONFLICT DO NOTHING` inside one transaction, so two racing requests
-   * cannot both believe they stored the first response.
+   * Take the key for this request *before* the write it protects. `reserved`
+   * means this call owns the key and must finish with `completeIdempotency` or
+   * `releaseIdempotency`; `replayed` carries the answer an earlier request
+   * stored; `conflict` means the key names a different request; `in-flight`
+   * means an identical request holds the key right now. Reserving first is what
+   * keeps a concurrent retry from running the side effect a second time —
+   * `ON CONFLICT DO NOTHING` alone only protects the recorded answer.
    */
-  recordIdempotency(input: {
+  reserveIdempotency(input: {
     key: string;
     fingerprint: string;
-    status: number;
-    body: string;
     createdAt: string;
-  }): { outcome: "stored" | "replayed" | "conflict"; status: number; body: string } {
+  }):
+    | { outcome: "reserved" }
+    | { outcome: "in-flight" }
+    | { outcome: "replayed"; status: number; body: string }
+    | { outcome: "conflict" } {
     return this.transaction(() => {
       const inserted = this.#db
         .prepare(
           `INSERT INTO idempotency_keys (key, fingerprint, status, body, created_at)
-           VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`,
+           VALUES (?, ?, 0, '', ?) ON CONFLICT(key) DO NOTHING`,
         )
-        .run(
-          input.key,
-          input.fingerprint,
-          input.status,
-          input.body,
-          input.createdAt,
-        ) as { changes: number };
+        .run(input.key, input.fingerprint, input.createdAt) as { changes: number };
+      if (inserted.changes > 0) return { outcome: "reserved" as const };
       const row = this.getIdempotency(input.key);
       if (row === null) {
         throw new IdempotencyError("idempotency row vanished after insert");
       }
-      if (inserted.changes > 0) {
-        return { outcome: "stored" as const, status: row.status, body: row.body };
-      }
       if (row.fingerprint !== input.fingerprint) {
-        return { outcome: "conflict" as const, status: row.status, body: row.body };
+        return { outcome: "conflict" as const };
       }
+      if (row.status === 0) return { outcome: "in-flight" as const };
       return { outcome: "replayed" as const, status: row.status, body: row.body };
     });
+  }
+
+  /**
+   * Turn a reservation into the stored answer. Only the holder of the pending
+   * row can do this, so the row's fingerprint is part of the WHERE clause.
+   */
+  completeIdempotency(input: {
+    key: string;
+    fingerprint: string;
+    status: number;
+    body: string;
+  }): void {
+    const updated = this.#db
+      .prepare(
+        `UPDATE idempotency_keys SET status = ?, body = ?
+         WHERE key = ? AND fingerprint = ? AND status = 0`,
+      )
+      .run(input.status, input.body, input.key, input.fingerprint) as {
+      changes: number;
+    };
+    if (updated.changes === 0) {
+      throw new IdempotencyError(`idempotency key was not reserved: ${input.key}`);
+    }
+  }
+
+  /**
+   * Give the key back when the request it was reserved for failed, so a
+   * corrected retry with the same key is a fresh attempt, not a stuck key.
+   */
+  releaseIdempotency(key: string, fingerprint: string): void {
+    this.#db
+      .prepare(
+        "DELETE FROM idempotency_keys WHERE key = ? AND fingerprint = ? AND status = 0",
+      )
+      .run(key, fingerprint);
   }
 
   // --- claims --------------------------------------------------------------
@@ -1832,9 +1864,12 @@ MIGRATIONS[MIGRATIONS.length] = JOBS_SCHEMA;
 /**
  * Idempotent writes (#170 AC1). One row per `Idempotency-Key`: the request
  * fingerprint it was first used for, and the response that first request
- * produced, so a retry replays bytes instead of writing again. `status` holds a
- * 2xx only — a refused request is not recorded, so a corrected retry with the
- * same key is a fresh attempt, not a conflict.
+ * produced, so a retry replays bytes instead of writing again. `status` is 0
+ * while the request that took the key is still running (`body` is then `''`),
+ * and the stored 2xx once it finished — a refused request is released, so a
+ * corrected retry with the same key is a fresh attempt, not a conflict. The
+ * `key` column holds the route-scoped key, so one string on two routes is two
+ * keys.
  *
  * Migration 9 -> 10.
  */

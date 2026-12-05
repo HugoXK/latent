@@ -37,10 +37,16 @@ nothing a second time.
 | No header | unchanged: every request writes |
 | Same key, same body | the first response, `Idempotency-Replayed: true` |
 | Same key, different body | `409 IDEMPOTENCY_CONFLICT`, nothing written |
+| Same key while the first request is still running | `409 IDEMPOTENCY_IN_PROGRESS` with `Retry-After: 1`, nothing written |
 | Header present but empty, longer than 255, or repeated | `400 INVALID_IDEMPOTENCY_KEY` |
 
 The key is scoped to one route: the same key on `/v1/fragments` and `/v1/ideas`
-are two different keys. A request that was refused (4xx) does not record the key,
+are two different keys. It is reserved before the write it protects, so a
+concurrent retry sees `409 IDEMPOTENCY_IN_PROGRESS` instead of running the write
+twice; the first request's answer is replayable once it finishes. The body is
+compared as canonical JSON — object keys sorted — so a client or proxy that
+re-serializes a retry with another field order is still the same request. A
+request that was refused (4xx) does not record the key,
 so a corrected retry with the same key is a fresh attempt rather than a conflict.
 Keys are not garbage-collected yet (`#170` non-goal; retention belongs with the
 outbox and audit cleanup, `#159`).

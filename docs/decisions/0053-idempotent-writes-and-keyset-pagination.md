@@ -24,15 +24,20 @@ can serve answered "yes" from a dead database.
 1. **The idempotency key is a row, and the row holds the response.** A new
    `idempotency_keys(key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, status
    INTEGER NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)` table is
-   migration 9 → 10. The fingerprint is `sha256(method + " " + route + "\n" +
-   JSON.stringify(body))`. The *first* request with a key runs the write and
-   stores its `2xx` status and exact response body; a retry with the same
-   fingerprint replays those bytes and writes nothing; the same key with another
-   fingerprint is `409 IDEMPOTENCY_CONFLICT` and writes nothing. A refused
-   (`4xx`) request does not record the key, so the corrected request is a fresh
-   attempt rather than a conflict with the mistake. The insert is
-   `ON CONFLICT DO NOTHING` inside one transaction, so two racing requests cannot
-   both claim to have stored the first response.
+   migration 9 → 10. The stored `key` is `route + ":" + header`, so one string
+   on `/v1/fragments` and `/v1/ideas` is two keys. The fingerprint is
+   `sha256(method + " " + route + "\n" + canonicalJson(body))`, where
+   `canonicalJson` sorts object keys: a re-serialized retry is the same request.
+   The *first* request with a key **reserves** the row (`status = 0`, empty body)
+   before it runs the write, then stores its `2xx` status and exact response
+   body; a retry with the same fingerprint replays those bytes and writes
+   nothing; a retry that arrives while the first request still holds the
+   reservation is `409 IDEMPOTENCY_IN_PROGRESS` with `Retry-After: 1`, writes
+   nothing and may be retried once the first answer is stored; the same key with
+   another fingerprint is `409 IDEMPOTENCY_CONFLICT` and writes nothing. The
+   insert is `ON CONFLICT DO NOTHING` inside one transaction, so exactly one
+   request holds a key, and a failed write releases the reservation, so a
+   refused (`4xx`) request does not record the key.
 2. **A list pages by keyset, not by offset.** A cursor is the base64url of
    `created_at,id`; the query returns rows strictly after that pair in
    `(created_at, id) DESC` order. A page boundary is therefore a position in a
@@ -54,6 +59,11 @@ can serve answered "yes" from a dead database.
   contract already published.
 - **Store the key and re-run the handler on replay.** A replayed `POST
   /v1/ideas` would develop a second idea with new ids — the opposite of a replay.
+- **Record the key only after the handler returns.** `ON CONFLICT DO NOTHING`
+  then protects the recorded answer, not the side effect: two concurrent
+  requests both pass the lookup and both develop an idea. The reservation
+  before the write is what closes that window; the rejected alternative is
+  what the first cut of this change did.
 - **Offset pagination.** Two inserts between pages shift every later page by two
   rows and silently drop rows; keyset has no such failure.
 - **A per-route rate budget, or a shared/distributed limiter.** Per route lets a
@@ -67,6 +77,9 @@ can serve answered "yes" from a dead database.
   audit cleanup (`#159`) and is a stated non-goal of `#170`.
 - A key is scoped to one route, so the same string on `/v1/fragments` and
   `/v1/ideas` are two keys; a conflict always refers to one route.
+- A key is held from reservation to completion, so a client that retries a slow
+  `POST /v1/ideas` before it finishes gets `409 IDEMPOTENCY_IN_PROGRESS` rather
+  than a duplicate idea; the retry succeeds once the first answer is stored.
 - Cursors are opaque by design; a client may not construct one.
 - The limiter is process-local: two processes in front of one database see two
   budgets.

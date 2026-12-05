@@ -164,10 +164,27 @@ function decodeCursor(raw: unknown): { createdAt: string; id: string } | undefin
   return { createdAt: decoded.slice(0, comma), id: decoded.slice(comma + 1) };
 }
 
+/**
+ * JSON with object keys sorted. A body `{"a":1,"b":2}` and `{"b":2,"a":1}` are
+ * the same request, and a client or proxy that re-serializes a retry must not
+ * turn it into a conflict. Arrays keep their order; JSON has no other ordering
+ * to normalize.
+ */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([name, item]) => `${JSON.stringify(name)}:${canonicalJson(item)}`);
+  return `{${entries.join(",")}}`;
+}
+
 /** The request identity a key is bound to: method, route and exact body. */
 function fingerprintOf(method: string, route: string, body: unknown): string {
   return createHash("sha256")
-    .update(`${method} ${route}\n${JSON.stringify(body ?? null)}`)
+    .update(`${method} ${route}\n${canonicalJson(body ?? null)}`)
     .digest("hex");
 }
 
@@ -289,7 +306,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const key = typeof raw === "string" ? raw.trim() : "";
     if (key === "") throw new InvalidIdempotencyKey();
     if (key.length > 255) throw new InvalidIdempotencyKey("Idempotency-Key is at most 255 characters");
-    return { key, fingerprint: fingerprintOf(method, route, body) };
+    // #170 review B1: the stored key is route-scoped, so the same string on
+    // `/v1/fragments` and `/v1/ideas` are two keys, as the docs promise.
+    return { key: `${route}:${key}`, fingerprint: fingerprintOf(method, route, body) };
   };
 
   const replayResponse = (
@@ -309,6 +328,20 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         message: "this Idempotency-Key was already used for a different request",
       },
     });
+
+  // #170 review B2: the key is reserved before the write it protects, so a
+  // retry that arrives while the first request is still developing gets a
+  // refusal it can retry, not a second idea.
+  const inFlightResponse = (reply: FastifyReply) =>
+    reply
+      .code(409)
+      .header("retry-after", "1")
+      .send({
+        error: {
+          code: "IDEMPOTENCY_IN_PROGRESS",
+          message: "an earlier request with this Idempotency-Key is still running",
+        },
+      });
 
   // #205 AC1: aggregates only — no fragment, claim or key ever reaches this
   // body, so the endpoint needs no auth. `onResponse` skips it: a scrape that
@@ -534,14 +567,6 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
       throw error;
     }
-    if (idem !== null) {
-      const prior = store.getIdempotency(idem.key);
-      if (prior !== null) {
-        return prior.fingerprint === idem.fingerprint
-          ? replayResponse(reply, prior)
-          : conflictResponse(reply);
-      }
-    }
     const body = req.body as
       | { kind?: unknown; content?: string; privacy?: string }
       | null;
@@ -566,17 +591,30 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       body.privacy === "team" || body.privacy === "public"
         ? body.privacy
         : "private";
-    const fragment = service.capture(body.content, { privacy, source: "api" });
     if (idem !== null) {
-      const recorded = store.recordIdempotency({
+      const held = store.reserveIdempotency({
+        key: idem.key,
+        fingerprint: idem.fingerprint,
+        createdAt: new Date(now()).toISOString(),
+      });
+      if (held.outcome === "conflict") return conflictResponse(reply);
+      if (held.outcome === "in-flight") return inFlightResponse(reply);
+      if (held.outcome === "replayed") return replayResponse(reply, held);
+    }
+    let fragment: ReturnType<typeof service.capture>;
+    try {
+      fragment = service.capture(body.content, { privacy, source: "api" });
+    } catch (error) {
+      if (idem !== null) store.releaseIdempotency(idem.key, idem.fingerprint);
+      throw error;
+    }
+    if (idem !== null) {
+      store.completeIdempotency({
         key: idem.key,
         fingerprint: idem.fingerprint,
         status: 201,
         body: JSON.stringify(fragment),
-        createdAt: new Date(now()).toISOString(),
       });
-      if (recorded.outcome === "conflict") return conflictResponse(reply);
-      if (recorded.outcome === "replayed") return replayResponse(reply, recorded);
     }
     return reply.code(201).send(fragment);
   });
@@ -604,14 +642,6 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
       throw error;
     }
-    if (idem !== null) {
-      const prior = store.getIdempotency(idem.key);
-      if (prior !== null) {
-        return prior.fingerprint === idem.fingerprint
-          ? replayResponse(reply, prior)
-          : conflictResponse(reply);
-      }
-    }
     const body = req.body as
       | { fragment_id?: string; vertical?: string; bsl?: number }
       | null;
@@ -635,24 +665,34 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
     }
     const fragmentId = body.fragment_id;
+    if (idem !== null) {
+      const held = store.reserveIdempotency({
+        key: idem.key,
+        fingerprint: idem.fingerprint,
+        createdAt: new Date(now()).toISOString(),
+      });
+      if (held.outcome === "conflict") return conflictResponse(reply);
+      if (held.outcome === "in-flight") return inFlightResponse(reply);
+      if (held.outcome === "replayed") return replayResponse(reply, held);
+    }
     try {
       const result = await service.develop(fragmentId, {
         teamBsl: body.bsl,
       });
       const payload = { idea: result.idea, claims: result.claims, gates: result.gates };
       if (idem !== null) {
-        const recorded = store.recordIdempotency({
+        store.completeIdempotency({
           key: idem.key,
           fingerprint: idem.fingerprint,
           status: 201,
           body: JSON.stringify(payload),
-          createdAt: new Date(now()).toISOString(),
         });
-        if (recorded.outcome === "conflict") return conflictResponse(reply);
-        if (recorded.outcome === "replayed") return replayResponse(reply, recorded);
       }
       return reply.code(201).send(payload);
     } catch (error) {
+      // The reservation is released only after the failure is classified, so a
+      // corrected retry with the same key is a fresh attempt (4xx is not stored).
+      if (idem !== null) store.releaseIdempotency(idem.key, idem.fingerprint);
       if (error instanceof BiosafetyError) {
         return reply.code(422).send({
           error: {
