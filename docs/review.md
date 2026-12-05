@@ -66,6 +66,14 @@ review with no `Diff review:` line, no command and no answer to the earlier
 `CHANGES_REQUESTED`, at 1330 lines. The gate had asked only "is there a PASS at
 the tip?" and answered correctly; the question was incomplete.
 
+The rule is forward-looking, and a merged verdict from before it does not satisfy
+it. Replaying the 20 merges that landed between `#377` and `#405` (`14:06Z`–`21:50Z`
+on 2026-12-04) through `verdict_quality_problems` flags 8 (`#369`, `#375`, `#377`,
+`#379`, `#380`, `#381`, `#385`, `#387`) and clears 12 — including both marker forms
+the same reviewer writes today (`Diff review:` with the references on the marker
+line, and the bare marker with the bullets under it). A PASS written from now on is
+expected to clear it; the eight are history, not a backlog to rewrite.
+
 ## Required checks
 
 | Context | Workflow | What it proves |
