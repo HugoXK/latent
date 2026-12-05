@@ -23,6 +23,7 @@ import type {
   MemoryRelation,
   Outcome,
   PageCursor,
+  Spec,
   UsageOutcome,
   UsageQuery,
   UsageRecord,
@@ -866,11 +867,108 @@ export class Store {
     return parse<Brief>(row);
   }
 
+  /**
+   * Append version `n+1` of this idea's brief and return the version number.
+   *
+   * The `briefs` row stays the current snapshot (`putBrief` above) so every
+   * existing reader is unchanged; the history is `brief_versions`, which no method
+   * updates. `#191` needs it because `putBrief` overwrote the previous brief with
+   * no way back, and the triggers refuse an `UPDATE` or `DELETE` even from SQL, so
+   * "append-only" is a property of the file and not a promise about our own code.
+   */
+  appendBriefVersion(brief: Brief): number {
+    assertValid("brief", brief);
+    const latest = this.#db
+      .prepare("SELECT COALESCE(MAX(version), 0) AS latest FROM brief_versions WHERE idea_id = ?")
+      .get(brief.idea_id) as { latest?: number } | undefined;
+    const version = (latest?.latest ?? 0) + 1;
+    this.#db
+      .prepare(
+        `INSERT INTO brief_versions (id, idea_id, version, body, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(`${brief.id}@${version}`, brief.idea_id, version, JSON.stringify(brief), new Date().toISOString());
+    return version;
+  }
+
+  getBriefVersions(ideaId: string): { version: number; at: string; brief: Brief }[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT version, body, created_at FROM brief_versions WHERE idea_id = ? ORDER BY version ASC",
+      )
+      .all(ideaId) as { version: number; body: string; created_at: string }[];
+    return rows.map((row) => ({
+      version: row.version,
+      at: row.created_at,
+      brief: JSON.parse(row.body) as Brief,
+    }));
+  }
+
+  getBriefVersion(ideaId: string, version: number): Brief | null {
+    const row = this.#db
+      .prepare("SELECT body FROM brief_versions WHERE idea_id = ? AND version = ?")
+      .get(ideaId, version) as { body?: string } | undefined;
+    return row?.body === undefined ? null : (JSON.parse(row.body) as Brief);
+  }
+
+  /**
+   * The latest appended version is the current document: an undo appends the
+   * restored body as a new version, so the `briefs` row an older compile wrote
+   * is no longer authoritative. A database migrated from before #191 has no
+   * history yet, so fall back to its current row.
+   */
   getBriefByIdea(ideaId: string): Brief | null {
+    const latest = this.#db
+      .prepare(
+        "SELECT body FROM brief_versions WHERE idea_id = ? ORDER BY version DESC LIMIT 1",
+      )
+      .get(ideaId) as { body?: string } | undefined;
+    if (latest?.body !== undefined) return JSON.parse(latest.body) as Brief;
     const row = this.#db
       .prepare("SELECT data FROM briefs WHERE idea_id = ? ORDER BY id DESC LIMIT 1")
       .get(ideaId) as Row | undefined;
     return parse<Brief>(row);
+  }
+
+  /** `#191` AC1/AC4: a spec compile is appended, same shape as the brief history. */
+  appendSpecVersion(spec: Spec): number {
+    assertValid("spec", spec);
+    let version = 0;
+    // `MAX(version)+1` and the insert are one `IMMEDIATE` transaction: two
+    // concurrent appenders must not read the same maximum and collide (#438).
+    this.#atomic(() => {
+      const latest = this.#db
+        .prepare("SELECT COALESCE(MAX(version), 0) AS latest FROM spec_versions WHERE idea_id = ?")
+        .get(spec.idea_id) as { latest?: number } | undefined;
+      version = (latest?.latest ?? 0) + 1;
+      this.#db
+        .prepare(
+          `INSERT INTO spec_versions (id, idea_id, version, body, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(`${spec.id}@${version}`, spec.idea_id, version, JSON.stringify(spec), new Date().toISOString());
+    });
+    return version;
+  }
+
+  getSpecVersions(ideaId: string): { version: number; at: string; spec: Spec }[] {
+    const rows = this.#db
+      .prepare(
+        "SELECT version, body, created_at FROM spec_versions WHERE idea_id = ? ORDER BY version ASC",
+      )
+      .all(ideaId) as { version: number; body: string; created_at: string }[];
+    return rows.map((row) => ({
+      version: row.version,
+      at: row.created_at,
+      spec: JSON.parse(row.body) as Spec,
+    }));
+  }
+
+  getSpecVersion(ideaId: string, version: number): Spec | null {
+    const row = this.#db
+      .prepare("SELECT body FROM spec_versions WHERE idea_id = ? AND version = ?")
+      .get(ideaId, version) as { body?: string } | undefined;
+    return row?.body === undefined ? null : (JSON.parse(row.body) as Spec);
   }
 
   // --- constraints ---------------------------------------------------------
@@ -1912,6 +2010,63 @@ MIGRATIONS[MIGRATIONS.length] = JOBS_SCHEMA;
  * already at version 9 applies this table instead of replaying jobs.
  */
 MIGRATIONS[MIGRATIONS.length] = IDEMPOTENCY_SCHEMA;
+
+/**
+ * `#191`, migration 10 -> 11: the brief and spec history.
+ *
+ * A brief was not reversible today (`putBrief` upserts one row per idea), so a
+ * recompile silently replaced what the user read. These tables keep every
+ * compiled version and `getBriefByIdea` reads the latest one. The triggers make
+ * "append-only" enforceable below this module: `UPDATE`, `DELETE` and a
+ * replace-by-conflict (`INSERT OR REPLACE` fires no delete trigger unless
+ * recursive triggers are on) all abort.
+ */
+const VERSION_HISTORY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS brief_versions (
+  id TEXT PRIMARY KEY,
+  idea_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_brief_versions_idea ON brief_versions(idea_id, version);
+CREATE TRIGGER IF NOT EXISTS brief_versions_no_update
+  BEFORE UPDATE ON brief_versions
+  BEGIN SELECT RAISE(ABORT, 'brief_versions is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS brief_versions_no_delete
+  BEFORE DELETE ON brief_versions
+  BEGIN SELECT RAISE(ABORT, 'brief_versions is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS brief_versions_no_replace
+  BEFORE INSERT ON brief_versions
+  WHEN EXISTS (
+    SELECT 1 FROM brief_versions
+    WHERE id = NEW.id OR (idea_id = NEW.idea_id AND version = NEW.version)
+  )
+  BEGIN SELECT RAISE(ABORT, 'brief_versions is append-only'); END;
+CREATE TABLE IF NOT EXISTS spec_versions (
+  id TEXT PRIMARY KEY,
+  idea_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_spec_versions_idea ON spec_versions(idea_id, version);
+CREATE TRIGGER IF NOT EXISTS spec_versions_no_update
+  BEFORE UPDATE ON spec_versions
+  BEGIN SELECT RAISE(ABORT, 'spec_versions is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS spec_versions_no_delete
+  BEFORE DELETE ON spec_versions
+  BEGIN SELECT RAISE(ABORT, 'spec_versions is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS spec_versions_no_replace
+  BEFORE INSERT ON spec_versions
+  WHEN EXISTS (
+    SELECT 1 FROM spec_versions
+    WHERE id = NEW.id OR (idea_id = NEW.idea_id AND version = NEW.version)
+  )
+  BEGIN SELECT RAISE(ABORT, 'spec_versions is append-only'); END;
+`;
+
+MIGRATIONS[MIGRATIONS.length] = VERSION_HISTORY_SCHEMA;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only

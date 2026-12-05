@@ -306,6 +306,12 @@ Emits a one-page brief or a spec. It runs four validators before writing:
 
 The output always ends with an explicit **"what we still don't know"** section.
 
+Every compile is appended to a version history (`brief_versions`, `spec_versions`)
+rather than replacing the previous document: the current row stays the fast read
+for every caller, and `latent brief undo <idea-id> [--to <version>]` appends a
+stored version as the new current one, so a recompile and its reversal are both
+recoverable and the history is append-only (SQL triggers refuse `UPDATE`/`DELETE`).
+
 ### Memory
 
 A versioned idea graph plus a taste model:
@@ -346,6 +352,7 @@ Canonical JSON Schema 2020-12 in [`../data/schemas/`](../data/schemas/):
 | `claim.schema.json` | `Claim` | `value`, `unit`, `conditions`, `status`, `confidence`, `sources[]` |
 | `gate.schema.json` | `Gate` | `criteria`, `falsifier`, `evidence[]`, `status`, `fallback` |
 | `brief.schema.json` | `Brief` | `one_liner`, `problem`, `approach`, `evidence`, `risks`, `unknowns` |
+| `spec.schema.json` | `Spec` | `assumptions[]`, `interfaces[]`, `data_contracts[]`, `tests[]`, `milestones[]`, `unknowns` |
 | `edge.schema.json` | `MemoryEdge` | `owner_id`, `from`, `to`, `relation`, `provenance`, `deleted_at` |
 | `replay-case.schema.json` | `ReplayCase` | `metadata`, `constraints`, `fragment`, `prior_art`, `expected_candidates`, `collisions`, `gate_labels`, `outcome` |
 
