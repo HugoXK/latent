@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildServer } from "../src/index.js";
 import { Store } from "@latent/store";
+import { TemplateReconstructor } from "@latent/adapters";
 
 /**
  * `#170` AC1 — a retried POST must not become a second row.
@@ -84,4 +85,54 @@ test("without the header two posts are still two fragments", async () => {
   await post(app, { content: "soil biosensor for heavy metals" });
   const list = await app.inject({ method: "GET", url: "/v1/fragments" });
   assert.equal((list.json() as { items: unknown[] }).items.length, 2);
+});
+
+/**
+ * Review B1: the reservation has to exist before the slow work, not after it.
+ * Both requests here are in flight at once; one of them must wait for the other's
+ * answer rather than write a second idea that `ON CONFLICT` would then hide.
+ */
+test("two concurrent retries on one key develop the idea once", async () => {
+  const store = new Store(":memory:");
+  // The template reconstructor resolves immediately, which hides the window: the
+  // first handler finishes before the second begins. A model call is the case the
+  // card describes, so the fake is slow on purpose.
+  const template = new TemplateReconstructor();
+  const slow = {
+    reconstruct: async (input: Parameters<typeof template.reconstruct>[0]) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return template.reconstruct(input);
+    },
+  };
+  const app = buildServer({ store, reconstructor: slow });
+  const fragment = await app.inject({
+    method: "POST",
+    url: "/v1/fragments",
+    payload: { content: "arsenic in soil" },
+  });
+  const fragmentId = (fragment.json() as { id: string }).id;
+  // The row count alone is not evidence: `putIdea` upserts on the fragment, so a
+  // duplicated `develop` leaves one idea and hides its own cost. Counting the
+  // writes is what distinguishes "one request answered twice" from "the work ran
+  // twice and the loser's side effects were discarded".
+  let puts = 0;
+  const putIdea = store.putIdea.bind(store);
+  store.putIdea = (idea) => {
+    puts += 1;
+    putIdea(idea);
+  };
+  const send = () =>
+    app.inject({
+      method: "POST",
+      url: "/v1/ideas",
+      payload: { fragment_id: fragmentId },
+      headers: { "idempotency-key": "key-concurrent" },
+    });
+  const [first, second] = await Promise.all([send(), send()]);
+  assert.equal(first.statusCode, 201, first.body);
+  assert.equal(second.statusCode, 201, second.body);
+  assert.equal((first.json() as { id: string }).id, (second.json() as { id: string }).id);
+  assert.equal(puts, 1, "the second request waited, it did not develop the idea again");
+  const list = await app.inject({ method: "GET", url: "/v1/ideas" });
+  assert.equal((list.json() as { items: unknown[] }).items.length, 1);
 });

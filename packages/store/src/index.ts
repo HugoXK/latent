@@ -669,10 +669,44 @@ export class Store {
   }
 
   /**
-   * First writer wins, and the loser reads the winner rather than overwriting it:
-   * a retry that arrives while the first request is still in flight must replay
-   * that request, never replace its answer (#170).
+   * Reserve the key **before** the work it guards. A row with `status: 0` means
+   * the first request is still running: a second request that finds it must wait
+   * for that answer instead of doing the same work twice (#170). Without the
+   * reservation, two concurrent retries both read `null`, both write an idea, and
+   * `ON CONFLICT DO NOTHING` then hides the loser's side effect while keeping the
+   * winner's record — the wrong half of each.
    */
+  reserveIdempotency(record: IdempotencyRecord): IdempotencyRecord {
+    this.#db
+      .prepare(
+        `INSERT INTO idempotency_keys (key, fingerprint, status, body, created_at)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`,
+      )
+      .run(record.key, record.fingerprint, record.status, record.body, record.created_at);
+    const stored = this.getIdempotency(record.key);
+    if (stored === null) {
+      throw storeCodeError("IDEMPOTENCY_NOT_STORED", "idempotency record vanished after insert");
+    }
+    return stored;
+  }
+
+  /** Turn a reservation into the response the caller is owed. */
+  completeIdempotency(key: string, status: number, body: string): void {
+    this.#db
+      .prepare("UPDATE idempotency_keys SET status = ?, body = ? WHERE key = ? AND status = 0")
+      .run(status, body, key);
+  }
+
+  /** Drop a key whose window has closed, so it cannot replay an answer forever. */
+  expireIdempotency(key: string): void {
+    this.#db.prepare("DELETE FROM idempotency_keys WHERE key = ?").run(key);
+  }
+
+  /** Drop a reservation whose work failed, so the caller's retry can own the key. */
+  releaseIdempotency(key: string): void {
+    this.#db.prepare("DELETE FROM idempotency_keys WHERE key = ? AND status = 0").run(key);
+  }
+
   rememberIdempotency(record: IdempotencyRecord): IdempotencyRecord {
     this.#db
       .prepare(

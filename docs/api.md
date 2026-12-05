@@ -23,6 +23,11 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   IDEMPOTENCY_CONFLICT`. A request without the header behaves as it always did.
   The key is the caller's; the server never generates one, and a key is scoped to
   the route it was first used on.
+  The key is reserved **before** the work starts, so a retry that arrives while the
+  first request is still running waits for that answer instead of doing the work a
+  second time; if the first request outlives five seconds the retry gets `409
+  IDEMPOTENCY_IN_PROGRESS`. A key replays for 24 hours, then its row is dropped and
+  the next retry starts a fresh request.
 - Pagination: `?limit=50&cursor=...`. `limit` is an integer from 1 to 200 (default
   50); `status` is one of the nine idea statuses. A present value outside those
   sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response

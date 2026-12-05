@@ -195,6 +195,78 @@ function idempotencyKeyFrom(headers: Record<string, unknown>): string | null {
   return typeof key === "string" && key.trim() !== "" ? key.trim() : null;
 }
 
+/**
+ * A key is reserved before the work it guards, not after (#170 review B1). The
+ * first caller inserts `status: 0` and owns the work; a caller that finds that
+ * reservation waits for the answer instead of running the same `develop` twice.
+ * `409 IDEMPOTENCY_IN_PROGRESS` is the last resort if the owner outlives the wait.
+ */
+const IDEMPOTENCY_WAIT_MS = 5_000;
+/** A key replays for a day, then its row is dropped and a retry starts over. */
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1_000;
+
+type IdempotencyStart =
+  | { kind: "proceed" }
+  | { kind: "replay"; status: number; body: string }
+  | { kind: "conflict" }
+  | { kind: "in-progress" };
+
+async function beginIdempotent(
+  store: Store,
+  key: string,
+  fingerprint: string,
+): Promise<IdempotencyStart> {
+  const reserve = () =>
+    store.reserveIdempotency({
+      key,
+      fingerprint,
+      status: 0,
+      body: "",
+      created_at: new Date().toISOString(),
+    });
+  let record = store.getIdempotency(key);
+  if (record === null) {
+    record = reserve();
+    if (record.fingerprint !== fingerprint) return { kind: "conflict" };
+    if (record.status !== 0) return { kind: "replay", status: record.status, body: record.body };
+    return { kind: "proceed" };
+  }
+  if (Date.parse(record.created_at) < Date.now() - IDEMPOTENCY_TTL_MS) {
+    store.expireIdempotency(key);
+    record = null;
+  }
+  if (record === null) {
+    const fresh = reserve();
+    if (fresh.fingerprint !== fingerprint) return { kind: "conflict" };
+    if (fresh.status !== 0) return { kind: "replay", status: fresh.status, body: fresh.body };
+    return { kind: "proceed" };
+  }
+  const deadline = Date.now() + IDEMPOTENCY_WAIT_MS;
+  while (record !== null && record.status === 0) {
+    if (Date.now() >= deadline) return { kind: "in-progress" };
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    record = store.getIdempotency(key);
+  }
+  if (record === null) {
+    // The owner released the key (its work failed): this caller may take it.
+    record = reserve();
+    if (record.fingerprint !== fingerprint) return { kind: "conflict" };
+    if (record.status !== 0) return { kind: "replay", status: record.status, body: record.body };
+    return { kind: "proceed" };
+  }
+  if (record.fingerprint !== fingerprint) return { kind: "conflict" };
+  return { kind: "replay", status: record.status, body: record.body };
+}
+
+function inProgressBody() {
+  return {
+    error: {
+      code: "IDEMPOTENCY_IN_PROGRESS",
+      message: "a request with this Idempotency-Key is still running; retry shortly",
+    },
+  };
+}
+
 function conflictBody(key: string) {
   return {
     error: {
@@ -524,24 +596,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
     const fingerprint = fingerprintOf(body);
     if (key !== null) {
-      const prior = store.getIdempotency(key);
-      if (prior !== null) {
-        if (prior.fingerprint !== fingerprint) return reply.code(409).send(conflictBody(key));
+      const start = await beginIdempotent(store, key, fingerprint);
+      if (start.kind === "conflict") return reply.code(409).send(conflictBody(key));
+      if (start.kind === "in-progress") return reply.code(409).send(inProgressBody());
+      if (start.kind === "replay") {
         return reply
-          .code(prior.status)
+          .code(start.status)
           .header("idempotency-replayed", "true")
-          .send(JSON.parse(prior.body) as unknown);
+          .send(JSON.parse(start.body) as unknown);
       }
     }
     const fragment = service.capture(body.content, { privacy, source: "api" });
     if (key !== null) {
-      store.rememberIdempotency({
-        key,
-        fingerprint,
-        status: 201,
-        body: JSON.stringify(fragment),
-        created_at: new Date().toISOString(),
-      });
+      store.completeIdempotency(key, 201, JSON.stringify(fragment));
     }
     return reply.code(201).send(fragment);
   });
@@ -584,13 +651,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
     const fingerprint = fingerprintOf(body);
     if (key !== null) {
-      const prior = store.getIdempotency(key);
-      if (prior !== null) {
-        if (prior.fingerprint !== fingerprint) return reply.code(409).send(conflictBody(key));
+      const start = await beginIdempotent(store, key, fingerprint);
+      if (start.kind === "conflict") return reply.code(409).send(conflictBody(key));
+      if (start.kind === "in-progress") return reply.code(409).send(inProgressBody());
+      if (start.kind === "replay") {
         return reply
-          .code(prior.status)
+          .code(start.status)
           .header("idempotency-replayed", "true")
-          .send(JSON.parse(prior.body) as unknown);
+          .send(JSON.parse(start.body) as unknown);
       }
     }
     try {
@@ -599,16 +667,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
       const payload = { idea: result.idea, claims: result.claims, gates: result.gates };
       if (key !== null) {
-        store.rememberIdempotency({
-          key,
-          fingerprint,
-          status: 201,
-          body: JSON.stringify(payload),
-          created_at: new Date().toISOString(),
-        });
+        store.completeIdempotency(key, 201, JSON.stringify(payload));
       }
       return reply.code(201).send(payload);
     } catch (error) {
+      if (key !== null) store.releaseIdempotency(key);
       if (error instanceof BiosafetyError) {
         return reply.code(422).send({
           error: {

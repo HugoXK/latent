@@ -30,8 +30,16 @@ The store could not answer either: nothing recorded a request key, and
    sent, keyed by the caller's `Idempotency-Key`, with a sha256 over the canonical
    body as the fingerprint. The same key and fingerprint replays it with
    `Idempotency-Replayed: true`; a different fingerprint is `409
-   IDEMPOTENCY_CONFLICT`; no header keeps the old behaviour. The first writer wins,
-   so an overlapping retry replays the original rather than overwriting it.
+   IDEMPOTENCY_CONFLICT`; no header keeps the old behaviour.
+
+   The key is **reserved before the work**, with `status: 0` and an empty body:
+   the first request owns the row, a concurrent one polls it until the owner fills
+   in the answer and then replays that answer, and work that throws deletes the
+   reservation so the next retry can own the key (`apps/server/src/index.ts:212`).
+   Reserving after the work — the first version of this change — let two
+   concurrent retries both read `null`, both run `develop`, and the loser's idea
+   survive beside the single stored row; the review on `#418` reproduced exactly
+   that. A key replays for 24 hours, then the row is dropped when next presented.
 2. **A cursor is a row, not an offset.** `next_cursor` is base64url of the last
    row's sort position and id; the store filters on
    `(position, id) < (cursor.position, cursor.id)` and orders by the same pair.
@@ -64,8 +72,10 @@ The store could not answer either: nothing recorded a request key, and
 - A retried write is safe; the caller sees the first response, not a second row.
 - A list is resumable without repeating or skipping, including while rows are
   deleted between pages.
-- `idempotency_keys` grows without bound today. The card sets no retention window;
-  a follow-up should, and `created_at` is there so it can.
+- `idempotency_keys` has a 24-hour read window, swept lazily: a key past the window
+  is deleted when it is next presented, so a key never presented again stays on
+  disk until a background sweep exists. The card set no window; this one is ours
+  and is written down here rather than left implicit.
 - The idea cursor is named after `created_at` but carries `updated_at`; `docs/api.md`
   says so.
 - A store that predates cursors still works: the application sorts and slices the
