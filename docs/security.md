@@ -35,7 +35,7 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
-| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only (`127.0.0.1`, `apps/server/src/index.ts:1239`) |
+| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only (`127.0.0.1`, `apps/server/src/index.ts:1081`) |
 | `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:284` and `packages/adapters/src/index.ts:309`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:177`) |
@@ -80,7 +80,7 @@ exist in this repository yet, whatever a README says.
 
 | T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
-| auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1239`) and checks no identity |
+| auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1081`) and checks no identity |
 | encryption | **I** — Information disclosure | not implemented; `planned #168`. No encryption code exists under `packages/**` or `apps/**` |
 | promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`isHard`, `packages/core/src/gates.ts:22`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
 | frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`. A change needs an ADR and owner approval |
@@ -89,7 +89,7 @@ exist in this repository yet, whatever a README says.
 
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
-| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1239`: the server binds `127.0.0.1` and serves one local store |
+| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1081`: the server binds `127.0.0.1` and serves one local store |
 | hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | not implemented (#164, #165, #168); nothing in `apps/server` reads a tenant or a caller identity |
 
 ## Abuse cases
