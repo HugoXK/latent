@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import re
 import sys
@@ -216,6 +217,23 @@ def write(root: Path, version: str, date: str) -> tuple[list[dict], list[Path]]:
     return fragments, changed
 
 
+def sha256sums(paths: list[Path]) -> str:
+    """`sha256sum` output for the release artifacts, sorted by file name.
+
+    Two-space separator and a bare basename: that is what `sha256sum -c` accepts,
+    and the release publishes the files under those names.
+    """
+    lines: list[str] = []
+    for path in sorted(paths, key=lambda item: item.name):
+        if not path.is_file():
+            raise ReleaseError(f"artifact is missing: {path}")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        lines.append(f"{digest}  {path.name}")
+    if not lines:
+        raise ReleaseError("no artifacts to sum: a release needs at least its archive")
+    return "\n".join(lines) + "\n"
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
@@ -226,6 +244,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--notes",
         action="store_true",
         help="print the CHANGELOG section for --version instead of folding",
+    )
+    parser.add_argument(
+        "--sha256sums",
+        nargs="+",
+        metavar="FILE",
+        help="print sha256sum -c lines for the release artifacts",
     )
     parser.add_argument(
         "--release-flags",
@@ -242,6 +266,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv or sys.argv[1:])
     if not VERSION_RE.match(args.version):
         raise ReleaseError(f"not a semantic version: {args.version}")
+    if args.sha256sums:
+        print(sha256sums([Path(item) for item in args.sha256sums]), end="")
+        return 0
     if args.release_flags:
         # One implementation of the publish rule; release.yml only consumes it.
         print(

@@ -61,8 +61,15 @@ version is a prerelease and stays valid. It then:
 3. creates a source archive `latent-0.3.0.tar.gz` from the verified main commit;
 4. attaches the GitHub release to the tag `sign-tag` already created and verified —
    it does not create the tag itself;
-5. uploads `sbom.json`, the source archive and `release-signing-key.asc`;
-6. records a build-provenance attestation for the source archive.
+5. refuses to continue if `sbom.py --verify` rejects `sbom.json` — every
+   component must carry the canonical npm purl, a hash from `pnpm-lock.yaml` and a
+   license from the installed `node_modules`, so the document that names the
+   dependencies is checked before it is attested;
+6. writes `SHA256SUMS` for the archive and the SBOM;
+7. uploads `sbom.json`, the source archive, `SHA256SUMS` and
+   `release-signing-key.asc`;
+8. records a build-provenance attestation for **both** the source archive and
+   `sbom.json`.
 
 The tag points at the commit whose CI run was verified at the start of the job, not
 at whatever `main` happens to be later.
@@ -82,6 +89,23 @@ Every release publishes two assets next to `sbom.json` and the source archive:
   the same job from `gpg --fingerprint --with-colons`.
 
 The private key never enters this repository, a branch or a workflow file.
+
+### Verify the artifacts
+
+```sh
+gh release download v0.3.0 -R HugoXK/latent \
+  --pattern 'latent-0.3.0.tar.gz' --pattern sbom.json --pattern SHA256SUMS
+sha256sum -c SHA256SUMS                       # both files match the manifest
+gh attestation verify latent-0.3.0.tar.gz -R HugoXK/latent
+gh attestation verify sbom.json -R HugoXK/latent
+python3 .github/scripts/sbom.py --verify sbom.json   # from the same tag
+```
+
+`sha256sum -c` proves the download is the file the manifest names; the attestation
+proves the file was built by this workflow from this repository; `--verify` proves
+the SBOM still satisfies the field rules. None of the three substitutes for
+another: a hash alone says nothing about who produced the file, and an attestation
+of a document with no hashes says nothing about what is inside it.
 
 A consumer authenticates the key before importing it:
 
@@ -157,6 +181,7 @@ changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal 
 | `package.json` version differs | The release PR did not merge the bump; fix it. |
 | `VERSION-INVALID` | The `version` input is not a semantic version (`MAJOR.MINOR.PATCH`, optionally `-prerelease`). The refusal happens in `verify`, before a key is imported or a tag exists, so nothing was signed and nothing was pushed; dispatch again with the fixed version. |
 | SBOM generation fails | Inspect `pnpm list --json` output; do not hand-write an SBOM. |
+| `sbom.py --verify` rejects the SBOM | The refusal names each component and the missing field. A component with no hash means the lockfile has no `integrity` for it (usually a workspace link or a dependency installed outside pnpm); a component with no license means `node_modules/<name>/package.json` has no `license`. Fix the input; do not delete the check. |
 | The release signing secret is absent | `sign-tag` refuses with `RELEASE_GPG_PRIVATE_KEY and RELEASE_GPG_FINGERPRINT are required`, so no release is published unsigned. Add the secret; do not fall back to `--target` |
 | `mode=publish` stops at `sign-tag` | Until `RELEASE_GPG_PRIVATE_KEY` and `RELEASE_GPG_FINGERPRINT` are provisioned, a re-run changes nothing: the job refuses before the tag exists, so it is not a transient failure and retrying cannot succeed. The provisioning owner is named in the release runbook: it is recorded with the #211 approval for the release-signing class, and no re-run can substitute for provisioning. |
 | The release PR leaves a fragment behind (same name, or a renamed copy) | CI fails: `test_release_fold_matches_base_fragments.py` detects the release PR by the `package.json` version bump, matches leftover fragments by name **and** by body, and names both. Publish also refuses on leftovers (`release.yml`), but that is the backstop, not the first signal. |
@@ -168,6 +193,11 @@ changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal 
   `test_release.py`. No network and no git.
 - `.github/scripts/sbom.py` — deterministic CycloneDX 1.5 from the pnpm list;
   tested in `test_sbom.py`. The root component is metadata, not a dependency.
+  `--verify sbom.json` is the gate the workflow runs before attesting: purl form,
+  one hash per component, one license per component, and no edge to a component
+  the document does not contain.
+- `.github/scripts/release.py --sha256sums FILE...` — the checksum manifest, in
+  `sha256sum -c` format; tested in `test_release_sums.py`.
 
 Both scripts are stdlib-only. The workflows themselves are exercised only on
 GitHub; the scripts are exercised in `gate-tests` and in `pnpm check`.
