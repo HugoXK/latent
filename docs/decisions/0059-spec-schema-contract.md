@@ -1,4 +1,4 @@
-# 0057 — A compiled spec is a validated contract, and history is append-only
+# 0059 — A compiled spec is a validated contract, and history is append-only
 
 - Status: accepted
 - Date: 2026-12-05
@@ -14,9 +14,12 @@ to read it — the CLI, the brief, a later evaluation — would be the one to fi
 A TypeScript type documents the shape for us; it checks nothing at runtime, and it
 cannot be handed to another tool as a contract.
 
-The brief had a second, separate problem. `putBrief` upserted one row per idea, so
-compiling the same idea twice replaced the document a person had just read. No
-version existed to compare against, and `undo` had nothing to undo to.
+The brief had a second, separate problem, and it is worth stating exactly because
+the first draft of this record got it wrong. `putBrief` upserted on `brief.id`, and
+`compileBrief` mints a fresh `brf_` id per compile, so every compile *added* a row
+while `getBriefByIdea` served `ORDER BY id DESC` — the newest id. A reader silently
+followed each recompile, the document they had just read had no address, and `undo`
+had nothing to undo to.
 
 ## Decision
 

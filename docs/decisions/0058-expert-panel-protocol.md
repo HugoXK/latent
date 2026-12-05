@@ -11,8 +11,8 @@ The v0.3 exit criterion is "experts agree", but the repository had four
 illustrative replay fixtures and no protocol, so the only measurable number was
 the harness agreeing with itself. `#192` asks for 20 de-identified cases, a
 reproducible blind protocol and a report with disagreement and a confidence
-interval. ADR 0057 is claimed in flight by `#438` (`#191`); this record
-takes 0058.
+interval. ADR 0057 was taken meanwhile by the local-transcription record, so the
+spec contract this record once deferred to is `0059`.
 
 Two facts constrain the decision. First, the replay suite already runs in one
 command: `latent eval replay --cases <dir>` walks the directory, refuses a
