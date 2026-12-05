@@ -392,6 +392,7 @@ latent brief undo <idea-id> [--to <version>]     # appends an earlier version; -
 latent spec <idea-id> [--format md|json]
 latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due
 latent followup list [--now <iso>] [--json]   # follow-ups whose due date has passed, oldest first
+latent report decisions [--json]   # total/parked/killed/briefed and the decided share, 3 decimals
 latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
@@ -510,6 +511,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent develop <fragment-id> --json` | `data: {id, status, hypotheses, assumptions, questions, blocking, first_question, gates}`, `--bsl <1-4>` sets the team level | — |
 | `latent followup add <idea-id> --due <iso> --note <text> --json` | `data: {id, idea_id, due_at, note, recorded_at}` | the same note for the same idea and due date is one row; a second call returns it |
 | `latent followup list [--now <iso>] --json` | `data: [{id, idea_id, due_at, note, recorded_at}]` | oldest due first; `--now` is the clock, so the boundary is exact |
+| `latent report decisions --json` | `data: {total, parked, killed, briefed, decided_share}` | `decided_share = (parked+killed)/total` to three decimals; an empty store is `0`, not `NaN` |
 | `latent confirm <idea-id> --all [--refute] --json` | `data: {id, assumptions}` | a human decision; the audit event records it |
 | `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"` | a human decision; `decided_by` is `human` |
 | `latent ask <idea-id> --json` | `data: {idea_id, ready, blocking, question, priors}`; `priors` is one `QuestionPrior` per vertical question (`id`, `variable`, `sample_count`, `source`, `options[].{value,label,prior,samples}`) | the prior is outcome-backed and global across ideas; an idea without a realised outcome is not evidence, and below five samples it stays uniform (`#28`) |

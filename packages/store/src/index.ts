@@ -818,6 +818,19 @@ export class Store {
    * always shown. A cursor is that same expression, so page two continues the
    * list a reader was looking at instead of re-sorting by a hidden column (#170).
    */
+  /**
+   * `#203` AC4: how many ideas sit in each status. The report divides by the
+   * sum, so `total` is the number of rows, not a hard-coded page size.
+   */
+  ideaStatusCounts(): Record<string, number> {
+    const rows = this.#db
+      .prepare("SELECT status, COUNT(*) AS n FROM ideas GROUP BY status")
+      .all() as unknown as Array<{ status: string; n: number }>;
+    const counts: Record<string, number> = {};
+    for (const row of rows) counts[row.status] = Number(row.n);
+    return counts;
+  }
+
   listIdeas(status?: IdeaStatus, cursor?: PageCursor, limit = 200): Idea[] {
     const created =
       "COALESCE(json_extract(data, '$.updated_at'), json_extract(data, '$.created_at'), '')";
