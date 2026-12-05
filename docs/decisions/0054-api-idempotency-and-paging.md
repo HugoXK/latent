@@ -37,7 +37,10 @@ The store could not answer either: nothing recorded a request key, and
    The key is **reserved before the work**, with `status: 0` and an empty body:
    the first request owns the row, a concurrent one polls it until the owner fills
    in the answer and then replays that answer, and work that throws deletes the
-   reservation so the next retry can own the key (`apps/server/src/index.ts:212`).
+   reservation so the next retry can own the key. Both write routes release in
+   their catch: `apps/server/src/index.ts:492` (fragments) and `:556` (ideas).
+   A `capture` that throws is covered too — the first version released only on
+   `develop`, and a retry of the failed write waited out the TTL for a `409`.
    Reserving after the work — the first version of this change — let two
    concurrent retries both read `null`, both run `develop`, and the loser's idea
    survive beside the single stored row; the review on `#418` reproduced exactly
@@ -58,6 +61,11 @@ The store could not answer either: nothing recorded a request key, and
    minute per address on `/healthz`, `/readyz`, `/`, `/ui*`, `/assets/*`, then
    `429 RATE_LIMITED` with `Retry-After`. `/v1/*` budgets belong to the principal
    in `#164`; a weaker policy here would have to be removed later.
+
+**Scope of this stack.** This ADR covers a two-PR stack. Decision 1 and its
+migration ship in stack 1/2 (`#421`); decisions 2, 4 and 5 — cursor paging,
+`/readyz` caching and the unauthenticated throttle — ship in stack 2/2 (`#422`).
+A reader of `#421` must not treat those three as implemented there.
 
 ## Alternatives
 
@@ -82,4 +90,19 @@ The store could not answer either: nothing recorded a request key, and
   says so.
 - A store that predates cursors still works: the application sorts and slices the
   rows it gets, so a port cannot leak a whole table by ignoring a parameter.
+- The in-process race is closed by the synchronous `getIdempotency` → `reserve`
+  pair with no `await` between them (`apps/server/src/index.ts:184-186`), not by
+  `ON CONFLICT DO NOTHING`: two server processes on one SQLite file would both
+  take that branch and run the work. One process per database file is the
+  assumption today; a multi-process deployment needs a real lock or an owner
+  column.
+- A process killed between reserve and complete (a crash, not a throw) leaves
+  `status: 0` until the 24-hour window: a fresh key recovers, the same key does
+  not. The throw path releases; a crash path would need a takeover rule.
+- The stored response is a second copy of the fragment text, and
+  `idempotency_keys` is not covered by `docs/security.md`'s "deleting a fragment
+  deletes it and its derived rows". A replay after `latent delete` therefore
+  returns the stored `201` with an id whose `GET /v1/fragments/:id` then answers
+  `404`. That is the answer the caller already received, aged out by the same
+  24-hour window; it is named here rather than left implicit.
 - Rollback: drop `idempotency_keys` and the route hooks; the table is additive.

@@ -612,11 +612,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           .send(JSON.parse(start.body) as unknown);
       }
     }
-    const fragment = service.capture(body.content, { privacy, source: "api" });
-    if (scoped !== null) {
-      store.completeIdempotency(scoped, 201, JSON.stringify(fragment));
+    try {
+      const fragment = service.capture(body.content, { privacy, source: "api" });
+      if (scoped !== null) {
+        store.completeIdempotency(scoped, 201, JSON.stringify(fragment));
+      }
+      return reply.code(201).send(fragment);
+    } catch (error) {
+      // A transient write failure must not hold the key: without this, a retry
+      // of the write that just failed waits out the 24-hour TTL and then gets
+      // `409 IDEMPOTENCY_IN_PROGRESS` (review on #421, finding 1).
+      if (scoped !== null) store.releaseIdempotency(scoped);
+      throw error;
     }
-    return reply.code(201).send(fragment);
   });
 
   app.get("/v1/fragments/:id", async (req, reply) => {
