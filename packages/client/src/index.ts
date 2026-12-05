@@ -151,6 +151,12 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "compileBrief", method: "post", path: "/v1/ideas/{id}/brief" },
   { operationId: "getBrief", method: "get", path: "/v1/ideas/{id}/brief" },
   { operationId: "searchRetrieval", method: "post", path: "/v1/retrieval/search" },
+  // #201: a model proposes, a human decides; these are listed so the parity test
+  // fails if the routes and the client manifest drift apart.
+  { operationId: "listSuggestions", method: "get", path: "/v1/ideas/{id}/suggestions" },
+  { operationId: "proposeSuggestion", method: "post", path: "/v1/ideas/{id}/suggestions" },
+  { operationId: "decideSuggestion", method: "post", path: "/v1/suggestions/{id}/decide" },
+  { operationId: "editSuggestion", method: "post", path: "/v1/suggestions/{id}/edit" },
 ];
 
 /**
