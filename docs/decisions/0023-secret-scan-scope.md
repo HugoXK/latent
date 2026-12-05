@@ -1,20 +1,6 @@
 # 0023 — Secret scanning covers live branches and tags, not closed-PR heads
 
-- Status: accepted, approval deviation recorded — the T3 gate is kept; the merge
-  went through without an owner approval line in the record. T3: the surface was
-  ruled T3 by Chief in #100 comment `7251672880` (2026-11-29T06:08:30Z, relayed by
-  Fledge Lead) because the diff touches `.github/workflows/security.yml`,
-  `.github/scripts/secret-scan-selftest.sh`, `SECURITY.md` and this ADR. The
-  narrowed acceptance is approved in #100 comment `7251548665`
-  (2026-11-29T05:56:22Z), which adopts Security's position in comment `7251544242`
-  (2026-11-29T05:55:55Z, "Security position on the narrowed acceptance — accept,
-  with three conditions"). #100 comment `7251777120` (2026-11-29T06:18:40Z — no
-  merge, no signature) parked the merge, and it merged anyway as
-  `094ceda1df16c6ce916c3a9a60b3e92d543bd750` at 2026-11-29T07:44:17Z with no
-  approval statement before it in the record; #211 carries that deviation and the
-  ratify-or-revert question. The change strictly tightens detection — the exemption
-  is removed and the selftest now fails if one is re-added — which is why Security
-  accepted it.
+- Status: accepted
 - Date: 2026-11-29
 - Owner: HugoXK
 - Issue: #100
@@ -45,6 +31,28 @@ deletion can change.
    replay-fixture path to be found, so an exemption for that path fails the build.
 5. **No frozen path is touched** — the Tier section below states why the T3
    approval comes from the surface ruling and not from a frozen path.
+
+## Owner approval
+
+- **Merged sha:** `094ceda1df16c6ce916c3a9a60b3e92d543bd750` — the `#145` squash
+  into `216fd3a7e` at 2026-11-29T07:44:17Z.
+- **Record:** #211 comment `7409914499` at 2026-12-04T11:16Z — the Owner chose
+  **ratify** over revert; the merged tree stands unchanged.
+- **Scope:** the approval covers the seven-file diff of `#145` only
+  (`.gitleaks.toml`, `.github/scripts/secret-scan-selftest.sh`,
+  `.github/workflows/security.yml`, `SECURITY.md`, `docs/security.md`, this ADR,
+  `changelog.d/100.security.md`). It is not a precedent for any other T3 merge: a
+  T3 change still needs its own approval line before it merges.
+
+The merge itself carried no owner approval line: the surface was ruled T3 by
+Chief in #100 comment `7251672880` (2026-11-29T06:08:30Z); the narrowed
+acceptance was approved in #100 comment `7251548665` (2026-11-29T05:56:22Z,
+adopting Security's position in `7251544242`, 05:55:55Z); and #100 comment
+`7251777120` (06:18:40Z — no merge, no signature) parked the merge on that
+tier's approval step, which had not happened when the merge landed at 07:44:17Z.
+#211 carried that deviation; the ruling above repairs the record, and the change
+strictly tightens detection — the exemption is removed and the selftest now
+fails if one is re-added — which is why Security accepted it.
 
 ## Residual
 
