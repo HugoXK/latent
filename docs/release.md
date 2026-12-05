@@ -68,8 +68,8 @@ version is a prerelease and stays valid. It then:
 6. writes `SHA256SUMS` for the archive and the SBOM;
 7. uploads `sbom.json`, the source archive, `SHA256SUMS` and
    `release-signing-key.asc`;
-8. records a build-provenance attestation for **both** the source archive and
-   `sbom.json`.
+8. records a build-provenance attestation for all three published files: the
+   source archive, `sbom.json` and `SHA256SUMS`.
 
 The tag points at the commit whose CI run was verified at the start of the job, not
 at whatever `main` happens to be later.
@@ -98,6 +98,7 @@ gh release download v0.3.0 -R HugoXK/latent \
 sha256sum -c SHA256SUMS                       # both files match the manifest
 gh attestation verify latent-0.3.0.tar.gz -R HugoXK/latent
 gh attestation verify sbom.json -R HugoXK/latent
+gh attestation verify SHA256SUMS -R HugoXK/latent
 python3 .github/scripts/sbom.py --verify sbom.json   # from the same tag
 ```
 
@@ -199,8 +200,8 @@ changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal 
   proves the lockfile's `integrity`, not the installed bytes; a missing upstream
   license stays `NOASSERTION`; a name without one lockfile version is omitted.
 - `.github/scripts/release.py --sha256sums FILE...` — the checksum manifest, in
-  `sha256sum -c` format; tested in `test_release_sums.py`; not attested itself,
-  because it is derivable from the two attested subjects.
+  `sha256sum -c` format; tested in `test_release_sums.py`; attested with the
+  archive and the SBOM, so a manifest carries its own provenance.
 
 Both scripts are stdlib-only. The workflows themselves are exercised only on
 GitHub; the scripts are exercised in `gate-tests` and in `pnpm check`.
