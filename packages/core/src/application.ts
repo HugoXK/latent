@@ -21,6 +21,8 @@ import { validateLedger } from "./ledger.js";
 import { decideGate as applyGateDecision } from "./gates.js";
 import { newId } from "./ids.js";
 import { developEdges } from "./memory.js";
+import { observationsFromOutcomes, questionPriors } from "./priors.js";
+import type { QuestionPrior } from "./priors.js";
 import type { Reconstructor } from "./ports.js";
 import { transition } from "./state.js";
 import type {
@@ -32,6 +34,7 @@ import type {
   Idea,
   IdeaStatus,
   MemoryEdge,
+  Outcome,
   Privacy,
 } from "./types.js";
 import type { VerticalPack } from "./vertical.js";
@@ -55,6 +58,8 @@ export interface ApplicationStore {
   getBriefByIdea(ideaId: string): Brief | null;
   putConstraintState(ideaId: string, state: ConstraintState): void;
   getConstraintState(ideaId: string): ConstraintState | null;
+  /** Every outcome, for the cross-idea prior; ordered by (idea_id, decided_at). */
+  listOutcomes(): Outcome[];
   putEdge(edge: MemoryEdge): void;
   appendEvent(type: string, subject: string, data?: unknown, at?: string): string;
   /**
@@ -174,6 +179,12 @@ export interface ConstraintView {
    * defined as the askable-and-unanswered count.
    */
   questions: QuestionDefinition[];
+  /**
+   * Outcome-backed priors, one per vertical question. Global across ideas, not
+   * this idea's own history: an idea with no realised outcome is not evidence.
+   * Attached to the view only; question selection keeps its declared priors.
+   */
+  priors: QuestionPrior[];
 }
 
 export interface IdeaView {
@@ -712,6 +723,18 @@ export function createApplication(options: ApplicationOptions): Application {
       const blocking = blockingQuestions(state, vertical.questions).map(
         (q) => q.variable,
       );
+      // An outcome without a realised result is not evidence: it has not
+      // happened yet, so it must not shift a prior.
+      const outcomes = store.listOutcomes().filter(
+        (outcome): outcome is Outcome & { realised_success: boolean } =>
+          typeof outcome.realised_success === "boolean",
+      );
+      const states = new Map<string, ConstraintState>();
+      for (const outcome of outcomes) {
+        if (states.has(outcome.idea_id)) continue;
+        const answered = store.getConstraintState(outcome.idea_id);
+        if (answered) states.set(outcome.idea_id, answered);
+      }
       return {
         idea_id: idea.id,
         state,
@@ -719,6 +742,10 @@ export function createApplication(options: ApplicationOptions): Application {
         blocking,
         question: selectNextQuestion(state, vertical.questions),
         questions: vertical.questions,
+        priors: questionPriors(
+          vertical.questions,
+          observationsFromOutcomes(outcomes, states, vertical.questions),
+        ),
       };
     },
 
