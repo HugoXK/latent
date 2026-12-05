@@ -1766,8 +1766,6 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 MIGRATIONS[MIGRATIONS.length] = OUTCOMES_SCHEMA;
 const IDEA_VERSIONS_MIGRATION = MIGRATIONS.length - 1;
 
-MIGRATIONS[MIGRATIONS.length] = IDEMPOTENCY_SCHEMA;
-
 /**
  * The job state machine (#184). `key` is the idempotency key scoped to `kind`:
  * submitting the same `(kind, key)` twice returns the row that already exists
@@ -1795,6 +1793,12 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, updated_at);
 `;
 
 MIGRATIONS[MIGRATIONS.length] = JOBS_SCHEMA;
+
+/**
+ * `#170`, migration 9 -> 10: appended after `#184`'s jobs migration so a database
+ * already at version 9 applies this table instead of replaying jobs.
+ */
+MIGRATIONS[MIGRATIONS.length] = IDEMPOTENCY_SCHEMA;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only
