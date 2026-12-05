@@ -416,6 +416,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // it and persists what it decided. Each audit event is written through the
   // store, so "who accepted this" is answerable from `events` alone.
   const suggestions = new SuggestionBook({
+    initial: store.listSuggestions(), // #201 R1 1: a restart reads its rows back.
     appendEvent: (event) => {
       store.appendEvent(
         event.type,
@@ -440,7 +441,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       proposed_by: suggestion.proposed_by,
       decided_by: suggestion.decided_by,
       decided_at: suggestion.decided_at,
-      edit_diff: suggestion.edit_diff ?? null,
+      ...(suggestion.edit_diff ? { edit_diff: suggestion.edit_diff } : {}),
       created_at: suggestion.created_at,
       updated_at: suggestion.updated_at,
     });

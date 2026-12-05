@@ -22,6 +22,22 @@ async function propose(app: ReturnType<typeof buildServer>) {
   return (res.json() as { suggestion: { id: string } }).suggestion;
 }
 
+test("a restarted server still lists the suggestions it stored", async () => {
+  const store = new Store(":memory:");
+  const first = buildServer({ store });
+  const suggestion = await propose(first);
+  await first.close();
+  const second = buildServer({ store });
+  try {
+    const res = await second.inject({ method: "GET", url: "/v1/ideas/idea_arsenic/suggestions" });
+    const listed = (res.json() as { suggestions: Array<{ id: string }> }).suggestions;
+    assert.deepEqual(listed.map((row) => row.id), [suggestion.id]);
+  } finally {
+    await second.close();
+    store.close();
+  }
+});
+
 test("a model proposes over HTTP and the row is stored", async () => {
   const store = new Store(":memory:");
   const app = buildServer({ store });
