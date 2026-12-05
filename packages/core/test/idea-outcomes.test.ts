@@ -61,14 +61,14 @@ function setup(status: IdeaStatus = "developed") {
   return { store, app, row };
 }
 
-test("park then revive returns to the previous state", () => {
-  const { store, app } = setup("developed");
-  app.parkIdea("idea_outcome1", { reason: "no budget this quarter", principal: HUMAN });
-  assert.equal(store.getIdea("idea_outcome1")?.status, "parked");
-  app.reviveIdea("idea_outcome1", { principal: HUMAN });
-  assert.equal(store.getIdea("idea_outcome1")?.status, "developed");
-  app.parkIdea("idea_outcome1", { reason: "again", principal: HUMAN });
-  assert.equal(store.getIdea("idea_outcome1")?.status, "parked");
+test("park then revive returns to the previous state, from every parkable state", () => {
+  for (const status of ["developed", "incubating", "verifying", "viable"] as const) {
+    const { store, app } = setup(status);
+    app.parkIdea("idea_outcome1", { reason: "no budget this quarter", principal: HUMAN });
+    assert.equal(store.getIdea("idea_outcome1")?.status, "parked");
+    app.reviveIdea("idea_outcome1", { principal: HUMAN });
+    assert.equal(store.getIdea("idea_outcome1")?.status, status);
+  }
 });
 
 test("a killed idea cannot be parked or revived", () => {

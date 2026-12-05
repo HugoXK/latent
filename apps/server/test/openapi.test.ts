@@ -160,10 +160,8 @@ test("the OpenAPI 3.1 spec matches the Fastify routes", async () => {
             undefined,
             `${method} ${path} must not document 401 until the server can return it (#164)`,
           );
-          // #201 is the first route that returns 403: a model principal asking
-          // to accept or reject gets `HUMAN_REQUIRED`, and that is enforced in
-          // core, not advertised ahead of the code. 401 stays forbidden until the
-          // server authenticates anyone (#164).
+          // #201 is the first route that returns 403: a model asking to accept
+          // gets `HUMAN_REQUIRED`, enforced in core. 401 stays forbidden (#164).
           if (operation.responses?.["403"] !== undefined) {
             assert.ok(
               path.startsWith("/v1/suggestions/"),

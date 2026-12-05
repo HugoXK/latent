@@ -28,14 +28,11 @@ test("a restarted server still lists the suggestions it stored", async () => {
   const suggestion = await propose(first);
   await first.close();
   const second = buildServer({ store });
-  try {
-    const res = await second.inject({ method: "GET", url: "/v1/ideas/idea_arsenic/suggestions" });
-    const listed = (res.json() as { suggestions: Array<{ id: string }> }).suggestions;
-    assert.deepEqual(listed.map((row) => row.id), [suggestion.id]);
-  } finally {
-    await second.close();
-    store.close();
-  }
+  const res = await second.inject({ method: "GET", url: "/v1/ideas/idea_arsenic/suggestions" });
+  const { suggestions } = res.json() as { suggestions: Array<{ id: string }> };
+  assert.deepEqual(suggestions.map((row) => row.id), [suggestion.id]);
+  await second.close();
+  store.close();
 });
 
 test("a model proposes over HTTP and the row is stored", async () => {
