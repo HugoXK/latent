@@ -8,7 +8,7 @@ import { newId } from "./ids.js";
  *
  * `Principal` is declared here because `#166` (the API's principal model) is not
  * merged yet; it is the same shape, and this local declaration collapses into
- * that one when it lands. See `docs/decisions/0059-suggestion-state-machine.md`.
+ * that one when it lands. See `docs/decisions/0060-suggestion-state-machine.md`.
  */
 export interface Principal {
   id: string;
@@ -255,6 +255,8 @@ export class SuggestionBook {
     }
     const at = this.#at();
     suggestion.payload = structuredClone(payload);
+    // The row keeps the latest diff; the event log keeps every edit, and that is
+    // where history is read from. Dropping the earlier diffs here is deliberate.
     suggestion.edit_diff = diff;
     suggestion.updated_at = at;
     this.#emit("suggestion.edited", suggestion, principal, at, diff);

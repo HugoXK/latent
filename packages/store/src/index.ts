@@ -2109,8 +2109,6 @@ CREATE INDEX IF NOT EXISTS idx_suggestions_idea ON suggestions(idea_id, created_
 CREATE INDEX IF NOT EXISTS idx_suggestions_status ON suggestions(status, updated_at);
 `;
 
-MIGRATIONS[MIGRATIONS.length] = SUGGESTIONS_SCHEMA;
-
 /**
  * `#170`, migration 9 -> 10: appended after `#184`'s jobs migration so a database
  * already at version 9 applies this table instead of replaying jobs.
@@ -2173,6 +2171,15 @@ CREATE TRIGGER IF NOT EXISTS spec_versions_no_replace
 `;
 
 MIGRATIONS[MIGRATIONS.length] = VERSION_HISTORY_SCHEMA;
+
+/**
+ * `#201`, appended last so a database already at the previous version applies
+ * this table instead of replaying the migrations it already ran. A migration is
+ * never inserted in the middle: `SCHEMA_VERSION` is `MIGRATIONS.length` and the
+ * runner applies by position, so an insert silently skips the new DDL on every
+ * database that upgraded from that version.
+ */
+MIGRATIONS[MIGRATIONS.length] = SUGGESTIONS_SCHEMA;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Store, SCHEMA_VERSION } from "../src/index.js";
 import type { SuggestionRecord } from "../src/index.js";
 
@@ -83,7 +84,7 @@ test("the table survives a reopen and the migration is idempotent", () => {
   try {
     const first = new Store(path);
     // At least the version this table arrived in: a later migration must not
-    // fail this test, and a missing one must (#201 added 9 -> 10).
+    // fail this test, and a missing one must (#201 appended a migration).
     assert.ok(SCHEMA_VERSION >= 10, `suggestions need schema 10, got ${SCHEMA_VERSION}`);
     first.putSuggestion(record());
     first.close();
@@ -91,6 +92,32 @@ test("the table survives a reopen and the migration is idempotent", () => {
     assert.equal(second.getSuggestion("sug_1")?.status, "proposed");
     assert.equal(second.getSuggestion("sug_missing"), null);
     second.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a database at the previous version gains the suggestions table on reopen (#201 finding 1)", () => {
+  // The failure this pins: inserting the migration in the middle of the list
+  // gives it a version a real database already recorded, so the reopen below
+  // applies the migration that follows it and leaves `suggestions` missing.
+  const dir = mkdtempSync(join(tmpdir(), "latent-suggestions-upgrade-"));
+  const path = join(dir, "upgrade.sqlite");
+  try {
+    const fresh = new Store(path);
+    fresh.close();
+
+    const raw = new DatabaseSync(path);
+    raw.exec("DROP TABLE suggestions;");
+    raw.exec(`PRAGMA user_version = ${String(SCHEMA_VERSION - 1)};`);
+    raw.close();
+
+    const upgraded = new Store(path);
+    // A read against the missing table throws; against the migrated one it is null.
+    assert.equal(upgraded.getSuggestion("sug_upgrade"), null);
+    upgraded.putSuggestion({ ...record(), id: "sug_upgrade" });
+    assert.equal(upgraded.getSuggestion("sug_upgrade")?.id, "sug_upgrade");
+    upgraded.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
