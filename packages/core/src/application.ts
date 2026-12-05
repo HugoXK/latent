@@ -58,6 +58,10 @@ export interface ApplicationStore {
   listGates(ideaId: string): Gate[];
   putBrief(brief: Brief): void;
   getBriefByIdea(ideaId: string): Brief | null;
+  /** Append a compiled brief as the next version; returns the version number (#191). */
+  appendBriefVersion(brief: Brief): number;
+  getBriefVersions(ideaId: string): { version: number; at: string; brief: Brief }[];
+  getBriefVersion(ideaId: string, version: number): Brief | null;
   putConstraintState(ideaId: string, state: ConstraintState): void;
   getConstraintState(ideaId: string): ConstraintState | null;
   /** Every outcome, for the cross-idea prior; ordered by (idea_id, decided_at). */
@@ -251,6 +255,8 @@ export interface Application {
     options?: DecideGateOptions,
   ): Gate[];
   compileBrief(ideaId: string): Promise<Brief>;
+  /** Append a stored version as the new current brief; history keeps both (#191). */
+  undoBrief(ideaId: string, to?: number): { from: number; to: number; version: number };
   getIdeaView(ideaId: string): IdeaView;
   getBriefView(ideaId: string): Brief | null;
   nextQuestion(ideaId: string): ConstraintView;
@@ -753,22 +759,68 @@ export function createApplication(options: ApplicationOptions): Application {
         const brief = compileBriefDocument({ idea: next, claims, gates, now: at });
         const saved: Idea = { ...next, brief_ref: brief.id };
         store.putBrief(brief);
+        // #191: the current row above is what every reader sees; this one is what
+        // makes a recompile reversible. Same transaction, so a brief is never the
+        // current document without a version entry.
+        const version = store.appendBriefVersion(brief);
         store.putIdea(saved);
         const eventId = store.appendEvent(
           "brief.compiled",
           idea.id,
-          { brief_id: brief.id },
+          { brief_id: brief.id, version },
           at,
         );
         store.enqueueOutbox?.(
           eventId,
           "brief.compiled",
           idea.id,
-          { brief_id: brief.id },
+          { brief_id: brief.id, version },
           at,
         );
         return brief;
       });
+    },
+
+    /**
+     * `#191` AC3: undo to a stored version by appending it as a new version.
+     *
+     * History never gets shorter: the target body becomes version `n+1`, and
+     * `getBriefByIdea` reads the latest version, so that appended body is what a
+     * reader sees. "Undo" is therefore reversible too (undo the undo). `--to`
+     * defaults to the version before the current one, which is what "undo the
+     * last compile" means to a person.
+     */
+    undoBrief(ideaId: string, to?: number): { from: number; to: number; version: number } {
+      requireIdea(ideaId);
+      const versions = store.getBriefVersions(ideaId);
+      if (versions.length === 0) {
+        throw new ApplicationValidationError(
+          "BRIEF_NOT_COMPILED",
+          `idea ${ideaId} has no compiled brief to undo`,
+        );
+      }
+      const current = versions[versions.length - 1]!;
+      const target = to ?? current.version - 1;
+      if (!Number.isInteger(target) || target < 1 || target > current.version) {
+        throw new ApplicationValidationError(
+          "BRIEF_VERSION_UNKNOWN",
+          `version ${target} does not exist; the history has 1..${current.version}`,
+        );
+      }
+      const body = store.getBriefVersion(ideaId, target);
+      if (body === null) {
+        throw new ApplicationValidationError(
+          "BRIEF_VERSION_UNKNOWN",
+          `version ${target} does not exist; the history has 1..${current.version}`,
+        );
+      }
+      const at = now();
+      let appended = 0;
+      store.transaction(() => {
+        appended = store.appendBriefVersion(body);
+        store.appendEvent("brief.undone", ideaId, { from: current.version, to: target }, at);
+      });
+      return { from: current.version, to: target, version: appended };
     },
 
     getIdeaView(ideaId: string): IdeaView {

@@ -65,6 +65,23 @@ const CASES: Record<SchemaName, () => void> = {
     fallback.fallback = "other";
     rejects("gate", fallback);
   },
+  spec: () => {
+    const noTests = fixture("spec/valid.json");
+    noTests.tests = [];
+    rejects("spec", noTests);
+    const badRisk = fixture("spec/valid.json");
+    badRisk.assumptions[0].risk = "critical";
+    rejects("spec", badRisk);
+    const badStatus = fixture("spec/valid.json");
+    badStatus.assumptions[0].status = "maybe";
+    rejects("spec", badStatus);
+    const negativeWeeks = fixture("spec/valid.json");
+    negativeWeeks.milestones[0].weeks = 0;
+    rejects("spec", negativeWeeks);
+    const extra = fixture("spec/valid.json");
+    extra.trailing = true;
+    rejects("spec", extra);
+  },
   brief: () => {
     const unknowns = fixture("brief/valid.json");
     unknowns.unknowns = [];
@@ -134,6 +151,7 @@ const KEY_BY_FILE: Record<string, SchemaName> = {
   "idea.schema.json": "idea",
   "gate.schema.json": "gate",
   "brief.schema.json": "brief",
+  "spec.schema.json": "spec",
   "edge.schema.json": "edge",
   "replay-case.schema.json": "replayCase",
   "reconstruct-output.schema.json": "reconstructOutput",

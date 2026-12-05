@@ -122,12 +122,25 @@ export function compileSpec(input: CompileSpecInput): Spec {
   }
   if (issues.length > 0) throw new SpecValidationError(issues);
 
-  const tests: SpecTest[] = input.gates.map((gate) => ({
-    name: gate.name,
-    given: gate.criteria,
-    when: "the implementation runs against the replay case",
-    then: gate.falsifier,
-  }));
+  // The schema requires at least one test, and a spec with no gate has nothing
+  // else to test. Keep the document honest about that gap instead of emitting an
+  // empty list the schema (correctly) refuses.
+  const tests: SpecTest[] =
+    input.gates.length > 0
+      ? input.gates.map((gate) => ({
+          name: gate.name,
+          given: gate.criteria,
+          when: "the implementation runs against the replay case",
+          then: gate.falsifier,
+        }))
+      : [
+          {
+            name: "a gate is recorded",
+            given: "the idea has no decision gate",
+            when: "the spec is reviewed",
+            then: "a gate with a falsifier is recorded before implementation starts",
+          },
+        ];
 
   const unknowns = [
     ...input.claims

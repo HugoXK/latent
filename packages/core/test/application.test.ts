@@ -60,6 +60,7 @@ function memoryStore(): ApplicationStore & {
   const claims = new Map<string, Claim[]>();
   const gates = new Map<string, Gate[]>();
   const briefs = new Map<string, Brief>();
+  const briefVersions = new Map<string, { version: number; at: string; brief: Brief }[]>();
   const constraints = new Map<string, ConstraintState>();
   const events: string[] = [];
   const stamps: { type: string; subject: string; at: string | undefined }[] = [];
@@ -78,6 +79,16 @@ function memoryStore(): ApplicationStore & {
     putGates: (id, g) => void gates.set(id, g),
     listGates: (id) => gates.get(id) ?? [],
     putBrief: (b) => void briefs.set(b.idea_id, b),
+    appendBriefVersion: (b) => {
+      const history = briefVersions.get(b.idea_id) ?? [];
+      const version = history.length + 1;
+      history.push({ version, at: "2026-01-01T00:00:00.000Z", brief: b });
+      briefVersions.set(b.idea_id, history);
+      return version;
+    },
+    getBriefVersions: (id) => briefVersions.get(id) ?? [],
+    getBriefVersion: (id, version) =>
+      (briefVersions.get(id) ?? []).find((entry) => entry.version === version)?.brief ?? null,
     getBriefByIdea: (id) => briefs.get(id) ?? null,
     putConstraintState: (id, s) => void constraints.set(id, s),
     getConstraintState: (id) => constraints.get(id) ?? null,
