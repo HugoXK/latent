@@ -1,0 +1,294 @@
+{
+  "version": 1,
+  "note": "Hand-labelled from the four replay cases; each row names the case file and prior-art URL it was judged against.",
+  "labels": [
+    {
+      "case": "replay_igem-illustrative-001",
+      "candidate": "cand_conservative",
+      "prior_id": "pa_arsenic-repressor",
+      "label": "collision",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/arsenic-repressor)"
+    },
+    {
+      "case": "replay_igem-illustrative-001",
+      "candidate": "cand_conservative",
+      "prior_id": "pa_soil-field-trial",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/soil-field-trial)"
+    },
+    {
+      "case": "replay_igem-illustrative-001",
+      "candidate": "cand_conservative",
+      "prior_id": "pa_paper-strip",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/paper-strip)"
+    },
+    {
+      "case": "replay_igem-illustrative-001",
+      "candidate": "cand_ambitious",
+      "prior_id": "pa_arsenic-repressor",
+      "label": "collision",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/arsenic-repressor)"
+    },
+    {
+      "case": "replay_igem-illustrative-001",
+      "candidate": "cand_ambitious",
+      "prior_id": "pa_soil-field-trial",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/soil-field-trial)"
+    },
+    {
+      "case": "replay_igem-illustrative-001",
+      "candidate": "cand_ambitious",
+      "prior_id": "pa_paper-strip",
+      "label": "collision",
+      "kind": "interface",
+      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/paper-strip)"
+    },
+    {
+      "case": "replay_igem-illustrative-001",
+      "candidate": "cand_cross-domain",
+      "prior_id": "pa_arsenic-repressor",
+      "label": "collision",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/arsenic-repressor)"
+    },
+    {
+      "case": "replay_igem-illustrative-001",
+      "candidate": "cand_cross-domain",
+      "prior_id": "pa_soil-field-trial",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/soil-field-trial)"
+    },
+    {
+      "case": "replay_igem-illustrative-001",
+      "candidate": "cand_cross-domain",
+      "prior_id": "pa_paper-strip",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/paper-strip)"
+    },
+    {
+      "case": "replay_igem-illustrative-002",
+      "candidate": "cand_002-conservative",
+      "prior_id": "pa_002-prior-1",
+      "label": "collision",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/rna-thermo)"
+    },
+    {
+      "case": "replay_igem-illustrative-002",
+      "candidate": "cand_002-conservative",
+      "prior_id": "pa_002-prior-2",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/paper-strip-2)"
+    },
+    {
+      "case": "replay_igem-illustrative-002",
+      "candidate": "cand_002-conservative",
+      "prior_id": "pa_002-prior-3",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/field-water)"
+    },
+    {
+      "case": "replay_igem-illustrative-002",
+      "candidate": "cand_002-ambitious",
+      "prior_id": "pa_002-prior-1",
+      "label": "collision",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/rna-thermo)"
+    },
+    {
+      "case": "replay_igem-illustrative-002",
+      "candidate": "cand_002-ambitious",
+      "prior_id": "pa_002-prior-2",
+      "label": "collision",
+      "kind": "interface",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/paper-strip-2)"
+    },
+    {
+      "case": "replay_igem-illustrative-002",
+      "candidate": "cand_002-ambitious",
+      "prior_id": "pa_002-prior-3",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/field-water)"
+    },
+    {
+      "case": "replay_igem-illustrative-002",
+      "candidate": "cand_002-cross-domain",
+      "prior_id": "pa_002-prior-1",
+      "label": "collision",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/rna-thermo)"
+    },
+    {
+      "case": "replay_igem-illustrative-002",
+      "candidate": "cand_002-cross-domain",
+      "prior_id": "pa_002-prior-2",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/paper-strip-2)"
+    },
+    {
+      "case": "replay_igem-illustrative-002",
+      "candidate": "cand_002-cross-domain",
+      "prior_id": "pa_002-prior-3",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/field-water)"
+    },
+    {
+      "case": "replay_igem-illustrative-003",
+      "candidate": "cand_003-conservative",
+      "prior_id": "pa_003-prior-1",
+      "label": "collision",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/broad-host)"
+    },
+    {
+      "case": "replay_igem-illustrative-003",
+      "candidate": "cand_003-conservative",
+      "prior_id": "pa_003-prior-2",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/marker)"
+    },
+    {
+      "case": "replay_igem-illustrative-003",
+      "candidate": "cand_003-conservative",
+      "prior_id": "pa_003-prior-3",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/soil-chassis)"
+    },
+    {
+      "case": "replay_igem-illustrative-003",
+      "candidate": "cand_003-ambitious",
+      "prior_id": "pa_003-prior-1",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/broad-host)"
+    },
+    {
+      "case": "replay_igem-illustrative-003",
+      "candidate": "cand_003-ambitious",
+      "prior_id": "pa_003-prior-2",
+      "label": "collision",
+      "kind": "interface",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/marker)"
+    },
+    {
+      "case": "replay_igem-illustrative-003",
+      "candidate": "cand_003-ambitious",
+      "prior_id": "pa_003-prior-3",
+      "label": "collision",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/soil-chassis)"
+    },
+    {
+      "case": "replay_igem-illustrative-003",
+      "candidate": "cand_003-cross-domain",
+      "prior_id": "pa_003-prior-1",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/broad-host)"
+    },
+    {
+      "case": "replay_igem-illustrative-003",
+      "candidate": "cand_003-cross-domain",
+      "prior_id": "pa_003-prior-2",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/marker)"
+    },
+    {
+      "case": "replay_igem-illustrative-003",
+      "candidate": "cand_003-cross-domain",
+      "prior_id": "pa_003-prior-3",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/soil-chassis)"
+    },
+    {
+      "case": "replay_igem-illustrative-004",
+      "candidate": "cand_004-conservative",
+      "prior_id": "pa_004-prior-1",
+      "label": "collision",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/methanotroph)"
+    },
+    {
+      "case": "replay_igem-illustrative-004",
+      "candidate": "cand_004-conservative",
+      "prior_id": "pa_004-prior-2",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/landfill)"
+    },
+    {
+      "case": "replay_igem-illustrative-004",
+      "candidate": "cand_004-conservative",
+      "prior_id": "pa_004-prior-3",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/consortium)"
+    },
+    {
+      "case": "replay_igem-illustrative-004",
+      "candidate": "cand_004-ambitious",
+      "prior_id": "pa_004-prior-1",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/methanotroph)"
+    },
+    {
+      "case": "replay_igem-illustrative-004",
+      "candidate": "cand_004-ambitious",
+      "prior_id": "pa_004-prior-2",
+      "label": "collision",
+      "kind": "interface",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/landfill)"
+    },
+    {
+      "case": "replay_igem-illustrative-004",
+      "candidate": "cand_004-ambitious",
+      "prior_id": "pa_004-prior-3",
+      "label": "collision",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/consortium)"
+    },
+    {
+      "case": "replay_igem-illustrative-004",
+      "candidate": "cand_004-cross-domain",
+      "prior_id": "pa_004-prior-1",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/methanotroph)"
+    },
+    {
+      "case": "replay_igem-illustrative-004",
+      "candidate": "cand_004-cross-domain",
+      "prior_id": "pa_004-prior-2",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/landfill)"
+    },
+    {
+      "case": "replay_igem-illustrative-004",
+      "candidate": "cand_004-cross-domain",
+      "prior_id": "pa_004-prior-3",
+      "label": "distinct",
+      "kind": "mechanism",
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/consortium)"
+    }
+  ]
+}

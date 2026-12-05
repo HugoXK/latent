@@ -9,6 +9,7 @@ export * from "./collision.js";
 export * from "./render.js";
 export * from "./blast.js";
 export * from "./candidate.js";
+export * from "./metrics.js";
 
 export interface PriorArtEntry {
   id: string;
