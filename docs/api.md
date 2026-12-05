@@ -22,7 +22,11 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   second resource; the same key with a different body is `409
   IDEMPOTENCY_CONFLICT`. A request without the header behaves as it always did.
   The key is the caller's; the server never generates one, and a key is scoped to
-  the route it was first used on.
+  the route it was first used on. A request that carries more than one
+  `Idempotency-Key` header is `400 INVALID_IDEMPOTENCY_KEY`: Node joins duplicate
+  header lines before the handler sees them, so the joined string is a key that
+  matches neither value, and a retry that sends the header once would be a new
+  key. Send one header.
   The key is reserved **before** the work starts, so a retry that arrives while the
   first request is still running waits for that answer instead of doing the work a
   second time; if the first request outlives five seconds the retry gets `409
@@ -49,6 +53,7 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   | 400 | `MALFORMED_JSON` | the body is not JSON |
   | 400 | `INVALID_INPUT` | a field has the wrong type, with `details` naming each path |
   | 400 | `INVALID_QUERY` | a query parameter is outside its documented set |
+  | 400 | `INVALID_IDEMPOTENCY_KEY` | more than one `Idempotency-Key` header was sent |
   | 404 | `NOT_FOUND` | the fragment or idea does not exist |
   | 408 | `REQUEST_TIMEOUT` | the handler did not finish within its deadline |
   | 413 | `PAYLOAD_TOO_LARGE` | the body exceeds the limit |
