@@ -29,6 +29,7 @@ import type {
   Brief,
   Claim,
   Fragment,
+  FragmentKind,
   Gate,
   GateStatus,
   Idea,
@@ -142,10 +143,22 @@ export interface ApplicationOptions {
   clock?: () => string;
 }
 
+/** The schema's `kind` enum, as a runtime set so a caller cannot widen it. */
+const FRAGMENT_KINDS = new Set<FragmentKind>(["text", "voice", "image", "link", "sketch"]);
+
 export interface CaptureOptions {
   privacy?: Privacy;
   source?: string;
   at?: string;
+  /**
+   * The schema has carried five kinds since the beginning; this option is the
+   * missing wire (#190). Omitting it keeps `text`, which is what every caller
+   * before #190 got.
+   */
+  kind?: FragmentKind;
+  /** Content-addressed blob reference (audio, image, sketch); 64 hex chars. */
+  media?: string | null;
+  language?: string | null;
 }
 
 export interface DevelopOptions {
@@ -418,14 +431,25 @@ export function createApplication(options: ApplicationOptions): Application {
         );
       }
       const at = captureOptions.at ?? now();
+      const kind = captureOptions.kind ?? "text";
+      if (!FRAGMENT_KINDS.has(kind)) {
+        throw new ApplicationValidationError(
+          "INVALID_KIND",
+          `kind must be one of ${[...FRAGMENT_KINDS].join(", ")}, got ${JSON.stringify(kind)}`,
+        );
+      }
       const fragment: Fragment = {
         id: newId("frg"),
         captured_at: at,
-        kind: "text",
+        kind,
         content,
         privacy: captureOptions.privacy ?? "private",
         source: captureOptions.source ?? "cli",
         schema_version: "1.0.0",
+        ...(captureOptions.media === undefined ? {} : { media: captureOptions.media }),
+        ...(captureOptions.language === undefined
+          ? {}
+          : { language: captureOptions.language }),
       };
       store.putFragment(fragment);
       store.appendEvent(

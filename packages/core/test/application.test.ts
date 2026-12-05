@@ -151,6 +151,30 @@ function service() {
   return { store, app };
 }
 
+test("capture records the kind it is given instead of a constant (#190)", () => {
+  const { store, app } = service();
+  const media = "a".repeat(64);
+  const fragment = app.capture("soil sample", {
+    kind: "image",
+    media,
+    language: "en",
+    source: "transcript:fake-whisper.sh@1.2.3",
+  });
+  assert.equal(fragment.kind, "image");
+  assert.equal(fragment.media, media);
+  assert.equal(fragment.language, "en");
+  assert.equal(store.getFragment(fragment.id)?.kind, "image");
+});
+
+test("capture refuses an unknown kind instead of downgrading it (#190)", () => {
+  const { app } = service();
+  assert.throws(
+    () => app.capture("hi", { kind: "bogus" as never }),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError && error.code === "INVALID_KIND",
+  );
+});
+
 test("capture trims the text, stamps the clock and records one event", () => {
   const { store, app } = service();
   const fragment = app.capture("  a soil biosensor  ");
