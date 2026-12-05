@@ -989,7 +989,22 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return brief;
   });
 
-  app.post("/v1/ideas/:id/suggestions", async (req, reply) => {
+  app.post(
+    "/v1/ideas/:id/suggestions",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["kind", "payload"],
+          properties: {
+            kind: { type: "string", minLength: 1 },
+            payload: { type: "object" },
+            principal: {},
+          },
+        },
+      },
+    },
+    async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = req.body as
       | { kind?: unknown; payload?: unknown; principal?: unknown }
@@ -1018,7 +1033,18 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return { suggestions: suggestions.list(id) };
   });
 
-  app.post("/v1/suggestions/:id/decide", async (req) => {
+  app.post(
+    "/v1/suggestions/:id/decide",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["decision"],
+          properties: { decision: { type: "string" }, principal: {} },
+        },
+      },
+    },
+    async (req) => {
     const { id } = req.params as { id: string };
     const body = req.body as { decision?: unknown; principal?: unknown } | null;
     const decision = body?.decision;
@@ -1033,7 +1059,18 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return { suggestion };
   });
 
-  app.post("/v1/suggestions/:id/edit", async (req) => {
+  app.post(
+    "/v1/suggestions/:id/edit",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["payload"],
+          properties: { payload: { type: "object" }, principal: {} },
+        },
+      },
+    },
+    async (req) => {
     const { id } = req.params as { id: string };
     const body = req.body as { payload?: unknown; principal?: unknown } | null;
     if (typeof body?.payload !== "object" || body.payload === null || Array.isArray(body.payload)) {
