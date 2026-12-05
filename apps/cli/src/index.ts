@@ -1,8 +1,17 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { computeSlo } from "./slo.js";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
   ApplicationNotFoundError,
@@ -767,6 +776,7 @@ async function main(): Promise<number> {
           media = createHash("sha256")
             .update(readFileSync(mediaArgument))
             .digest("hex");
+          retainMedia(mediaArgument, media);
           if (kind === "voice" || kind === "image" || kind === "sketch") {
             const recovered =
               kind === "voice"
@@ -1483,6 +1493,9 @@ async function main(): Promise<number> {
           if (!fragmentId) {
             throw new CliError("latent memory delete <fragment-id> [--mark]");
           }
+          // Read the media hash before the row is soft-deleted, so the blob can
+          // be removed with the fragment (#190 E2).
+          const before = store.getFragment(fragmentId);
           const result = store.deleteFragment(fragmentId, {
             ownerId,
             policy: flags.mark === true ? "mark" : "block",
@@ -1497,6 +1510,13 @@ async function main(): Promise<number> {
               result.reason === "in_use" ? "FRAGMENT_IN_USE" : "NOT_FOUND",
               { reason: result.reason, orphanedIdeas: result.orphanedIdeas },
             );
+          }
+          const blob = before?.media ? retainedMedia(before.media) : null;
+          if (blob !== null) {
+            const bytes = statSync(blob).size;
+            rmSync(blob, { force: true });
+            emit({ ...result, media: `removed ${bytes}` });
+            return 0;
           }
           emit(result);
           return 0;
@@ -1722,6 +1742,32 @@ interface Failure {
   details?: unknown;
   /** What the human line after the code says, when it is not the message. */
   plain?: string;
+}
+
+/** Where captured media lives; a runtime directory, never the repository (`#190 E1`). */
+function mediaDirOf(env: Record<string, string | undefined> = process.env): string {
+  return env.LATENT_MEDIA_DIR ?? join("data", "runtime", "media");
+}
+
+/**
+ * Copy a capture's original beside the database, named by its sha256 so the
+ * same file twice is one blob (`#190 E1`). The transcript is the fragment's
+ * content; the file is kept so `memory delete` can remove it later.
+ */
+function retainMedia(path: string, sha256: string): string {
+  const dir = mediaDirOf();
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, `${sha256}${extname(path).toLowerCase()}`);
+  if (!existsSync(target)) copyFileSync(path, target);
+  return target;
+}
+
+/** The blob for a media hash, if this machine still has it. */
+function retainedMedia(sha256: string): string | null {
+  const dir = mediaDirOf();
+  if (!existsSync(dir)) return null;
+  const name = readdirSync(dir).find((entry) => entry.startsWith(`${sha256}.`));
+  return name === undefined ? null : join(dir, name);
 }
 
 /** `whisper.cpp 1.7.4-fake` → `1.7.4-fake`: provenance carries the version, not the whole banner. */

@@ -168,6 +168,11 @@ Idempotency-Key: 8f2c...
 `language` and `source` are stored as given. A kind outside the schema is
 `400 INVALID_KIND` — refused by name, never downgraded to `text` (#190).
 
+A media capture copies the original to `LATENT_MEDIA_DIR` (default
+`data/runtime/media/`) as `<sha256><ext>`; the same bytes twice is one blob, and
+`latent memory delete` removes it. The directory is runtime data, not a database
+table — see ADR 0057.
+
 ```json
 {
   "id": "frg_01h...",
@@ -519,7 +524,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent memory search <query> [--owner <id>] --json` | `data: {owner_id, hits}` | — |
 | `latent memory connect <from-id> <to-id> [--depth N] --json` | `data` is the connection explanation | — |
 | `latent memory export [--owner <id>] --json` | `data` is the owner's memory graph | — |
-| `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas}` | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
+| `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas, media?}`; `media` is `removed <bytes>` when a retained blob was removed | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent digest [--json]` | `data: {items, generated_at}` | each item is a `rankResurfacing()` recommendation; `off` returns `items: []`, exit `0`, and an unknown frequency is `INVALID_FREQUENCY`, exit `1` |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |

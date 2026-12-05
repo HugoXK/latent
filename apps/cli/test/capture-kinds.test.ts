@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,11 +10,12 @@ import { DatabaseSync } from "node:sqlite";
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const cli = join(root, "apps/cli/src/index.ts");
 const dbPath = join(tmpdir(), `latent-kinds-${process.pid}-${Date.now()}.sqlite`);
+const mediaDir = join(tmpdir(), `latent-media-${process.pid}-${Date.now()}`);
 
 function run(args: string[], extra: Record<string, string> = {}) {
   return spawnSync(process.execPath, ["--import", "tsx", cli, ...args], {
     cwd: root,
-    env: { ...process.env, LATENT_DB_PATH: dbPath, ...extra },
+    env: { ...process.env, LATENT_DB_PATH: dbPath, LATENT_MEDIA_DIR: mediaDir, ...extra },
     encoding: "utf8",
   });
 }
@@ -228,6 +229,55 @@ test("CLI: capture --privacy team is kept and an unknown privacy refuses", () =>
       db.close();
     }
   } finally {
+    cleanup();
+  }
+});
+
+// #190 E1/E2 and D2: media is content-addressed under LATENT_MEDIA_DIR, the
+// same file twice is one blob, the original is kept until the fragment is
+// deleted, and neither stdout carries the path or the transcript.
+test("CLI: media is stored by hash, deduped and removed with the fragment", () => {
+  const fixtures = fileURLToPath(new URL("../../../packages/adapters/test/fixtures/", import.meta.url));
+  const wav = `${fixtures}capture.wav`;
+  const dir = mkdtempSync(join(tmpdir(), "latent-media-case-"));
+  try {
+    const first = run(["capture", "--kind", "voice", "--media", wav], {
+      LATENT_WHISPER_BIN: `${fixtures}fake-whisper.sh`,
+      LATENT_MEDIA_DIR: dir,
+    });
+    assert.equal(first.status, 0, first.stderr);
+    const { id } = data<{ id: string }>(first.stdout);
+    const row = fragment(id);
+    assert.match(row.media ?? "", /^[0-9a-f]{64}$/);
+    assert.ok(existsSync(join(dir, `${row.media}.wav`)), "the original is kept");
+    // D2: the path and the transcript are not printed.
+    assert.ok(!first.stdout.includes(wav));
+    assert.ok(!first.stdout.includes("a soil biosensor needs a readout"));
+    assert.ok(!first.stderr.includes(wav));
+
+    const second = run(["capture", "--kind", "voice", "--media", wav], {
+      LATENT_WHISPER_BIN: `${fixtures}fake-whisper.sh`,
+      LATENT_MEDIA_DIR: dir,
+    });
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(readdirSync(dir).length, 1, "same content, one blob");
+
+    const deleted = run(["memory", "delete", id], { LATENT_MEDIA_DIR: dir });
+    assert.equal(deleted.status, 0, deleted.stderr);
+    assert.equal(data<{ media: string }>(deleted.stdout).media, "removed 16");
+    assert.ok(!existsSync(join(dir, `${row.media}.wav`)), "the blob is gone");
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      const { deleted_at } = db
+        .prepare("SELECT deleted_at FROM fragments WHERE id = ?")
+        .get(id) as { deleted_at: string | null };
+      assert.notEqual(deleted_at, null);
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
     cleanup();
   }
 });
