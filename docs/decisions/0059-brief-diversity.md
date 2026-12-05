@@ -24,6 +24,8 @@ exists.
   carry `mechanism`/`interface`/`readout`, the share of those fields that agree
   (`0.4`). A hypothesis supplies only the statement, so for a brief it is text
   only; the structural half exists for replay candidates, which do carry them.
+  Two statements whose tokens are all short or stop words (`Use AI`, `Use ML`)
+  compare as trimmed text, so they are not duplicates unless the text is equal.
 - `setDiversity` is the smallest pairwise distance. One collapsed pair is enough
   to make a three-variant set useless, so the minimum is the set's score.
 - The default floor is `0.25` (`LATENT_DIVERSITY_FLOOR` overrides it; a malformed
@@ -42,9 +44,10 @@ exists.
 ## Migration
 
 Additive and optional: no backfill, no rewrite, no version bump. A brief written
-before the field existed still validates — `data/fixtures/migration/195-legacy-brief.json`
-is exactly such a brief and is part of the test. A stored brief without
-`diversity` is read as "not measured", not as "passed".
+before the field existed still validates — `data/fixtures/brief/valid.json` is
+exactly such a brief, and `packages/core/test/fixtures.test.ts` asserts it
+validates without a `diversity` key. A stored brief without `diversity` is read
+as "not measured", not as "passed".
 
 ## Alternatives
 

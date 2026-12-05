@@ -123,12 +123,23 @@ function normalise(value: string | undefined): string {
  * two terms: the content-token Jaccard overlap and, when both variants carry
  * structural fields, the share of those fields that agree. Structural fields
  * are weighted `0.4` because a renamed mechanism with the same sentence is
- * still the same proposal; text is weighted `0.6` for the same reason.
+ * still the same proposal; text is weighted `0.6` for the same reason. The
+ * structural term counts only when both sides supply it, so a pair without
+ * shared fields is carried by its text alone rather than diluted by an absent
+ * term.
  */
 export function variantDistance(a: VariantText, b: VariantText): number {
   const left = variantTokens(a.statement);
   const right = variantTokens(b.statement);
-  const text = 0.5 * jaccard(left, right) + 0.5 * overlap(left, right);
+  let text = 0.5 * jaccard(left, right) + 0.5 * overlap(left, right);
+  if (left.size === 0 && right.size === 0) {
+    // A statement made only of short or stop words ("Use AI") tokenises to
+    // nothing. Equal empty token sets must not turn two different statements
+    // into duplicates, so compare the statements themselves; two terse
+    // statements that are really equal still get distance `0` and remain
+    // DUPLICATE_VARIANTS.
+    text = normalise(a.statement) === normalise(b.statement) ? 1 : 0;
+  }
   const shared = STRUCTURAL_FIELDS.filter(
     (field) => a[field] !== undefined && b[field] !== undefined,
   );
@@ -164,7 +175,12 @@ export interface DiversityReport {
   pass: boolean;
 }
 
-/** The floor, from `LATENT_DIVERSITY_FLOOR` when it is a sane number. */
+/**
+ * The floor, from `LATENT_DIVERSITY_FLOOR` when it is a sane number.
+ * `0` is the deliberate off switch; every other value outside `[0, 1]`, or a
+ * value that is not a number, keeps the default so a typo cannot disable the
+ * gate.
+ */
 export function diversityFloor(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.LATENT_DIVERSITY_FLOOR;
   if (raw === undefined || raw.trim() === "") return DEFAULT_DIVERSITY_FLOOR;

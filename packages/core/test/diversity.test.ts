@@ -139,6 +139,31 @@ test("a below-floor brief produces no brief at all", () => {
   assert.equal(produced, null, "no brief may be returned when the gate fails");
 });
 
+test("terse statements with no content tokens are compared as text", () => {
+  // Every token here is short (`ai`, `ml`) or a stop word (`use`), so the token
+  // sets are both empty. Equal empty sets must not turn two different
+  // statements into DUPLICATE_VARIANTS.
+  const ai = { statement: "Use AI" };
+  const ml = { statement: "Use ML" };
+  assert.equal(variantDistance(ai, ml), 1);
+  assert.equal(variantDistance(ai, ai), 0);
+  assert.doesNotThrow(() =>
+    compile([
+      hypothesis("Use AI", "conservative"),
+      hypothesis("Use ML", "ambitious"),
+    ]),
+  );
+  assert.throws(
+    () =>
+      compile([
+        hypothesis("Use AI", "conservative"),
+        hypothesis("Use AI", "ambitious"),
+      ]),
+    (error: unknown) =>
+      error instanceof DiversityError && error.code === "DUPLICATE_VARIANTS",
+  );
+});
+
 test("duplicate variants are their own defect", () => {
   const duplicate = (["conservative", "ambitious", "cross_domain"] as const).map((variant) =>
     hypothesis("Use a whole-cell reporter for soil lead detection.", variant),
