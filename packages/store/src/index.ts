@@ -186,6 +186,15 @@ export interface MemoryExport {
   edges: MemoryEdge[];
 }
 
+/** A stored idempotent response, keyed by the caller's `Idempotency-Key`. */
+export interface IdempotencyRecord {
+  key: string;
+  fingerprint: string;
+  status: number;
+  body: string;
+  created_at: string;
+}
+
 export interface DeleteFragmentResult {
   deleted: boolean;
   reason?: "not_found" | "in_use";
@@ -705,6 +714,56 @@ export class Store {
           .all(status) as Row[])
       : (this.#db.prepare("SELECT data FROM ideas ORDER BY id").all() as Row[]);
     return rows.map((r) => JSON.parse(r.data) as Idea);
+  }
+
+  // --- idempotency ---------------------------------------------------------
+
+  getIdempotency(key: string): IdempotencyRecord | null {
+    const row = this.#db
+      .prepare(
+        "SELECT key, fingerprint, status, body, created_at FROM idempotency_keys WHERE key = ?",
+      )
+      .get(key) as IdempotencyRecord | undefined;
+    return row ?? null;
+  }
+
+  /**
+   * Reserve the key **before** the work it guards. A row with `status: 0` means
+   * the first request is still running: a second request that finds it must wait
+   * for that answer instead of doing the same work twice (#170). Without the
+   * reservation, two concurrent retries both read `null`, both write an idea, and
+   * `ON CONFLICT DO NOTHING` then hides the loser's side effect while keeping the
+   * winner's record — the wrong half of each.
+   */
+  reserveIdempotency(record: IdempotencyRecord): IdempotencyRecord {
+    this.#db
+      .prepare(
+        `INSERT INTO idempotency_keys (key, fingerprint, status, body, created_at)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`,
+      )
+      .run(record.key, record.fingerprint, record.status, record.body, record.created_at);
+    const stored = this.getIdempotency(record.key);
+    if (stored === null) {
+      throw storeCodeError("IDEMPOTENCY_NOT_STORED", "idempotency record vanished after insert");
+    }
+    return stored;
+  }
+
+  /** Turn a reservation into the response the caller is owed. */
+  completeIdempotency(key: string, status: number, body: string): void {
+    this.#db
+      .prepare("UPDATE idempotency_keys SET status = ?, body = ? WHERE key = ? AND status = 0")
+      .run(status, body, key);
+  }
+
+  /** Drop a key whose window has closed, so it cannot replay an answer forever. */
+  expireIdempotency(key: string): void {
+    this.#db.prepare("DELETE FROM idempotency_keys WHERE key = ?").run(key);
+  }
+
+  /** Drop a reservation whose work failed, so the caller's retry can own the key. */
+  releaseIdempotency(key: string): void {
+    this.#db.prepare("DELETE FROM idempotency_keys WHERE key = ? AND status = 0").run(key);
   }
 
   // --- claims --------------------------------------------------------------
@@ -1767,6 +1826,22 @@ CREATE TABLE IF NOT EXISTS idea_versions (
 );
 `;
 
+/**
+ * `#170`: a retried POST is answered from here instead of writing a second row.
+ * The response is stored, not the request, so a replay is byte-identical to the
+ * first answer; `fingerprint` is what tells a retry from a different request that
+ * reused the key.
+ */
+const IDEMPOTENCY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  key TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`;
+
 MIGRATIONS[MIGRATIONS.length] = OUTCOMES_SCHEMA;
 const IDEA_VERSIONS_MIGRATION = MIGRATIONS.length - 1;
 
@@ -1797,6 +1872,12 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, updated_at);
 `;
 
 MIGRATIONS[MIGRATIONS.length] = JOBS_SCHEMA;
+
+/**
+ * `#170`, migration 9 -> 10: appended after `#184`'s jobs migration so a database
+ * already at version 9 applies this table instead of replaying jobs.
+ */
+MIGRATIONS[MIGRATIONS.length] = IDEMPOTENCY_SCHEMA;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only
