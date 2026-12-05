@@ -12,18 +12,22 @@ import { Store } from "@latent/store";
  * conflict, and a request without the header keeps behaving as it does now.
  */
 
-async function server() {
+type App = ReturnType<typeof buildServer>;
+type Injected = Awaited<ReturnType<App["inject"]>>;
+
+async function server(): Promise<App> {
   const store = new Store(":memory:");
   return buildServer({ store });
 }
 
-async function post(app: Awaited<ReturnType<typeof server>>, payload: unknown, key?: string) {
-  return app.inject({
+async function post(app: App, payload: Record<string, unknown>, key?: string): Promise<Injected> {
+  const response = await app.inject({
     method: "POST",
     url: "/v1/fragments",
     payload,
     headers: key === undefined ? {} : { "idempotency-key": key },
   });
+  return response as Injected;
 }
 
 test("the same key does not create a second fragment", async () => {
@@ -35,7 +39,7 @@ test("the same key does not create a second fragment", async () => {
   const replay = await post(app, { content: "phage therapy against biofilm" }, "key-a");
   assert.equal(replay.statusCode, 201);
   assert.equal((replay.json() as { id: string }).id, id);
-  assert.equal(replay.headers["idempotency-replayed"], "true");
+  assert.equal(String(replay.headers["idempotency-replayed"]), "true");
 
   const list = await app.inject({ method: "GET", url: "/v1/fragments" });
   assert.equal((list.json() as { items: unknown[] }).items.length, 1);
@@ -61,7 +65,7 @@ test("a replayed idea is the first idea, not a twin", async () => {
     headers: { "idempotency-key": "key-i" },
   });
   assert.equal((replay.json() as { id: string }).id, (first.json() as { id: string }).id);
-  assert.equal(replay.headers["idempotency-replayed"], "true");
+  assert.equal(String(replay.headers["idempotency-replayed"]), "true");
 });
 
 test("the same key with a different body is a conflict, not a second row", async () => {
