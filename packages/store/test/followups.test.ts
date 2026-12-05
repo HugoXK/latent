@@ -105,3 +105,18 @@ test("a database at the version before this table gains it on reopen (#203 AC3)"
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("recording the same follow-up twice is one row (#203 finding 3)", () => {
+  const store = new Store(":memory:");
+  const input = {
+    idea_id: "idea_arsenic",
+    due_at: "2026-05-01T00:00:00.000Z",
+    note: "revisit the assumption ledger",
+  };
+  const first = store.recordFollowUp({ ...input, id: "fu_first", at: new Date("2026-02-01T00:00:00.000Z") });
+  const second = store.recordFollowUp({ ...input, id: "fu_second", at: new Date("2026-02-02T00:00:00.000Z") });
+  assert.equal(second.id, "fu_first");
+  assert.equal(second.recorded_at, first.recorded_at);
+  assert.equal(store.dueFollowUps(new Date("2026-05-01T00:00:00.000Z")).length, 1);
+  store.close();
+});

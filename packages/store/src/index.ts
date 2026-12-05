@@ -696,19 +696,22 @@ export class Store {
     note: string;
     at?: Date;
   }): FollowUpRecord {
-    const recordedAt = (input.at ?? new Date()).toISOString();
+    // Idempotent on (idea_id, due_at, note): a second identical call is the same
+    // reminder and returns the row that already exists, including its original
+    // `recorded_at` and id.
     this.#db
       .prepare(
-        "INSERT INTO idea_followups (id, idea_id, due_at, note, recorded_at) VALUES (?, ?, ?, ?, ?)",
+        `INSERT INTO idea_followups (id, idea_id, due_at, note, recorded_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
       )
-      .run(input.id, input.idea_id, input.due_at, input.note, recordedAt);
-    return {
-      id: input.id,
-      idea_id: input.idea_id,
-      due_at: input.due_at,
-      note: input.note,
-      recorded_at: recordedAt,
-    };
+      .run(input.id, input.idea_id, input.due_at, input.note, (input.at ?? new Date()).toISOString());
+    const row = this.#db
+      .prepare(
+        "SELECT * FROM idea_followups WHERE idea_id = ? AND due_at = ? AND note = ?",
+      )
+      .get(input.idea_id, input.due_at, input.note) as unknown as FollowUpRecord | undefined;
+    return { ...(row as FollowUpRecord) };
   }
 
   /** Oldest due first: the thing that has been waiting longest is read first. */
@@ -2230,6 +2233,10 @@ CREATE TABLE IF NOT EXISTS idea_followups (
   recorded_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_idea_followups_due ON idea_followups(due_at, id);
+-- The same note for the same idea with the same due date is one follow-up, not
+-- two reminders: recordFollowUp inserts with ON CONFLICT DO NOTHING.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_idea_followups_unique
+  ON idea_followups(idea_id, due_at, note);
 `;
 
 MIGRATIONS[MIGRATIONS.length] = FOLLOWUPS_SCHEMA;

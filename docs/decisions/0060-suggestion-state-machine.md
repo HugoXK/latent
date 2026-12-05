@@ -59,7 +59,9 @@ the actor of a decision — so it carries a local shape rather than waiting.
   a 403 "until the server can return it"; the narrow rule ("only the suggestion
   routes may") keeps the original intent, which was to forbid documenting
   authentication responses that do not exist. `401` remains forbidden until `#164`.
-- `suggestions` is migration 9 → 10 in `packages/store`. The store gains
+- `suggestions` is appended to `packages/store`'s migration list after `#191`'s
+  version-history migration (it was 9 → 10 when this ADR was written; the number
+  moves with every append, so the position is the durable fact). The store gains
   `putSuggestion`/`getSuggestion`/`listSuggestions` and nothing else: it persists
   state, it does not interpret it.
 - Suggestions are proposed against an `idea_id` that is not yet a foreign key.
