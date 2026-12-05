@@ -390,6 +390,8 @@ latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "...
 latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent brief undo <idea-id> [--to <version>]     # appends an earlier version; --to <current> is refused
 latent spec <idea-id> [--format md|json]
+latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due
+latent followup list [--now <iso>] [--json]   # follow-ups whose due date has passed, oldest first
 latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
@@ -508,6 +510,8 @@ the `orphanedIdeas` of a refused fragment delete).
 |---|---|---|
 | `latent capture <text> --json` | `data: {id, status}` | — |
 | `latent develop <fragment-id> --json` | `data: {id, status, hypotheses, assumptions, questions, blocking, first_question, gates}`, `--bsl <1-4>` sets the team level | — |
+| `latent followup add <idea-id> --due <iso> --note <text> --json` | `data: {id, idea_id, due_at, note, recorded_at}` | the same note for the same idea and due date is one row; a second call returns it |
+| `latent followup list [--now <iso>] --json` | `data: [{id, idea_id, due_at, note, recorded_at}]` | oldest due first; `--now` is the clock, so the boundary is exact |
 | `latent confirm <idea-id> --all [--refute] --json` | `data: {id, assumptions}` | a human decision; the audit event records it |
 | `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"` | a human decision; `decided_by` is `human` |
 | `latent ask <idea-id> --json` | `data: {idea_id, ready, blocking, question, priors}`; `priors` is one `QuestionPrior` per vertical question (`id`, `variable`, `sample_count`, `source`, `options[].{value,label,prior,samples}`) | the prior is outcome-backed and global across ideas; an idea without a realised outcome is not evidence, and below five samples it stays uniform (`#28`) |

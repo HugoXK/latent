@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { Store } from "../src/index.js";
+import { SCHEMA_VERSION, Store } from "../src/index.js";
 import {
   assertValid,
   createConstraintState,
@@ -245,7 +245,10 @@ test("migration 10 -> 11 adds the history tables to a version-10 database", () =
 
     const upgraded = new Store(dbPath);
     try {
-      assert.equal(upgraded.schemaVersion(), 11);
+      // Not the literal 11: a later migration (#201's suggestions) moves the
+      // shipped version on, and this test is about the history tables, not about
+      // which version happens to be last.
+      assert.equal(upgraded.schemaVersion(), SCHEMA_VERSION);
       const brief = fixture("brief/valid.json") as Brief;
       assert.equal(upgraded.putBriefWithVersion(brief), 1);
       assert.equal(upgraded.getBriefByIdea(brief.idea_id)?.id, brief.id);
