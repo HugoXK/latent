@@ -46,7 +46,10 @@ const cases: Array<{ args: string[]; line: string }> = [
   {
     args: ["eval"],
     line:
-      "USAGE: latent eval <validate|replay> <file> | latent eval replay --cases <dir>",
+      // #414: the usage line now names `calibration`, which the command list
+      // above it already lists; the test pins the whole contract, not a prefix.
+      "USAGE: latent eval <validate|replay> <file> | latent eval replay --cases <dir> | " +
+        "latent eval calibration [--format md|json]",
   },
   { args: ["interview"], line: "USAGE: latent interview <idea-id>" },
   {

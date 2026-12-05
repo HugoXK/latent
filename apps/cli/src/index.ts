@@ -580,6 +580,7 @@ Usage:
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
+  latent eval calibration [--format md|json]  score decided ideas against their 30/90-day outcomes
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
@@ -1000,7 +1001,8 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir>";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | " +
+          "latent eval calibration [--format md|json]";
         if (sub === "calibration") {
           // `latent eval calibration [--format json|md]` (#196). It reads the
           // store, not a file: the outcomes and the answered variables are
@@ -1035,7 +1037,10 @@ async function main(): Promise<number> {
           if (format === "md") {
             process.stdout.write(renderCalibrationMarkdown(report));
           } else {
-            print(report);
+            // #414: `--json` answers the same `{ok, command, data}` envelope as
+            // every other command. It used to print the bare report, which is how
+            // this command could stay outside the envelope test's reach.
+            emit(report);
           }
           return 0;
         }

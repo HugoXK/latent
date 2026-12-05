@@ -164,6 +164,35 @@ test("eval replay runs the harness on a valid case", () => {
   }
 });
 
+test("eval calibration reports an empty store as a result, not a refusal (#414)", () => {
+  try {
+    const res = run(["eval", "calibration", "--json"]);
+    assert.equal(res.status, 0, res.stderr);
+    const parsed = dataOf<{
+      n: number;
+      excluded_backdated: number;
+      excluded_unlabelled: number;
+      brier: number;
+      bins: unknown[];
+    }>(res.stdout, "eval calibration");
+    // An empty store is a real answer: the score is undefined, not an error, and
+    // the caller learns how many ideas were skipped and why.
+    assert.equal(parsed.n, 0);
+    assert.equal(parsed.excluded_backdated, 0);
+    assert.equal(parsed.excluded_unlabelled, 0);
+    assert.equal(parsed.brier, 0);
+    assert.deepEqual(parsed.bins, []);
+    pinEnvelope("eval calibration");
+
+    // The markdown form is the one `docs/api.md` promises; it must not be a refusal
+    // on the same empty store.
+    const md = run(["eval", "calibration", "--format", "md"]);
+    assert.equal(md.status, 0, md.stderr);
+  } finally {
+    cleanup();
+  }
+});
+
 test("capture -> develop -> confirm -> decide -> brief", () => {
   try {
     const capture = run(["capture", "soil biosensor for heavy metals"]);
@@ -879,6 +908,63 @@ test("a gate decision writes one gate.decided event and its outbox row (#281)", 
   } finally {
     cleanup();
   }
+});
+
+// #414: the pair of checks above compares `HELP` with the pins and the pins with
+// `docs/api.md`. A command that never enters `HELP` is absent from *both* sides, so
+// the pair stays green while the command is invisible everywhere — which is how
+// `eval calibration` shipped. The third check has to start from what the parser
+// accepts: `COMMAND_FLAGS` already carries a row for every command, because a
+// command without a row would have its flags silently swallowed.
+test("every command the parser accepts is visible in help, the docs and the pins (#414)", () => {
+  const source = readFileSync(cli, "utf8");
+  const block = /const COMMAND_FLAGS: Record<string, readonly string\[\]> = \{([\s\S]*?)\n\};/.exec(
+    source,
+  )?.[1];
+  assert.ok(block !== undefined, "apps/cli/src/index.ts still declares COMMAND_FLAGS");
+  const keys = [...block.matchAll(/^ {2}(?:"([a-z][a-z -]*)"|([a-z][a-z-]*)):/gm)].map(
+    (match) => (match[1] ?? match[2] ?? "").trim(),
+  );
+  // A silent zero would make every assertion below vacuous.
+  assert.ok(keys.length >= 25, `COMMAND_FLAGS parses: ${String(keys.length)} keys`);
+
+  const help = run(["help"]);
+  assert.equal(help.status, 0, help.stderr);
+
+  // `help` is the surface itself, not a command that needs a row or a pin.
+  const visible = keys.filter((key) => key !== "help");
+
+  const missingFromHelp = visible.filter((key) => !help.stdout.includes(key));
+  assert.deepEqual(
+    missingFromHelp,
+    [],
+    `a command the parser accepts is not in \`latent help\`: ${missingFromHelp.join(", ")}`,
+  );
+
+  const doc = readFileSync(join(root, "docs/api.md"), "utf8");
+  const missingFromDocs = visible.filter((key) => !doc.includes(`\`latent ${key}`));
+  assert.deepEqual(
+    missingFromDocs,
+    [],
+    `a command the parser accepts has no docs/api.md row: ${missingFromDocs.join(", ")}`,
+  );
+
+  // A group name (`eval`, `memory`) is a namespace, not a command with its own
+  // envelope: its subcommands carry the pins, and `GROUPED_COMMANDS` is where the
+  // parser records that. Parsing it keeps a new group from needing a second list.
+  const groupedBlock = /const GROUPED_COMMANDS = new Set\(\[([\s\S]*?)\]\)/.exec(source)?.[1] ?? "";
+  const groups = new Set(
+    [...groupedBlock.matchAll(/"([a-z][a-z-]*)"/g)].map((match) => match[1] ?? ""),
+  );
+  assert.ok(groups.size >= 5, "GROUPED_COMMANDS parses");
+  const missingPin = visible.filter(
+    (key) => !groups.has(key) && !pinnedEnvelopeCommands.includes(key),
+  );
+  assert.deepEqual(
+    missingPin,
+    [],
+    `a command the parser accepts has no envelope pin: ${missingPin.join(", ")}`,
+  );
 });
 
 test("the --json table lists exactly the commands the envelope test pins (#280)", () => {
