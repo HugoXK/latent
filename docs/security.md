@@ -36,7 +36,7 @@ above; the diagram is [architecture.md](architecture.md).
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
 | `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only (`127.0.0.1`, `apps/server/src/index.ts:1056`) |
-| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:284` and `packages/adapters/src/index.ts:308`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
+| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:284` and `packages/adapters/src/index.ts:309`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:177`) |
 | `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered (`status: "unsupported"`, `packages/core/src/verifier.ts:504`) |

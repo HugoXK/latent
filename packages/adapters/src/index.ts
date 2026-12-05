@@ -19,6 +19,7 @@ import { HttpAgentRuntime, RuntimeError } from "./http-runtime.js";
 
 export * from "./model-reconstructor.js";
 export * from "./http-runtime.js";
+export * from "./transcribe.js";
 
 /**
  * A deterministic, offline reconstructor for the v0.2 vertical slice.
