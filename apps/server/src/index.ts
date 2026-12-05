@@ -24,6 +24,7 @@ import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import type { Reconstructor } from "@latent/core";
+import { classifyError } from "./errors.js";
 import { createMetrics } from "./metrics.js";
 import type { Metrics } from "./metrics.js";
 import { runWithTrace, traceAwareStore, traceIdFrom } from "./trace.js";
@@ -154,7 +155,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     options.logger === true
       ? (loggerOptions(logLevel, options.logStream) as FastifyServerOptions["logger"])
       : false;
-  const app = Fastify({ logger });
+  // #169: a body schema validates the shape the caller sent, it does not repair
+  // it. `coerceTypes` is off so `{"query": 42}` and `{"minScore": true}` reach the
+  // handler as the wrong types they are and keep their named refusals instead of
+  // being silently turned into a valid request.
+  const app = Fastify({ logger, ajv: { customOptions: { coerceTypes: false } } });
   const { store } = options;
   const metrics = options.metrics ?? createMetrics();
   const provider = options.modelProvider ?? "template";
@@ -258,7 +263,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // #172: one read-only answer to "does the corpus support this query?".
   // Field names are the retrieval library's, so a caller cannot read one shape
   // here and a different one from `searchEvidence()`.
-  app.post("/v1/retrieval/search", async (req, reply) => {
+  app.post("/v1/retrieval/search", { schema: { body: { type: "object" } } }, async (req, reply) => {
     const body = req.body as { query?: unknown; minScore?: unknown } | null;
     const query = typeof body?.query === "string" ? body.query.trim() : "";
     if (query === "") {
@@ -328,7 +333,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
   });
 
-  app.post("/v1/fragments", async (req, reply) => {
+  app.post("/v1/fragments", { schema: { body: { type: "object", required: ["content"], properties: { kind: {}, content: { type: "string", minLength: 1 }, privacy: {} } } } }, async (req, reply) => {
     const body = req.body as
       | { kind?: unknown; content?: string; privacy?: string }
       | null;
@@ -368,7 +373,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return fragment;
   });
 
-  app.post("/v1/ideas", async (req, reply) => {
+  app.post("/v1/ideas", { schema: { body: { type: "object", required: ["fragment_id"], properties: { fragment_id: { type: "string", minLength: 1 }, vertical: {}, bsl: {} } } } }, async (req, reply) => {
     const body = req.body as
       | { fragment_id?: string; vertical?: string; bsl?: number }
       | null;
@@ -440,7 +445,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     };
   });
 
-  app.post("/v1/ideas/:id/constraints/answer", async (req, reply) => {
+  app.post("/v1/ideas/:id/constraints/answer", { schema: { body: { type: "object" } } }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = req.body as
       | { variable?: string; value?: unknown; confidence?: number }
@@ -467,7 +472,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     };
   });
 
-  app.post("/v1/ideas/:id/assumptions/:assumptionId/decide", async (req, reply) => {
+  app.post("/v1/ideas/:id/assumptions/:assumptionId/decide", { schema: { body: { type: "object" } } }, async (req, reply) => {
     const { id, assumptionId } = req.params as {
       id: string;
       assumptionId: string;
@@ -487,7 +492,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
-  app.post("/v1/ideas/:id/gates/:gateId/decide", async (req, reply) => {
+  app.post("/v1/ideas/:id/gates/:gateId/decide", { schema: { body: { type: "object" } } }, async (req, reply) => {
     const { id, gateId } = req.params as { id: string; gateId: string };
     const body = req.body as { status?: string; reason?: string } | null;
     const status = body?.status;
@@ -509,7 +514,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
-  app.post("/v1/ideas/:id/brief", async (req, reply) => {
+  app.post("/v1/ideas/:id/brief", { schema: { body: { type: ["object", "null"] } } }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const brief = await service.compileBrief(id);
     return reply.code(201).send(brief);
@@ -585,14 +590,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (error instanceof GateError) {
       return reply.code(409).send({ error: { code: error.code, message: error.message } });
     }
-    return reply
-      .code(500)
-      .send({
+    const classified = classifyError(error);
+    if (classified !== null) {
+      return reply.code(classified.status).send({
         error: {
-          code: "INTERNAL",
-          message: error instanceof Error ? error.message : String(error),
+          code: classified.code,
+          message: classified.message,
+          ...(classified.details === undefined ? {} : { details: classified.details }),
         },
       });
+    }
+    return reply.code(500).send({ error: { code: "INTERNAL", message: "internal error" } });
   });
 
   return app;

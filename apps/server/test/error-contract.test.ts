@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { buildServer } from "../src/index.js";
 import { Store } from "@latent/store";
 
@@ -76,4 +77,14 @@ test("an unexpected exception is INTERNAL and does not echo its message", async 
   assert.equal(body.error.code, "INTERNAL");
   assert.ok(!JSON.stringify(body).includes("SQLITE_BUSY"));
   assert.ok(!JSON.stringify(body).includes("/home/someone"));
+});
+
+test("every POST route declares a body schema", async () => {
+  // #169 AC2 read as a ratio, not a promise: a new POST route without a schema
+  // fails here, and so does deleting a schema to make a red test green.
+  const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+  const routes = source.match(/app\.post\(/g)?.length ?? 0;
+  const schemas = source.match(/schema: \{/g)?.length ?? 0;
+  assert.ok(routes > 0, "no POST routes found; the probe itself is broken");
+  assert.ok(schemas >= routes, `${schemas} body schemas declared for ${routes} POST routes`);
 });
