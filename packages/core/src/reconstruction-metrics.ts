@@ -71,56 +71,124 @@ function rate(numerator: number, denominator: number): number {
   return Math.round((numerator / denominator) * 10_000) / 10_000;
 }
 
+/** The window edges are inclusive; a corrupt `at` is skipped rather than counted. */
+function insideWindow(event: RecordedEvent, startMs: number, nowMs: number): number | null {
+  const atMs = Date.parse(event.at);
+  if (!Number.isFinite(atMs) || atMs < startMs || atMs > nowMs) return null;
+  return atMs;
+}
+
+function asObject(data: unknown): Record<string, unknown> | null {
+  return data !== null && typeof data === "object" ? (data as Record<string, unknown>) : null;
+}
+
 /**
- * Counts the five reconstruction events inside the window and derives the rates.
+ * The `reconstruction_id`s a `shown` event puts in the denominator: one per
+ * variant, so an idea with three variants offered three chances to be accepted.
+ * A row whose payload cannot be read still counts once, under a synthetic id, so
+ * it can never be matched by a decision and can never push a rate above one.
+ */
+function shownIdsOf(event: RecordedEvent, index: number): string[] {
+  const data = asObject(event.data);
+  const ideaId = typeof data?.idea_id === "string" ? data.idea_id : undefined;
+  const variants = Array.isArray(data?.variants)
+    ? data.variants.filter((variant): variant is string => typeof variant === "string")
+    : [];
+  if (ideaId !== undefined && variants.length > 0) {
+    return variants.map((variant) => `${ideaId}#${variant}`);
+  }
+  const id = typeof data?.reconstruction_id === "string" ? data.reconstruction_id : undefined;
+  return [id ?? `unpaired-shown:${index}`];
+}
+
+function decisionIdOf(event: RecordedEvent): string | null {
+  const data = asObject(event.data);
+  if (typeof data?.reconstruction_id === "string") return data.reconstruction_id;
+  if (typeof data?.idea_id === "string" && typeof data?.variant === "string") {
+    return `${data.idea_id}#${data.variant}`;
+  }
+  return null;
+}
+
+/**
+ * Counts the reconstruction events inside the window and derives the rates.
  *
- * An event with an unparseable `at` is skipped rather than counted at time zero:
- * a bad row must not widen the denominator.
+ * Decisions are paired by `reconstruction_id`, and only the latest decision per
+ * id counts: a command run twice must not double a numerator against a
+ * denominator it does not touch, and a person who accepts and then deletes is one
+ * decision, not one accept and one delete. This is the pairing the bias note
+ * describes; the window is read per id, so a decision whose showing fell outside
+ * the window is not counted either.
  */
 export function reconstructionMetrics(
   events: readonly RecordedEvent[],
   window: ReconstructionWindow,
 ): ReconstructionMetrics {
   const now = window.now ?? new Date();
-  const startMs = now.getTime() - window.windowDays * DAY_MS;
+  const nowMs = now.getTime();
+  const startMs = nowMs - window.windowDays * DAY_MS;
 
-  let shown = 0;
+  const shownIds = new Set<string>();
+  const latest = new Map<
+    string,
+    { atMs: number; order: number; type: string; diffSize: number | null }
+  >();
+
+  // Two passes: every showing is known before a decision is paired against it, so
+  // the result does not depend on the order two rows happen to be written in.
+  events.forEach((event, index) => {
+    if (event.type !== "reconstruction.shown") return;
+    if (insideWindow(event, startMs, nowMs) === null) return;
+    for (const id of shownIdsOf(event, index)) shownIds.add(id);
+  });
+
+  events.forEach((event, index) => {
+    if (!isRecordedType(event.type) || event.type === "reconstruction.shown") return;
+    const atMs = insideWindow(event, startMs, nowMs);
+    if (atMs === null) return;
+    // A decision that names no reconstruction cannot be paired with a showing;
+    // counting it would be a numerator that can outrun its denominator.
+    const id = decisionIdOf(event);
+    if (id === null || !shownIds.has(id)) return;
+    const current = latest.get(id);
+    if (current === undefined || atMs > current.atMs || (atMs === current.atMs && index > current.order)) {
+      latest.set(id, {
+        atMs,
+        order: index,
+        type: event.type,
+        diffSize: event.type === "reconstruction.edited" ? diffSizeOf(event) : null,
+      });
+    }
+  });
+
   let accepted = 0;
   let kept = 0;
   let edited = 0;
   let deleted = 0;
   let editSizeSum = 0;
   let editSizeCount = 0;
-
-  for (const event of events) {
-    if (!isRecordedType(event.type)) continue;
-    const atMs = Date.parse(event.at);
-    if (!Number.isFinite(atMs) || atMs < startMs || atMs > now.getTime()) continue;
-    switch (event.type) {
-      case "reconstruction.shown":
-        shown += 1;
-        break;
+  for (const decision of latest.values()) {
+    switch (decision.type) {
       case "reconstruction.accepted":
         accepted += 1;
         break;
       case "reconstruction.kept":
         kept += 1;
         break;
-      case "reconstruction.edited": {
+      case "reconstruction.edited":
         edited += 1;
-        const size = diffSizeOf(event);
-        if (size !== null) {
-          editSizeSum += size;
+        if (decision.diffSize !== null) {
+          editSizeSum += decision.diffSize;
           editSizeCount += 1;
         }
         break;
-      }
       case "reconstruction.deleted":
         deleted += 1;
         break;
     }
   }
 
+  const shown = shownIds.size;
   const lowSample = shown < LOW_SAMPLE_THRESHOLD;
   return {
     shown,

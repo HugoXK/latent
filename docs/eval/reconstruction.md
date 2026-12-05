@@ -40,9 +40,20 @@ refused with `UNKNOWN_VARIANT` and writes nothing.
 }
 ```
 
-- **The denominator is `shown`, not `accepted`.** `accept_rate = accepted / shown`,
-  `keep_rate = kept / shown`. A rate computed over accepts can only rise, which is
-  the measurement bug this card exists to remove.
+- **The denominator is `shown` variants, not `accepted`.** `accept_rate = accepted /
+  shown`, `keep_rate = kept / shown`. A rate computed over accepts can only rise,
+  which is the measurement bug this card exists to remove. One `shown` event per
+  develop carries its variant list, and each variant is one chance: an idea that
+  offered three variants contributed three denominators. The same variants shown
+  twice are still one chance each.
+- **Decisions are paired by `reconstruction_id`, and only the latest one counts.**
+  `reconstruction_id` is `"<idea-id>#<variant>"` on both sides. A command run twice
+  (a retry, a shell loop, a double click) writes two rows but moves one count, so
+  `accept_rate` cannot exceed 1; a person who accepts and then deletes is one
+  decision — the delete — not one accept plus one delete. A decision whose shown
+  event is outside the window is not counted either, so numerator and denominator
+  are read from the same window. A decision with no readable `reconstruction_id`
+  cannot be paired and is skipped, for the same reason a bad `at` is.
 - **The window is `[now - days, now]`, inclusive at both ends.** An event with an
   unreadable `at`, or one outside the window, is skipped: a bad row must not widen
   the denominator.
@@ -61,10 +72,17 @@ refused with `UNKNOWN_VARIANT` and writes nothing.
   a person may accept the best of three poor ones. The metric measures the
   disposition to continue, which is why `edited` and `deleted` are reported next to
   it instead of being folded into a single score.
-- **Survivorship in the window.** An idea shown on day 8 of a 7-day window has its
-  `shown` event excluded while a later decision inside the window is counted; the
-  resulting rate is slightly optimistic at the boundary. The fix, when it matters,
-  is to pair events by `reconstruction_id` rather than by window.
+- **Repeated commands and changed minds.** Both are handled by the pairing above,
+  but the metric still cannot tell a deliberate re-decision from a retried command:
+  the event log records what was written, not whether a person meant it. Reading a
+  rate as a count of people is therefore wrong twice over — one person can produce
+  several `reconstruction_id`s across ideas, and one idea's three variants count
+  three times.
+- **Window boundaries are per event, not per episode.** A variant shown at 23:59 on
+  day 8 and decided at 00:01 on day 1 of the window is not counted at all: the
+  showing fell outside. That direction of error is deliberate — it loses a data
+  point rather than inflating a rate — and it is why the counts are reported next
+  to `sample_size` instead of as a headline percentage.
 - **Not a gate.** The card's target (>60% accept, >30% keep) is a direction. Nothing
   in the compiler or the gate engine reads these numbers, and no target is enforced.
 

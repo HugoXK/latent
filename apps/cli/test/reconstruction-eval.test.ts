@@ -58,7 +58,11 @@ interface Metrics {
 }
 
 /** A developed idea, reached through the CLI so the events are the real ones. */
-function developed(db: string): { ideaId: string; variant: string } {
+function developed(db: string): {
+  ideaId: string;
+  variant: string;
+  variants: number;
+} {
   const captured = run(["capture", "A collar that logs heat stress in the barn", "--json"], db);
   assert.equal(captured.status, 0, captured.stderr);
   const fragment = data<{ id: string }>(captured.stdout);
@@ -67,7 +71,9 @@ function developed(db: string): { ideaId: string; variant: string } {
   const idea = data<{ id: string; hypotheses: Array<{ variant: string }> }>(dev.stdout);
   const variant = idea.hypotheses[0]?.variant;
   assert.ok(variant, "the fixture develops at least one hypothesis");
-  return { ideaId: idea.id, variant };
+  // One showing per variant, so the denominator is the variant count the fake
+  // developed, not the number of `develop` calls.
+  return { ideaId: idea.id, variant, variants: idea.hypotheses.length };
 }
 
 test("no data reports zeros and a low sample instead of a confident rate", () => {
@@ -91,14 +97,18 @@ test("no data reports zeros and a low sample instead of a confident rate", () =>
   }
 });
 
-test("develop counts as one showing and no accept", () => {
+test("develop is the denominator and an accept is not", () => {
   const db = freshDb();
   try {
-    developed(db);
+    const { variants } = developed(db);
     const out = run(["eval", "reconstruction", "--json"], db);
     assert.equal(out.status, 0, out.stderr);
     const metrics = data<Metrics>(out.stdout);
-    assert.equal(metrics.shown, 1, "the denominator comes from the develop, not from an accept");
+    assert.equal(
+      metrics.shown,
+      variants,
+      "one chance per variant the develop offered, and nothing from an accept",
+    );
     assert.equal(metrics.accepted, 0);
     assert.equal(metrics.accept_rate, 0);
     assert.equal(metrics.low_sample, true);
@@ -107,10 +117,10 @@ test("develop counts as one showing and no accept", () => {
   }
 });
 
-test("each variant command writes exactly one event and moves exactly one count", () => {
+test("each variant command writes one event, and only the last decision counts", () => {
   const db = freshDb();
   try {
-    const { ideaId, variant } = developed(db);
+    const { ideaId, variant, variants } = developed(db);
 
     const accepted = run(["variant", "accept", ideaId, variant, "--json"], db);
     assert.equal(accepted.status, 0, accepted.stderr);
@@ -120,16 +130,30 @@ test("each variant command writes exactly one event and moves exactly one count"
     assert.equal(first.event_type, "reconstruction.accepted");
     assert.equal(first.decision, "accept");
 
+    const oneAccept = data<Metrics>(run(["eval", "reconstruction", "--json"], db).stdout);
+    assert.equal(oneAccept.accepted, 1);
+    assert.equal(
+      oneAccept.accept_rate,
+      Math.round((1 / variants) * 10_000) / 10_000,
+      "the denominator stays the shown variants",
+    );
+
+    // The reviewer's counterexample: the same command twice. The second row is
+    // written, but it is the same reconstruction, so it is still one decision.
+    assert.equal(run(["variant", "accept", ideaId, variant, "--json"], db).status, 0);
+    const again = data<Metrics>(run(["eval", "reconstruction", "--json"], db).stdout);
+    assert.deepEqual(again, oneAccept, "a repeated decision does not move a count");
+
+    // A changed mind replaces the earlier decision rather than adding to it.
     const edited = run(["variant", "edit", ideaId, variant, "--diff-size", "9", "--json"], db);
     assert.equal(edited.status, 0, edited.stderr);
-
-    const metrics = data<Metrics>(run(["eval", "reconstruction", "--json"], db).stdout);
-    assert.equal(metrics.shown, 1);
-    assert.equal(metrics.accepted, 1);
-    assert.equal(metrics.edited, 1);
-    assert.equal(metrics.kept, 0);
-    assert.equal(metrics.accept_rate, 1);
-    assert.equal(metrics.mean_edit_size, 9);
+    const editedMetrics = data<Metrics>(run(["eval", "reconstruction", "--json"], db).stdout);
+    assert.equal(editedMetrics.shown, variants);
+    assert.equal(editedMetrics.accepted, 0, "the edit superseded the accept");
+    assert.equal(editedMetrics.edited, 1);
+    assert.equal(editedMetrics.kept, 0);
+    assert.equal(editedMetrics.accept_rate, 0);
+    assert.equal(editedMetrics.mean_edit_size, 9);
   } finally {
     cleanup(db);
   }
@@ -154,7 +178,7 @@ test("a variant that was never shown is refused and writes no event", () => {
 test("a bad --days is a usage error, not a silently empty window", () => {
   const db = freshDb();
   try {
-    for (const days of ["0", "-3", "2.5", "seven"]) {
+    for (const days of ["0", "-3", "2.5", "seven", " 7 ", "07", "7e0", "0x7"]) {
       const out = run(["eval", "reconstruction", "--days", days, "--json"], db);
       assert.notEqual(out.status, 0, `--days ${days} must be refused`);
     }

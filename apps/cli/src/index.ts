@@ -1169,12 +1169,15 @@ async function main(): Promise<number> {
             throw new CliError("latent eval reconstruction [--days <n>] [--json]");
           }
           const rawDays = flags.days;
-          const days = rawDays === undefined ? 7 : Number(rawDays);
-          if (!Number.isInteger(days) || days <= 0) {
+          // `Number` accepts `" 7 "`, `"7e0"` and `"0x7"`; a window is a count of
+          // days, so only the canonical spelling is accepted and the refusal
+          // message is true of everything it rejects.
+          if (rawDays !== undefined && (typeof rawDays !== "string" || !/^[1-9]\d*$/.test(rawDays))) {
             throw new CliError(
               `--days must be a positive whole number, got "${String(rawDays)}"`,
             );
           }
+          const days = rawDays === undefined ? 7 : Number(rawDays);
           const metrics = reconstructionMetrics(openStore().listEvents(), {
             windowDays: days,
             now: new Date(),
