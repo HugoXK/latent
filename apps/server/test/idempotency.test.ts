@@ -157,3 +157,36 @@ test("a key is scoped to the route it was first used on", async () => {
   const fragments = await app.inject({ method: "GET", url: "/v1/fragments" });
   assert.equal((fragments.json() as { items: unknown[] }).items.length, 1);
 });
+
+/**
+ * Review on #421 (blocking): the reservation must be released when the work
+ * throws, not held until the 24-hour TTL. Without the release a transient
+ * `SQLITE_BUSY` on the first capture turns every retry of that write into
+ * `409 IDEMPOTENCY_IN_PROGRESS` for a day.
+ */
+test("a failed capture releases the key so the retry is a 201, not a 409", async () => {
+  const store = new Store(":memory:");
+  const putFragment = store.putFragment.bind(store);
+  let attempts = 0;
+  store.putFragment = (fragment) => {
+    attempts += 1;
+    if (attempts === 1) throw new Error("transient write failure");
+    putFragment(fragment);
+  };
+  const app = buildServer({ store });
+  const payload = { content: "a capture that fails once" };
+
+  const first = await post(app, payload, "key-retry");
+  assert.equal(first.statusCode, 500, first.body);
+  assert.equal(
+    store.getIdempotency("POST /v1/fragments:key-retry"),
+    null,
+    "the failed attempt releases the key",
+  );
+
+  const retry = await post(app, payload, "key-retry");
+  assert.equal(retry.statusCode, 201, retry.body);
+  assert.equal(retry.headers["idempotency-replayed"], undefined);
+  const list = await app.inject({ method: "GET", url: "/v1/fragments" });
+  assert.equal((list.json() as { items: unknown[] }).items.length, 1);
+});

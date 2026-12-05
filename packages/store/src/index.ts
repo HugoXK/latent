@@ -673,20 +673,6 @@ export class Store {
     this.#db.prepare("DELETE FROM idempotency_keys WHERE key = ? AND status = 0").run(key);
   }
 
-  rememberIdempotency(record: IdempotencyRecord): IdempotencyRecord {
-    this.#db
-      .prepare(
-        `INSERT INTO idempotency_keys (key, fingerprint, status, body, created_at)
-         VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`,
-      )
-      .run(record.key, record.fingerprint, record.status, record.body, record.created_at);
-    const stored = this.getIdempotency(record.key);
-    if (stored === null) {
-      throw storeCodeError("IDEMPOTENCY_NOT_STORED", "idempotency record vanished after insert");
-    }
-    return stored;
-  }
-
   // --- claims --------------------------------------------------------------
 
   putClaims(ideaId: string, claims: Claim[]): void {
