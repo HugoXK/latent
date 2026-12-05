@@ -551,6 +551,13 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.equal(statusBody.spend.cost_cny, 0);
     pinEnvelope("status");
 
+    // `export --json` is the envelope form (`--format json` is the document
+    // form); the probe uses a missing idea so it needs no brief.
+    const exportProbe = run(["export", "idea_does_not_exist", "--json"]);
+    assert.equal(exportProbe.status, 2, exportProbe.stderr);
+    assert.equal(failureOf(exportProbe.stderr).error.code, "NOT_FOUND");
+    pinEnvelope("export");
+
     const shown = run(["show", ideaId, "--json"]);
     assert.equal(shown.status, 0, shown.stderr);
     const shownBody = dataOf<{ idea: { id: string } }>(shown.stdout, "show");

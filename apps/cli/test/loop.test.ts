@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -162,5 +162,58 @@ test("status refuses an unknown id with exit 2", () => {
     assert.equal(failure.ok, false);
     assert.equal(failure.error.code, "NOT_FOUND");
     assert.match(failure.error.message, /idea_does_not_exist/);
+  });
+});
+
+test("export writes the package to stdout, a file, or refuses a bad format", () => {
+  withDb((dbPath) => {
+    const ideaId = develop(dbPath, "soil biosensor for heavy metals");
+
+    // JSON is the form that can be exported before a brief exists: it carries
+    // the idea, the ledger and the gates, and says why the brief is missing
+    // instead of pretending the idea has none.
+    const asJson = run(dbPath, ["export", ideaId, "--format", "json"]);
+    assert.equal(asJson.status, 0, asJson.stderr);
+    const bundle = JSON.parse(asJson.stdout) as {
+      idea: { id: string };
+      claims: unknown[];
+      gates: unknown[];
+      brief: unknown;
+      brief_error: string | null;
+    };
+    assert.equal(bundle.idea.id, ideaId);
+    assert.ok(Array.isArray(bundle.claims));
+    assert.ok(Array.isArray(bundle.gates));
+    assert.equal(bundle.brief, null);
+    assert.match(bundle.brief_error ?? "", /BLOCKING_CONSTRAINTS/);
+
+    const target = join(dirname(dbPath), "bundle.json");
+    const toFile = run(dbPath, ["export", ideaId, "--format", "json", "-o", target]);
+    assert.equal(toFile.status, 0, toFile.stderr);
+    assert.equal(toFile.stdout.trim(), "", "a file export writes nothing to stdout");
+    assert.equal(JSON.parse(readFileSync(target, "utf8")).idea.id, ideaId);
+
+    const dash = run(dbPath, ["export", ideaId, "--format", "json", "-o", "-"]);
+    assert.equal(dash.status, 0, dash.stderr);
+    assert.match(dash.stdout, /"idea"/);
+
+    // A document that does not exist yet is a refusal with a next step, not an
+    // empty file: `md` has nothing to render without a brief.
+    const noBrief = run(dbPath, ["export", ideaId, "--format", "md"]);
+    assert.equal(noBrief.status, 2, noBrief.stderr);
+    assert.match(noBrief.stderr, /NO_BRIEF|brief/);
+    assert.match(noBrief.stderr, /latent brief/);
+
+    const bad = run(dbPath, ["export", ideaId, "--format", "pdf"]);
+    assert.equal(bad.status, 1, bad.stderr);
+    assert.match(bad.stderr, /md, json, html/);
+  });
+});
+
+test("export refuses an unknown idea with exit 2", () => {
+  withDb((dbPath) => {
+    const refused = run(dbPath, ["export", "idea_does_not_exist", "--format", "md"]);
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.match(refused.stderr, /idea_does_not_exist/);
   });
 });

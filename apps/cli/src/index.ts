@@ -97,6 +97,7 @@ type CliCode =
   | "BIOSAFETY_BLOCKED"
   | "FRAGMENT_IN_USE"
   | "NOT_FOUND"
+  | "NO_BRIEF"
   | "GATE_BLOCKED"
   | "CONSTRAINT_BLOCKED"
   | "SPEC_BLOCKED"
@@ -117,6 +118,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   BIOSAFETY_BLOCKED: 1,
   FRAGMENT_IN_USE: 1,
   NOT_FOUND: 2,
+  NO_BRIEF: 2,
   GATE_BLOCKED: 3,
   CONSTRAINT_BLOCKED: 3,
   SPEC_BLOCKED: 3,
@@ -148,6 +150,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   show: [],
   list: ["limit"],
   status: [],
+  export: ["format", "out"],
   search: ["min-score"],
   interview: [],
   eval: [],
@@ -252,6 +255,14 @@ function parseArgs(args: string[]): Parsed {
       flags.help = true;
       continue;
     }
+    // `-o` is the one short flag a person types without thinking (`-o -`).
+    // Aliased to the long name so the registry, validation and docs keep one
+    // spelling of the flag.
+    if (arg === "-o") {
+      args[i] = "--out";
+      i -= 1;
+      continue;
+    }
     if (arg.startsWith("--")) {
       const body = arg.slice(2);
       const at = body.indexOf("=");
@@ -318,6 +329,26 @@ function openStore(): Store {
     mkdirSync(dirname(resolve(dbPath)), { recursive: true });
   }
   return new Store(dbPath);
+}
+
+/**
+ * One line for an error that has to travel in a document rather than on stderr.
+ * The name or `code` goes first: `Blocking constraints are unanswered: …` alone
+ * does not say which refusal it was, and `CONSTRAINT_BLOCKED` does.
+ */
+function describeError(error: unknown): string {
+  const record = error as { code?: unknown; name?: unknown; message?: unknown };
+  const label =
+    typeof record.code === "string"
+      ? record.code
+      : typeof record.name === "string" && record.name !== "Error"
+        ? record.name
+        : null;
+  const message =
+    error instanceof Error && error.message
+      ? error.message
+      : String(error);
+  return label === null ? message : `${label}: ${message}`;
 }
 
 function print(value: unknown): void {
@@ -598,6 +629,8 @@ Usage:
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
   latent status <idea-id>                     one line: status, open assumptions, blocking gates, spend
+  latent export <idea-id> [--format md|json|html] [-o file]
+                                              write the brief/spec package; -o - is stdout
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -969,6 +1002,91 @@ async function main(): Promise<number> {
           blocking: view.blocking,
           next_question: view.question,
         });
+        return 0;
+      }
+
+      case "export": {
+        // #187 AC4: the loop should end in a document someone else can read.
+        const ideaId = positionals[0];
+        if (!ideaId) {
+          throw new CliError(
+            "latent export <idea-id> [--format md|json|html] [-o file]",
+          );
+        }
+        const format = typeof flags.format === "string" ? flags.format : undefined;
+        if (format !== undefined && !["md", "json", "html"].includes(format)) {
+          throw new CliError(
+            `--format must be one of md, json, html, got "${format}"`,
+          );
+        }
+        const target = typeof flags.out === "string" ? flags.out : "-";
+
+        // `compileBrief` is the one compiler: an export that compiled its own
+        // document would be a second source of truth for the same brief.
+        const view = app.getIdeaView(ideaId);
+        let brief: unknown = null;
+        let briefError: string | null = null;
+        try {
+          brief = await app.compileBrief(ideaId);
+        } catch (error) {
+          // A brief that cannot compile is a fact about this idea. JSON reports
+          // it (`brief: null`, `brief_error`), because refusing would hide the
+          // ledger and gates that are perfectly exportable.
+          briefError = describeError(error);
+        }
+
+        if (format !== undefined && format !== "json" && brief === null) {
+          // A document export needs a document. Refusing names the next step
+          // instead of writing an empty file that looks like a real brief.
+          throw new CliError(
+            `no brief to export: ${briefError ?? "not compiled"}\nrun "latent brief ${ideaId}" once the blocking constraints are answered`,
+            "NO_BRIEF",
+          );
+        }
+
+        let spec: unknown = null;
+        let specError: string | null = null;
+        try {
+          spec = compileSpec({
+            idea: view.idea,
+            claims: view.claims,
+            gates: view.gates,
+          });
+        } catch (error) {
+          specError = describeError(error);
+        }
+
+        const bundle = {
+          idea: view.idea,
+          claims: view.claims,
+          gates: view.gates,
+          brief,
+          brief_error: briefError,
+          spec,
+          spec_error: specError,
+        };
+        // `--json` alone asks for the envelope (the JSON package inside it),
+        // `--format json` prints that package as the document. Same rule as
+        // `brief`, so a caller does not learn two behaviours for one flag.
+        if (format === undefined && jsonOutput) {
+          emit(bundle);
+          return 0;
+        }
+        const document =
+          format === "json"
+            ? JSON.stringify(bundle, null, 2)
+            : format === "html"
+              ? exportBriefHtml(brief as Parameters<typeof exportBriefHtml>[0])
+              : renderBriefMarkdown(brief as Parameters<typeof renderBriefMarkdown>[0]);
+
+        if (target === "-") {
+          console.log(document);
+          return 0;
+        }
+        writeFileSync(target, document.endsWith("\n") ? document : `${document}\n`);
+        // The confirmation goes to stderr so a caller that redirects stdout gets
+        // the document and nothing else.
+        console.error(`wrote ${target}`);
         return 0;
       }
 
