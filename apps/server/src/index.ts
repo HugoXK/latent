@@ -14,7 +14,7 @@ import {
   TransitionError,
   createApplication,
 } from "@latent/core";
-import type { IdeaStatus, Privacy } from "@latent/core";
+import type { IdeaStatus, PageCursor, Privacy } from "@latent/core";
 import {
   BudgetExceededError,
   TemplateReconstructor,
@@ -112,7 +112,8 @@ function serveStatic(reply: FastifyReply, route: keyof typeof STATIC_ROUTES) {
  */
 class InvalidQuery extends Error {
   constructor(
-    readonly parameter: "limit" | "status",
+    readonly parameter: "limit" | "status" | "cursor",
+    
     message: string,
   ) {
     super(message);
@@ -131,6 +132,53 @@ function invalidQueryBody(error: InvalidQuery) {
       details: { parameter: error.parameter },
     },
   };
+}
+
+/**
+ * `#170`: the cursor is base64url of `created_at,id` — the position of the last
+ * row a caller saw. It is opaque by intent but decoded strictly: anything that is
+ * not two non-empty parts is a caller mistake, and answering it with the first
+ * page would silently replay rows the caller already has.
+ */
+function cursorFrom(raw: unknown): PageCursor | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw === "") {
+    throw new InvalidQuery("cursor", "cursor must be the next_cursor from a previous page");
+  }
+  let decoded: string;
+  try {
+    decoded = Buffer.from(raw, "base64url").toString("utf8");
+  } catch {
+    throw new InvalidQuery("cursor", "cursor is not valid base64url");
+  }
+  const parts = decoded.split(",");
+  const [stamp, id] = parts;
+  if (
+    parts.length !== 2 ||
+    stamp === undefined ||
+    id === undefined ||
+    !/^[\w:.+-]+$/.test(stamp) ||
+    !/^[A-Za-z0-9_.:-]+$/.test(id)
+  ) {
+    throw new InvalidQuery("cursor", "cursor does not decode to created_at,id");
+  }
+  return { created_at: stamp, id };
+}
+
+function encodeCursor(cursor: PageCursor): string {
+  return Buffer.from(`${cursor.created_at},${cursor.id}`, "utf8").toString("base64url");
+}
+
+/** A page of `limit` rows plus the cursor of the last one; `null` means done. */
+function page<T extends { id: string }>(
+  rows: T[],
+  limit: number,
+  position: (row: T) => PageCursor,
+): { items: T[]; next_cursor: string | null } {
+  const items = rows.slice(0, limit);
+  const last = items[items.length - 1];
+  const more = rows.length > limit;
+  return { items, next_cursor: more && last !== undefined ? encodeCursor(position(last)) : null };
 }
 
 /**
@@ -383,8 +431,78 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     metrics.httpRequest(route, reply.statusCode, durationMs);
   });
 
+  // #170 AC3: fixed window per address on the unauthenticated routes. A sliding
+  // log would be more precise and cost more memory than a loop should be able to
+  // spend; the contract is "sixty a minute", and a fixed window is that contract
+  // stated exactly. The map is swept when it grows past a page of addresses so a
+  // scanner rotating through them cannot make it the leak.
+  const PUBLIC_LIMIT = 60;
+  const PUBLIC_WINDOW_MS = 60_000;
+  const publicWindows = new Map<string, { started: number; count: number }>();
+  const PUBLIC_PREFIXES = ["/healthz", "/readyz", "/assets/", "/ui"];
+
+  function publicRoute(url: string): boolean {
+    if (url === "/" || url === "/index.html") return true;
+    return PUBLIC_PREFIXES.some((prefix) => url.startsWith(prefix));
+  }
+
+  function throttle(url: string, address: string): number | null {
+    const now = Date.now();
+    const window = publicWindows.get(address);
+    if (window === undefined || now - window.started >= PUBLIC_WINDOW_MS) {
+      publicWindows.set(address, { started: now, count: 1 });
+      if (publicWindows.size > 1024) {
+        for (const [key, value] of publicWindows) {
+          if (now - value.started >= PUBLIC_WINDOW_MS) publicWindows.delete(key);
+        }
+      }
+      return null;
+    }
+    window.count += 1;
+    if (window.count <= PUBLIC_LIMIT) return null;
+    return Math.max(1, Math.ceil((window.started + PUBLIC_WINDOW_MS - now) / 1000));
+  }
+
+  app.addHook("onRequest", async (req, reply) => {
+    const url = req.url.split("?")[0] ?? req.url;
+    if (!publicRoute(url)) return;
+    const retry = throttle(url, req.ip);
+    if (retry === null) return;
+    return reply
+      .code(429)
+      .header("retry-after", String(retry))
+      .send({
+        error: {
+          code: "RATE_LIMITED",
+          message: `at most ${PUBLIC_LIMIT} requests a minute per address`,
+        },
+      });
+  });
+
   app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
-  app.get("/readyz", async () => ({ status: "ok", counts: service.counts() }));
+  // #170 AC4: a probe loop asks once a second, and eight `COUNT`s per probe were
+  // reading the whole store to answer "is it up". One second of cache is shorter
+  // than any deployment's patience and long enough that a loop costs one count.
+  const READY_TTL_MS = 1_000;
+  let ready: { at: number; counts: ReturnType<typeof service.counts> } | null = null;
+  app.get("/readyz", async (_req, reply) => {
+    const now = Date.now();
+    if (ready !== null && now - ready.at < READY_TTL_MS) {
+      return { status: "ok", counts: ready.counts };
+    }
+    try {
+      const counts = service.counts();
+      ready = { at: now, counts };
+      return { status: "ok", counts };
+    } catch (error) {
+      // A store that cannot be read is exactly what the route exists to report.
+      // The reason is passed through: an operator reading `503` needs the cause,
+      // and it is the operator's own database message, not caller input.
+      ready = null;
+      const message = error instanceof Error ? error.message : String(error);
+      return reply.code(503).send({ error: { code: "NOT_READY", message } });
+    }
+  });
 
   app.get("/", async (_req, reply) => serveStatic(reply, "index.html"));
   app.get("/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
@@ -404,8 +522,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/v1/fragments", async (req, reply) => {
     try {
-      const limit = limitFrom((req.query as { limit?: unknown }).limit);
-      return { items: service.listFragments(limit), next_cursor: null };
+      const query = req.query as { limit?: unknown; cursor?: unknown };
+      const limit = limitFrom(query.limit);
+      const cursor = cursorFrom(query.cursor);
+      // One extra row tells us there is a next page without a second query.
+      const rows = service.listFragments(limit + 1, cursor);
+      return page(rows, limit, (fragment) => ({
+        created_at: fragment.captured_at,
+        id: fragment.id,
+      }));
     } catch (error) {
       if (error instanceof InvalidQuery) {
         return reply.code(400).send(invalidQueryBody(error));
@@ -475,10 +600,18 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     try {
       // `status` is validated first so a request that gets both wrong is told
       // about `status`; the order is part of the card's contract.
-      const query = req.query as { limit?: unknown; status?: unknown };
+      const query = req.query as { limit?: unknown; status?: unknown; cursor?: unknown };
       const status = statusFrom(query.status);
       const limit = limitFrom(query.limit);
-      return { items: service.listIdeas({ status, limit }), next_cursor: null };
+      const cursor = cursorFrom(query.cursor);
+      const rows = service.listIdeas({ status, limit: limit + 1, cursor });
+      // The position is the idea's sort key: `updated_at` when it has one, else
+      // `created_at`. Naming it after `created_at` alone would resume a different
+      // order than the one a reader just saw.
+      return page(rows, limit, (idea) => ({
+        created_at: String(idea.updated_at ?? idea.created_at ?? ""),
+        id: idea.id,
+      }));
     } catch (error) {
       if (error instanceof InvalidQuery) {
         return reply.code(400).send(invalidQueryBody(error));

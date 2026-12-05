@@ -22,6 +22,7 @@ import type {
   MemoryNodeType,
   MemoryRelation,
   Outcome,
+  PageCursor,
   UsageOutcome,
   UsageQuery,
   UsageRecord,
@@ -374,13 +375,26 @@ export class Store {
     return parse<Fragment>(row);
   }
 
-  listFragments(limit = 200): Fragment[] {
-    const rows = this.#db
-      .prepare(
-        `SELECT data FROM fragments WHERE deleted_at IS NULL
-         ORDER BY captured_at DESC, id DESC LIMIT ?`,
-      )
-      .all(limit) as Row[];
+  /**
+   * Keyset page, not an offset: `captured_at DESC, id DESC` is the one order the
+   * index can serve, and a caller that deletes the first row between pages must
+   * not shift the second page up by one (#170).
+   */
+  listFragments(limit = 200, cursor?: PageCursor): Fragment[] {
+    const rows = cursor
+      ? (this.#db
+          .prepare(
+            `SELECT data FROM fragments WHERE deleted_at IS NULL
+               AND (captured_at < ? OR (captured_at = ? AND id < ?))
+             ORDER BY captured_at DESC, id DESC LIMIT ?`,
+          )
+          .all(cursor.created_at, cursor.created_at, cursor.id, limit) as Row[])
+      : (this.#db
+          .prepare(
+            `SELECT data FROM fragments WHERE deleted_at IS NULL
+             ORDER BY captured_at DESC, id DESC LIMIT ?`,
+          )
+          .all(limit) as Row[]);
     return rows.map((r) => JSON.parse(r.data) as Fragment);
   }
 
@@ -707,12 +721,32 @@ export class Store {
     return parse<Idea>(row);
   }
 
-  listIdeas(status?: IdeaStatus): Idea[] {
-    const rows = status
-      ? (this.#db
-          .prepare("SELECT data FROM ideas WHERE status = ? ORDER BY id")
-          .all(status) as Row[])
-      : (this.#db.prepare("SELECT data FROM ideas ORDER BY id").all() as Row[]);
+  /**
+   * The sort key lives in the JSON payload, so the page order is an expression
+   * over `data`: most recently updated first, which is the order the list has
+   * always shown. A cursor is that same expression, so page two continues the
+   * list a reader was looking at instead of re-sorting by a hidden column (#170).
+   */
+  listIdeas(status?: IdeaStatus, cursor?: PageCursor, limit = 200): Idea[] {
+    const created =
+      "COALESCE(json_extract(data, '$.updated_at'), json_extract(data, '$.created_at'), '')";
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (status !== undefined) {
+      clauses.push("status = ?");
+      params.push(status);
+    }
+    if (cursor !== undefined) {
+      clauses.push(`(${created} < ? OR (${created} = ? AND id < ?))`);
+      params.push(cursor.created_at, cursor.created_at, cursor.id);
+    }
+    const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+    params.push(limit);
+    const rows = this.#db
+      .prepare(
+        `SELECT data FROM ideas${where} ORDER BY ${created} DESC, id DESC LIMIT ?`,
+      )
+      .all(...params) as Row[];
     return rows.map((r) => JSON.parse(r.data) as Idea);
   }
 
