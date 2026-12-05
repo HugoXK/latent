@@ -51,6 +51,31 @@ export interface SearchProvider {
   search(query: string, limit?: number): Promise<SearchHit[]>;
 }
 
+/** What a local transcriber or OCR reads: one file, no network (#190). */
+export interface MediaInput {
+  path: string;
+}
+
+/**
+ * Text recovered from a local file. `model` is the binary's own version string,
+ * so provenance records what produced the text rather than guessing (#190 B2).
+ */
+export interface Transcript {
+  text: string;
+  language: string | null;
+  model: string;
+}
+
+/** Local speech-to-text. No implementation in this package may call a network. */
+export interface Transcriber {
+  transcribe(input: MediaInput): Promise<Transcript>;
+}
+
+/** Local optical character recognition over an image or a sketch. */
+export interface Ocr {
+  ocr(input: MediaInput): Promise<Transcript>;
+}
+
 export interface AgentRuntime {
   schedule(job: { id: string; kind: string; payload: unknown }): Promise<{ ref: string }>;
   cancel(ref: string): Promise<void>;

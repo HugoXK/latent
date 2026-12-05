@@ -1,7 +1,17 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { computeSlo } from "./slo.js";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
   ApplicationNotFoundError,
@@ -33,12 +43,19 @@ import {
 import type {
   CalibrationReport,
   Claim,
+  FragmentKind,
   Idea,
   MemoryNodeType,
   QuestionDefinition,
   ReplayCase,
   ReplayResult,
 } from "@latent/core";
+import {
+  MediaUnreadable,
+  TranscriberUnavailable,
+  ocrFromEnv,
+  transcriberFromEnv,
+} from "@latent/adapters";
 import {
   ModelReconstructor,
   PROMPT_FIELDS,
@@ -103,7 +120,10 @@ type CliCode =
   | "CONSTRAINT_BLOCKED"
   | "SPEC_BLOCKED"
   | "BRIEF_BLOCKED"
-  | "UNREACHABLE";
+  | "UNREACHABLE"
+  | "TRANSCRIBER_UNAVAILABLE"
+  | "MEDIA_UNREADABLE"
+  | "INVALID_PRIVACY";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -125,6 +145,9 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   SPEC_BLOCKED: 3,
   UNREACHABLE: 1,
   BRIEF_BLOCKED: 3,
+  TRANSCRIBER_UNAVAILABLE: 1,
+  MEDIA_UNREADABLE: 1,
+  INVALID_PRIVACY: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -137,7 +160,7 @@ const GLOBAL_FLAGS: readonly string[] = ["json", "help"];
  * of a flag that is silently swallowed.
  */
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
-  capture: [],
+  capture: ["kind", "media", "language", "privacy", "source"],
   develop: ["bsl", "preview", "exclude"],
   confirm: ["all", "refute"],
   decide: ["all", "reason"],
@@ -206,6 +229,11 @@ const VALUE_FLAGS = new Set([
   "prior",
   "blast",
   "url",
+  "kind",
+  "media",
+  "language",
+  "privacy",
+  "source",
 ]);
 
 interface Parsed {
@@ -568,7 +596,10 @@ const PREVIEW_USAGE =
 const HELP = `latent — capture a fragment, develop it, decide the gates, compile a brief
 
 Usage:
-  latent capture <text>                       capture a text fragment
+  latent capture <text>                       capture a fragment
+                                              [--kind text|voice|image|link|sketch]
+                                              [--media <sha256>] [--language <tag>]
+                                              [--privacy private|team|public] [--source <src>]
   latent develop <fragment-id>                reconstruct into hypotheses + gates
   latent develop <fragment-id> --preview      show the exact bytes a send would carry
   latent ask <idea-id>                        the next highest-information question
@@ -700,9 +731,70 @@ async function main(): Promise<number> {
   try {
     switch (command) {
       case "capture": {
-        const content = positionals.join(" ").trim();
+        // #190: the five schema kinds are reachable from the CLI. A kind the
+        // schema does not have is INVALID_KIND from the application layer, not a
+        // silent text capture.
+        const kind = typeof flags.kind === "string" ? flags.kind : undefined;
+        const mediaArgument =
+          typeof flags.media === "string" ? flags.media : undefined;
+        let language =
+          typeof flags.language === "string" ? flags.language : undefined;
+        // #190 D1: an explicit privacy the schema does not have is a refusal.
+        // Falling back to `private` would silently narrow or widen what the
+        // operator asked for, and `public` is the one value that must never be
+        // guessed.
+        const requestedPrivacy =
+          typeof flags.privacy === "string" ? flags.privacy : undefined;
+        if (
+          requestedPrivacy !== undefined &&
+          requestedPrivacy !== "private" &&
+          requestedPrivacy !== "team" &&
+          requestedPrivacy !== "public"
+        ) {
+          throw new CliError(
+            `error: INVALID_PRIVACY: ${JSON.stringify(requestedPrivacy)}; expected private, team or public`,
+            "INVALID_PRIVACY",
+          );
+        }
+        const privacy =
+          requestedPrivacy === "team" || requestedPrivacy === "public"
+            ? requestedPrivacy
+            : undefined;
+        let source = typeof flags.source === "string" ? flags.source : "cli";
+        let content = positionals.join(" ").trim();
+        let media: string | undefined;
+        if (mediaArgument !== undefined) {
+          // The flag takes a path: the fragment records the content-addressed
+          // hash, never the operator's path (#190 A1). A transcription then
+          // becomes the fragment's content and its provenance becomes `source`.
+          if (!existsSync(mediaArgument)) {
+            throw new CliError(
+              `error: MEDIA_UNREADABLE: no such media file: ${mediaArgument}`,
+              "MEDIA_UNREADABLE",
+            );
+          }
+          media = createHash("sha256")
+            .update(readFileSync(mediaArgument))
+            .digest("hex");
+          retainMedia(mediaArgument, media);
+          if (kind === "voice" || kind === "image" || kind === "sketch") {
+            const recovered =
+              kind === "voice"
+                ? await transcriberFromEnv().transcribe({ path: mediaArgument })
+                : await ocrFromEnv().ocr({ path: mediaArgument });
+            content = recovered.text;
+            language = language ?? recovered.language ?? undefined;
+            source = `transcript:${basename(process.env.LATENT_WHISPER_BIN ?? process.env.LATENT_TESSERACT_BIN ?? "unknown")}@${versionOfModel(recovered.model)}`;
+          }
+        }
         if (!content) throw new CliError("latent capture <text>");
-        const fragment = app.capture(content, { source: "cli" });
+        const fragment = app.capture(content, {
+          source,
+          ...(kind === undefined ? {} : { kind: kind as FragmentKind }),
+          ...(media === undefined ? {} : { media }),
+          ...(language === undefined ? {} : { language }),
+          ...(privacy === undefined ? {} : { privacy }),
+        });
         emit({ id: fragment.id, status: "captured" });
         return 0;
       }
@@ -1401,6 +1493,9 @@ async function main(): Promise<number> {
           if (!fragmentId) {
             throw new CliError("latent memory delete <fragment-id> [--mark]");
           }
+          // Read the media hash before the row is soft-deleted, so the blob can
+          // be removed with the fragment (#190 E2).
+          const before = store.getFragment(fragmentId);
           const result = store.deleteFragment(fragmentId, {
             ownerId,
             policy: flags.mark === true ? "mark" : "block",
@@ -1415,6 +1510,13 @@ async function main(): Promise<number> {
               result.reason === "in_use" ? "FRAGMENT_IN_USE" : "NOT_FOUND",
               { reason: result.reason, orphanedIdeas: result.orphanedIdeas },
             );
+          }
+          const blob = before?.media ? retainedMedia(before.media) : null;
+          if (blob !== null) {
+            const bytes = statSync(blob).size;
+            rmSync(blob, { force: true });
+            emit({ ...result, media: `removed ${bytes}` });
+            return 0;
           }
           emit(result);
           return 0;
@@ -1642,6 +1744,38 @@ interface Failure {
   plain?: string;
 }
 
+/** Where captured media lives; a runtime directory, never the repository (`#190 E1`). */
+function mediaDirOf(env: Record<string, string | undefined> = process.env): string {
+  return env.LATENT_MEDIA_DIR ?? join("data", "runtime", "media");
+}
+
+/**
+ * Copy a capture's original beside the database, named by its sha256 so the
+ * same file twice is one blob (`#190 E1`). The transcript is the fragment's
+ * content; the file is kept so `memory delete` can remove it later.
+ */
+function retainMedia(path: string, sha256: string): string {
+  const dir = mediaDirOf();
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, `${sha256}${extname(path).toLowerCase()}`);
+  if (!existsSync(target)) copyFileSync(path, target);
+  return target;
+}
+
+/** The blob for a media hash, if this machine still has it. */
+function retainedMedia(sha256: string): string | null {
+  const dir = mediaDirOf();
+  if (!existsSync(dir)) return null;
+  const name = readdirSync(dir).find((entry) => entry.startsWith(`${sha256}.`));
+  return name === undefined ? null : join(dir, name);
+}
+
+/** `whisper.cpp 1.7.4-fake` → `1.7.4-fake`: provenance carries the version, not the whole banner. */
+function versionOfModel(model: string): string {
+  const parts = model.trim().split(/\s+/);
+  return (parts.length > 1 ? parts.slice(1).join("-") : parts[0]) || "unknown";
+}
+
 function failureOf(error: unknown): Failure {
   if (error instanceof CliError) {
     return { code: error.code, message: error.message, details: error.details };
@@ -1688,6 +1822,15 @@ function failureOf(error: unknown): Failure {
   if (error instanceof ApplicationNotFoundError) {
     return { code: "NOT_FOUND", message: error.message };
   }
+  if (error instanceof TranscriberUnavailable || error instanceof MediaUnreadable) {
+    // #190 C1/C2: the first stderr line names the code, so a script can tell a
+    // missing binary from an unreadable file without parsing prose.
+    return {
+      code: error.code,
+      message: error.message,
+      plain: `error: ${error.code}: ${error.message}`,
+    };
+  }
   if (error instanceof ApplicationValidationError) {
     return { code: "USAGE", message: error.message };
   }
@@ -1715,7 +1858,11 @@ main()
       };
       console.error(JSON.stringify(envelope, null, 2));
     } else {
-      console.error(`${failure.code}: ${failure.plain ?? failure.message}`);
+      // A `plain` that already carries its prefix (`error: CODE: …`, #190) is the
+      // whole line; the other plains are the code's answer (a biosafety
+      // category) and take the `CODE: ` prefix.
+      const line = failure.plain ?? failure.message;
+      console.error(line.startsWith("error: ") ? line : `${failure.code}: ${line}`);
       const details = failure.details as
         | { issues?: unknown[]; variables?: string[] }
         | undefined;
