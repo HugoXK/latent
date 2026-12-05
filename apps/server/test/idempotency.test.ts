@@ -136,3 +136,24 @@ test("two concurrent retries on one key develop the idea once", async () => {
   const list = await app.inject({ method: "GET", url: "/v1/ideas" });
   assert.equal((list.json() as { items: unknown[] }).items.length, 1);
 });
+
+test("a key is scoped to the route it was first used on", async () => {
+  const app = await server();
+  const key = "key-shared";
+  const fragment = await post(app, { content: "route scoping probe" }, key);
+  assert.equal(fragment.statusCode, 201);
+  const fragmentId = (fragment.json() as { id: string }).id;
+
+  // The same key on the other route is a new resource: not a replay of the
+  // fragment answer, and not a conflict with it either.
+  const idea = await app.inject({
+    method: "POST",
+    url: "/v1/ideas",
+    payload: { fragment_id: fragmentId, vertical: "igem" },
+    headers: { "idempotency-key": key },
+  });
+  assert.equal(idea.statusCode, 201);
+  assert.equal(idea.headers["idempotency-replayed"], undefined);
+  const fragments = await app.inject({ method: "GET", url: "/v1/fragments" });
+  assert.equal((fragments.json() as { items: unknown[] }).items.length, 1);
+});

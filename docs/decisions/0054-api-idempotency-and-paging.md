@@ -27,8 +27,10 @@ The store could not answer either: nothing recorded a request key, and
 1. **Idempotency is a stored response, not a stored request.** A migration at the
    end of `MIGRATIONS` adds `idempotency_keys(key, fingerprint, status, body,
    created_at)`. `POST /v1/fragments` and `POST /v1/ideas` write the response they
-   sent, keyed by the caller's `Idempotency-Key`, with a sha256 over the canonical
-   body as the fingerprint. The same key and fingerprint replays it with
+   sent, keyed by the caller's `Idempotency-Key` scoped to its route (the server
+   stores `${route}:${key}`, so one string on two routes is two records and the
+   schema keeps its single `key` column), with a sha256 over the canonical body as
+   the fingerprint. The same key and fingerprint replays it with
    `Idempotency-Replayed: true`; a different fingerprint is `409
    IDEMPOTENCY_CONFLICT`; no header keeps the old behaviour.
 

@@ -195,6 +195,11 @@ function idempotencyKeyFrom(headers: Record<string, unknown>): string | null {
   return typeof key === "string" && key.trim() !== "" ? key.trim() : null;
 }
 
+/** `docs/api.md`: a key is scoped to the route it was first used on (#170). */
+function scopedKey(key: string | null, route: string): string | null {
+  return key === null ? null : `${route}:${key}`;
+}
+
 /**
  * A key is reserved before the work it guards, not after (#170 review B1). The
  * first caller inserts `status: 0` and owns the work; a caller that finds that
@@ -594,10 +599,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         ? body.privacy
         : "private";
     const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
+    const scoped = scopedKey(key, "POST /v1/fragments");
     const fingerprint = fingerprintOf(body);
-    if (key !== null) {
-      const start = await beginIdempotent(store, key, fingerprint);
-      if (start.kind === "conflict") return reply.code(409).send(conflictBody(key));
+    if (scoped !== null) {
+      const start = await beginIdempotent(store, scoped, fingerprint);
+      if (start.kind === "conflict") return reply.code(409).send(conflictBody(key!));
       if (start.kind === "in-progress") return reply.code(409).send(inProgressBody());
       if (start.kind === "replay") {
         return reply
@@ -607,8 +613,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
     }
     const fragment = service.capture(body.content, { privacy, source: "api" });
-    if (key !== null) {
-      store.completeIdempotency(key, 201, JSON.stringify(fragment));
+    if (scoped !== null) {
+      store.completeIdempotency(scoped, 201, JSON.stringify(fragment));
     }
     return reply.code(201).send(fragment);
   });
@@ -649,10 +655,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
     const fragmentId = body.fragment_id;
     const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
+    const scoped = scopedKey(key, "POST /v1/ideas");
     const fingerprint = fingerprintOf(body);
-    if (key !== null) {
-      const start = await beginIdempotent(store, key, fingerprint);
-      if (start.kind === "conflict") return reply.code(409).send(conflictBody(key));
+    if (scoped !== null) {
+      const start = await beginIdempotent(store, scoped, fingerprint);
+      if (start.kind === "conflict") return reply.code(409).send(conflictBody(key!));
       if (start.kind === "in-progress") return reply.code(409).send(inProgressBody());
       if (start.kind === "replay") {
         return reply
@@ -666,12 +673,12 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         teamBsl: body.bsl,
       });
       const payload = { idea: result.idea, claims: result.claims, gates: result.gates };
-      if (key !== null) {
-        store.completeIdempotency(key, 201, JSON.stringify(payload));
+      if (scoped !== null) {
+        store.completeIdempotency(scoped, 201, JSON.stringify(payload));
       }
       return reply.code(201).send(payload);
     } catch (error) {
-      if (key !== null) store.releaseIdempotency(key);
+      if (scoped !== null) store.releaseIdempotency(scoped);
       if (error instanceof BiosafetyError) {
         return reply.code(422).send({
           error: {
