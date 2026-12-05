@@ -16,33 +16,14 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 - Timestamps: RFC 3339, UTC.
 - Versioning: the path carries the major version (`/v1`); additive fields do not
   bump it.
-- Idempotency: `POST /v1/fragments` and `POST /v1/ideas` accept
-  `Idempotency-Key`. The same key with the same body replays the first response
-  (same status and body, plus `Idempotency-Replayed: true`) instead of creating a
-  second resource; the same key with a different body is `409
-  IDEMPOTENCY_CONFLICT`. A request without the header behaves as it always did.
-  The key is the caller's; the server never generates one, and a key is scoped to
-  the route it was first used on. A request that carries more than one
-  `Idempotency-Key` header is `400 INVALID_IDEMPOTENCY_KEY`: Node joins duplicate
-  header lines before the handler sees them, so the joined string is a key that
-  matches neither value, and a retry that sends the header once would be a new
-  key. Send one header.
-  The key is reserved **before** the work starts, so a retry that arrives while the
-  first request is still running waits for that answer instead of doing the work a
-  second time; if the first request outlives five seconds the retry gets `409
-  IDEMPOTENCY_IN_PROGRESS`. A key replays for 24 hours, then its row is dropped and
-  the next retry starts a fresh request.
-- Pagination: `?limit=50&cursor=...`. `limit` is an integer from 1 to 200 (default
-  50); `status` is one of the nine idea statuses. A present value outside those
-  sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response
-  carries `next_cursor`: pass it back to get the next page, or read `null` and
-  stop. The cursor is opaque base64url; it is the position of the last row on the
-  page, so a delete between pages does not shift the next one. A cursor that does
-  not decode is `400 INVALID_QUERY`, `details.parameter: "cursor"`.
-- Rate limits: the unauthenticated routes (`/healthz`, `/readyz`, `/`, `/ui*`,
-  `/assets/*`) allow 60 requests a minute per address, then `429 RATE_LIMITED`
-  with `Retry-After` in seconds. `/v1/*` is not throttled here; its budgets belong
-  to the caller identity in `#164`.
+- Idempotency: `Idempotency-Key` on `POST /v1/fragments` and `POST /v1/ideas`; a
+  retry with the same key and the same body replays the first answer instead of
+  writing a second row. See `## Idempotency` below.
+- Pagination: `?limit=50&cursor=...` on the two list routes; see `## Pagination`
+  below.
+- Rate limits: the unauthenticated routes are limited per client address; see
+  `## Rate limits` below. The per-caller budgets of a hosted install are under
+  `## Quotas`.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
   `code`. The **transport** table below is the contract for refusals the server
   makes before or around a handler; refusals a handler makes on purpose are listed
@@ -86,6 +67,59 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   (`DELETE /v1/fragments`) are Fastify's default `404`, and a malformed URL
   (`GET /%`) is `400` with `{"error":"Bad Request","code":"FST_ERR_BAD_URL"}`.
   Mapping them is a follow-up; the envelope does not claim to cover them.
+
+## Idempotency
+
+`POST /v1/fragments` and `POST /v1/ideas` accept an `Idempotency-Key`. The first
+request with a key stores its answer; a retry with the same key and body gets that
+answer back — same status, same JSON, plus `Idempotency-Replayed: true` — and
+writes nothing again. Without the header every request writes, as before.
+
+| Situation | Answer |
+|---|---|
+| Same key, same body | the first answer, `Idempotency-Replayed: true` |
+| Same key, different body | `409 IDEMPOTENCY_CONFLICT`, nothing written |
+| Same key while the first request runs | the retry waits up to five seconds, then `409 IDEMPOTENCY_IN_PROGRESS` |
+| Same key after 24 hours | the row is dropped; the retry is a fresh request |
+
+The key is the caller's, scoped to one route; the server never generates one, and
+an empty header reads as absent. The body is fingerprinted as canonical JSON —
+object keys sorted, array order kept — so a retry re-serialized with another field
+order is still the same request. The key is reserved **before** the work starts; a
+body refused before the reservation, or a write that throws, releases it, so a
+corrected retry is a fresh attempt.
+
+A well-formed request that carries more than one `Idempotency-Key` header is
+`400 INVALID_IDEMPOTENCY_KEY`: Node joins duplicate header lines before the
+handler sees them, so the joined string is a key that matches neither value, and
+a retry that sends the header once would be a new key. Send one header.
+
+## Pagination
+
+`GET /v1/fragments` and `GET /v1/ideas` take `limit` (an integer 1..200, default
+50) and `cursor`, and return `items` plus `next_cursor`.
+
+- Order — `captured_at DESC, id DESC` for fragments; ideas on
+  `COALESCE(updated_at, created_at, '') DESC, id DESC`.
+- `next_cursor` — opaque base64url of `created_at,id`, the last row's position,
+  `null` at the end; pass it back verbatim. The walk is keyset, not offset, so a
+  row deleted between pages does not shift the next one.
+- A cursor that does not decode to `(created_at, id)` is `400 INVALID_QUERY` with
+  `details.parameter: "cursor"`; a `limit` that is not an integer in range is the
+  same code with `details.parameter: "limit"`.
+- `status` on `/v1/ideas` is one of the nine idea statuses and filters before the
+  page boundary; a value outside them is `400 INVALID_QUERY` with
+  `details.parameter: "status"`.
+
+The OpenAPI document does not describe `cursor` yet (`#262`).
+
+## Rate limits
+
+The unauthenticated routes — `/healthz`, `/readyz`, `/`, `/index.html`, `/ui*`,
+`/assets/*` — allow 60 requests a minute per client address; the 61st is
+`429 RATE_LIMITED` with `Retry-After` in whole seconds. The window is fixed and
+per address, and the map is swept past 1024 entries. `/v1/*` is not throttled
+here; its budgets belong to the caller identity in `#164`.
 
 ## Auth
 
@@ -573,9 +607,12 @@ X-Latent-Signature: <hmac>
 The signature covers the job id, so a callback for another job fails verification.
 The core never writes to a user repository.
 
-## Rate limits and quotas
+## Quotas
 
-- Local install: no rate limit; a per-job budget and a global concurrency cap.
+- Local install: no per-caller budget; the per-address limit in `## Rate limits`
+  still applies. A per-job budget applies with `LATENT_JOB_BUDGET_CNY` and both
+  unit prices; no global concurrency cap is implemented — `openJobCount()`
+  reports open jobs, nothing refuses on it.
 - Hosted: per-token rate limit, per-user daily budget, and a hard stop with
   `402 QUOTA_EXHAUSTED`.
 - A budget overage requires an explicit human action.
