@@ -541,6 +541,17 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.equal(opsRefusal.error.code, "UNREACHABLE");
     pinEnvelope("ops slo");
 
+    // #187: `list` is the way back into the loop, so its envelope is pinned
+    // here even though its behaviour is tested in `loop.test.ts`.
+    const listed = run(["list", "ideas", "--json"]);
+    assert.equal(listed.status, 0, listed.stderr);
+    const listedBody = dataOf<{ items: Array<{ id: string }> }>(listed.stdout, "list ideas");
+    assert.ok(
+      listedBody.items.some((item) => item.id === ideaId),
+      "the idea just developed is in the list",
+    );
+    pinEnvelope("list");
+
     const shown = run(["show", ideaId, "--json"]);
     assert.equal(shown.status, 0, shown.stderr);
     const shownBody = dataOf<{ idea: { id: string } }>(shown.stdout, "show");

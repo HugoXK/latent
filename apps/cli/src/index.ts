@@ -235,6 +235,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   ],
   "claim verify": [],
   show: [],
+  list: ["limit"],
   search: ["min-score"],
   interview: [],
   eval: [],
@@ -267,6 +268,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 const GROUPED_COMMANDS = new Set([
   "claim",
   "followup",
+  "list",
   "report",
   "memory",
   "eval",
@@ -293,6 +295,7 @@ const REPEATABLE_FLAGS = new Set(["exclude"]);
  * it was written before that merge.
  */
 const VALUE_FLAGS = new Set([
+  "limit",
   "owner",
   "format",
   // `brief undo --to <version>` (#191): a version number is a value, so a bare
@@ -816,6 +819,7 @@ Usage:
   latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
+  latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -2336,6 +2340,60 @@ async function main(): Promise<number> {
           for (const claim of claims) console.log(JSON.stringify(claim));
         } else {
           emit({ claims });
+        }
+        return 0;
+      }
+
+      case "list": {
+        // #187 AC1: the loop cannot be run by someone who has to remember ids.
+        const subject = positionals[0] ?? "ideas";
+        if (subject !== "ideas" && subject !== "fragments") {
+          throw new CliError(`latent list [fragments|ideas] [--limit N]\nunknown subject: ${subject}`);
+        }
+        const rawLimit = flags.limit;
+        let limit = 20;
+        if (rawLimit !== undefined) {
+          if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit)) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+          limit = Number(rawLimit);
+          if (limit < 1 || limit > 200) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+        }
+        if (subject === "fragments") {
+          const items = store.listFragments(limit);
+          if (jsonOutput) {
+            emit({ items });
+            return 0;
+          }
+          if (items.length === 0) {
+            console.log("no fragments");
+            return 0;
+          }
+          for (const fragment of items) {
+            console.log(`${fragment.id}  ${fragment.kind ?? "text"}  ${fragment.content.slice(0, 60)}`);
+          }
+          return 0;
+        }
+        // `store.listIdeas()` orders by id; the card asks for created_at, so the
+        // sort happens here rather than changing an ordering other callers rely on.
+        const items = [...store.listIdeas()]
+          .sort((left, right) => {
+            const byTime = (right.created_at ?? "").localeCompare(left.created_at ?? "");
+            return byTime !== 0 ? byTime : right.id.localeCompare(left.id);
+          })
+          .slice(0, limit);
+        if (jsonOutput) {
+          emit({ items });
+          return 0;
+        }
+        if (items.length === 0) {
+          console.log("no ideas");
+          return 0;
+        }
+        for (const idea of items) {
+          console.log(`${idea.id}  ${idea.status}  ${idea.title}`);
         }
         return 0;
       }
