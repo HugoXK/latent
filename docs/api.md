@@ -21,9 +21,9 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   a second resource. When `#170` lands, a replay returns the first result.
 - Pagination: `?limit=50`. `limit` is an integer from 1 to 200 (default 50); `status` is one of the nine idea statuses. A present value outside those sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response carries `next_cursor`, always `null` today: cursor paging is not implemented and is not in the OpenAPI document.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
-  `code`, for every refusal the server can produce. The table below is the
-  contract, not an example of it; `#169` fixed the cases that used to fall through
-  to a generic 500.
+  `code`. The **transport** table below is the contract for refusals the server
+  makes before or around a handler; refusals a handler makes on purpose are listed
+  after it, because they name the resource they are about.
 
   | Status | `code` | When |
   |---|---|---|
@@ -31,15 +31,33 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   | 400 | `INVALID_INPUT` | a field has the wrong type, with `details` naming each path |
   | 400 | `INVALID_QUERY` | a query parameter is outside its documented set |
   | 404 | `NOT_FOUND` | the fragment or idea does not exist |
-  | 408 | `REQUEST_TIMEOUT` | the handler did not finish within 10 seconds |
-  | 409 | `IDEMPOTENCY_CONFLICT` | one `Idempotency-Key`, two different bodies |
+  | 408 | `REQUEST_TIMEOUT` | the handler did not finish within its deadline |
   | 413 | `PAYLOAD_TOO_LARGE` | the body exceeds the limit |
   | 415 | `UNSUPPORTED_MEDIA_TYPE` | the `Content-Type` is not JSON |
   | 500 | `INTERNAL` | anything unclassified; the message is exactly `internal error` |
 
+  A 4xx a handler throws with a `statusCode` keeps its status and its message, so
+  the caller sees the application's words rather than `INTERNAL`.
+
+  Application refusals, all `400` or `409`, are produced by the handler that knows
+  the resource: `UNSUPPORTED_KIND`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`,
+  `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`,
+  `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_BSL`,
+  `BRIEF_VALIDATION_FAILED`, `BLOCKING_CONSTRAINTS`, `BIOSAFETY_BLOCKED`,
+  `FRAGMENT_IN_USE` and `TRANSITION_INVALID`/`GATE_INVALID` from the state machine
+  and the gate engine. `#164` will add the auth codes.
+
+  `409 IDEMPOTENCY_CONFLICT` is not produced yet: `#170` is where the header stops
+  being ignored (`docs/api.md`, "Idempotency" above says the same).
+
   Five seconds of silence from a client closes the connection, and a keep-alive
   socket serves at most 1000 requests. `SIGTERM` and `SIGINT` close the listener,
   let the in-flight request finish, close the store and exit 0.
+
+  One refusal still leaves through Fastify's own body: a malformed URL (`GET /%`)
+  is rejected by the router before any handler, as `{"error":"Bad Request",
+  "code":"FST_ERR_BAD_URL"}`. Worth mapping in a follow-up; it is not claimed as
+  covered here.
 
 ## Auth
 

@@ -15,17 +15,26 @@ import { Store } from "@latent/store";
  * that mis-shaped a field must be told which field.
  */
 
-function app() {
-  return buildServer({ store: new Store(":memory:") });
+// Every server built here is closed by the test that used it (#169 N4): an
+// in-memory store makes the leak cheap today, and this helper is the obvious
+// thing to copy when someone points it at a file.
+function app(): { server: ReturnType<typeof buildServer>; close: () => Promise<void> } {
+  const server = buildServer({ store: new Store(":memory:") });
+  return { server, close: () => server.close() };
 }
 
 async function post(payload: string, contentType = "application/json") {
-  return app().inject({
-    method: "POST",
-    url: "/v1/fragments",
-    payload,
-    headers: { "content-type": contentType },
-  });
+  const { server, close } = app();
+  try {
+    return await server.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload,
+      headers: { "content-type": contentType },
+    });
+  } finally {
+    await close();
+  }
 }
 
 test("a body that is not JSON is MALFORMED_JSON", async () => {
@@ -74,9 +83,29 @@ test("an unexpected exception is INTERNAL and does not echo its message", async 
   });
   assert.equal(res.statusCode, 500);
   const body = res.json() as { error: { code: string; message: string } };
+  await server.close();
   assert.equal(body.error.code, "INTERNAL");
   assert.ok(!JSON.stringify(body).includes("SQLITE_BUSY"));
   assert.ok(!JSON.stringify(body).includes("/home/someone"));
+});
+
+test("a deliberate 4xx keeps its status and its words", async () => {
+  // #169 N1: the classifier returns `null` for a refusal it does not name, and the
+  // handler then used to rewrite it to 500 INTERNAL. The application's own words
+  // are the point of a named refusal.
+  const { server, close } = app();
+  server.get("/__refuse", async () => {
+    throw Object.assign(new Error("that fragment is frozen"), { statusCode: 409 });
+  });
+  try {
+    const res = await server.inject({ method: "GET", url: "/__refuse" });
+    assert.equal(res.statusCode, 409);
+    assert.deepEqual(res.json(), {
+      error: { code: "INVALID_INPUT", message: "that fragment is frozen" },
+    });
+  } finally {
+    await close();
+  }
 });
 
 test("every POST route declares a body schema", async () => {

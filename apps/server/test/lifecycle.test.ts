@@ -60,34 +60,71 @@ test("the socket knobs are the documented ones", async () => {
   }
 });
 
-test("SIGTERM closes the store and exits 0", async () => {
-  const child = spawn(process.execPath, ["--import", "tsx", "apps/server/src/index.ts"], {
-    cwd: new URL("../../..", import.meta.url).pathname,
-    env: {
-      ...process.env,
-      LATENT_PORT: "4471",
-      LATENT_DB_PATH: ":memory:",
-      LATENT_LOG_LEVEL: "error",
+test("SIGTERM lets the in-flight request finish, then refuses new ones", async () => {
+  const child = spawn(
+    process.execPath,
+    ["--import", "tsx", "apps/server/test/fixtures/shutdown-child.ts"],
+    {
+      cwd: new URL("../../..", import.meta.url).pathname,
+      env: { ...process.env, LATENT_LOG_LEVEL: "error" },
+      stdio: ["ignore", "pipe", "pipe"],
     },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  );
   try {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("server did not start")), 20_000);
-      child.stderr.on("data", (chunk: Buffer) => {
-        if (String(chunk).includes("latent listening")) {
+    const port = await new Promise<number>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("fixture did not start")), 20_000);
+      let buffer = "";
+      child.stdout.on("data", (chunk: Buffer) => {
+        buffer += String(chunk);
+        const match = /listening (\d+)/.exec(buffer);
+        if (match !== null) {
           clearTimeout(timer);
-          resolve();
+          resolve(Number(match[1]));
         }
       });
       child.on("exit", (code) => {
         clearTimeout(timer);
-        reject(new Error(`server exited before start with ${String(code)}`));
+        reject(new Error(`fixture exited before start with ${String(code)}`));
       });
     });
+
+    // One request in flight when the signal lands. Its answer must arrive whole:
+    // an immediate `process.exit(0)` truncates it, which is what makes this test
+    // able to tell an orderly close from a fast one.
+    const inFlight = new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = httpRequest(
+        { host: "127.0.0.1", port, path: "/__slow", method: "GET" },
+        (res) => {
+          let text = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk: string) => (text += chunk));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text }));
+          res.on("error", reject);
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
     child.kill("SIGTERM");
+
+    const answer = await inFlight;
+    assert.equal(answer.status, 200);
+    assert.deepEqual(JSON.parse(answer.body), { ok: true, marks: ["one", "two", "three"] });
+
     const code = await new Promise<number | null>((resolve) => child.on("exit", resolve));
     assert.equal(code, 0);
+
+    // After the process is gone, a new connection is refused rather than served.
+    await assert.rejects(
+      () =>
+        new Promise((resolve, reject) => {
+          const req = httpRequest({ host: "127.0.0.1", port, path: "/healthz" }, resolve);
+          req.on("error", reject);
+          req.end();
+        }),
+      (error: NodeJS.ErrnoException) => error.code === "ECONNREFUSED" || error.code === "ECONNRESET",
+    );
   } finally {
     if (child.exitCode === null) child.kill("SIGKILL");
   }

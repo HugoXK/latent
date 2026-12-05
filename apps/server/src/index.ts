@@ -194,7 +194,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         void reply.code(408).send({
           error: {
             code: "REQUEST_TIMEOUT",
-            message: "the request did not finish within 10 seconds",
+            message: `the request did not finish within ${String(handlerTimeout)} ms`,
           },
         });
       }
@@ -642,10 +642,55 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         },
       });
     }
+    // A handler that threw a plain `Error` with a 4xx `statusCode` is making a
+    // deliberate refusal that no named branch above covers (#169 N1). Honouring
+    // its status and words is what `errors.ts` promises when it returns `null`;
+    // before this, the promise was documented and then rewritten to 500.
+    const status = (error as { statusCode?: unknown }).statusCode;
+    if (typeof status === "number" && status >= 400 && status < 500) {
+      const code = (error as { code?: unknown }).code;
+      const message = error instanceof Error ? error.message : "";
+      return reply.code(status).send({
+        error: {
+          code: typeof code === "string" && code !== "" ? code : "INVALID_INPUT",
+          message: message === "" ? "request not accepted" : message,
+        },
+      });
+    }
     return reply.code(500).send({ error: { code: "INTERNAL", message: "internal error" } });
   });
 
   return app;
+}
+
+/**
+ * `#169` AC4: a deploy sends SIGTERM and expects the in-flight request to finish,
+ * then an orderly close. Without this the SQLite handle is dropped mid-write.
+ * Exported so the test can spawn a process that installs the same handlers the
+ * entry installs, rather than a copy of them.
+ */
+export function installShutdownHandlers(
+  app: FastifyInstance,
+  store: { close(): void },
+): void {
+  let closing = false;
+  const shutdown = (signal: string): void => {
+    if (closing) return;
+    closing = true;
+    console.error(`latent shutting down on ${signal}`);
+    void app
+      .close()
+      .then(() => {
+        store.close();
+        process.exit(0);
+      })
+      .catch((error: unknown) => {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exit(1);
+      });
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
 }
 
 const isMain =
@@ -678,24 +723,5 @@ if (isMain) {
       process.exit(1);
     });
 
-  // #169 AC4: a deploy sends SIGTERM and expects the in-flight request to finish,
-  // then an orderly close. Without this the SQLite handle is dropped mid-write.
-  let closing = false;
-  const shutdown = (signal: string): void => {
-    if (closing) return;
-    closing = true;
-    console.error(`latent shutting down on ${signal}`);
-    void app
-      .close()
-      .then(() => {
-        store.close();
-        process.exit(0);
-      })
-      .catch((error: unknown) => {
-        console.error(error instanceof Error ? error.message : String(error));
-        process.exit(1);
-      });
-  };
-  process.once("SIGTERM", () => shutdown("SIGTERM"));
-  process.once("SIGINT", () => shutdown("SIGINT"));
+  installShutdownHandlers(app, store);
 }

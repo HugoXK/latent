@@ -49,3 +49,40 @@ handled `SIGTERM`, so a deploy killed the process with a SQLite write in flight.
   where that belongs) rather than raising the ceiling.
 - A process killed with `SIGKILL` still loses an in-flight write; this decision
   covers the signal a deploy actually sends.
+
+## Alternatives
+
+- **One generic 500 with the original message.** Simplest, and what the server did
+  by accident. Rejected: the message is the only place a caller learns whether to
+  fix its request or retry, and a stack-adjacent string is not an interface.
+- **Per-route error bodies.** Every handler writes its own shape. Rejected: nine
+  codes is a switch the CLI can build once; nine shapes is a switch per route.
+- **Raise the handler ceiling instead of a deadline.** A stuck model call is still
+  stuck. The deadline is not a performance knob, it is a bound on how long a socket
+  and a store write can be held.
+- **`process.exit` on signal.** Faster, and it truncates the response the caller is
+  waiting for. The test that distinguishes the two is in this diff.
+
+## Risk and rollback
+
+- The deadline answers 408 but does not cancel the handler; a compile that outlives
+  it keeps running and could still write after the store closes during shutdown.
+  The mitigation today is the ten-second ceiling and the job state machine
+  (`#184`) for anything longer; a real cancellation token is a follow-up.
+- Rollback is one revert: the classifier, the hook and the signal handlers are
+  additive, and the socket knobs are Fastify options that accept 0 to disable.
+
+## Reconsider when
+
+- A legitimate request needs more than ten seconds: move it to a job rather than
+  raising the ceiling, and record that here.
+- A hosted, multi-tenant deployment arrives: `x-request-id` becomes untrusted input
+  and the 500 message must not be the only thing kept off the wire.
+- A malformed URL is mapped into the envelope, which removes the exception this
+  record lists.
+
+## Frozen paths
+
+Not a frozen path: the ledger, the verifiers, the gate engine and the promotion
+rule are untouched. The wire format is a contract, which is why this record exists
+and why the table lives in `docs/api.md` rather than only in code.
