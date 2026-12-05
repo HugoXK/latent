@@ -594,3 +594,68 @@ test("the ApplicationStore port refuses an async callback at compile time too", 
   // TypeScript caller fails `tsc` instead of opening a transaction at runtime.
   store.transaction(async () => {});
 });
+
+test("develop writes exactly one shown event, with one entry per variant (#194)", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+
+  const shown = store.events.filter((e) => e.startsWith("reconstruction.shown"));
+  assert.equal(shown.length, 1, "the denominator is written once per develop");
+  assert.equal(shown[0], `reconstruction.shown:${idea.id}`);
+});
+
+test("each reconstruction decision writes exactly one event (#194)", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const variant = idea.hypotheses[0]?.variant;
+  assert.ok(variant, "the fixture develops at least one hypothesis");
+
+  const accepted = app.recordReconstructionDecision(idea.id, variant, "accept");
+  assert.equal(accepted.type, "reconstruction.accepted");
+  app.recordReconstructionDecision(idea.id, variant, "edit", { diffSize: 7 });
+  app.recordReconstructionDecision(idea.id, variant, "keep");
+
+  const written = store.events.filter((e) => e.startsWith("reconstruction."));
+  assert.equal(written.length, 4, "one shown plus three decisions, no more");
+  assert.deepEqual(
+    store.stamps.filter((s) => s.type.startsWith("reconstruction.")).map((s) => s.type),
+    ["reconstruction.shown", "reconstruction.accepted", "reconstruction.edited", "reconstruction.kept"],
+  );
+});
+
+test("a decision about a variant that was never shown is refused (#194)", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const before = store.events.length;
+
+  assert.throws(
+    () => app.recordReconstructionDecision(idea.id, "not-a-variant", "accept"),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError && error.code === "UNKNOWN_VARIANT",
+  );
+  assert.equal(store.events.length, before, "a refused decision writes nothing");
+});
+
+test("diff_size on a decision that is not an edit is refused, not ignored (#194)", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  const variant = idea.hypotheses[0]?.variant as string;
+  const before = store.events.length;
+
+  assert.throws(
+    () => app.recordReconstructionDecision(idea.id, variant, "keep", { diffSize: 3 }),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError &&
+      error.code === "DIFF_SIZE_REQUIRES_EDIT",
+  );
+  assert.throws(
+    () => app.recordReconstructionDecision(idea.id, variant, "edit", { diffSize: -1 }),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError && error.code === "INVALID_DIFF_SIZE",
+  );
+  assert.equal(store.events.length, before);
+});
