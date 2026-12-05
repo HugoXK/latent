@@ -24,7 +24,8 @@ import { developEdges } from "./memory.js";
 import { observationsFromOutcomes, questionPriors } from "./priors.js";
 import type { QuestionPrior } from "./priors.js";
 import type { AgentRuntime, Reconstructor } from "./ports.js";
-import { transition } from "./state.js";
+import type { Principal } from "./suggestions.js";
+import { TransitionError, transition } from "./state.js";
 import type {
   Brief,
   Claim,
@@ -70,6 +71,11 @@ export interface ApplicationStore {
   listOutcomes(): Outcome[];
   putEdge(edge: MemoryEdge): void;
   appendEvent(type: string, subject: string, data?: unknown, at?: string): string;
+  /**
+   * Optional: the append-only log. `reviveIdea` reads the last park event's
+   * `from` so it returns the idea to where it was instead of guessing.
+   */
+  listEvents?(subject?: string): Array<{ type: string; data: unknown }>;
   /**
    * Run `fn` as one store transaction. Multi-step writes go inside it, and only
    * after the last `await`: a transaction held across an `await` holds the
@@ -133,6 +139,31 @@ export class ApplicationValidationError extends Error {
     this.name = "ApplicationValidationError";
     this.code = code;
   }
+}
+
+/**
+ * #203: an outcome verb that cannot be applied is a 409 with the state machine's
+ * reason — never a 500. A model principal is refused with 403, the same rule the
+ * suggestion state machine enforces.
+ */
+export class IdeaOutcomeError extends Error {
+  readonly code: "IDEA_INVALID_TRANSITION" | "HUMAN_REQUIRED";
+  readonly status: number;
+
+  constructor(
+    code: "IDEA_INVALID_TRANSITION" | "HUMAN_REQUIRED",
+    message: string,
+  ) {
+    super(message);
+    this.name = "IdeaOutcomeError";
+    this.code = code;
+    this.status = code === "HUMAN_REQUIRED" ? 403 : 409;
+  }
+}
+
+export interface IdeaOutcomeOptions {
+  reason: string;
+  principal: Principal;
 }
 
 export interface ApplicationOptions {
@@ -289,6 +320,9 @@ export interface Application {
    * `job.scheduled` event after the runtime accepts the job; a rejected
    * `schedule` writes nothing and rejects with the runtime's error.
    */
+  parkIdea(ideaId: string, options: IdeaOutcomeOptions): Idea;
+  killIdea(ideaId: string, options: IdeaOutcomeOptions): Idea;
+  reviveIdea(ideaId: string, options: { principal: Principal }): Idea;
   startIncubation(ideaId: string): Promise<{ job_id: string; ref: string }>;
   listFragments(limit?: number, cursor?: PageCursor): Fragment[];
   listIdeas(options?: ListIdeasOptions): Idea[];
@@ -398,6 +432,52 @@ function parseGateStatus(status: string): GateStatus {
 export function createApplication(options: ApplicationOptions): Application {
   const { store, reconstructor, vertical } = options;
   const now = (): string => options.clock?.() ?? new Date().toISOString();
+
+  function requireHumanPrincipal(principal: Principal | undefined): Principal {
+    if (!principal || principal.kind !== "human") {
+      throw new IdeaOutcomeError(
+        "HUMAN_REQUIRED",
+        "parking, killing or reviving an idea is a human decision",
+      );
+    }
+    return principal;
+  }
+
+  function moveIdeaOutcome(
+    idea: Idea,
+    to: IdeaStatus,
+    eventType: "idea.parked" | "idea.killed" | "idea.revived",
+    reason: string | null,
+    principal: Principal,
+    at: string,
+  ): Idea {
+    let next: Idea;
+    try {
+      next = transition(idea, to, at);
+    } catch (error) {
+      if (error instanceof TransitionError) {
+        throw new IdeaOutcomeError("IDEA_INVALID_TRANSITION", error.message);
+      }
+      throw error;
+    }
+    store.transaction(() => {
+      store.putIdea(next);
+      store.appendEvent(
+        eventType,
+        idea.id,
+        {
+          from: idea.status,
+          to,
+          reason,
+          principal_id: principal.id,
+          principal_kind: principal.kind,
+          at,
+        },
+        at,
+      );
+    });
+    return next;
+  }
 
   function requireIdea(ideaId: string): Idea {
     const idea = store.getIdea(ideaId);
@@ -647,6 +727,70 @@ export function createApplication(options: ApplicationOptions): Application {
         true,
         undefined,
         decideOptions.refute === true,
+        now(),
+      );
+    },
+
+    parkIdea(ideaId: string, parkOptions: IdeaOutcomeOptions): Idea {
+      const idea = requireIdea(ideaId);
+      const principal = requireHumanPrincipal(parkOptions.principal);
+      return moveIdeaOutcome(
+        idea,
+        "parked",
+        "idea.parked",
+        parkOptions.reason,
+        principal,
+        now(),
+      );
+    },
+
+    killIdea(ideaId: string, killOptions: IdeaOutcomeOptions): Idea {
+      const idea = requireIdea(ideaId);
+      const principal = requireHumanPrincipal(killOptions.principal);
+      return moveIdeaOutcome(
+        idea,
+        "killed",
+        "idea.killed",
+        killOptions.reason,
+        principal,
+        now(),
+      );
+    },
+
+    reviveIdea(ideaId: string, reviveOptions: { principal: Principal }): Idea {
+      const idea = requireIdea(ideaId);
+      const principal = requireHumanPrincipal(reviveOptions.principal);
+      if (idea.status !== "parked") {
+        throw new IdeaOutcomeError(
+          "IDEA_INVALID_TRANSITION",
+          `cannot revive a ${idea.status} idea`,
+        );
+      }
+      // A1: the previous state comes from the last park event, so `revive`
+      // returns the idea to where it was instead of guessing "developed".
+      const events = store.listEvents?.(idea.id);
+      if (!events) {
+        throw new IdeaOutcomeError(
+          "IDEA_INVALID_TRANSITION",
+          "the store cannot report where this idea was parked",
+        );
+      }
+      const parked = events
+        .filter((event) => event.type === "idea.parked")
+        .at(-1);
+      const previous = (parked?.data as { from?: unknown } | undefined)?.from;
+      if (typeof previous !== "string") {
+        throw new IdeaOutcomeError(
+          "IDEA_INVALID_TRANSITION",
+          "no park event records where this idea came from",
+        );
+      }
+      return moveIdeaOutcome(
+        idea,
+        previous as IdeaStatus,
+        "idea.revived",
+        null,
+        principal,
         now(),
       );
     },
