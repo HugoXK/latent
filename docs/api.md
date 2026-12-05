@@ -40,7 +40,47 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   with `Retry-After` in seconds. `/v1/*` is not throttled here; its budgets belong
   to the caller identity in `#164`.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
-  `code`.
+  `code`. The **transport** table below is the contract for refusals the server
+  makes before or around a handler; refusals a handler makes on purpose are listed
+  after it, because they name the resource they are about.
+
+  | Status | `code` | When |
+  |---|---|---|
+  | 400 | `MALFORMED_JSON` | the body is not JSON |
+  | 400 | `INVALID_INPUT` | a field has the wrong type, with `details` naming each path |
+  | 400 | `INVALID_QUERY` | a query parameter is outside its documented set |
+  | 404 | `NOT_FOUND` | the fragment or idea does not exist |
+  | 408 | `REQUEST_TIMEOUT` | the handler did not finish within its deadline |
+  | 413 | `PAYLOAD_TOO_LARGE` | the body exceeds the limit |
+  | 415 | `UNSUPPORTED_MEDIA_TYPE` | the `Content-Type` is not JSON |
+  | 500 | `INTERNAL` | anything unclassified; the message is exactly `internal error` |
+
+  A 4xx a handler throws with a `statusCode` keeps its status and its message, so
+  the caller sees the application's words rather than `INTERNAL`.
+
+  Application refusals are produced by the handler that knows the resource. The
+  status is the contract; the message is not:
+
+  | Status | `code` | Named by |
+  |---|---|---|
+  | 400 | `UNSUPPORTED_KIND`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE` | the route or the use case that read the argument |
+  | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
+  | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `HUMAN_REQUIRED`, `REASON_REQUIRED`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the gate engine, the model budget, the idempotency key |
+  | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED` | the biosafety verdict, the brief compiler |
+
+  `FRAGMENT_IN_USE` is not in this table: only the CLI produces it, on
+  `latent delete` of a fragment an idea still cites (exit `1`), and no HTTP route
+  answers it. `#164` will add the auth codes.
+
+  Five seconds of silence from a client closes the connection, and a keep-alive
+  socket serves at most 1000 requests. `SIGTERM` and `SIGINT` close the listener,
+  let the in-flight request finish, close the store and exit 0.
+
+  Three refusals still leave through Fastify's own body, before any handler sees
+  them: an unknown route (`GET /nope`) and a method the route does not declare
+  (`DELETE /v1/fragments`) are Fastify's default `404`, and a malformed URL
+  (`GET /%`) is `400` with `{"error":"Bad Request","code":"FST_ERR_BAD_URL"}`.
+  Mapping them is a follow-up; the envelope does not claim to cover them.
 
 ## Auth
 
@@ -489,7 +529,8 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication, sessions and token handling | planned #164 | — |
 | encryption at rest for fragments, blobs and provider keys | planned #168 | — |
 | owner scoping on every read and write | planned #165 | — |
-| idempotency keys and pagination on the HTTP API | planned #170 | — |
+| idempotency keys on the HTTP API | implemented | `apps/server/test/idempotency.test.ts` |
+| pagination on the HTTP API | implemented | `apps/server/test/pagination.test.ts` |
 | `latent export <idea-id> --out <dir>` | planned #187 | — |
 | `latent job list [--status running]` | planned #187 | — |
 | `latent list`, `latent status`, `latent verify` | planned #187 | — |
