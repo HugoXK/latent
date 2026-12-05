@@ -21,6 +21,7 @@ import type {
   MemoryNodeType,
   MemoryRelation,
   Outcome,
+  PageCursor,
   UsageOutcome,
   UsageQuery,
   UsageRecord,
@@ -185,6 +186,15 @@ export interface MemoryExport {
   edges: MemoryEdge[];
 }
 
+/** A stored idempotent response, keyed by the caller's `Idempotency-Key`. */
+export interface IdempotencyRecord {
+  key: string;
+  fingerprint: string;
+  status: number;
+  body: string;
+  created_at: string;
+}
+
 export interface DeleteFragmentResult {
   deleted: boolean;
   reason?: "not_found" | "in_use";
@@ -272,13 +282,26 @@ export class Store {
     return parse<Fragment>(row);
   }
 
-  listFragments(limit = 200): Fragment[] {
-    const rows = this.#db
-      .prepare(
-        `SELECT data FROM fragments WHERE deleted_at IS NULL
-         ORDER BY captured_at DESC, id DESC LIMIT ?`,
-      )
-      .all(limit) as Row[];
+  /**
+   * Keyset page, not an offset: `captured_at DESC, id DESC` is the one order the
+   * index can serve, and a caller that deletes the first row between pages must
+   * not shift the second page up by one (#170).
+   */
+  listFragments(limit = 200, cursor?: PageCursor): Fragment[] {
+    const rows = cursor
+      ? (this.#db
+          .prepare(
+            `SELECT data FROM fragments WHERE deleted_at IS NULL
+               AND (captured_at < ? OR (captured_at = ? AND id < ?))
+             ORDER BY captured_at DESC, id DESC LIMIT ?`,
+          )
+          .all(cursor.created_at, cursor.created_at, cursor.id, limit) as Row[])
+      : (this.#db
+          .prepare(
+            `SELECT data FROM fragments WHERE deleted_at IS NULL
+             ORDER BY captured_at DESC, id DESC LIMIT ?`,
+          )
+          .all(limit) as Row[]);
     return rows.map((r) => JSON.parse(r.data) as Fragment);
   }
 
@@ -605,13 +628,63 @@ export class Store {
     return parse<Idea>(row);
   }
 
-  listIdeas(status?: IdeaStatus): Idea[] {
-    const rows = status
-      ? (this.#db
-          .prepare("SELECT data FROM ideas WHERE status = ? ORDER BY id")
-          .all(status) as Row[])
-      : (this.#db.prepare("SELECT data FROM ideas ORDER BY id").all() as Row[]);
+  /**
+   * The sort key lives in the JSON payload, so the page order is an expression
+   * over `data`: most recently updated first, which is the order the list has
+   * always shown. A cursor is that same expression, so page two continues the
+   * list a reader was looking at instead of re-sorting by a hidden column (#170).
+   */
+  listIdeas(status?: IdeaStatus, cursor?: PageCursor, limit = 200): Idea[] {
+    const created =
+      "COALESCE(json_extract(data, '$.updated_at'), json_extract(data, '$.created_at'), '')";
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (status !== undefined) {
+      clauses.push("status = ?");
+      params.push(status);
+    }
+    if (cursor !== undefined) {
+      clauses.push(`(${created} < ? OR (${created} = ? AND id < ?))`);
+      params.push(cursor.created_at, cursor.created_at, cursor.id);
+    }
+    const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+    params.push(limit);
+    const rows = this.#db
+      .prepare(
+        `SELECT data FROM ideas${where} ORDER BY ${created} DESC, id DESC LIMIT ?`,
+      )
+      .all(...params) as Row[];
     return rows.map((r) => JSON.parse(r.data) as Idea);
+  }
+
+  // --- idempotency ---------------------------------------------------------
+
+  getIdempotency(key: string): IdempotencyRecord | null {
+    const row = this.#db
+      .prepare(
+        "SELECT key, fingerprint, status, body, created_at FROM idempotency_keys WHERE key = ?",
+      )
+      .get(key) as IdempotencyRecord | undefined;
+    return row ?? null;
+  }
+
+  /**
+   * First writer wins, and the loser reads the winner rather than overwriting it:
+   * a retry that arrives while the first request is still in flight must replay
+   * that request, never replace its answer (#170).
+   */
+  rememberIdempotency(record: IdempotencyRecord): IdempotencyRecord {
+    this.#db
+      .prepare(
+        `INSERT INTO idempotency_keys (key, fingerprint, status, body, created_at)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`,
+      )
+      .run(record.key, record.fingerprint, record.status, record.body, record.created_at);
+    const stored = this.getIdempotency(record.key);
+    if (stored === null) {
+      throw storeCodeError("IDEMPOTENCY_NOT_STORED", "idempotency record vanished after insert");
+    }
+    return stored;
   }
 
   // --- claims --------------------------------------------------------------
@@ -1674,8 +1747,26 @@ CREATE TABLE IF NOT EXISTS idea_versions (
 );
 `;
 
+/**
+ * `#170`: a retried POST is answered from here instead of writing a second row.
+ * The response is stored, not the request, so a replay is byte-identical to the
+ * first answer; `fingerprint` is what tells a retry from a different request that
+ * reused the key.
+ */
+const IDEMPOTENCY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  key TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`;
+
 MIGRATIONS[MIGRATIONS.length] = OUTCOMES_SCHEMA;
 const IDEA_VERSIONS_MIGRATION = MIGRATIONS.length - 1;
+
+MIGRATIONS[MIGRATIONS.length] = IDEMPOTENCY_SCHEMA;
 
 /**
  * The job state machine (#184). `key` is the idempotency key scoped to `kind`:

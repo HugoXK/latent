@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,7 +14,7 @@ import {
   TransitionError,
   createApplication,
 } from "@latent/core";
-import type { IdeaStatus, Privacy } from "@latent/core";
+import type { IdeaStatus, PageCursor, Privacy } from "@latent/core";
 import {
   BudgetExceededError,
   TemplateReconstructor,
@@ -100,7 +101,8 @@ function serveStatic(reply: FastifyReply, route: keyof typeof STATIC_ROUTES) {
  */
 class InvalidQuery extends Error {
   constructor(
-    readonly parameter: "limit" | "status",
+    readonly parameter: "limit" | "status" | "cursor",
+    
     message: string,
   ) {
     super(message);
@@ -117,6 +119,87 @@ function invalidQueryBody(error: InvalidQuery) {
       code: "INVALID_QUERY",
       message: error.message,
       details: { parameter: error.parameter },
+    },
+  };
+}
+
+/**
+ * `#170`: the cursor is base64url of `created_at,id` — the position of the last
+ * row a caller saw. It is opaque by intent but decoded strictly: anything that is
+ * not two non-empty parts is a caller mistake, and answering it with the first
+ * page would silently replay rows the caller already has.
+ */
+function cursorFrom(raw: unknown): PageCursor | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw === "") {
+    throw new InvalidQuery("cursor", "cursor must be the next_cursor from a previous page");
+  }
+  let decoded: string;
+  try {
+    decoded = Buffer.from(raw, "base64url").toString("utf8");
+  } catch {
+    throw new InvalidQuery("cursor", "cursor is not valid base64url");
+  }
+  const parts = decoded.split(",");
+  const [stamp, id] = parts;
+  if (
+    parts.length !== 2 ||
+    stamp === undefined ||
+    id === undefined ||
+    !/^[\w:.+-]+$/.test(stamp) ||
+    !/^[A-Za-z0-9_.:-]+$/.test(id)
+  ) {
+    throw new InvalidQuery("cursor", "cursor does not decode to created_at,id");
+  }
+  return { created_at: stamp, id };
+}
+
+function encodeCursor(cursor: PageCursor): string {
+  return Buffer.from(`${cursor.created_at},${cursor.id}`, "utf8").toString("base64url");
+}
+
+/** A page of `limit` rows plus the cursor of the last one; `null` means done. */
+function page<T extends { id: string }>(
+  rows: T[],
+  limit: number,
+  position: (row: T) => PageCursor,
+): { items: T[]; next_cursor: string | null } {
+  const items = rows.slice(0, limit);
+  const last = items[items.length - 1];
+  const more = rows.length > limit;
+  return { items, next_cursor: more && last !== undefined ? encodeCursor(position(last)) : null };
+}
+
+/**
+ * `#170` AC1: the same retry is answered from the stored response; a different
+ * request under the same key is a conflict rather than a silent second write.
+ * The fingerprint is over the canonical body — key order in JSON is not part of
+ * what a caller asked for.
+ */
+function canonical(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, item]) => item !== undefined)
+    .sort(([left], [right]) => left.localeCompare(right));
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
+}
+
+function fingerprintOf(value: unknown): string {
+  return createHash("sha256").update(canonical(value)).digest("hex");
+}
+
+function idempotencyKeyFrom(headers: Record<string, unknown>): string | null {
+  const raw = headers["idempotency-key"];
+  const key = Array.isArray(raw) ? raw[0] : raw;
+  return typeof key === "string" && key.trim() !== "" ? key.trim() : null;
+}
+
+function conflictBody(key: string) {
+  return {
+    error: {
+      code: "IDEMPOTENCY_CONFLICT",
+      message: `Idempotency-Key ${key} was first used with a different body`,
     },
   };
 }
@@ -245,8 +328,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/v1/fragments", async (req, reply) => {
     try {
-      const limit = limitFrom((req.query as { limit?: unknown }).limit);
-      return { items: service.listFragments(limit), next_cursor: null };
+      const query = req.query as { limit?: unknown; cursor?: unknown };
+      const limit = limitFrom(query.limit);
+      const cursor = cursorFrom(query.cursor);
+      // One extra row tells us there is a next page without a second query.
+      const rows = service.listFragments(limit + 1, cursor);
+      return page(rows, limit, (fragment) => ({
+        created_at: fragment.captured_at,
+        id: fragment.id,
+      }));
     } catch (error) {
       if (error instanceof InvalidQuery) {
         return reply.code(400).send(invalidQueryBody(error));
@@ -316,10 +406,18 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     try {
       // `status` is validated first so a request that gets both wrong is told
       // about `status`; the order is part of the card's contract.
-      const query = req.query as { limit?: unknown; status?: unknown };
+      const query = req.query as { limit?: unknown; status?: unknown; cursor?: unknown };
       const status = statusFrom(query.status);
       const limit = limitFrom(query.limit);
-      return { items: service.listIdeas({ status, limit }), next_cursor: null };
+      const cursor = cursorFrom(query.cursor);
+      const rows = service.listIdeas({ status, limit: limit + 1, cursor });
+      // The position is the idea's sort key: `updated_at` when it has one, else
+      // `created_at`. Naming it after `created_at` alone would resume a different
+      // order than the one a reader just saw.
+      return page(rows, limit, (idea) => ({
+        created_at: String(idea.updated_at ?? idea.created_at ?? ""),
+        id: idea.id,
+      }));
     } catch (error) {
       if (error instanceof InvalidQuery) {
         return reply.code(400).send(invalidQueryBody(error));
@@ -353,7 +451,28 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       body.privacy === "team" || body.privacy === "public"
         ? body.privacy
         : "private";
+    const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
+    const fingerprint = fingerprintOf(body);
+    if (key !== null) {
+      const prior = store.getIdempotency(key);
+      if (prior !== null) {
+        if (prior.fingerprint !== fingerprint) return reply.code(409).send(conflictBody(key));
+        return reply
+          .code(prior.status)
+          .header("idempotency-replayed", "true")
+          .send(JSON.parse(prior.body) as unknown);
+      }
+    }
     const fragment = service.capture(body.content, { privacy, source: "api" });
+    if (key !== null) {
+      store.rememberIdempotency({
+        key,
+        fingerprint,
+        status: 201,
+        body: JSON.stringify(fragment),
+        created_at: new Date().toISOString(),
+      });
+    }
     return reply.code(201).send(fragment);
   });
 
@@ -392,13 +511,33 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
     }
     const fragmentId = body.fragment_id;
+    const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
+    const fingerprint = fingerprintOf(body);
+    if (key !== null) {
+      const prior = store.getIdempotency(key);
+      if (prior !== null) {
+        if (prior.fingerprint !== fingerprint) return reply.code(409).send(conflictBody(key));
+        return reply
+          .code(prior.status)
+          .header("idempotency-replayed", "true")
+          .send(JSON.parse(prior.body) as unknown);
+      }
+    }
     try {
       const result = await service.develop(fragmentId, {
         teamBsl: body.bsl,
       });
-      return reply
-        .code(201)
-        .send({ idea: result.idea, claims: result.claims, gates: result.gates });
+      const payload = { idea: result.idea, claims: result.claims, gates: result.gates };
+      if (key !== null) {
+        store.rememberIdempotency({
+          key,
+          fingerprint,
+          status: 201,
+          body: JSON.stringify(payload),
+          created_at: new Date().toISOString(),
+        });
+      }
+      return reply.code(201).send(payload);
     } catch (error) {
       if (error instanceof BiosafetyError) {
         return reply.code(422).send({
