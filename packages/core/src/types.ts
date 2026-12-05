@@ -58,6 +58,16 @@ export interface OpenQuestion {
   dependsOn?: GeneratedSchemas.IdeaQuestionDependency[];
 }
 
+/**
+ * Where a keyset page resumes: the sort key of the last row a caller saw, never
+ * a row offset. A cursor is opaque to the caller; `#170` encodes it as base64url
+ * of `created_at,id` at the HTTP edge.
+ */
+export interface PageCursor {
+  created_at: string;
+  id: string;
+}
+
 export interface Idea {
   id: string;
   version: number;

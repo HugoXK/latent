@@ -28,7 +28,17 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   second time; if the first request outlives five seconds the retry gets `409
   IDEMPOTENCY_IN_PROGRESS`. A key replays for 24 hours, then its row is dropped and
   the next retry starts a fresh request.
-- Pagination: `?limit=50`. `limit` is an integer from 1 to 200 (default 50); `status` is one of the nine idea statuses. A present value outside those sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response carries `next_cursor`, always `null` today: cursor paging is not implemented and is not in the OpenAPI document.
+- Pagination: `?limit=50&cursor=...`. `limit` is an integer from 1 to 200 (default
+  50); `status` is one of the nine idea statuses. A present value outside those
+  sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response
+  carries `next_cursor`: pass it back to get the next page, or read `null` and
+  stop. The cursor is opaque base64url; it is the position of the last row on the
+  page, so a delete between pages does not shift the next one. A cursor that does
+  not decode is `400 INVALID_QUERY`, `details.parameter: "cursor"`.
+- Rate limits: the unauthenticated routes (`/healthz`, `/readyz`, `/`, `/ui*`,
+  `/assets/*`) allow 60 requests a minute per address, then `429 RATE_LIMITED`
+  with `Retry-After` in seconds. `/v1/*` is not throttled here; its budgets belong
+  to the caller identity in `#164`.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
   `code`.
 
@@ -53,7 +63,7 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 | Gate | `/v1/ideas/{id}` | Produced by `POST /v1/ideas` and returned in the idea view; decide or waive at `POST /v1/ideas/{id}/gates/{gateId}/decide` |
 | Brief | `/v1/ideas/{id}/brief` | Compile `POST`, get `GET` |
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
-| Health | `/healthz`, `/readyz` | Liveness, readiness |
+| Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
 
 Memory is CLI-only today (`latent memory search|connect|export|delete`, see
 `## CLI`); there is no HTTP memory route.

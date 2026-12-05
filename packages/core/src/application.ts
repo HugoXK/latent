@@ -35,6 +35,7 @@ import type {
   IdeaStatus,
   MemoryEdge,
   Outcome,
+  PageCursor,
   Privacy,
 } from "./types.js";
 import type { VerticalPack } from "./vertical.js";
@@ -76,14 +77,16 @@ export interface ApplicationStore {
     payload: unknown,
     at?: string,
   ): string;
-  listFragments(limit?: number): Fragment[];
-  listIdeas(status?: IdeaStatus): Idea[];
+  listFragments(limit?: number, cursor?: PageCursor): Fragment[];
+  listIdeas(status?: IdeaStatus, cursor?: PageCursor, limit?: number): Idea[];
   counts(): ApplicationCounts;
 }
 
 export interface ListIdeasOptions {
   status?: IdeaStatus;
   limit?: number;
+  /** Resume after this row; the server hands over the row its last page ended on. */
+  cursor?: PageCursor;
 }
 
 export interface ListIdeasView {
@@ -244,7 +247,7 @@ export interface Application {
    * `schedule` writes nothing and rejects with the runtime's error.
    */
   startIncubation(ideaId: string): Promise<{ job_id: string; ref: string }>;
-  listFragments(limit?: number): Fragment[];
+  listFragments(limit?: number, cursor?: PageCursor): Fragment[];
   listIdeas(options?: ListIdeasOptions): Idea[];
   counts(): ApplicationCounts;
 }
@@ -783,20 +786,25 @@ export function createApplication(options: ApplicationOptions): Application {
       };
     },
 
-    listFragments(limit = 50): Fragment[] {
-      return store.listFragments(limit);
+    listFragments(limit = 50, cursor?: PageCursor): Fragment[] {
+      return store.listFragments(limit, cursor);
     },
 
+    // The order is the store's (`created_at DESC, id DESC`), not a sort over the
+    // whole table: a page that sorts in memory cannot be resumed by a cursor
+    // (#170). `limit` goes to SQL for the same reason.
     listIdeas(options: ListIdeasOptions = {}): Idea[] {
-      const { status, limit = 50 } = options;
+      const { status, limit = 50, cursor } = options;
+      // Ordered and sliced here as well as in SQL: an `ApplicationStore` that
+      // predates cursors returns its rows in insertion order, and a port that
+      // ignores a page parameter must neither reorder the list nor leak every row
+      // to the caller (#170). The stored expression and this one agree on the
+      // key, so a page is not re-sorted into a different order here.
+      const key = (idea: Idea) => String(idea.updated_at ?? idea.created_at ?? "");
       return store
-        .listIdeas(status)
-        .sort((a, b) =>
-          String(b.updated_at ?? b.created_at ?? "").localeCompare(
-            String(a.updated_at ?? a.created_at ?? ""),
-          ),
-        )
-        .slice(0, limit);
+        .listIdeas(status, cursor, limit)
+        .slice(0, limit)
+        .sort((left, right) => key(right).localeCompare(key(left)) || right.id.localeCompare(left.id));
     },
 
     counts(): ApplicationCounts {
