@@ -381,6 +381,9 @@ jobs:
             --input /tmp/pnpm-list.json \
             --output sbom.json \
             --timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # Refuse to attest a document that is not evidence: every component
+          # must carry a canonical purl, a lockfile hash and a license.
+          python3 .github/scripts/sbom.py --verify sbom.json
           git archive --format=tar.gz --prefix="latent-$VERSION/" \
             -o "latent-$VERSION.tar.gz" "${{ needs.verify.outputs.sha }}"
           # Draft until attestation succeeds: a release that exists without its
@@ -404,13 +407,20 @@ jobs:
             --title "v$VERSION" \
             --notes-file /tmp/notes.md \
             $FLAGS
-          gh release upload "v$VERSION" sbom.json "latent-$VERSION.tar.gz" \
+          # The manifest names both subjects so a download can be checked with
+          # `sha256sum -c SHA256SUMS` before it is trusted.
+          python3 .github/scripts/release.py --version "$VERSION" \
+            --sha256sums "latent-$VERSION.tar.gz" sbom.json > SHA256SUMS
+          gh release upload "v$VERSION" sbom.json "latent-$VERSION.tar.gz" SHA256SUMS \
             release-signing-key.asc release-signing-key.fingerprint
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-archive
-          path: latent-${{ inputs.version }}.tar.gz
+          path: |
+            latent-${{ inputs.version }}.tar.gz
+            sbom.json
+            SHA256SUMS
 
   attest:
     name: attest
@@ -427,9 +437,16 @@ jobs:
         with:
           name: release-archive
 
+      # All three published subjects are attested: the archive, the SBOM that
+      # describes what the archive contains, and the manifest a download is
+      # checked against. Attesting only the tarball would leave the document
+      # that names its dependencies unprovenanced.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: latent-${{ inputs.version }}.tar.gz
+          subject-path: |
+            latent-${{ inputs.version }}.tar.gz
+            sbom.json
+            SHA256SUMS
 
       # Publish only after provenance exists, so the release is never visible
       # without its attestation.
