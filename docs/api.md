@@ -291,6 +291,7 @@ latent show <id>
 latent eval validate <fixture.json>
 latent eval replay <fixture.json> [--format md|json]       # one case
 latent eval replay --cases <dir> [--out <report.json>] [--format md]  # whole suite; `--out` is suite-only
+latent eval calibration [--format json|md]   # confidence vs outcomes, first decision per answered variable
 latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
 latent memory search <query> [--owner <id>]
 latent memory connect <from-id> <to-id> [--depth N]
@@ -397,6 +398,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |
 | `latent eval replay --cases <dir> [--out <path>]` | the suite prints `cases:`/`passed:`/`failed:`/`report:` and writes `{generated_at, suite, cases, misses, totals}` to `--out` (default `data/runtime/replay-report.json`); the process exits `1` when `totals.failed > 0` | each case carries `case_id`, `passed` and its named `misses[]`; one invalid case fails the run instead of being skipped and its reason is printed as `code at path: message`; `--format md` prints a `## Misses` section with one line per miss; `--out` without `--cases` is a `USAGE` refusal |
+| `latent eval calibration [--format json|md]` | `data: {n, excluded_backdated, excluded_unlabelled, brier, bins}` — a bare document like `latent ledger export --json`, **not** the `{ok, command, data}` envelope; `n` counts answered variables with a first human decision, `excluded_backdated` counts decisions dated before their prediction and `excluded_unlabelled` counts answered variables with no prediction, so neither enters `n`; `brier` is the mean squared error of the published confidence and `bins` is the reliability table | an empty store is `n: 0` and `bins: []`, not an error; `--format md` prints the `## Calibration` table and `--format` with any other value is a `USAGE` refusal |
 | `latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] --json` | `data` is the collision report (`verdict`, `hits` with `matched`/`blocks`/`evidence`, counts) | `--format md` prints the escaped table; a candidate missing a core axis is `INVALID_CANDIDATE` with `details.issues` |
 | `latent memory search <query> [--owner <id>] --json` | `data: {owner_id, hits}` | — |
 | `latent memory connect <from-id> <to-id> [--depth N] --json` | `data` is the connection explanation | — |
