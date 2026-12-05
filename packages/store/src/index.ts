@@ -684,6 +684,58 @@ export class Store {
     return Number(row.n);
   }
 
+  /**
+   * Write a suggestion row as the core book produced it (#201). The store does
+   * not validate the transition: `SuggestionBook` owns that, and a second
+   * opinion here would be a second rule that can disagree.
+   */
+  putSuggestion(suggestion: SuggestionRecord): void {
+    this.#db
+      .prepare(
+        `INSERT INTO suggestions
+           (id, idea_id, kind, payload, status, proposed_by, decided_by, decided_at, edit_diff, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           kind = excluded.kind, payload = excluded.payload, status = excluded.status,
+           decided_by = excluded.decided_by, decided_at = excluded.decided_at,
+           edit_diff = excluded.edit_diff, updated_at = excluded.updated_at`,
+      )
+      .run(
+        suggestion.id,
+        suggestion.idea_id,
+        suggestion.kind,
+        JSON.stringify(suggestion.payload),
+        suggestion.status,
+        suggestion.proposed_by,
+        suggestion.decided_by,
+        suggestion.decided_at,
+        suggestion.edit_diff === null ? null : JSON.stringify(suggestion.edit_diff),
+        suggestion.created_at,
+        suggestion.updated_at,
+      );
+  }
+
+  getSuggestion(id: string): SuggestionRecord | null {
+    const row = this.#db
+      .prepare("SELECT * FROM suggestions WHERE id = ?")
+      .get(id) as unknown as SuggestionRow | undefined;
+    return row ? rowToSuggestion(row) : null;
+  }
+
+  /** Newest first, because a list of suggestions is read as a feed. */
+  listSuggestions(ideaId?: string): SuggestionRecord[] {
+    const rows = (
+      ideaId === undefined
+        ? this.#db.prepare("SELECT * FROM suggestions ORDER BY created_at DESC, id ASC").all()
+        : this.#db
+            .prepare(
+              "SELECT * FROM suggestions WHERE idea_id = ? ORDER BY created_at DESC, id ASC",
+            )
+            .all(ideaId)
+    ) as unknown as SuggestionRow[];
+    return rows.map(rowToSuggestion);
+  }
+
   /** Resume a paused job from its checkpoint (#184 AC2). */
   resumeJob(id: string, at?: Date): Job {
     const job = this.getJob(id);
@@ -2031,6 +2083,34 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, updated_at);
 
 MIGRATIONS[MIGRATIONS.length] = JOBS_SCHEMA;
 
+
+/**
+ * Suggestions (#201). The row is the durable form of `SuggestionBook`'s state
+ * machine; the table stores what the core module decided, it does not decide.
+ * `edit_diff` keeps the last edit as JSON so the audit event and the row agree.
+ *
+ * Migration 9 -> 10.
+ */
+const SUGGESTIONS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS suggestions (
+  id TEXT PRIMARY KEY,
+  idea_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL,
+  proposed_by TEXT NOT NULL,
+  decided_by TEXT,
+  decided_at TEXT,
+  edit_diff TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_suggestions_idea ON suggestions(idea_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_suggestions_status ON suggestions(status, updated_at);
+`;
+
+MIGRATIONS[MIGRATIONS.length] = SUGGESTIONS_SCHEMA;
+
 /**
  * `#170`, migration 9 -> 10: appended after `#184`'s jobs migration so a database
  * already at version 9 applies this table instead of replaying jobs.
@@ -2140,6 +2220,53 @@ function rowToJob(row: JobRow): Job {
     created_at: row.created_at,
     updated_at: row.updated_at,
     error: row.error ?? null,
+  };
+}
+
+/** One row of the `suggestions` table (#201). */
+export interface SuggestionRecord {
+  id: string;
+  idea_id: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  status: string;
+  proposed_by: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  edit_diff: Record<string, { from: unknown; to: unknown }> | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SuggestionRow {
+  id: string;
+  idea_id: string;
+  kind: string;
+  payload: string;
+  status: string;
+  proposed_by: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  edit_diff: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function rowToSuggestion(row: SuggestionRow): SuggestionRecord {
+  return {
+    id: row.id,
+    idea_id: row.idea_id,
+    kind: row.kind,
+    payload: JSON.parse(row.payload) as Record<string, unknown>,
+    status: row.status,
+    proposed_by: row.proposed_by,
+    decided_by: row.decided_by ?? null,
+    decided_at: row.decided_at ?? null,
+    edit_diff: row.edit_diff
+      ? (JSON.parse(row.edit_diff) as Record<string, { from: unknown; to: unknown }>)
+      : null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
   };
 }
 
