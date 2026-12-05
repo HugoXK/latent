@@ -24,6 +24,8 @@ import type {
   Outcome,
   PageCursor,
   Spec,
+  Suggestion,
+  SuggestionStatus,
   UsageOutcome,
   UsageQuery,
   UsageRecord,
@@ -747,7 +749,7 @@ export class Store {
         suggestion.proposed_by,
         suggestion.decided_by,
         suggestion.decided_at,
-        suggestion.edit_diff === null ? null : JSON.stringify(suggestion.edit_diff),
+        suggestion.edit_diff === undefined ? null : JSON.stringify(suggestion.edit_diff),
         suggestion.created_at,
         suggestion.updated_at,
       );
@@ -2300,16 +2302,17 @@ export interface FollowUpRecord {
   recorded_at: string;
 }
 
+/** The row is the durable form of the core `Suggestion`, so the shapes match. */
 export interface SuggestionRecord {
   id: string;
   idea_id: string;
   kind: string;
   payload: Record<string, unknown>;
-  status: string;
+  status: SuggestionStatus;
   proposed_by: string;
   decided_by: string | null;
   decided_at: string | null;
-  edit_diff: Record<string, { from: unknown; to: unknown }> | null;
+  edit_diff?: Suggestion["edit_diff"];
   created_at: string;
   updated_at: string;
 }
@@ -2329,21 +2332,22 @@ interface SuggestionRow {
 }
 
 function rowToSuggestion(row: SuggestionRow): SuggestionRecord {
-  return {
+  const record: SuggestionRecord = {
     id: row.id,
     idea_id: row.idea_id,
     kind: row.kind,
     payload: JSON.parse(row.payload) as Record<string, unknown>,
-    status: row.status,
+    status: row.status as SuggestionStatus,
     proposed_by: row.proposed_by,
     decided_by: row.decided_by ?? null,
     decided_at: row.decided_at ?? null,
-    edit_diff: row.edit_diff
-      ? (JSON.parse(row.edit_diff) as Record<string, { from: unknown; to: unknown }>)
-      : null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+  if (row.edit_diff) {
+    record.edit_diff = JSON.parse(row.edit_diff) as Record<string, { from: unknown; to: unknown }>;
+  }
+  return record;
 }
 
 /** Every legal edge. A terminal state has no outgoing edge. */
