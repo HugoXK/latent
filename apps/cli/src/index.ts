@@ -200,7 +200,6 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 const GROUPED_COMMANDS = new Set([
   "memory",
   "eval",
-  "variant",
   "ledger",
   "audit",
   "novelty",
@@ -651,6 +650,8 @@ Usage:
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
   latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
+  latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
+  latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
