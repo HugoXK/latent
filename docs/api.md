@@ -16,9 +16,18 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 - Timestamps: RFC 3339, UTC.
 - Versioning: the path carries the major version (`/v1`); additive fields do not
   bump it.
-- Idempotency: `Idempotency-Key` on mutating requests is **not implemented yet**
-  (`planned #170`); the header is accepted and ignored, so a retried write creates
-  a second resource. When `#170` lands, a replay returns the first result.
+- Idempotency: `POST /v1/fragments` and `POST /v1/ideas` accept
+  `Idempotency-Key`. The same key with the same body replays the first response
+  (same status and body, plus `Idempotency-Replayed: true`) instead of creating a
+  second resource; the same key with a different body is `409
+  IDEMPOTENCY_CONFLICT`. A request without the header behaves as it always did.
+  The key is the caller's; the server never generates one, and a key is scoped to
+  the route it was first used on.
+  The key is reserved **before** the work starts, so a retry that arrives while the
+  first request is still running waits for that answer instead of doing the work a
+  second time; if the first request outlives five seconds the retry gets `409
+  IDEMPOTENCY_IN_PROGRESS`. A key replays for 24 hours, then its row is dropped and
+  the next retry starts a fresh request.
 - Pagination: `?limit=50`. `limit` is an integer from 1 to 200 (default 50); `status` is one of the nine idea statuses. A present value outside those sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response carries `next_cursor`, always `null` today: cursor paging is not implemented and is not in the OpenAPI document.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
   `code`.
@@ -51,8 +60,8 @@ Memory is CLI-only today (`latent memory search|connect|export|delete`, see
 
 ### Capture a fragment
 
-The `Idempotency-Key` line in this example is the target contract (`planned #170`),
-not current behavior: the server ignores the header today.
+The `Idempotency-Key` line is the contract: send it again with the same body and
+the first response comes back instead of a second fragment.
 
 ```http
 POST /v1/fragments
