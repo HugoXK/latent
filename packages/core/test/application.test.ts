@@ -175,6 +175,18 @@ test("capture refuses an unknown kind instead of downgrading it (#190)", () => {
   );
 });
 
+test("capture refuses a media value that is not a sha256 (#190)", () => {
+  const { app } = service();
+  for (const media of ["not-a-hash", "../../../etc/passwd", "A".repeat(64)]) {
+    assert.throws(
+      () => app.capture("hi", { kind: "voice", media }),
+      (error: unknown) =>
+        error instanceof ApplicationValidationError && error.code === "INVALID_MEDIA",
+      media,
+    );
+  }
+});
+
 test("capture trims the text, stamps the clock and records one event", () => {
   const { store, app } = service();
   const fragment = app.capture("  a soil biosensor  ");

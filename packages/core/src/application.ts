@@ -438,6 +438,19 @@ export function createApplication(options: ApplicationOptions): Application {
           `kind must be one of ${[...FRAGMENT_KINDS].join(", ")}, got ${JSON.stringify(kind)}`,
         );
       }
+      // #190: `media` is a content-addressed reference, and the schema cannot
+      // say so (it would be a schema change). The route checks it too; this
+      // is the boundary every caller crosses.
+      if (
+        captureOptions.media !== undefined &&
+        captureOptions.media !== null &&
+        !/^[0-9a-f]{64}$/.test(captureOptions.media)
+      ) {
+        throw new ApplicationValidationError(
+          "INVALID_MEDIA",
+          `media must be a lowercase hex sha256 (64 characters), got ${JSON.stringify(captureOptions.media)}`,
+        );
+      }
       const fragment: Fragment = {
         id: newId("frg"),
         captured_at: at,

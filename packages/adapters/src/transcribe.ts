@@ -27,6 +27,14 @@ export class MediaUnreadable extends Error {
   }
 }
 
+/**
+ * A recording can be long, but a capture must not block forever, and a
+ * transcript over a megabyte must not be reported as "binary missing" (#190
+ * review): both limits are named here so the error can say what happened.
+ */
+const TIMEOUT_MS = 180_000;
+const MAX_BUFFER = 16 * 1024 * 1024;
+
 const AUDIO = new Set([".wav", ".mp3", ".m4a", ".ogg", ".flac"]);
 const IMAGE = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 
@@ -50,8 +58,23 @@ function versionOf(bin: string): string {
 }
 
 function run(bin: string, args: string[]): string {
-  const result = spawnSync(bin, args, { encoding: "utf8" });
+  const result = spawnSync(bin, args, {
+    encoding: "utf8",
+    timeout: TIMEOUT_MS,
+    maxBuffer: MAX_BUFFER,
+  });
   if (result.error !== undefined && result.error !== null) {
+    const code = (result.error as { code?: string }).code;
+    if (code === "ETIMEDOUT") {
+      throw new TranscriberUnavailable(
+        `${bin} did not finish within ${TIMEOUT_MS / 1000}s; a capture is not allowed to block forever`,
+      );
+    }
+    if (code === "ENOBUFS") {
+      throw new TranscriberUnavailable(
+        `${basename(bin)} printed more than ${MAX_BUFFER} bytes; the transcript is larger than this capture accepts`,
+      );
+    }
     // A missing executable is the operator's install problem, not the media's.
     throw new TranscriberUnavailable(
       `cannot run ${bin}: ${result.error.message}; install it and point LATENT_WHISPER_BIN / LATENT_TESSERACT_BIN at it`,
@@ -68,9 +91,16 @@ function run(bin: string, args: string[]): string {
 
 class WhisperTranscriber implements Transcriber {
   readonly #bin: string;
+  #version: string | null = null;
 
   constructor(bin: string) {
     this.#bin = bin;
+  }
+
+  /** Asked once per instance: the banner of a binary does not change while we run. */
+  #model(): string {
+    this.#version ??= versionOf(this.#bin);
+    return this.#version;
   }
 
   async transcribe(input: MediaInput): Promise<Transcript> {
@@ -92,16 +122,22 @@ class WhisperTranscriber implements Transcriber {
     return {
       text: parsed.text,
       language: typeof parsed.language === "string" ? parsed.language : null,
-      model: versionOf(this.#bin),
+      model: this.#model(),
     };
   }
 }
 
 class TesseractOcr implements Ocr {
   readonly #bin: string;
+  #version: string | null = null;
 
   constructor(bin: string) {
     this.#bin = bin;
+  }
+
+  #model(): string {
+    this.#version ??= versionOf(this.#bin);
+    return this.#version;
   }
 
   async ocr(input: MediaInput): Promise<Transcript> {
@@ -112,7 +148,7 @@ class TesseractOcr implements Ocr {
         `${basename(this.#bin)} returned no text for ${basename(input.path)}`,
       );
     }
-    return { text, language: null, model: versionOf(this.#bin) };
+    return { text, language: null, model: this.#model() };
   }
 }
 

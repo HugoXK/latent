@@ -670,6 +670,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         },
       });
     }
+    // #190: `media` is the sha256 the document promises, checked here so the
+    // sentence in docs/api.md stays true; capture() refuses it a second time.
+    if (
+      body?.media !== undefined &&
+      (typeof body.media !== "string" || !/^[0-9a-f]{64}$/.test(body.media))
+    ) {
+      return reply.code(400).send({
+        error: {
+          code: "INVALID_MEDIA",
+          message: `media must be a lowercase hex sha256 (64 characters), got ${JSON.stringify(body.media)}`,
+        },
+      });
+    }
     if (!body?.content || typeof body.content !== "string") {
       return reply
         .code(400)

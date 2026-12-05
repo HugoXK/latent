@@ -336,3 +336,22 @@ test("API: POST /v1/fragments still stores text with and without kind", async ()
     await app.close();
   }
 });
+
+test("API: POST /v1/fragments refuses media that is not a sha256 (#190)", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store });
+  try {
+    for (const media of ["not-a-hash", "../../../etc/passwd", "A".repeat(64), 7]) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/v1/fragments",
+        payload: { kind: "voice", content: "hi", media },
+      });
+      assert.equal(response.statusCode, 400, String(media));
+      assert.equal(response.json().error.code, "INVALID_MEDIA");
+    }
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
