@@ -244,7 +244,8 @@ keyword (BM25) + dense + reranker, with metadata filters. Every retrieved item i
 stored with a snapshot (URL, title, fetched time, content hash, span). Retrieved
 content is **untrusted**: it is data, never instructions.
 
-The index itself lives in `data/runtime/retrieval.sqlite` (#171, ADR 0053): one
+The index itself lives in one SQLite file whose path the caller chooses — callers
+place it at `data/runtime/retrieval.sqlite` — (#171, ADR 0055): one
 SQLite file holding the documents, their vectors and an FTS5 candidate table, kept
 apart from the product store because it is a rebuildable cache of embeddings.
 Deleting the file costs one re-embedding; `rebuild()` does the same from the rows.

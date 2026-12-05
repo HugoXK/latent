@@ -19,7 +19,13 @@ import { tokenize } from "./tokenize.js";
  * `format_version` differs is rebuilt rather than half-read: the rows are a
  * cache of an embedding, and an embedding cannot be migrated in place.
  */
-export const FORMAT_VERSION = 1;
+/**
+ * Bumped when the on-disk representation changes in a way an in-place migration
+ * cannot follow. 2: `retrieval_fts` stores `tokenize()` output, not raw text, so
+ * the query tokens and the stored tokens come from one tokenizer (#171 review
+ * B1). A version-1 file rebuilt on open is the only migration.
+ */
+export const FORMAT_VERSION = 2;
 
 /** The stored index cannot be trusted; `open({ repair: "rebuild" })` recovers. */
 export class IndexCorruptError extends Error {
@@ -125,6 +131,18 @@ function embeddingText(document: RetrievalDocument): string {
   return `${document.title}\n${document.text}`;
 }
 
+/** Map an SQLite/integrity failure onto the two documented refusals. */
+function classifyOpenError(error: unknown, path: string): Error {
+  if (error instanceof IndexCorruptError || error instanceof IndexUnavailableError) {
+    return error;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  if (/not a database|malformed|corrupt|encrypted/i.test(message)) {
+    return new IndexCorruptError(message, path);
+  }
+  return new IndexUnavailableError(message, path);
+}
+
 function fromRow(row: DocumentRow): RetrievalDocument {
   const metadata = JSON.parse(row.metadata) as RetrievalDocument["metadata"];
   const document: RetrievalDocument = {
@@ -184,7 +202,14 @@ export class PersistentRetrievalIndex {
     options: PersistentRetrievalIndexOptions,
   ): Promise<PersistentRetrievalIndex> {
     mkdirSync(dirname(options.path), { recursive: true });
-    const db = new DatabaseSync(options.path);
+    let db: DatabaseSync;
+    try {
+      db = new DatabaseSync(options.path);
+    } catch (error) {
+      // A text file is not a database: the class documents two typed refusals,
+      // and a raw SQLite message is neither (#171 review N1).
+      throw classifyOpenError(error, options.path);
+    }
     try {
       db.exec("PRAGMA journal_mode = WAL");
       db.exec("PRAGMA foreign_keys = ON");
@@ -202,8 +227,13 @@ export class PersistentRetrievalIndex {
       await index.#load(options.repair ?? "throw");
       return index;
     } catch (error) {
-      db.close();
-      throw error;
+      try {
+        db.close();
+      } catch {
+        // The handle may never have opened; the original refusal is the one
+        // that matters.
+      }
+      throw classifyOpenError(error, options.path);
     }
   }
 
@@ -241,13 +271,20 @@ export class PersistentRetrievalIndex {
       .all() as unknown as DocumentRow[];
     const stored = this.#meta("format_version");
     const expected = this.#options.expectedSchemaVersion;
+    // B2: a caller that asks for a format this build cannot write would get a
+    // rebuild whose result still does not match, so the next open would rebuild
+    // again — for a 1,000-document index, 1,000 embeddings per process start.
+    // Fail closed instead: the caller's expectation is a contract, not a hint.
+    if (expected !== undefined && expected !== FORMAT_VERSION) {
+      throw new IndexUnavailableError(
+        `this build writes format ${FORMAT_VERSION}; the caller asked for ${expected}`,
+        this.#path,
+      );
+    }
     // A format this build did not write is not row-read at all: the rows are a
-    // cache of an embedding, and an embedding cannot be migrated in place, so
-    // either version bit rebuilds instead of half-reading (#171 AC4).
-    const versionMismatch =
-      stored !== undefined &&
-      (stored !== String(FORMAT_VERSION) ||
-        (expected !== undefined && stored !== String(expected)));
+    // cache of an embedding, and an embedding cannot be migrated in place, so a
+    // stale version rebuilds instead of half-reading (#171 AC4).
+    const versionMismatch = stored !== undefined && stored !== String(FORMAT_VERSION);
     if (rows.length > 0 && (versionMismatch || stored === undefined)) {
       this.#documents = rows.map(fromRow);
       await this.#rebuildFromRows(rows);
@@ -256,6 +293,25 @@ export class PersistentRetrievalIndex {
 
     this.#documents = rows.map(fromRow);
     this.#vectors = this.#readVectors();
+    // B3: a file whose vectors disagree with each other cannot answer a query —
+    // `cosine` would fail on the first mixed pair, inside a ranking loop, long
+    // after the open that should have refused.
+    const dimensions = this.#storedDimensions();
+    if (dimensions.length > 1) {
+      throw new IndexCorruptError(
+        `stored vectors disagree on dimension (${dimensions.join(", ")}); ` +
+          'open with repair: "rebuild" to recover',
+        this.#path,
+      );
+    }
+    const recorded = this.#meta("dimension");
+    if (recorded !== undefined && dimensions.length === 1 && String(dimensions[0]) !== recorded) {
+      throw new IndexCorruptError(
+        `stored vectors are dimension ${dimensions[0]} but the index records ${recorded}; ` +
+          'open with repair: "rebuild" to recover',
+        this.#path,
+      );
+    }
     const missing = this.#documents.filter((document) => !this.#vectors.has(document.id));
     // A dropped FTS table is recreated by `CREATE ... IF NOT EXISTS`, so the
     // damage shows up as a row-count disagreement, not as an error from SQLite.
@@ -288,6 +344,15 @@ export class PersistentRetrievalIndex {
       .all() as unknown as { id: string; vector: string }[];
     return new Map(rows.map((row) => [row.id, JSON.parse(row.vector) as number[]]));
   }
+
+  /** The distinct vector widths actually stored, ascending. */
+  #storedDimensions(): number[] {
+    const rows = this.#db
+      .prepare("SELECT DISTINCT dimension FROM retrieval_vectors ORDER BY dimension ASC")
+      .all() as unknown as { dimension: number }[];
+    return rows.map((row) => Number(row.dimension));
+  }
+
 
   #assemble(): LocalRetrievalIndex {
     const options: LocalRetrievalIndexOptions = {
@@ -330,14 +395,24 @@ export class PersistentRetrievalIndex {
         "INSERT INTO retrieval_vectors (id, vector, dimension) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET vector = excluded.vector, dimension = excluded.dimension",
       )
       .run(document.id, JSON.stringify(vector), vector.length);
+    if (this.#meta("dimension") === undefined) {
+      this.#setMeta("dimension", String(vector.length));
+    }
     this.#writeFts(document);
   }
 
   #writeFts(document: RetrievalDocument): void {
     this.#db.prepare("DELETE FROM retrieval_fts WHERE id = ?").run(document.id);
     this.#db
+      // The same `tokenize()` the query path uses (#171 B1): writing raw text
+      // let FTS5's unicode61 decide what matched, so `5 mg` and CJK queries
+      // matched in memory and silently missed on disk.
       .prepare("INSERT INTO retrieval_fts (id, title, text) VALUES (?, ?, ?)")
-      .run(document.id, document.title, document.text);
+      .run(
+        document.id,
+        tokenize(document.title).join(" "),
+        tokenize(document.text).join(" "),
+      );
   }
 
   /** Re-derive every vector and FTS row from the stored documents. */
@@ -377,6 +452,7 @@ export class PersistentRetrievalIndex {
       this.#db.prepare("DELETE FROM retrieval_vectors").run();
       for (const document of documents) this.#writeDocument(document, vectors.get(document.id) ?? []);
       this.#setMeta("format_version", String(FORMAT_VERSION));
+      this.#setMeta("dimension", String(dimension));
       this.#db.exec("COMMIT");
     } catch (error) {
       this.#db.exec("ROLLBACK");
@@ -410,6 +486,18 @@ export class PersistentRetrievalIndex {
       throw new Error("embedding provider returned the wrong number of vectors");
     }
     const vectors = new Map(changed.map((document, index) => [document.id, values[index] ?? []]));
+    // B3: a provider whose width changed cannot be mixed into the file; the
+    // failure belongs here, where the caller can act, not inside `cosine`.
+    const known = this.#meta("dimension");
+    for (const [id, vector] of vectors) {
+      if (known !== undefined && String(vector.length) !== known) {
+        throw new IndexCorruptError(
+          `embedding dimension changed from ${known} to ${vector.length} (${id}); ` +
+            'call rebuild() to re-embed the corpus',
+          this.#path,
+        );
+      }
+    }
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       changed.forEach((document) => {
@@ -458,6 +546,24 @@ export class PersistentRetrievalIndex {
     this.#inner = this.#documents.length > 0 ? this.#assemble() : null;
   }
 
+  /**
+   * B3: the provider can change width between opens, and only a query reveals
+   * it. A raw `vector dimensions differ` from inside the ranking loop says
+   * nothing about what to do; this names the fix.
+   */
+  #refuseMixedVectors(error: unknown): Error {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/dimensions? differ|dimension mismatch/i.test(message)) {
+      const stored = this.#storedDimensions();
+      return new IndexCorruptError(
+        `the provider returned vectors the index cannot compare with ` +
+          `(stored dimension ${stored.join(", ") || "none"}); call rebuild()`,
+        this.#path,
+      );
+    }
+    return error instanceof Error ? error : new Error(message);
+  }
+
   /** FTS5 candidates for a query; the ranking then happens in memory. */
   #candidates(text: string): Set<string> {
     const tokens = tokenize(text);
@@ -480,7 +586,12 @@ export class PersistentRetrievalIndex {
     if (!this.#inner) return [];
     const candidates = this.#candidates(query.text);
     if (candidates.size === 0) return [];
-    const hits = await this.#inner.searchDetailed(query);
+    let hits: RetrievalHit[];
+    try {
+      hits = await this.#inner.searchDetailed(query);
+    } catch (error) {
+      throw this.#refuseMixedVectors(error);
+    }
     return hits.filter((hit) => candidates.has(hit.id));
   }
 
@@ -493,8 +604,12 @@ export class PersistentRetrievalIndex {
       typeof limitOrOptions === "number" ? { limit: limitOrOptions } : limitOrOptions;
     const candidates = this.#candidates(query);
     if (candidates.size === 0) return [];
-    const hits = await this.#inner.search(query, options);
-    return hits.filter((hit) => candidates.has(hit.id));
+    try {
+      const hits = await this.#inner.search(query, options);
+      return hits.filter((hit) => candidates.has(hit.id));
+    } catch (error) {
+      throw this.#refuseMixedVectors(error);
+    }
   }
 
   stats(): PersistentIndexStats {

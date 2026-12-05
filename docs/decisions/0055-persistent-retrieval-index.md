@@ -1,4 +1,4 @@
-# 0053 — A retrieval index is a file, and its format version is the cache's contract
+# 0055 — A retrieval index is a file, and its format version is the cache's contract
 
 - Status: proposed (T2; a PASS at the tip is the gate)
 - Date: 2026-12-05
@@ -38,25 +38,43 @@ migration.
 - The cost is two files and two open handles. That is the trade this record
   accepts, and it is why `open()` fails closed instead of degrading to memory.
 
-**2. The ranking is not reimplemented.** `PersistentRetrievalIndex` stores rows
+**2. The ranking is not reimplemented, and the FTS tokens come from one
+tokenizer.** `PersistentRetrievalIndex` stores rows
 and then assembles the *same* `LocalRetrievalIndex` through a new
 `LocalRetrievalIndex.fromStored(documents, vectors, options)`, which takes vectors
 it already has and never embeds. If the persistent layer grew its own scorer, the
 two would drift and `search()` would mean something different depending on which
 class a caller used. FTS5 is used for its proper job — candidate selection — and
-the candidate set is applied to the shared ranking.
+the candidate set is applied to the shared ranking. The FTS columns store
+`tokenize()` output rather than raw text, so the query tokens and the stored
+tokens are decided by the same function: writing raw text let FTS5's `unicode61`
+tokenizer decide what was matchable, and `5 mg` or a CJK title then matched in
+memory and silently returned nothing from the file (review B1). The cost is that
+`FORMAT_VERSION` moved to `2`, and a version-1 file rebuilds on open.
 
 **3. `FORMAT_VERSION` is the index's contract; `expectedSchemaVersion` is the
 caller's.** A stored `format_version` that is missing, older, newer or different
 from what the caller expects **rebuilds**. An embedding cannot be migrated in
 place, so a mismatch that tried to read row-by-row would mix vectors from two
-providers and return confident nonsense. Structural damage is different: a
+providers and return confident nonsense. An `expectedSchemaVersion` this build
+cannot write is refused with `IndexUnavailableError` rather than rebuilt: a rebuild
+into `FORMAT_VERSION` would leave the same mismatch on the next open, so the
+caller would re-embed the corpus on every start (review B2). Structural damage is different: a
 document without a vector, or an FTS table whose row count disagrees with the
 document count, is `IndexCorruptError` unless the caller passes
 `repair: "rebuild"`. `throw` is the default because a caller that receives an
 index must not be able to mistake a silently empty one for a healthy one.
 
-**4. `EmbeddingProvider` gains an optional `embedQuery`.** The card counts query
+**4. The stored vector width is part of the contract.** `dimension` is not a
+friendly duplicate of the JSON: a file whose rows disagree is `IndexCorruptError`
+on open, and an `upsert` whose provider returns a different width is
+`IndexCorruptError` with `call rebuild()` before anything is written. A provider
+change that keeps the width is undetectable, and the ADR says so rather than
+implying the check is total (review B3). `search` maps the provider/query width
+mismatch onto the same typed refusal, so the raw `vector dimensions differ` never
+escapes from inside the ranking loop.
+
+**5. `EmbeddingProvider` gains an optional `embedQuery`.** The card counts query
 embeddings separately from corpus embeddings, and the old interface could not tell
 them apart. A provider that treats a query like a document need not implement it;
 one that uses a prefix (E5, BGE) must, and a real provider's query embedding is
