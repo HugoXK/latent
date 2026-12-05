@@ -110,17 +110,82 @@ test("structural fields pull two identical sentences apart", () => {
   assert.ok(structural > 0 && structural < 1, `structural distance ${structural}`);
 });
 
-test("three synonymous variants fail the floor and refuse to compile", () => {
-  const synonymous = [
+test("three near-copy variants fail the floor and refuse to compile", () => {
+  const nearCopies = [
     hypothesis("Use a whole-cell reporter for soil lead detection.", "conservative"),
     hypothesis("Use a whole cell reporter to detect lead in soil.", "ambitious"),
     hypothesis("Measure soil lead with a whole-cell bioreporter.", "cross_domain"),
   ];
-  assert.ok(setDiversity(hypothesisVariants(synonymous)) < DEFAULT_DIVERSITY_FLOOR);
+  assert.equal(setDiversity(hypothesisVariants(nearCopies)), 0.22619047619047616);
+  assert.ok(setDiversity(hypothesisVariants(nearCopies)) < DEFAULT_DIVERSITY_FLOOR);
   assert.throws(
-    () => compile(synonymous),
+    () => compile(nearCopies),
     (error: unknown) =>
       error instanceof DiversityError && error.code === "DIVERSITY_TOO_LOW",
+  );
+});
+
+test("the measured paraphrase trio is accepted: different mechanisms, same outcome", () => {
+  // These are three phrasings of one answer from review 6204490942. They share
+  // only `soil` and `lead`; the actions and mechanisms are replaced, so the
+  // lexical gate scores them far above the floor. That is deliberate: the gate
+  // refuses near-copies, not semantic paraphrases (ADR 0060), and two different
+  // mechanisms aimed at the same outcome are exactly what a brief should offer.
+  const paraphrases = [
+    hypothesis("Detect lead in soil with a whole-cell reporter.", "conservative"),
+    hypothesis(
+      "Sense soil lead contamination using a bacterial biosensor.",
+      "ambitious",
+    ),
+    hypothesis(
+      "Report soil lead levels via an engineered microbial strain.",
+      "cross_domain",
+    ),
+  ];
+  assert.equal(variantDistance(paraphrases[0]!, paraphrases[1]!), 0.7333333333333334);
+  assert.equal(variantDistance(paraphrases[0]!, paraphrases[2]!), 0.7424242424242424);
+  assert.equal(variantDistance(paraphrases[1]!, paraphrases[2]!), 0.7424242424242424);
+  const score = setDiversity(hypothesisVariants(paraphrases));
+  assert.equal(score, 0.7333333333333334);
+  assert.ok(score > DEFAULT_DIVERSITY_FLOOR);
+  const brief = compile(paraphrases);
+  assert.equal(brief.diversity?.score, 0.7333333333333334);
+  assert.equal(brief.diversity?.floor, DEFAULT_DIVERSITY_FLOOR);
+  assert.equal(brief.diversity?.pass, true);
+});
+
+test("a one-word-swap near-copy trio is refused as too alike", () => {
+  const nearCopies = [
+    hypothesis("Use a whole-cell reporter for soil lead detection.", "conservative"),
+    hypothesis("Use a whole-cell reporter for water lead detection.", "ambitious"),
+    hypothesis("Use a whole-cell reporter for blood lead detection.", "cross_domain"),
+  ];
+  const score = setDiversity(hypothesisVariants(nearCopies));
+  assert.equal(score, 0.22619047619047616);
+  assert.ok(score < DEFAULT_DIVERSITY_FLOOR);
+  assert.throws(
+    () => compile(nearCopies),
+    (error: unknown) =>
+      error instanceof DiversityError && error.code === "DIVERSITY_TOO_LOW",
+  );
+});
+
+test("the same statement with punctuation and word-order changes is refused", () => {
+  const restatement = [
+    hypothesis("Use a whole-cell reporter for soil lead detection.", "conservative"),
+    hypothesis("For soil lead detection, use a whole cell reporter.", "ambitious"),
+  ];
+  assert.equal(
+    variantDistance(
+      { statement: "Use a whole-cell reporter for soil lead detection." },
+      { statement: "For soil lead detection, use a whole cell reporter." },
+    ),
+    0,
+  );
+  assert.throws(
+    () => compile(restatement),
+    (error: unknown) =>
+      error instanceof DiversityError && error.code === "DUPLICATE_VARIANTS",
   );
 });
 

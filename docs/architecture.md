@@ -313,6 +313,14 @@ stored version as the new current one, so a recompile and its reversal are both
 recoverable and the history is append-only (SQL triggers refuse `UPDATE`/`DELETE`;
 ADR 0059, [`decisions/0059-spec-schema-contract.md`](decisions/0059-spec-schema-contract.md)).
 
+Before a brief is written, `compileBrief` refuses a set of variants whose
+smallest pairwise lexical distance is below the floor. This is a deterministic
+near-duplicate detector (normalised content-token Jaccard/overlap plus structural
+agreement), not a semantic paraphrase detector: two different mechanisms aimed
+at the same outcome are deliberately accepted, and paraphrase without shared
+vocabulary is follow-up work (ADR 0060,
+[`decisions/0060-brief-diversity.md`](decisions/0060-brief-diversity.md)).
+
 ### Memory
 
 A versioned idea graph plus a taste model:

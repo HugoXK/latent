@@ -82,9 +82,9 @@ export function compileBrief(input: CompileInput): Brief {
     throw new BriefValidationError(issues);
   }
 
-  // Diversity is a set-level gate, not a hint (#195). Three variants that say
-  // the same thing are one variant with three labels, so the brief is not
-  // produced at all: throwing here is what keeps a caller from storing one.
+  // Diversity is a set-level near-duplicate gate, not a hint (#195). Three
+  // near-copies of one statement are one variant with three labels, so the
+  // brief is not produced at all: throwing here keeps a caller from storing one.
   const diversity = assertDiversity(
     hypothesisVariants(input.idea.hypotheses),
     input.diversityFloor,

@@ -4,8 +4,8 @@ import { buildServer } from "../src/index.js";
 import { Store } from "@latent/store";
 import type { Reconstructor } from "@latent/core";
 
-/** Three "options" that are one sentence: the defect #195 refuses. */
-const synonymous: Reconstructor = {
+/** Three near-copies of one sentence: the defect #195 refuses. */
+const nearCopies: Reconstructor = {
   async reconstruct() {
     return {
       title: "soil lead reporter",
@@ -37,9 +37,9 @@ const synonymous: Reconstructor = {
   },
 };
 
-test("synonymous variants answer 422 and store no idea (#195)", async () => {
+test("near-copy variants answer 422 and store no idea (#195)", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, reconstructor: synonymous });
+  const app = buildServer({ store, reconstructor: nearCopies });
   try {
     const fragmentRes = await app.inject({
       method: "POST",

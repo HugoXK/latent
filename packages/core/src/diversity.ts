@@ -8,7 +8,9 @@ import type { Hypothesis } from "./types.js";
  * laptop with no network. A distance is `0` for two identical variants and `1`
  * for two variants that share nothing; `setDiversity` is the smallest pairwise
  * distance, because one collapsed pair is enough to make a three-variant set
- * useless.
+ * useless. It is a near-duplicate detector: byte-level repeats and near-copy
+ * restatements are refused, while a semantic paraphrase with replaced
+ * vocabulary is out of scope (ADR 0060).
  */
 
 /** Below this, the set is rejected before it can be shown to a person. */
@@ -93,9 +95,9 @@ export function variantTokens(text: string): Set<string> {
 
 /**
  * How much of the smaller statement is repeated in the larger one. Jaccard
- * punishes a paraphrase for adding words, which is exactly the case the gate
- * exists for ("detect lead in soil" vs "for soil lead detection"), so the two
- * are averaged.
+ * alone makes a near-copy that adds a few words look farther apart than it is
+ * ("detect lead in soil" vs "for soil lead detection"), so the two are
+ * averaged. This is a lexical restatement measure, not a semantic one.
  */
 export function overlap(a: Set<string>, b: Set<string>): number {
   if (a.size === 0 && b.size === 0) return 1;
@@ -126,7 +128,8 @@ function normalise(value: string | undefined): string {
  * still the same proposal; text is weighted `0.6` for the same reason. The
  * structural term counts only when both sides supply it, so a pair without
  * shared fields is carried by its text alone rather than diluted by an absent
- * term.
+ * term. This measures lexical/structural near-duplication; a semantic
+ * paraphrase whose content vocabulary is replaced is out of scope (ADR 0060).
  */
 export function variantDistance(a: VariantText, b: VariantText): number {
   const left = variantTokens(a.statement);
