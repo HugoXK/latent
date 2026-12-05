@@ -332,6 +332,8 @@ async function selectFragment(id) {
     ["kind", fragment.kind],
     ["privacy", fragment.privacy],
     ["source", fragment.source],
+    ["language", fragment.language ?? "—"],
+    ["media", fragment.media ? fragment.media.slice(0, 12) : "—"],
   ]) {
     meta.append(el("div", {}, el("dt", { text: label }), el("dd", { text: value })));
   }
