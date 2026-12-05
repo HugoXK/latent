@@ -109,7 +109,11 @@ test("a database at the previous version gains the suggestions table on reopen (
 
     const raw = new DatabaseSync(path);
     raw.exec("DROP TABLE suggestions;");
-    raw.exec(`PRAGMA user_version = ${String(SCHEMA_VERSION - 1)};`);
+    // The literal version main shipped before this branch: history was the last
+    // migration (10 -> 11). An upgrade from a released database therefore starts
+    // at 11, and only an appended migration is applied from there. Inserting the
+    // suggestions DDL anywhere at or before 11 leaves the table missing here.
+    raw.exec("PRAGMA user_version = 11;");
     raw.close();
 
     const upgraded = new Store(path);

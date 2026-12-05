@@ -685,6 +685,41 @@ export class Store {
   }
 
   /**
+   * `#203` AC3. The clock is an argument, not `Date.now()`: a follow-up is
+   * "due" against a time the caller chose, which is what makes the 30/90-day
+   * boundaries testable without waiting.
+   */
+  recordFollowUp(input: {
+    id: string;
+    idea_id: string;
+    due_at: string;
+    note: string;
+    at?: Date;
+  }): FollowUpRecord {
+    const recordedAt = (input.at ?? new Date()).toISOString();
+    this.#db
+      .prepare(
+        "INSERT INTO idea_followups (id, idea_id, due_at, note, recorded_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(input.id, input.idea_id, input.due_at, input.note, recordedAt);
+    return {
+      id: input.id,
+      idea_id: input.idea_id,
+      due_at: input.due_at,
+      note: input.note,
+      recorded_at: recordedAt,
+    };
+  }
+
+  /** Oldest due first: the thing that has been waiting longest is read first. */
+  dueFollowUps(now: Date): FollowUpRecord[] {
+    const rows = this.#db
+      .prepare("SELECT * FROM idea_followups WHERE due_at <= ? ORDER BY due_at ASC, id ASC")
+      .all(now.toISOString()) as unknown as FollowUpRecord[];
+    return rows.map((row) => ({ ...row }));
+  }
+
+  /**
    * Write a suggestion row as the core book produced it (#201). The store does
    * not validate the transition: `SuggestionBook` owns that, and a second
    * opinion here would be a second rule that can disagree.
@@ -2182,6 +2217,25 @@ MIGRATIONS[MIGRATIONS.length] = VERSION_HISTORY_SCHEMA;
 MIGRATIONS[MIGRATIONS.length] = SUGGESTIONS_SCHEMA;
 
 /**
+ * `#203` follow-ups: a note with a due date, so "revisit this in 30 days" is a
+ * row rather than a message someone has to remember. Appended last for the same
+ * reason as the suggestions migration above.
+ */
+const FOLLOWUPS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS idea_followups (
+  id TEXT PRIMARY KEY,
+  idea_id TEXT NOT NULL,
+  due_at TEXT NOT NULL,
+  note TEXT NOT NULL,
+  recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_idea_followups_due ON idea_followups(due_at, id);
+`;
+
+MIGRATIONS[MIGRATIONS.length] = FOLLOWUPS_SCHEMA;
+
+
+/**
  * The `PRAGMA user_version` this build writes. Exported so a test that only
  * means "the shipped version" does not have to hard-code a number that every
  * migration changes (#160).
@@ -2231,6 +2285,14 @@ function rowToJob(row: JobRow): Job {
 }
 
 /** One row of the `suggestions` table (#201). */
+export interface FollowUpRecord {
+  id: string;
+  idea_id: string;
+  due_at: string;
+  note: string;
+  recorded_at: string;
+}
+
 export interface SuggestionRecord {
   id: string;
   idea_id: string;
