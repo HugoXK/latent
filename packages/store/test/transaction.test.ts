@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -474,12 +475,25 @@ db.exec("COMMIT");
 db.close();
 `;
 
+// Capture an exit code by listening *now*, before the caller can block. It takes
+// only an emitter, so the window can be tested without spawning a process (#409
+// B1): `exit` is emitted on an event-loop turn, so only a listener that is
+// already attached when the event fires can see it.
+function captureExit(child: Pick<EventEmitter, "on">): Promise<number | null> {
+  return new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+}
+
 function holdWriteTransaction(path: string, holdMs: number, ideaId: string) {
   const child = spawn(
     process.execPath,
     ["--input-type=module", "-e", HOLD_SCRIPT, path, String(holdMs), ideaId],
     { stdio: ["ignore", "pipe", "inherit"] },
   );
+  // Capture the exit code at spawn: a caller that blocks synchronously past the
+  // holder's exit (the store transaction below does) otherwise attaches its
+  // listener after the event has fired and waits forever (#408, the macOS
+  // `cancelledByParent` in job 145424121584).
+  const exited = captureExit(child);
   const ready = new Promise<void>((resolve, reject) => {
     let seen = "";
     child.stdout.setEncoding("utf8");
@@ -487,11 +501,19 @@ function holdWriteTransaction(path: string, holdMs: number, ideaId: string) {
       seen += chunk;
       if (seen.includes("locked")) resolve();
     });
-    child.on("exit", (code) => {
-      if (!seen.includes("locked")) reject(new Error(`holder exited ${code} before taking the lock: ${seen}`));
-    });
+    // Reject `ready` from the same captured exit. This chain is discarded on
+    // purpose and `reject` cannot throw, so the `.catch` only makes an
+    // unexpected rejection explicit instead of letting it escape as unhandled
+    // when a caller returns `ready` without awaiting it (#409 N2).
+    void exited
+      .then((code) => {
+        if (!seen.includes("locked")) {
+          reject(new Error(`holder exited ${code} before taking the lock: ${seen}`));
+        }
+      })
+      .catch(() => undefined);
   });
-  return { child, ready };
+  return { child, ready, exited };
 }
 
 test("a second connection's write transaction does not lose the first one's event", async () => {
@@ -500,19 +522,72 @@ test("a second connection's write transaction does not lose the first one's even
   const subject = "idea_txconcurrent";
   const store = new Store(path);
   try {
-    const { child, ready } = holdWriteTransaction(path, 250, subject);
+    const { ready, exited } = holdWriteTransaction(path, 250, subject);
     await ready;
     await new Promise((resolve) => setTimeout(resolve, 100));
     store.transaction(() => {
       store.putIdea({ ...idea, id: subject, version: 9 });
       store.appendEvent("idea.revised", subject);
     });
-    const exitCode = await new Promise<number | null>((resolve) =>
-      child.on("exit", (code) => resolve(code)),
-    );
+    const exitCode = await exited;
     assert.equal(exitCode, 0, "neither writer hit SQLITE_BUSY");
     assert.equal(store.listEvents(subject).length, 2, "both events survived");
     assert.equal(store.getIdea(subject)?.version, 9, "the later commit wins the row");
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("captureExit sees an exit emitted with no listener attached yet (#408, #409)", async () => {
+  const emitter = new EventEmitter();
+  // Capture first: that is the whole fix, and the listener now exists before the
+  // event can fire.
+  const captured = captureExit(emitter);
+
+  // Emit inside a synchronous block, where no event-loop turn runs, so a
+  // listener attached afterwards cannot see the event.
+  emitter.emit("exit", 0);
+
+  // The control: the old shape, attached only now, must never fire. This is the
+  // property the integration test below cannot assert, because a spawned child's
+  // `exit` is delivered on an event-loop turn and a late listener can still catch
+  // it.
+  let late = 0;
+  emitter.on("exit", () => {
+    late += 1;
+  });
+
+  let guard: NodeJS.Timeout | undefined;
+  try {
+    const settled = await Promise.race([
+      captured,
+      new Promise<"timeout">((resolve) => {
+        guard = setTimeout(() => resolve("timeout"), 500);
+      }),
+    ]);
+    assert.equal(settled, 0, "the exit emitted before the await is captured");
+  } finally {
+    if (guard) clearTimeout(guard);
+  }
+  assert.equal(late, 0, "a listener attached after the emit never sees it");
+});
+
+test("the holder's exit is captured at spawn, so a synchronous block cannot lose it (#408)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-159-exit-"));
+  const path = join(dir, "exit.sqlite");
+  const store = new Store(path);
+  try {
+    const { ready, exited } = holdWriteTransaction(path, 50, "idea_txexitcapture");
+    await ready;
+    // End-to-end only: block synchronously past the 50ms hold, so the exit is
+    // already pending when the captured promise is awaited. The discriminating
+    // assertion is the non-spawning case above.
+    const until = Date.now() + 200;
+    while (Date.now() < until) {
+      // deliberately empty: the point is that no event-loop turn runs here
+    }
+    assert.equal(await exited, 0, "the holder's exit is observed after a synchronous block");
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -539,12 +614,10 @@ test("develop's await does not hold the write lock: another connection writes me
     const fragment = app.capture("arsenic in soil");
     const pending = app.develop(fragment.id);
     await new Promise((resolve) => setTimeout(resolve, 100));
-    const { child, ready } = holdWriteTransaction(path, 50, subject);
+    const { ready, exited } = holdWriteTransaction(path, 50, subject);
     await ready;
     const started = Date.now();
-    const exitCode = await new Promise<number | null>((resolve) =>
-      child.on("exit", (code) => resolve(code)),
-    );
+    const exitCode = await exited;
     assert.equal(exitCode, 0, "the other writer finished instead of hitting busy_timeout");
     assert.ok(Date.now() - started < 2000, "it did not wait out the 5s busy_timeout");
     await pending;
