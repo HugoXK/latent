@@ -787,6 +787,58 @@ test("the command list states `eval calibration`'s role, not only its name in th
 // AC5 of #186: the envelope test must cover every command `HELP` lists, not the
 // subset someone happened to run. `HELP` minus `help` must equal the pinned set
 // exactly; a new command that ships without a pin fails here.
+test("report decisions answers an envelope (#203 AC4)", () => {
+  const captured = run(["capture", "An idea for the decisions report", "--json"]);
+  assert.equal(captured.status, 0, captured.stderr);
+  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+  const developed = run(["develop", fragmentId, "--json"]);
+  assert.equal(developed.status, 0, developed.stderr);
+
+  const report = run(["report", "decisions", "--json"]);
+  assert.equal(report.status, 0, report.stderr);
+  const payload = dataOf<{
+    total: number;
+    parked: number;
+    killed: number;
+    briefed: number;
+    decided_share: number;
+  }>(report.stdout, "report decisions");
+  assert.ok(payload.total >= 1, `total counts the seeded idea: ${payload.total}`);
+  assert.equal(typeof payload.decided_share, "number");
+  assert.equal(payload.decided_share, Math.round(payload.decided_share * 1000) / 1000);
+  pinEnvelope("report decisions");
+});
+
+test("followup add records a note and list reports it when due (#203)", () => {
+  const captured = run(["capture", "A follow-up point on the barn collar", "--json"]);
+  assert.equal(captured.status, 0, captured.stderr);
+  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+  const developed = run(["develop", fragmentId, "--json"]);
+  assert.equal(developed.status, 0, developed.stderr);
+  const ideaId = dataOf<{ id: string }>(developed.stdout, "develop").id;
+
+  const added = run([
+    "followup",
+    "add",
+    ideaId,
+    "--due",
+    "2026-05-01T00:00:00.000Z",
+    "--note",
+    "revisit the assumption ledger",
+    "--json",
+  ]);
+  assert.equal(added.status, 0, added.stderr);
+  const recorded = dataOf<{ id: string; note: string }>(added.stdout, "followup add");
+  assert.match(recorded.id, /^fu_/);
+  pinEnvelope("followup add");
+
+  const due = run(["followup", "list", "--now", "2026-05-01T00:00:00.000Z", "--json"]);
+  assert.equal(due.status, 0, due.stderr);
+  const listed = dataOf<Array<{ id: string }>>(due.stdout, "followup list");
+  assert.equal(listed[0]?.id, recorded.id);
+  pinEnvelope("followup list");
+});
+
 test("envelope: every command in HELP is covered", () => {
   const help = run(["help"]);
   assert.equal(help.status, 0, help.stderr);
@@ -831,7 +883,9 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
   const groups = new Set([
     "audit",
     "eval",
+    "followup",
     "ledger",
+    "report",
     "memory",
     "novelty",
     "ops",

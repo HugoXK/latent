@@ -20,6 +20,7 @@ export * from "./contradiction.js";
 export * from "./existence.js";
 export * from "./evidence.js";
 export * from "./snapshots.js";
+export * from "./suggestions.js";
 export * from "./pack.js";
 export * from "./exporters.js";
 export * from "./spec.js";

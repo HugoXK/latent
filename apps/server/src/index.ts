@@ -12,10 +12,12 @@ import {
   ConstraintAnswerError,
   ConstraintError,
   GateError,
+  SuggestionBook,
+  SuggestionError,
   TransitionError,
   createApplication,
 } from "@latent/core";
-import type { FragmentKind, IdeaStatus, PageCursor, Privacy } from "@latent/core";
+import type { FragmentKind, IdeaStatus, PageCursor, Principal, Privacy, Suggestion } from "@latent/core";
 import {
   BudgetExceededError,
   TemplateReconstructor,
@@ -409,6 +411,56 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     reconstructor,
     vertical: igem,
   });
+
+  // #201: the state machine lives in core; the server only translates HTTP into
+  // it and persists what it decided. Each audit event is written through the
+  // store, so "who accepted this" is answerable from `events` alone.
+  const suggestions = new SuggestionBook({
+    appendEvent: (event) => {
+      store.appendEvent(
+        event.type,
+        event.suggestion_id,
+        {
+          idea_id: event.idea_id,
+          principal_id: event.principal_id,
+          principal_kind: event.principal_kind,
+          ...(event.edit_diff ? { edit_diff: event.edit_diff } : {}),
+        },
+        event.at,
+      );
+    },
+  });
+  const persistSuggestion = (suggestion: Suggestion): void => {
+    store.putSuggestion({
+      id: suggestion.id,
+      idea_id: suggestion.idea_id,
+      kind: suggestion.kind,
+      payload: suggestion.payload,
+      status: suggestion.status,
+      proposed_by: suggestion.proposed_by,
+      decided_by: suggestion.decided_by,
+      decided_at: suggestion.decided_at,
+      edit_diff: suggestion.edit_diff ?? null,
+      created_at: suggestion.created_at,
+      updated_at: suggestion.updated_at,
+    });
+  };
+  /** The principal is stated by the caller until #166 lands; see ADR 0061. */
+  const principalFrom = (value: unknown): Principal => {
+    const candidate = value as { id?: unknown; kind?: unknown } | null;
+    if (
+      !candidate ||
+      typeof candidate.id !== "string" ||
+      candidate.id.trim() === "" ||
+      (candidate.kind !== "human" && candidate.kind !== "model")
+    ) {
+      throw new ApplicationValidationError(
+        "INVALID_PRINCIPAL",
+        'principal must be { id: string, kind: "human" | "model" }',
+      );
+    }
+    return { id: candidate.id, kind: candidate.kind };
+  };
 
   // #172: the corpus this server answers from is the store's own fragments and
   // claims, read once per server and never written to disk — a persistent index
@@ -937,6 +989,105 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return brief;
   });
 
+  app.post(
+    "/v1/ideas/:id/suggestions",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["kind", "payload"],
+          properties: {
+            kind: { type: "string", minLength: 1 },
+            payload: { type: "object" },
+            principal: {},
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as
+      | { kind?: unknown; payload?: unknown; principal?: unknown }
+      | null;
+    if (typeof body?.kind !== "string" || body.kind.trim() === "") {
+      throw new ApplicationValidationError("INVALID_SUGGESTION_KIND", "kind is required");
+    }
+    if (typeof body.payload !== "object" || body.payload === null || Array.isArray(body.payload)) {
+      throw new ApplicationValidationError(
+        "INVALID_SUGGESTION_PAYLOAD",
+        "payload must be an object",
+      );
+    }
+    const suggestion = suggestions.propose({
+      idea_id: id,
+      kind: body.kind,
+      payload: body.payload as Record<string, unknown>,
+      principal: principalFrom(body.principal),
+    });
+    persistSuggestion(suggestion);
+    return reply.code(201).send({ suggestion });
+  });
+
+  app.get("/v1/ideas/:id/suggestions", async (req) => {
+    const { id } = req.params as { id: string };
+    return { suggestions: suggestions.list(id) };
+  });
+
+  app.post(
+    "/v1/suggestions/:id/decide",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["decision"],
+          properties: { decision: { type: "string" }, principal: {} },
+        },
+      },
+    },
+    async (req) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as { decision?: unknown; principal?: unknown } | null;
+    const decision = body?.decision;
+    if (decision !== "accepted" && decision !== "rejected" && decision !== "withdrawn") {
+      throw new ApplicationValidationError(
+        "INVALID_SUGGESTION_DECISION",
+        "decision must be accepted, rejected or withdrawn",
+      );
+    }
+    const suggestion = suggestions.decide(id, decision, principalFrom(body?.principal));
+    persistSuggestion(suggestion);
+    return { suggestion };
+  });
+
+  app.post(
+    "/v1/suggestions/:id/edit",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["payload"],
+          properties: { payload: { type: "object" }, principal: {} },
+        },
+      },
+    },
+    async (req) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as { payload?: unknown; principal?: unknown } | null;
+    if (typeof body?.payload !== "object" || body.payload === null || Array.isArray(body.payload)) {
+      throw new ApplicationValidationError(
+        "INVALID_SUGGESTION_PAYLOAD",
+        "payload must be an object",
+      );
+    }
+    const suggestion = suggestions.edit(
+      id,
+      body.payload as Record<string, unknown>,
+      principalFrom(body?.principal),
+    );
+    persistSuggestion(suggestion);
+    return { suggestion };
+  });
+
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof BriefValidationError) {
       return reply.code(422).send({
@@ -963,6 +1114,13 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           message: "Answer the blocking constraints first.",
           details: error.variables,
         },
+      });
+    }
+    if (error instanceof SuggestionError) {
+      // The status the state machine assigned: 403 for a model trying to decide,
+      // 404 for an unknown id, 409 for a state conflict (#201 AC2/AC5).
+      return reply.code(error.status).send({
+        error: { code: error.code, message: error.message },
       });
     }
     if (error instanceof ApplicationNotFoundError) {

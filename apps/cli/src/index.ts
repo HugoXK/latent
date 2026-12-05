@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -170,6 +170,11 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   brief: ["format", "verify", "to"],
   spec: ["format"],
   ledger: [],
+  followup: [],
+  report: [],
+  "report decisions": [],
+  "followup add": ["due", "note"],
+  "followup list": ["now"],
   "ledger export": ["format"],
   show: [],
   search: ["min-score"],
@@ -194,6 +199,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 };
 
 const GROUPED_COMMANDS = new Set([
+  "followup",
+  "report",
   "memory",
   "eval",
   "ledger",
@@ -237,6 +244,9 @@ const VALUE_FLAGS = new Set([
   "language",
   "privacy",
   "source",
+  "due",
+  "note",
+  "now",
 ]);
 
 interface Parsed {
@@ -613,6 +623,9 @@ Usage:
   latent confirm <idea-id> --all [--refute]   confirm/refute every assumption (human)
   latent decide <idea-id> --all <status>      decide every gate (human)
   latent decide <idea-id> <gate-id> <status>  decide one gate (human)
+  latent followup add <idea-id> --due <iso> --note <text>  record a follow-up
+  latent followup list [--now <iso>]           follow-ups that are due
+  latent report decisions [--json]             how many ideas reached a decision
   latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked);
                                                   'brief undo <idea-id> [--to <version>]' appends a stored version
   latent spec <idea-id> [--format md|json]            compile an implementation spec
@@ -904,6 +917,61 @@ async function main(): Promise<number> {
           })),
         });
         return 0;
+      }
+
+      case "report": {
+        const sub = positionals[0];
+        if (sub === "decisions") {
+          const counts = store.ideaStatusCounts();
+          const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+          const parked = counts.parked ?? 0;
+          const killed = counts.killed ?? 0;
+          const briefed = counts.briefed ?? 0;
+          // Three decimals, as the card asks: 1/3 is 0.333, not 0.33.
+          const decided_share =
+            total === 0 ? 0 : Math.round(((parked + killed) / total) * 1000) / 1000;
+          emit({ total, parked, killed, briefed, decided_share });
+          return 0;
+        }
+        throw new CliError("latent report decisions [--json]");
+      }
+
+      case "followup": {
+        const sub = positionals[0];
+        if (sub === "add") {
+          const ideaId = positionals[1];
+          if (!ideaId) {
+            throw new CliError("latent followup add <idea-id> --due <iso> --note <text>");
+          }
+          const due = typeof flags.due === "string" ? flags.due : null;
+          if (due === null) {
+            throw new CliError("--due is required: latent followup add <idea-id> --due <iso> --note <text>");
+          }
+          const dueAt = new Date(due);
+          if (Number.isNaN(dueAt.getTime())) throw new CliError(`--due is not a date: ${due}`);
+          const note = typeof flags.note === "string" ? flags.note : null;
+          if (note === null || note.trim() === "") {
+            throw new CliError("--note is required: latent followup add <idea-id> --due <iso> --note <text>");
+          }
+          requireIdea(store, ideaId);
+          emit(
+            store.recordFollowUp({
+              id: `fu_${randomUUID()}`,
+              idea_id: ideaId,
+              due_at: dueAt.toISOString(),
+              note,
+            }),
+          );
+          return 0;
+        }
+        if (sub === "list") {
+          const raw = typeof flags.now === "string" ? flags.now : new Date().toISOString();
+          const now = new Date(raw);
+          if (Number.isNaN(now.getTime())) throw new CliError(`--now is not a date: ${raw}`);
+          emit(store.dueFollowUps(now));
+          return 0;
+        }
+        throw new CliError("latent followup list | latent followup add <idea-id> --due <iso> --note <text>");
       }
 
       case "decide": {
