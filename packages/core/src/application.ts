@@ -23,7 +23,7 @@ import { newId } from "./ids.js";
 import { developEdges } from "./memory.js";
 import { observationsFromOutcomes, questionPriors } from "./priors.js";
 import type { QuestionPrior } from "./priors.js";
-import type { Reconstructor } from "./ports.js";
+import type { AgentRuntime, Reconstructor } from "./ports.js";
 import { transition } from "./state.js";
 import type {
   Brief,
@@ -129,6 +129,12 @@ export interface ApplicationOptions {
   store: ApplicationStore;
   reconstructor: Reconstructor;
   vertical: VerticalPack;
+  /**
+   * The long-lived runtime that carries incubation. Optional: a core without a
+   * configured runtime refuses `startIncubation` instead of pretending the job
+   * was queued locally.
+   */
+  runtime?: AgentRuntime;
   /** Injectable clock so a test can pin every timestamp in one use case. */
   clock?: () => string;
 }
@@ -232,6 +238,12 @@ export interface Application {
   getIdeaView(ideaId: string): IdeaView;
   getBriefView(ideaId: string): Brief | null;
   nextQuestion(ideaId: string): ConstraintView;
+  /**
+   * Hand one idea to the configured runtime. The only side effect is one
+   * `job.scheduled` event after the runtime accepts the job; a rejected
+   * `schedule` writes nothing and rejects with the runtime's error.
+   */
+  startIncubation(ideaId: string): Promise<{ job_id: string; ref: string }>;
   listFragments(limit?: number): Fragment[];
   listIdeas(options?: ListIdeasOptions): Idea[];
   counts(): ApplicationCounts;
@@ -619,6 +631,28 @@ export function createApplication(options: ApplicationOptions): Application {
         store.enqueueOutbox?.(eventId, "gate.decided", idea.id, data, at);
       });
       return gates;
+    },
+
+    async startIncubation(
+      ideaId: string,
+    ): Promise<{ job_id: string; ref: string }> {
+      requireIdea(ideaId);
+      const runtime = options.runtime;
+      if (!runtime) {
+        throw new ApplicationValidationError(
+          "RUNTIME_UNAVAILABLE",
+          "no agent runtime is configured; incubation was not scheduled",
+        );
+      }
+      const at = now();
+      const jobId = newId("job");
+      const { ref } = await runtime.schedule({
+        id: jobId,
+        kind: "incubate",
+        payload: { seed: { type: "idea", id: ideaId }, since: at },
+      });
+      store.appendEvent("job.scheduled", ideaId, { job_id: jobId, ref }, at);
+      return { job_id: jobId, ref };
     },
 
     async compileBrief(ideaId: string): Promise<Brief> {
