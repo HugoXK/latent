@@ -395,6 +395,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent ledger export <idea-id> --json` | `data: {claims}` | JSONL is still the default, `--format md` a table |
 | `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency, corpus_truncated}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0`; a capped index prints `Corpus truncated to the newest 200 fragments; older fragments were not searched.` before the result |
 | `latent list <ideas\|fragments> [--limit N] [--json]` | `data: {items}`, newest first (default 20, `--limit` 1..200) | without `--json` one line per item; an empty database prints `no ideas` / `no fragments` and exits `0` |
+| `latent status <idea-id> [--json]` | `data: {id, status, title, open_assumptions, assumptions, blocking_gates, blocking_questions, gates, spend: {cost_cny, calls}}` | without `--json` one line: status, open assumptions, blocking gates, spend; `spend` is the recorded model spend for the whole database, because usage rows carry a job id and not an idea id; an unknown id is `NOT_FOUND`, exit `2` |
 | `latent show <id> --json` | `data` is the fragment, the brief, or `{idea, claims, gates, brief}` | — |
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |

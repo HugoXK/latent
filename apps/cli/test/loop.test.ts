@@ -116,3 +116,51 @@ test("the human form prints one line per item and no ids-only wall", () => {
     assert.match(listed.stdout, /proposed|developed|incubating/);
   });
 });
+
+test("status answers one line for a human and a full object for --json", () => {
+  withDb((dbPath) => {
+    const ideaId = develop(dbPath, "soil biosensor for heavy metals");
+
+    const human = run(dbPath, ["status", ideaId]);
+    assert.equal(human.status, 0, human.stderr);
+    const lines = human.stdout.trim().split("\n");
+    assert.equal(lines.length, 1, `status is one line, got ${lines.length}`);
+    assert.match(lines[0] ?? "", /assumption/);
+    assert.match(lines[0] ?? "", /gate/);
+    assert.match(lines[0] ?? "", /spent/);
+
+    const asJson = run(dbPath, ["status", ideaId, "--json"]);
+    assert.equal(asJson.status, 0, asJson.stderr);
+    const body = dataOf<{
+      id: string;
+      status: string;
+      open_assumptions: number;
+      blocking_gates: number;
+      blocking_questions: string[];
+      spend: { cost_cny: number; calls: number };
+    }>(asJson.stdout, "status");
+    assert.equal(body.id, ideaId);
+    assert.equal(typeof body.status, "string");
+    assert.equal(typeof body.open_assumptions, "number");
+    assert.equal(typeof body.blocking_gates, "number");
+    assert.ok(Array.isArray(body.blocking_questions));
+    // Nothing has called a model in this fixture, so the recorded spend is 0
+    // rather than absent: "not spent" and "not recorded" are different answers.
+    assert.equal(body.spend.cost_cny, 0);
+    assert.equal(body.spend.calls, 0);
+  });
+});
+
+test("status refuses an unknown id with exit 2", () => {
+  withDb((dbPath) => {
+    const refused = run(dbPath, ["status", "idea_does_not_exist", "--json"]);
+    assert.equal(refused.status, 2, refused.stderr);
+    const failure = JSON.parse(refused.stderr) as {
+      ok: boolean;
+      error: { code: string; message: string };
+    };
+    assert.equal(failure.ok, false);
+    assert.equal(failure.error.code, "NOT_FOUND");
+    assert.match(failure.error.message, /idea_does_not_exist/);
+  });
+});

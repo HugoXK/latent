@@ -541,6 +541,16 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     );
     pinEnvelope("list");
 
+    const status = run(["status", ideaId, "--json"]);
+    assert.equal(status.status, 0, status.stderr);
+    const statusBody = dataOf<{ id: string; spend: { cost_cny: number } }>(
+      status.stdout,
+      "status",
+    );
+    assert.equal(statusBody.id, ideaId);
+    assert.equal(statusBody.spend.cost_cny, 0);
+    pinEnvelope("status");
+
     const shown = run(["show", ideaId, "--json"]);
     assert.equal(shown.status, 0, shown.stderr);
     const shownBody = dataOf<{ idea: { id: string } }>(shown.stdout, "show");

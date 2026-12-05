@@ -19,6 +19,7 @@ import {
   createConstraintState,
   GATE_AGREEMENT_THRESHOLD,
   exportBriefHtml,
+  blockingGates,
   findQuestion,
   questionKind,
   renderBriefMarkdown,
@@ -146,6 +147,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "ledger export": ["format"],
   show: [],
   list: ["limit"],
+  status: [],
   search: ["min-score"],
   interview: [],
   eval: [],
@@ -595,6 +597,7 @@ Usage:
   latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
+  latent status <idea-id>                     one line: status, open assumptions, blocking gates, spend
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -1322,6 +1325,43 @@ async function main(): Promise<number> {
         } else {
           emit({ claims });
         }
+        return 0;
+      }
+
+      case "status": {
+        // #187 AC2: what the operator needs before deciding where to look next.
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent status <idea-id>");
+        const view = app.getIdeaView(ideaId);
+        const blocking = blockingGates(view.gates);
+        // "Open" is `unconfirmed` in the schema; the word on the line is the
+        // operator's, the enum stays the schema's.
+        const openAssumptions = view.idea.assumptions.filter(
+          (assumption) => assumption.status === "unconfirmed",
+        ).length;
+        // The usage rows carry a job id, not an idea id, so this is the
+        // process-wide recorded spend and says so: a per-idea number would be
+        // invented. "0" means nothing was metered, not that the idea is free.
+        const spend = store.totals();
+        if (jsonOutput) {
+          emit({
+            id: view.idea.id,
+            status: view.idea.status,
+            title: view.idea.title,
+            open_assumptions: openAssumptions,
+            assumptions: view.idea.assumptions.length,
+            blocking_gates: blocking.length,
+            blocking_questions: view.blocking,
+            gates: view.gates.length,
+            spend: { cost_cny: spend.cost_cny, calls: spend.calls },
+          });
+          return 0;
+        }
+        console.log(
+          `${view.idea.status} · ${openAssumptions} open assumption${openAssumptions === 1 ? "" : "s"} · ` +
+            `${blocking.length} blocking gate${blocking.length === 1 ? "" : "s"} · ` +
+            `spent ¥${spend.cost_cny.toFixed(2)}`,
+        );
         return 0;
       }
 
