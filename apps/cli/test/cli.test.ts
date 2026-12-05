@@ -616,6 +616,34 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     dataOf(replay.stdout, "eval replay");
     pinEnvelope("eval replay");
 
+    // #414: `eval calibration` shipped with a flag key, a working command and
+    // no advertised surface — no help line, no docs row, no pin, and `pnpm
+    // check` green, because both list checks compared lists it was absent from.
+    // The shared test database is populated by earlier tests, so `n` is a
+    // number here and never asserted to be 0.
+    const calibration = run(["eval", "calibration", "--json"]);
+    assert.equal(calibration.status, 0, calibration.stderr);
+    // A document, not the envelope (`print()` emits the bare report, and
+    // `docs/api.md` says so): parse it directly rather than through `dataOf`.
+    const calibrationData = JSON.parse(calibration.stdout) as {
+      n: number;
+      excluded_backdated: number;
+      excluded_unlabelled: number;
+      brier: number;
+      bins: unknown[];
+    };
+    assert.equal(
+      Object.keys(calibrationData).sort().join(","),
+      "bins,brier,excluded_backdated,excluded_unlabelled,n",
+      "the calibration document carries exactly the five fields docs/api.md names",
+    );
+    assert.equal(typeof calibrationData.n, "number");
+    assert.equal(typeof calibrationData.excluded_backdated, "number");
+    assert.equal(typeof calibrationData.excluded_unlabelled, "number");
+    assert.equal(typeof calibrationData.brier, "number");
+    assert.ok(Array.isArray(calibrationData.bins));
+    pinEnvelope("eval calibration");
+
     // #172: `search` answers in the same envelope as every other command; an
     // empty corpus is "no evidence", not an error, so this probe needs no
     // fixture. The hit shapes live in `apps/cli/test/search.test.ts`.
@@ -690,6 +718,64 @@ test("envelope: every command in HELP is covered", () => {
     [...new Set(pinnedEnvelopeCommands)].sort(),
     "HELP and the envelope pins disagree: add the command's envelope probe " +
       "(and its docs/api.md row) or remove the stale pin",
+  );
+});
+
+// #414: the two checks above compare lists a hidden command is absent from on
+// both sides, so a verb that ships with a flag key but no HELP line stays
+// invisible and `pnpm check` stays green — `eval calibration` was exactly that
+// at `991c488b`. The flag registry is the one list a new command cannot avoid
+// updating (its row is what makes an unknown flag a refusal), so it is the
+// source of truth here.
+test("every command in the flag registry is in HELP and docs/api.md", () => {
+  const source = readFileSync(cli, "utf8");
+  const start = source.indexOf(
+    "const COMMAND_FLAGS: Record<string, readonly string[]> = {",
+  );
+  assert.ok(start >= 0, "apps/cli/src/index.ts still declares COMMAND_FLAGS");
+  const end = source.indexOf("\n};", start);
+  assert.ok(end > start, "COMMAND_FLAGS is a closed object literal");
+  const table = source.slice(start, end);
+  // Top-level keys only: either a quoted `group sub` label or a bare group.
+  const keys = [
+    ...table.matchAll(/^ {2}(?:"([a-z][a-z ]*)"|([a-z][a-z ]*)):/gm),
+  ]
+    .map((match) => (match[1] ?? match[2] ?? "").trim())
+    .filter((name) => name !== "");
+  assert.ok(
+    keys.length >= 20,
+    `the registry extraction still finds rows: ${keys.length}`,
+  );
+  // Bare group names are containers, not commands; `help` is its own entry.
+  const groups = new Set([
+    "audit",
+    "eval",
+    "ledger",
+    "memory",
+    "novelty",
+    "ops",
+    "help",
+  ]);
+  const commands = keys.filter((name) => !groups.has(name));
+
+  const help = run(["help"]);
+  assert.equal(help.status, 0, help.stderr);
+  const listed = new Set(
+    [...help.stdout.matchAll(/^ {2}latent ([a-z]+(?: [a-z]+)?)/gm)].map(
+      (match) => match[1]?.trim() ?? "",
+    ),
+  );
+  const hidden = commands.filter((command) => !listed.has(command));
+  assert.deepEqual(hidden, [], `HELP never lists: ${hidden.join(", ")}`);
+
+  const doc = readFileSync(join(root, "docs/api.md"), "utf8");
+  const undocumented = [...listed].filter(
+    (command) => !new RegExp(`latent ${command}\\b`).test(doc),
+  );
+  assert.deepEqual(
+    undocumented,
+    [],
+    `docs/api.md never lists: ${undocumented.join(", ")}`,
   );
 });
 
