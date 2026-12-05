@@ -2,6 +2,26 @@
 
 One file per decision, numbered `NNNN-<slug>.md`, next free number.
 
+## Claiming a number
+
+A number is claimed by **pushing the file** — `docs/decisions/NNNN-<slug>.md` on a
+branch, or a pull request that carries it. A comment, a DM or a dispatch is not a
+claim, however specific it sounds: nothing is held until the file exists in the
+repository, so a number "reserved" in conversation is still free to whoever pushes
+it first. If two open pull requests carry the same `NNNN`, the one that merges
+first keeps it and the other renames with `git mv` before it merges — `#406` is
+the worked example: it pushed `0050`, `#404` merged `0050` first at 22:39:11Z, and
+`#406` renamed to `0051` and re-pushed. A rename is a commit, so a verdict at the
+previous tip does not survive it; renumber before the review, not after.
+
+The next number is the highest `NNNN` on `main` plus one. One command gives it,
+because the numbers on a branch, in a comment or in a closed pull request are not
+evidence of what is taken:
+
+```sh
+gh api "repos/HugoXK/latent/contents/docs/decisions?ref=main" --jq '.[].name' | grep -E '^[0-9]{4}-' | sort | tail -1
+```
+
 ## Template
 
 ```markdown
