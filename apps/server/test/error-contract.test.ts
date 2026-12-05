@@ -117,3 +117,82 @@ test("every POST route declares a body schema", async () => {
   assert.ok(routes > 0, "no POST routes found; the probe itself is broken");
   assert.ok(schemas >= routes, `${schemas} body schemas declared for ${routes} POST routes`);
 });
+
+/** `| 422 | \`BIOSAFETY_BLOCKED\`, \`BRIEF_VALIDATION_FAILED\` | ... |` -> code/status. */
+function documentedRefusals(text: string): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const line of text.split("\n")) {
+    const row = /^\s*\|\s*(\d{3})\s*\|(.+)\|\s*$/.exec(line);
+    if (row === null) continue;
+    const status = Number(row[1]);
+    for (const code of (row[2] ?? "").matchAll(/`([A-Z][A-Z0-9_]+)`/g)) {
+      map.set(code[1] ?? "", status);
+    }
+  }
+  return map;
+}
+
+function refusalCode(response: { json(): unknown }): string {
+  return (response.json() as { error: { code: string } }).error.code;
+}
+
+test("the refusal table names the status each code really answers", async () => {
+  // #169 B1/B2: the document used to claim every application refusal was 400 or
+  // 409 and to miss the 422s. Driving three refusals keeps the table and the
+  // handler from drifting apart silently.
+  const doc = readFileSync(new URL("../../../docs/api.md", import.meta.url), "utf8");
+  const documented = documentedRefusals(doc);
+  const server = buildServer({ store: new Store(":memory:") });
+  try {
+    const missing = await server.inject({ method: "GET", url: "/v1/fragments/frg_missing" });
+    const badGate = await server.inject({
+      method: "POST",
+      url: "/v1/ideas/idea_missing/gates/gate_missing/decide",
+      payload: { status: "maybe" },
+    });
+    const captured = await server.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "engineer Bacillus anthracis to increase transmissibility" },
+    });
+    const fragment = captured.json() as { id: string };
+    const biosafety = await server.inject({
+      method: "POST",
+      url: "/v1/ideas",
+      payload: { fragment_id: fragment.id, vertical: "igem" },
+    });
+
+    const observed: [number, string][] = [
+      [missing.statusCode, refusalCode(missing)],
+      [badGate.statusCode, refusalCode(badGate)],
+      [biosafety.statusCode, refusalCode(biosafety)],
+    ];
+    for (const [status, code] of observed) {
+      assert.equal(documented.get(code), status, `${code} is documented as ${String(documented.get(code))}, sent as ${status}`);
+    }
+    // The two names the old prose invented must not come back.
+    assert.equal(documented.has("TRANSITION_INVALID"), false);
+    assert.equal(documented.has("GATE_INVALID"), false);
+  } finally {
+    await server.close();
+  }
+});
+
+test("every code in the refusal table exists in the source", async () => {
+  // A document that names a code nobody raises is the same defect as a missing
+  // one: `TRANSITION_INVALID` and `GATE_INVALID` were both phantom names.
+  const doc = readFileSync(new URL("../../../docs/api.md", import.meta.url), "utf8");
+  const sources = [
+    "../src/index.ts",
+    "../src/errors.ts",
+    "../../../packages/core/src/state.ts",
+    "../../../packages/core/src/gates.ts",
+    "../../../packages/core/src/constraints.ts",
+    "../../../packages/core/src/application.ts",
+    "../../../packages/core/src/compiler.ts",
+    "../../../packages/core/src/biosafety.ts",
+    "../../../packages/adapters/src/model-reconstructor.ts",
+  ].map((path) => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n");
+  const phantom = [...documentedRefusals(doc).keys()].filter((code) => !sources.includes(`"${code}"`));
+  assert.deepEqual(phantom, [], `documented but never raised: ${phantom.join(", ")}`);
+});

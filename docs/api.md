@@ -16,9 +16,18 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 - Timestamps: RFC 3339, UTC.
 - Versioning: the path carries the major version (`/v1`); additive fields do not
   bump it.
-- Idempotency: `Idempotency-Key` on mutating requests is **not implemented yet**
-  (`planned #170`); the header is accepted and ignored, so a retried write creates
-  a second resource. When `#170` lands, a replay returns the first result.
+- Idempotency: `POST /v1/fragments` and `POST /v1/ideas` accept
+  `Idempotency-Key`. The same key with the same body replays the first response
+  (same status and body, plus `Idempotency-Replayed: true`) instead of creating a
+  second resource; the same key with a different body is `409
+  IDEMPOTENCY_CONFLICT`. A request without the header behaves as it always did.
+  The key is the caller's; the server never generates one, and a key is scoped to
+  the route it was first used on.
+  The key is reserved **before** the work starts, so a retry that arrives while the
+  first request is still running waits for that answer instead of doing the work a
+  second time; if the first request outlives five seconds the retry gets `409
+  IDEMPOTENCY_IN_PROGRESS`. A key replays for 24 hours, then its row is dropped and
+  the next retry starts a fresh request.
 - Pagination: `?limit=50`. `limit` is an integer from 1 to 200 (default 50); `status` is one of the nine idea statuses. A present value outside those sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response carries `next_cursor`, always `null` today: cursor paging is not implemented and is not in the OpenAPI document.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
   `code`. The **transport** table below is the contract for refusals the server
@@ -39,25 +48,29 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   A 4xx a handler throws with a `statusCode` keeps its status and its message, so
   the caller sees the application's words rather than `INTERNAL`.
 
-  Application refusals, all `400` or `409`, are produced by the handler that knows
-  the resource: `UNSUPPORTED_KIND`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`,
-  `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`,
-  `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_BSL`,
-  `BRIEF_VALIDATION_FAILED`, `BLOCKING_CONSTRAINTS`, `BIOSAFETY_BLOCKED`,
-  `FRAGMENT_IN_USE` and `TRANSITION_INVALID`/`GATE_INVALID` from the state machine
-  and the gate engine. `#164` will add the auth codes.
+  Application refusals are produced by the handler that knows the resource. The
+  status is the contract; the message is not:
 
-  `409 IDEMPOTENCY_CONFLICT` is not produced yet: `#170` is where the header stops
-  being ignored (`docs/api.md`, "Idempotency" above says the same).
+  | Status | `code` | Named by |
+  |---|---|---|
+  | 400 | `UNSUPPORTED_KIND`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE` | the route or the use case that read the argument |
+  | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
+  | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `HUMAN_REQUIRED`, `REASON_REQUIRED`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the gate engine, the model budget, the idempotency key |
+  | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED` | the biosafety verdict, the brief compiler |
+
+  `FRAGMENT_IN_USE` is not in this table: only the CLI produces it, on
+  `latent delete` of a fragment an idea still cites (exit `1`), and no HTTP route
+  answers it. `#164` will add the auth codes.
 
   Five seconds of silence from a client closes the connection, and a keep-alive
   socket serves at most 1000 requests. `SIGTERM` and `SIGINT` close the listener,
   let the in-flight request finish, close the store and exit 0.
 
-  One refusal still leaves through Fastify's own body: a malformed URL (`GET /%`)
-  is rejected by the router before any handler, as `{"error":"Bad Request",
-  "code":"FST_ERR_BAD_URL"}`. Worth mapping in a follow-up; it is not claimed as
-  covered here.
+  Three refusals still leave through Fastify's own body, before any handler sees
+  them: an unknown route (`GET /nope`) and a method the route does not declare
+  (`DELETE /v1/fragments`) are Fastify's default `404`, and a malformed URL
+  (`GET /%`) is `400` with `{"error":"Bad Request","code":"FST_ERR_BAD_URL"}`.
+  Mapping them is a follow-up; the envelope does not claim to cover them.
 
 ## Auth
 
@@ -87,8 +100,8 @@ Memory is CLI-only today (`latent memory search|connect|export|delete`, see
 
 ### Capture a fragment
 
-The `Idempotency-Key` line in this example is the target contract (`planned #170`),
-not current behavior: the server ignores the header today.
+The `Idempotency-Key` line is the contract: send it again with the same body and
+the first response comes back instead of a second fragment.
 
 ```http
 POST /v1/fragments
@@ -323,10 +336,12 @@ latent spec <idea-id> [--format md|json]
 latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
+latent digest [--json]              # unresolved ideas, most urgent first
 latent show <id>
 latent eval validate <fixture.json>
 latent eval replay <fixture.json> [--format md|json]       # one case
 latent eval replay --cases <dir> [--out <report.json>] [--format md]  # whole suite; `--out` is suite-only
+latent eval calibration [--format json|md]   # confidence vs outcomes, first decision per answered variable
 latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
 latent memory search <query> [--owner <id>]
 latent memory connect <from-id> <to-id> [--depth N]
@@ -355,12 +370,25 @@ literal `--json`). A flag the command does not declare is refused with
 `unknown flag: --x` instead of being swallowed; the declared set per command is
 the `COMMAND_FLAGS` table in `apps/cli/src/index.ts`.
 
+`latent digest` is the resurfacing list: the unresolved ideas, most urgent first,
+each with the factors its score came from. Two environment variables shape it.
+`LATENT_NOW` (ISO 8601) replaces the system clock, and the instant it supplies is
+the same one passed to `rankResurfacing()` and written to `generated_at`, so the
+arithmetic can be reproduced; without it the system clock is read once. An
+unparseable `LATENT_NOW` is a `USAGE` refusal, exit `1`.
+`LATENT_DIGEST_FREQUENCY` is `off`, `daily` (the default) or `weekly`. `off`
+answers `data.items: []` with exit `0` and keeps `generated_at` — switching a
+reminder off is the user's choice, not an error — while any other value is
+refused as `INVALID_FREQUENCY`, exit `1`. The frequency decides what one
+invocation prints, not when it runs: scheduling and delivery are out of scope
+(#199).
+
 Exit codes:
 
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
@@ -433,12 +461,14 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |
 | `latent eval replay --cases <dir> [--out <path>]` | the suite prints `cases:`/`passed:`/`failed:`/`report:` and writes `{generated_at, suite, cases, misses, totals}` to `--out` (default `data/runtime/replay-report.json`); the process exits `1` when `totals.failed > 0` | each case carries `case_id`, `passed` and its named `misses[]`; one invalid case fails the run instead of being skipped and its reason is printed as `code at path: message`; `--format md` prints a `## Misses` section with one line per miss; `--out` without `--cases` is a `USAGE` refusal |
+| `latent eval calibration [--format json|md]` | `data: {n, excluded_backdated, excluded_unlabelled, brier, bins}` — a bare document like `latent ledger export --json`, **not** the `{ok, command, data}` envelope; `n` counts answered variables with a first human decision, `excluded_backdated` counts decisions dated before their prediction and `excluded_unlabelled` counts answered variables with no prediction, so neither enters `n`; `brier` is the mean squared error of the published confidence and `bins` is the reliability table | an empty store is `n: 0` and `bins: []`, not an error; `--format md` prints the `## Calibration` table and `--format` with any other value is a `USAGE` refusal |
 | `latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] --json` | `data` is the collision report (`verdict`, `hits` with `matched`/`blocks`/`evidence`, counts) | `--format md` prints the escaped table; a candidate missing a core axis is `INVALID_CANDIDATE` with `details.issues` |
 | `latent memory search <query> [--owner <id>] --json` | `data: {owner_id, hits}` | — |
 | `latent memory connect <from-id> <to-id> [--depth N] --json` | `data` is the connection explanation | — |
 | `latent memory export [--owner <id>] --json` | `data` is the owner's memory graph | — |
 | `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas}` | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
+| `latent digest [--json]` | `data: {items, generated_at}` | each item is a `rankResurfacing()` recommendation; `off` returns `items: []`, exit `0`, and an unknown frequency is `INVALID_FREQUENCY`, exit `1` |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
 | `latent ops slo [--url <base-url>] [--json]` | `data: {window: {scraped_at}, requests, availability, error_rate, p95_ms, cost_cny, targets}` | one envelope with or without `--json`; `availability` and `error_rate` are `null` when nothing was served, `p95_ms` is `null` past the last bucket, and a dead endpoint is `UNREACHABLE`, exit `1`, empty stdout |
 | any command, missing id | — | exit `2`, empty stdout, `NOT_FOUND: idea not found: <id>` / `NOT_FOUND: fragment not found: <id>` on stderr |
@@ -489,7 +519,8 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication, sessions and token handling | planned #164 | — |
 | encryption at rest for fragments, blobs and provider keys | planned #168 | — |
 | owner scoping on every read and write | planned #165 | — |
-| idempotency keys and pagination on the HTTP API | planned #170 | — |
+| idempotency keys on the HTTP API | implemented | `apps/server/test/idempotency.test.ts` |
+| pagination on the HTTP API | planned #170 (stack 2/2, `#422`) | — |
 | `latent export <idea-id> --out <dir>` | planned #187 | — |
 | `latent job list [--status running]` | planned #187 | — |
 | `latent list`, `latent status`, `latent verify` | planned #187 | — |

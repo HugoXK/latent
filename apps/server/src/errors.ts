@@ -43,7 +43,10 @@ function validationDetails(validation: unknown): { path: string; message: string
  * `null` means "not a transport error": the caller's handler owns it, because the
  * application has something specific to say (a 409 for a gate, a 404 for a miss).
  */
-export function classifyError(error: unknown): ErrorEnvelope | null {
+export function classifyError(
+  error: unknown,
+  requestTimeoutMs?: number,
+): ErrorEnvelope | null {
   const candidate = (error ?? {}) as FastifyLikeError;
   const code = typeof candidate.code === "string" ? candidate.code : "";
   const status =
@@ -74,7 +77,10 @@ export function classifyError(error: unknown): ErrorEnvelope | null {
     return {
       status: 408,
       code: "REQUEST_TIMEOUT",
-      message: "the request did not finish within 10 seconds",
+      message:
+        requestTimeoutMs === undefined
+          ? "the request did not finish within its deadline"
+          : `the request did not finish within ${String(requestTimeoutMs)} ms`,
     };
   }
   if (candidate.validation !== undefined) {

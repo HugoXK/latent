@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { copyFileSync, existsSync, rmSync } from "node:fs";
 import {
   MemoryEdgeError,
   SnapshotIntegrityError,
@@ -185,10 +186,40 @@ export interface MemoryExport {
   edges: MemoryEdge[];
 }
 
+/** A stored idempotent response, keyed by the caller's `Idempotency-Key`. */
+export interface IdempotencyRecord {
+  key: string;
+  fingerprint: string;
+  status: number;
+  body: string;
+  created_at: string;
+}
+
 export interface DeleteFragmentResult {
   deleted: boolean;
   reason?: "not_found" | "in_use";
   orphanedIdeas: string[];
+}
+
+/**
+ * `#206`: a database whose `PRAGMA user_version` is ahead of this build was written
+ * by a newer Latent. Opening it would run this build's queries against a shape it
+ * does not know, and the first write could drop a column a newer build needs, so
+ * the open refuses before it reads anything (#160's single-writer rule still holds).
+ */
+export class SchemaVersionError extends Error {
+  readonly code = "SCHEMA_VERSION_AHEAD";
+  constructor(
+    readonly path: string,
+    readonly found: number,
+    readonly supported: number,
+  ) {
+    super(
+      `database ${path} is at schema version ${String(found)} but this build supports ${String(supported)}; ` +
+        "it was written by a newer Latent and will not be opened or migrated down",
+    );
+    this.name = "SchemaVersionError";
+  }
 }
 
 export class Store {
@@ -196,33 +227,104 @@ export class Store {
 
   constructor(path = ":memory:") {
     this.#db = new DatabaseSync(path);
+    let backup: string | null = null;
+    if (path !== ":memory:") {
+      this.#refuseFuture(path);
+      // The copy has to be taken before the first pragma that writes the header:
+      // `journal_mode = WAL` alone changes bytes, and the rollback promises the
+      // pre-open file, not "the file as it was after we switched journal modes".
+      if (this.#version() < MIGRATIONS.length) backup = this.#backup(path);
+    }
     this.#db.exec("PRAGMA journal_mode = WAL;");
     this.#db.exec("PRAGMA foreign_keys = ON;");
     this.#db.exec("PRAGMA busy_timeout = 5000;");
-    this.#migrate();
+    this.#migrate(path, backup);
   }
 
-  #migrate(): void {
+  /**
+   * The first statement after the handle: a downgrade must not run a pragma that
+   * can write, and `journal_mode = WAL` does write.
+   */
+  #version(): number {
     const row = this.#db.prepare("PRAGMA user_version").get() as
       | { user_version: number }
       | undefined;
-    const current = Number(row?.user_version ?? 0);
-    let backfill = false;
-    for (let index = current; index < MIGRATIONS.length; index += 1) {
-      const sql = MIGRATIONS[index];
-      if (sql === undefined) continue;
-      this.#db.exec("BEGIN");
-      try {
-        this.#db.exec(sql);
-        this.#db.exec(`PRAGMA user_version = ${index + 1}`);
-        this.#db.exec("COMMIT");
-      } catch (error) {
-        this.#db.exec("ROLLBACK");
-        throw error;
-      }
-      if (index === IDEA_VERSIONS_MIGRATION) backfill = true;
+    return Number(row?.user_version ?? 0);
+  }
+
+  #refuseFuture(path: string): void {
+    const found = this.#version();
+    if (found > MIGRATIONS.length) {
+      this.#db.close();
+      throw new SchemaVersionError(path, found, MIGRATIONS.length);
     }
-    if (backfill) this.#backfillIdeaVersions();
+  }
+
+  /**
+   * Copy the database next to itself and prove the copy is readable before a
+   * migration runs. A plain copy, not `VACUUM INTO`: the rollback promise is
+   * "byte-identical", and a vacuumed copy has different bytes by construction.
+   */
+  #backup(path: string): string {
+    const stamp = new Date().toISOString().replaceAll(":", "-");
+    const backup = `${path}.bak-${stamp}`;
+    copyFileSync(path, backup);
+    const wal = `${path}-wal`;
+    if (existsSync(wal)) copyFileSync(wal, `${backup}-wal`);
+    const shm = `${path}-shm`;
+    if (existsSync(shm)) copyFileSync(shm, `${backup}-shm`);
+    const copy = new DatabaseSync(backup);
+    try {
+      const check = copy.prepare("PRAGMA integrity_check").get() as
+        | { integrity_check: string }
+        | undefined;
+      if (check?.integrity_check !== "ok") {
+        throw new Error(`backup of ${path} failed integrity_check: ${String(check?.integrity_check)}`);
+      }
+    } finally {
+      copy.close();
+    }
+    return backup;
+  }
+
+  /** Put the verified copy back and release the handle, so the failure is not a lock. */
+  #restore(path: string, backup: string): void {
+    this.#db.close();
+    for (const suffix of ["-wal", "-shm"]) {
+      if (existsSync(`${path}${suffix}`)) rmSync(`${path}${suffix}`, { force: true });
+    }
+    copyFileSync(backup, path);
+    if (existsSync(`${backup}-wal`)) copyFileSync(`${backup}-wal`, `${path}-wal`);
+    if (existsSync(`${backup}-shm`)) copyFileSync(`${backup}-shm`, `${path}-shm`);
+  }
+
+  #migrate(path: string, backup: string | null): void {
+    const current = this.#version();
+    let backfill = false;
+    try {
+      for (let index = current; index < MIGRATIONS.length; index += 1) {
+        const sql = MIGRATIONS[index];
+        if (sql === undefined) continue;
+        this.#db.exec("BEGIN");
+        try {
+          this.#db.exec(sql);
+          this.#db.exec(`PRAGMA user_version = ${index + 1}`);
+          this.#db.exec("COMMIT");
+        } catch (error) {
+          this.#db.exec("ROLLBACK");
+          throw error;
+        }
+        if (index === IDEA_VERSIONS_MIGRATION) backfill = true;
+      }
+      // The backfill is part of the migration, not an afterthought: it is the step
+      // that reads the new column, so a failure there leaves the same half-state.
+      if (backfill) this.#backfillIdeaVersions();
+    } catch (error) {
+      // `ROLLBACK` undoes the SQL, not the bytes: SQLite keeps the file it grew into
+      // and its `-wal`. Restore the verified copy so "byte-identical" is literal.
+      if (backup !== null) this.#restore(path, backup);
+      throw error;
+    }
   }
 
   /**
@@ -612,6 +714,56 @@ export class Store {
           .all(status) as Row[])
       : (this.#db.prepare("SELECT data FROM ideas ORDER BY id").all() as Row[]);
     return rows.map((r) => JSON.parse(r.data) as Idea);
+  }
+
+  // --- idempotency ---------------------------------------------------------
+
+  getIdempotency(key: string): IdempotencyRecord | null {
+    const row = this.#db
+      .prepare(
+        "SELECT key, fingerprint, status, body, created_at FROM idempotency_keys WHERE key = ?",
+      )
+      .get(key) as IdempotencyRecord | undefined;
+    return row ?? null;
+  }
+
+  /**
+   * Reserve the key **before** the work it guards. A row with `status: 0` means
+   * the first request is still running: a second request that finds it must wait
+   * for that answer instead of doing the same work twice (#170). Without the
+   * reservation, two concurrent retries both read `null`, both write an idea, and
+   * `ON CONFLICT DO NOTHING` then hides the loser's side effect while keeping the
+   * winner's record — the wrong half of each.
+   */
+  reserveIdempotency(record: IdempotencyRecord): IdempotencyRecord {
+    this.#db
+      .prepare(
+        `INSERT INTO idempotency_keys (key, fingerprint, status, body, created_at)
+         VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`,
+      )
+      .run(record.key, record.fingerprint, record.status, record.body, record.created_at);
+    const stored = this.getIdempotency(record.key);
+    if (stored === null) {
+      throw storeCodeError("IDEMPOTENCY_NOT_STORED", "idempotency record vanished after insert");
+    }
+    return stored;
+  }
+
+  /** Turn a reservation into the response the caller is owed. */
+  completeIdempotency(key: string, status: number, body: string): void {
+    this.#db
+      .prepare("UPDATE idempotency_keys SET status = ?, body = ? WHERE key = ? AND status = 0")
+      .run(status, body, key);
+  }
+
+  /** Drop a key whose window has closed, so it cannot replay an answer forever. */
+  expireIdempotency(key: string): void {
+    this.#db.prepare("DELETE FROM idempotency_keys WHERE key = ?").run(key);
+  }
+
+  /** Drop a reservation whose work failed, so the caller's retry can own the key. */
+  releaseIdempotency(key: string): void {
+    this.#db.prepare("DELETE FROM idempotency_keys WHERE key = ? AND status = 0").run(key);
   }
 
   // --- claims --------------------------------------------------------------
@@ -1674,6 +1826,22 @@ CREATE TABLE IF NOT EXISTS idea_versions (
 );
 `;
 
+/**
+ * `#170`: a retried POST is answered from here instead of writing a second row.
+ * The response is stored, not the request, so a replay is byte-identical to the
+ * first answer; `fingerprint` is what tells a retry from a different request that
+ * reused the key.
+ */
+const IDEMPOTENCY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  key TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`;
+
 MIGRATIONS[MIGRATIONS.length] = OUTCOMES_SCHEMA;
 const IDEA_VERSIONS_MIGRATION = MIGRATIONS.length - 1;
 
@@ -1704,6 +1872,12 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, updated_at);
 `;
 
 MIGRATIONS[MIGRATIONS.length] = JOBS_SCHEMA;
+
+/**
+ * `#170`, migration 9 -> 10: appended after `#184`'s jobs migration so a database
+ * already at version 9 applies this table instead of replaying jobs.
+ */
+MIGRATIONS[MIGRATIONS.length] = IDEMPOTENCY_SCHEMA;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only

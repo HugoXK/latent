@@ -27,6 +27,8 @@ import {
   runReplayCase,
   validateReplayCase,
   calibrationFromOutcomes,
+  blocksBrief,
+  rankResurfacing,
 } from "@latent/core";
 import type {
   CalibrationReport,
@@ -92,6 +94,7 @@ type CliCode =
   | "INVALID_CANDIDATE"
   | "INVALID_PRIOR"
   | "NEEDS_TTY"
+  | "INVALID_FREQUENCY"
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
   | "FRAGMENT_IN_USE"
@@ -112,6 +115,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_CANDIDATE: 1,
   INVALID_PRIOR: 1,
   NEEDS_TTY: 1,
+  INVALID_FREQUENCY: 1,
   INTERNAL: 1,
   BIOSAFETY_BLOCKED: 1,
   FRAGMENT_IN_USE: 1,
@@ -160,6 +164,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "memory export": ["owner"],
   "memory delete": ["owner", "mark"],
   audit: [],
+  digest: [],
   "audit retention": [],
   "audit purge": ["dry-run", "yes", "include-evidence"],
   help: [],
@@ -580,6 +585,7 @@ Usage:
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
+  latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
@@ -590,6 +596,7 @@ Usage:
                                               delete events past the window and their outbox rows
   latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
+  latent digest [--json]                      the ideas that need attention, most urgent first
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -609,6 +616,8 @@ Status: pass | fail | unknown | waive
 Environment:
   LATENT_DB_PATH   SQLite path (default: data/runtime/latent.sqlite)
   LATENT_AUDIT_RETENTION_DAYS  audit-event window in days (default: 90)
+  LATENT_DIGEST_FREQUENCY  digest frequency: off | daily (default) | weekly
+  LATENT_NOW       ISO 8601 timestamp that replaces the system clock (digest)
 `;
 
 /**
@@ -1000,7 +1009,7 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir>";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval calibration [--format json|md]";
         if (sub === "calibration") {
           // `latent eval calibration [--format json|md]` (#196). It reads the
           // store, not a file: the outcomes and the answered variables are
@@ -1557,6 +1566,57 @@ async function main(): Promise<number> {
         }
         for (const hit of shown) {
           console.log(`${hit.score.toFixed(3)}  ${hit.title}  ${hit.url}`);
+        }
+        return 0;
+      }
+
+      case "digest": {
+        // #199: the CLI surface of `rankResurfacing`, not a second ranker. The
+        // pool is every idea the store has, with the two counters the ranker
+        // asks for; the ranker itself drops resolved ideas and ideas with
+        // nothing unresolved, so no exclusion rule is duplicated here.
+        const frequency = process.env.LATENT_DIGEST_FREQUENCY ?? "daily";
+        if (frequency !== "off" && frequency !== "daily" && frequency !== "weekly") {
+          throw new CliError(
+            `LATENT_DIGEST_FREQUENCY must be one of off, daily, weekly: ${frequency}`,
+            "INVALID_FREQUENCY",
+          );
+        }
+        // One clock for both uses: `generated_at` and the score must not read
+        // the system clock at different instants, or the arithmetic AC1 pins
+        // would only be reproducible by accident.
+        const nowRaw = process.env.LATENT_NOW;
+        const now = nowRaw === undefined ? new Date() : new Date(nowRaw);
+        if (Number.isNaN(now.getTime())) {
+          throw new CliError(
+            `LATENT_NOW must be an ISO 8601 timestamp: ${nowRaw}`,
+          );
+        }
+        const generatedAt = now.toISOString();
+        const candidates = store.listIdeas().map((idea) => ({
+          id: idea.id,
+          title: idea.title,
+          status: idea.status,
+          updated_at: idea.updated_at ?? idea.created_at ?? generatedAt,
+          open_questions: idea.open_questions?.length ?? 0,
+          // `Idea.claims` holds ids, not claim objects; the blocking count has
+          // to come from the store, or an `unsupported` claim reads as zero.
+          unresolved_claims: store.listClaims(idea.id).filter(blocksBrief).length,
+        }));
+        // `off` is the user's own switch, not a failure: the list is empty and
+        // `generated_at` stays, so a caller can still tell when it ran.
+        const items =
+          frequency === "off" ? [] : rankResurfacing({ now, ideas: candidates });
+        if (jsonOutput) {
+          emit({ items, generated_at: generatedAt });
+          return 0;
+        }
+        if (items.length === 0) {
+          console.log("No ideas need attention right now");
+          return 0;
+        }
+        for (const item of items) {
+          console.log(`${item.idea_id}  ${item.score.toFixed(6)}  ${item.reason}`);
         }
         return 0;
       }
