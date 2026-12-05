@@ -31,21 +31,29 @@ had nothing to undo to.
 2. **Validation is at write time, not at read time.** `appendSpecVersion` and
    `appendBriefVersion` call `assertValid` before the insert, so a compiler that
    produces a document outside the schema fails the compile instead of storing it.
+   `putBriefWithVersion` writes the current row and its version row in one
+   transaction, so the two cannot diverge.
 3. **History is a separate table and is append-only.** `brief_versions` and
    `spec_versions` store `(id, idea_id, version, body, created_at)`; `version` is
    `MAX(version)+1` inside the same transaction; a unique index makes
    `(idea_id, version)` one row; and SQL triggers refuse `UPDATE`, `DELETE` and a
    duplicate insert (so `INSERT OR REPLACE` cannot rewrite a row), so the property
-   holds below our own code and not only by convention.
+   holds below our own code and not only by convention. The append helper uses the
+   store's `#atomic`, so it is safe on its own and joins a caller's transaction
+   instead of nesting.
 4. **`briefs` stays the write target; the idea reader resolves history.** The
    current `briefs` row is still written on compile and read by `getBrief(id)`, but
    `getBriefByIdea` returns the latest `brief_versions` row and falls back to the
    `briefs` row only for a database migrated from before `#191`. Undo is therefore
    visible to every existing reader without a second current-row write, and only an
-   undo appends without also writing `briefs`.
+   undo appends without also writing `briefs`. Compile writes both through
+   `putBriefWithVersion`, so the current row and its version entry commit together
+   or not at all.
 5. **Undo is an append.** `latent brief undo <idea-id> [--to <version>]` writes the
    target body as version `n+1` and records `brief.undone {from, to}`. History never
-   gets shorter, so undoing an undo works and no reader loses a document.
+   gets shorter, so undoing an undo works and no reader loses a document. `--to`
+   naming the current version is refused with `BRIEF_VERSION_CURRENT`; appending a
+   byte-identical `n+1` would grow history without changing what a reader sees.
 
 ## Alternatives
 

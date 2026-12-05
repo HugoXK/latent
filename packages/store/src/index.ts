@@ -878,16 +878,42 @@ export class Store {
    */
   appendBriefVersion(brief: Brief): number {
     assertValid("brief", brief);
-    const latest = this.#db
-      .prepare("SELECT COALESCE(MAX(version), 0) AS latest FROM brief_versions WHERE idea_id = ?")
-      .get(brief.idea_id) as { latest?: number } | undefined;
-    const version = (latest?.latest ?? 0) + 1;
-    this.#db
-      .prepare(
-        `INSERT INTO brief_versions (id, idea_id, version, body, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
-      )
-      .run(`${brief.id}@${version}`, brief.idea_id, version, JSON.stringify(brief), new Date().toISOString());
+    let version = 0;
+    // `MAX(version)+1` and the insert are one `IMMEDIATE` transaction, and the
+    // helper joins a caller's transaction instead of nesting: two concurrent
+    // appenders cannot read the same maximum and collide (#191, #446).
+    this.#atomic(() => {
+      const latest = this.#db
+        .prepare("SELECT COALESCE(MAX(version), 0) AS latest FROM brief_versions WHERE idea_id = ?")
+        .get(brief.idea_id) as { latest?: number } | undefined;
+      version = (latest?.latest ?? 0) + 1;
+      this.#db
+        .prepare(
+          `INSERT INTO brief_versions (id, idea_id, version, body, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(`${brief.id}@${version}`, brief.idea_id, version, JSON.stringify(brief), new Date().toISOString());
+    });
+    return version;
+  }
+
+  /**
+   * Write the current `briefs` row and its `brief_versions` row together, in one
+   * transaction, and return the version number.
+   *
+   * `putBrief` followed by `appendBriefVersion` is two transactions at this layer;
+   * a crash between them leaves a current row with no history entry, and because
+   * `getBriefByIdea` reads the latest version the brief then reads as absent. This
+   * is the compile path's single write, joined to an already-open transaction when
+   * the application has one (`compileBrief`).
+   */
+  putBriefWithVersion(brief: Brief): number {
+    assertValid("brief", brief);
+    let version = 0;
+    this.#atomic(() => {
+      this.putBrief(brief);
+      version = this.appendBriefVersion(brief);
+    });
     return version;
   }
 

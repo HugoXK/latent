@@ -79,6 +79,14 @@ function memoryStore(): ApplicationStore & {
     putGates: (id, g) => void gates.set(id, g),
     listGates: (id) => gates.get(id) ?? [],
     putBrief: (b) => void briefs.set(b.idea_id, b),
+    putBriefWithVersion: (b) => {
+      briefs.set(b.idea_id, b);
+      const history = briefVersions.get(b.idea_id) ?? [];
+      const version = history.length + 1;
+      history.push({ version, at: "2026-01-01T00:00:00.000Z", brief: b });
+      briefVersions.set(b.idea_id, history);
+      return version;
+    },
     appendBriefVersion: (b) => {
       const history = briefVersions.get(b.idea_id) ?? [];
       const version = history.length + 1;
@@ -421,6 +429,42 @@ test("compileBrief verifies the evidence, whether or not the caller asks", async
     verified.map((c) => c.status),
   );
   assert.equal(again.idea_id, idea.id);
+});
+
+test("undoBrief refuses --to the current version with a named code", async () => {
+  const { store, app } = service();
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  await app.compileBrief(idea.id);
+  await app.compileBrief(idea.id);
+  assert.deepEqual(
+    store.getBriefVersions(idea.id).map((entry) => entry.version),
+    [1, 2],
+  );
+
+  // `--to <current>` reads like a no-op; refusing it keeps history from growing
+  // a byte-identical duplicate and names the reason for the caller.
+  assert.throws(
+    () => app.undoBrief(idea.id, 2),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError &&
+      error.code === "BRIEF_VERSION_CURRENT",
+  );
+  assert.throws(
+    () => app.undoBrief(idea.id, 3),
+    (error: unknown) =>
+      error instanceof ApplicationValidationError &&
+      error.code === "BRIEF_VERSION_UNKNOWN",
+  );
+
+  // An earlier version still appends, and both compiles remain in the history.
+  const undone = app.undoBrief(idea.id, 1);
+  assert.deepEqual(undone, { from: 2, to: 1, version: 3 });
+  assert.deepEqual(
+    store.getBriefVersions(idea.id).map((entry) => entry.version),
+    [1, 2, 3],
+  );
 });
 
 test("compileBrief refuses a fabricated span instead of trusting the ledger status", async () => {

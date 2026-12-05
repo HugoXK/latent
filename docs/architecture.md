@@ -310,7 +310,8 @@ Every compile is appended to a version history (`brief_versions`, `spec_versions
 rather than replacing the previous document: the current row stays the fast read
 for every caller, and `latent brief undo <idea-id> [--to <version>]` appends a
 stored version as the new current one, so a recompile and its reversal are both
-recoverable and the history is append-only (SQL triggers refuse `UPDATE`/`DELETE`).
+recoverable and the history is append-only (SQL triggers refuse `UPDATE`/`DELETE`;
+ADR 0059, [`decisions/0059-spec-schema-contract.md`](decisions/0059-spec-schema-contract.md)).
 
 ### Memory
 

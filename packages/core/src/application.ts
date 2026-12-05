@@ -57,6 +57,8 @@ export interface ApplicationStore {
   putGates(ideaId: string, gates: Gate[]): void;
   listGates(ideaId: string): Gate[];
   putBrief(brief: Brief): void;
+  /** Write the current row and its history entry in one transaction (#191). */
+  putBriefWithVersion(brief: Brief): number;
   getBriefByIdea(ideaId: string): Brief | null;
   /** Append a compiled brief as the next version; returns the version number (#191). */
   appendBriefVersion(brief: Brief): number;
@@ -758,11 +760,11 @@ export function createApplication(options: ApplicationOptions): Application {
 
         const brief = compileBriefDocument({ idea: next, claims, gates, now: at });
         const saved: Idea = { ...next, brief_ref: brief.id };
-        store.putBrief(brief);
-        // #191: the current row above is what every reader sees; this one is what
-        // makes a recompile reversible. Same transaction, so a brief is never the
-        // current document without a version entry.
-        const version = store.appendBriefVersion(brief);
+        // #191: the current row is what every reader sees; the version row is
+        // what makes a recompile reversible. One store method writes both inside
+        // one transaction, so a crash cannot leave the current document without
+        // its history entry.
+        const version = store.putBriefWithVersion(brief);
         store.putIdea(saved);
         const eventId = store.appendEvent(
           "brief.compiled",
@@ -788,7 +790,9 @@ export function createApplication(options: ApplicationOptions): Application {
      * `getBriefByIdea` reads the latest version, so that appended body is what a
      * reader sees. "Undo" is therefore reversible too (undo the undo). `--to`
      * defaults to the version before the current one, which is what "undo the
-     * last compile" means to a person.
+     * last compile" means to a person. `--to <current>` is refused with
+     * `BRIEF_VERSION_CURRENT`: appending the same body as `n+1` would grow the
+     * history without changing what a reader sees.
      */
     undoBrief(ideaId: string, to?: number): { from: number; to: number; version: number } {
       requireIdea(ideaId);
@@ -801,6 +805,12 @@ export function createApplication(options: ApplicationOptions): Application {
       }
       const current = versions[versions.length - 1]!;
       const target = to ?? current.version - 1;
+      if (target === current.version) {
+        throw new ApplicationValidationError(
+          "BRIEF_VERSION_CURRENT",
+          `version ${target} is already current; undo targets an earlier version`,
+        );
+      }
       if (!Number.isInteger(target) || target < 1 || target > current.version) {
         throw new ApplicationValidationError(
           "BRIEF_VERSION_UNKNOWN",

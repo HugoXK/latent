@@ -122,13 +122,22 @@ test("undo appends the previous version and keeps the history", () => {
   }
 });
 
-test("--to picks a named version and an unknown one is refused", () => {
+test("--to picks an earlier version, refuses the current one, and names an unknown one", () => {
   try {
     const { id: ideaId } = compiledIdea();
     assert.equal(run(["brief", ideaId, "--format", "json"]).status, 0);
-    const named = run(["brief", "undo", ideaId, "--to", "2", "--json"]);
+
+    // The current version is 2; `--to 2` is refused rather than appending a
+    // byte-identical v3. `ApplicationValidationError` maps to `USAGE` in the CLI,
+    // so the named code is pinned at the application layer and the message here.
+    const current = run(["brief", "undo", ideaId, "--to", "2", "--json"]);
+    assert.equal(current.status, 1, current.stderr);
+    assert.equal(current.stdout, "");
+    assert.match(current.stderr, /version 2 is already current/);
+
+    const named = run(["brief", "undo", ideaId, "--to", "1", "--json"]);
     assert.equal(named.status, 0, named.stderr);
-    assert.deepEqual(data<{ from: number; to: number }>(named.stdout), { from: 2, to: 2, version: 3 });
+    assert.deepEqual(data<{ from: number; to: number }>(named.stdout), { from: 2, to: 1, version: 3 });
 
     const refused = run(["brief", "undo", ideaId, "--to", "9", "--json"]);
     assert.equal(refused.status, 1, refused.stderr);
