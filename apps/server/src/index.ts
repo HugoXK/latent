@@ -307,8 +307,78 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     metrics.httpRequest(route, reply.statusCode, durationMs);
   });
 
+  // #170 AC3: fixed window per address on the unauthenticated routes. A sliding
+  // log would be more precise and cost more memory than a loop should be able to
+  // spend; the contract is "sixty a minute", and a fixed window is that contract
+  // stated exactly. The map is swept when it grows past a page of addresses so a
+  // scanner rotating through them cannot make it the leak.
+  const PUBLIC_LIMIT = 60;
+  const PUBLIC_WINDOW_MS = 60_000;
+  const publicWindows = new Map<string, { started: number; count: number }>();
+  const PUBLIC_PREFIXES = ["/healthz", "/readyz", "/assets/", "/ui"];
+
+  function publicRoute(url: string): boolean {
+    if (url === "/" || url === "/index.html") return true;
+    return PUBLIC_PREFIXES.some((prefix) => url.startsWith(prefix));
+  }
+
+  function throttle(url: string, address: string): number | null {
+    const now = Date.now();
+    const window = publicWindows.get(address);
+    if (window === undefined || now - window.started >= PUBLIC_WINDOW_MS) {
+      publicWindows.set(address, { started: now, count: 1 });
+      if (publicWindows.size > 1024) {
+        for (const [key, value] of publicWindows) {
+          if (now - value.started >= PUBLIC_WINDOW_MS) publicWindows.delete(key);
+        }
+      }
+      return null;
+    }
+    window.count += 1;
+    if (window.count <= PUBLIC_LIMIT) return null;
+    return Math.max(1, Math.ceil((window.started + PUBLIC_WINDOW_MS - now) / 1000));
+  }
+
+  app.addHook("onRequest", async (req, reply) => {
+    const url = req.url.split("?")[0] ?? req.url;
+    if (!publicRoute(url)) return;
+    const retry = throttle(url, req.ip);
+    if (retry === null) return;
+    return reply
+      .code(429)
+      .header("retry-after", String(retry))
+      .send({
+        error: {
+          code: "RATE_LIMITED",
+          message: `at most ${PUBLIC_LIMIT} requests a minute per address`,
+        },
+      });
+  });
+
   app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
-  app.get("/readyz", async () => ({ status: "ok", counts: service.counts() }));
+  // #170 AC4: a probe loop asks once a second, and eight `COUNT`s per probe were
+  // reading the whole store to answer "is it up". One second of cache is shorter
+  // than any deployment's patience and long enough that a loop costs one count.
+  const READY_TTL_MS = 1_000;
+  let ready: { at: number; counts: ReturnType<typeof service.counts> } | null = null;
+  app.get("/readyz", async (_req, reply) => {
+    const now = Date.now();
+    if (ready !== null && now - ready.at < READY_TTL_MS) {
+      return { status: "ok", counts: ready.counts };
+    }
+    try {
+      const counts = service.counts();
+      ready = { at: now, counts };
+      return { status: "ok", counts };
+    } catch (error) {
+      // A store that cannot be read is exactly what the route exists to report.
+      // The reason is passed through: an operator reading `503` needs the cause,
+      // and it is the operator's own database message, not caller input.
+      ready = null;
+      const message = error instanceof Error ? error.message : String(error);
+      return reply.code(503).send({ error: { code: "NOT_READY", message } });
+    }
+  });
 
   app.get("/", async (_req, reply) => serveStatic(reply, "index.html"));
   app.get("/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
