@@ -1,4 +1,4 @@
-# 0056 — Suggestions are a state machine, and only a human decides
+# 0059 — Suggestions are a state machine, and only a human decides
 
 - **Status:** Accepted
 - **Date:** 2026-12-05
