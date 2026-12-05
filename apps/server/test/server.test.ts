@@ -220,28 +220,58 @@ test("API: a contradicted claim blocks the brief with its own code", async () =>
   }
 });
 
-// #348: a present `kind` that is not "text" used to be silently dropped, so
-// `{kind:"voice"}` returned 201 with `kind:"text"`. The guard now refuses
-// before `service.capture`, and a rejected request writes nothing.
-test("API: POST /v1/fragments refuses a kind it cannot store", async () => {
+// #190 A2: the route carries `kind`, `media`, `language` and `source` through to
+// the application, refuses only a kind the schema does not have, and keeps
+// `{content}` a text capture. #348's guard refused every non-text kind because
+// the application layer could only write text; that layer now takes one.
+test("API: POST /v1/fragments stores the kind, media, language and source it is given", async () => {
   const store = new Store(":memory:");
   const app = buildServer({ store });
   try {
-    const before = (
-      (await app.inject({ method: "GET", url: "/v1/fragments" })).json() as {
-        items: unknown[];
-      }
-    ).items.length;
-
+    const media = "b".repeat(64);
     const voice = await app.inject({
       method: "POST",
       url: "/v1/fragments",
-      payload: { content: "a voice capture the route cannot store", kind: "voice" },
+      payload: {
+        kind: "voice",
+        content: "hi",
+        media,
+        language: "en",
+        source: "transcript:fake-whisper.sh@1.2.3",
+      },
     });
-    assert.equal(voice.statusCode, 400);
+    assert.equal(voice.statusCode, 201);
+    const recorded = voice.json() as {
+      id: string;
+      kind: string;
+      media: string | null;
+      language: string | null;
+      source: string | null;
+      privacy: string;
+    };
+    assert.equal(recorded.kind, "voice");
+    assert.equal(recorded.media, media);
+    assert.equal(recorded.language, "en");
+    assert.equal(recorded.source, "transcript:fake-whisper.sh@1.2.3");
+    assert.equal(recorded.privacy, "private");
+    const readBack = (
+      (await app.inject({ method: "GET", url: `/v1/fragments/${recorded.id}` })).json() as {
+        kind: string;
+        media: string | null;
+      }
+    );
+    assert.equal(readBack.kind, "voice");
+    assert.equal(readBack.media, media);
+
+    const bogus = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "hi", kind: "bogus" },
+    });
+    assert.equal(bogus.statusCode, 400);
     assert.equal(
-      (voice.json() as { error: { code: string } }).error.code,
-      "UNSUPPORTED_KIND",
+      (bogus.json() as { error: { code: string } }).error.code,
+      "INVALID_KIND",
     );
 
     const numeric = await app.inject({
@@ -252,17 +282,26 @@ test("API: POST /v1/fragments refuses a kind it cannot store", async () => {
     assert.equal(numeric.statusCode, 400);
     assert.equal(
       (numeric.json() as { error: { code: string } }).error.code,
-      "UNSUPPORTED_KIND",
+      "INVALID_KIND",
     );
 
-    const after = (
+    const plain = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "hi" },
+    });
+    assert.equal(plain.statusCode, 201);
+    assert.equal((plain.json() as { kind: string }).kind, "text");
+
+    const listed = (
       (await app.inject({ method: "GET", url: "/v1/fragments" })).json() as {
-        items: unknown[];
+        items: { kind: string }[];
       }
-    ).items.length;
-    assert.equal(after, before, "a refused capture wrote a fragment");
+    ).items.map((item) => item.kind);
+    assert.deepEqual(listed, ["text", "voice"], "a refused capture wrote a fragment");
   } finally {
     await app.close();
+    store.close();
   }
 });
 

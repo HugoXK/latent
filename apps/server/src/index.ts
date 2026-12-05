@@ -14,7 +14,7 @@ import {
   TransitionError,
   createApplication,
 } from "@latent/core";
-import type { IdeaStatus, PageCursor, Privacy } from "@latent/core";
+import type { FragmentKind, IdeaStatus, PageCursor, Privacy } from "@latent/core";
 import {
   BudgetExceededError,
   TemplateReconstructor,
@@ -120,6 +120,9 @@ class InvalidQuery extends Error {
     this.name = "InvalidQuery";
   }
 }
+
+/** The schema's fragment kinds; the route refuses anything else by name (#190). */
+const CAPTURE_KINDS = new Set(["text", "voice", "image", "link", "sketch"]);
 
 const LIST_LIMIT_DEFAULT = 50;
 const LIST_LIMIT_MAX = 200;
@@ -640,19 +643,30 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
   });
 
-  app.post("/v1/fragments", { schema: { body: { type: "object", required: ["content"], properties: { kind: {}, content: { type: "string", minLength: 1 }, privacy: {} } } } }, async (req, reply) => {
+  app.post("/v1/fragments", { schema: { body: { type: "object", required: ["content"], properties: { kind: {}, content: { type: "string", minLength: 1 }, privacy: {}, media: {}, language: {}, source: {} } } } }, async (req, reply) => {
     const body = req.body as
-      | { kind?: unknown; content?: string; privacy?: string }
+      | {
+          kind?: unknown;
+          content?: string;
+          privacy?: string;
+          media?: unknown;
+          language?: unknown;
+          source?: unknown;
+        }
       | null;
-    // #348: the route only ever stores text. A present `kind` that is not the
-    // string "text" used to be dropped on the floor, so a caller asking for
-    // voice got a 201 and a text fragment. Refuse it before capture.
+    // #190 A2: the five kinds the schema has always accepted are now reachable.
+    // A kind the schema does not have is refused by name rather than dropped, and
+    // the application layer refuses it a second time (INVALID_KIND) if this
+    // guard is ever loosened.
     const kind = body === null ? undefined : body.kind;
-    if (kind !== undefined && kind !== "text") {
+    if (
+      kind !== undefined &&
+      (typeof kind !== "string" || !CAPTURE_KINDS.has(kind))
+    ) {
       return reply.code(400).send({
         error: {
-          code: "UNSUPPORTED_KIND",
-          message: 'only kind "text" is captured today (#190)',
+          code: "INVALID_KIND",
+          message: `kind must be one of ${[...CAPTURE_KINDS].join(", ")}, got ${JSON.stringify(kind)}`,
         },
       });
     }
@@ -686,7 +700,13 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
     }
     try {
-      const fragment = service.capture(body.content, { privacy, source: "api" });
+      const fragment = service.capture(body.content, {
+        privacy,
+        source: typeof body.source === "string" ? body.source : "api",
+        ...(kind === undefined ? {} : { kind: kind as FragmentKind }),
+        ...(typeof body.media === "string" ? { media: body.media } : {}),
+        ...(typeof body.language === "string" ? { language: body.language } : {}),
+      });
       if (scoped !== null) {
         store.completeIdempotency(scoped, 201, JSON.stringify(fragment));
       }
