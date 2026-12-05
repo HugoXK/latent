@@ -75,3 +75,44 @@ test("an illegal transition is refused by name", () => {
     store.close();
   }
 });
+
+test("a repeat submit returns the same job, not a second one", () => {
+  const store = new Store(":memory:");
+  try {
+    const first = store.submitJob({ kind: "incubate", key: "idea-4" });
+    const second = store.submitJob({ kind: "incubate", key: "idea-4" });
+    assert.equal(second.id, first.id);
+    assert.equal(store.openJobCount(), 1);
+  } finally {
+    store.close();
+  }
+});
+
+test("cancel frees the slot and the key", () => {
+  const store = new Store(":memory:");
+  try {
+    const job = store.submitJob({ kind: "incubate", key: "idea-5" });
+    store.transitionJob(job.id, "running");
+    assert.equal(store.openJobCount(), 1);
+    const cancelled = store.cancelJob(job.id);
+    assert.equal(cancelled.status, "cancelled");
+    assert.equal(store.openJobCount(), 0);
+    const again = store.submitJob({ kind: "incubate", key: "idea-5" });
+    assert.notEqual(again.id, job.id);
+    assert.equal(again.status, "queued");
+  } finally {
+    store.close();
+  }
+});
+
+test("cancelling a finished job is a no-op, not an error", () => {
+  const store = new Store(":memory:");
+  try {
+    const job = store.submitJob({ kind: "incubate", key: "idea-6" });
+    store.transitionJob(job.id, "running");
+    store.transitionJob(job.id, "done");
+    assert.equal(store.cancelJob(job.id).status, "done");
+  } finally {
+    store.close();
+  }
+});

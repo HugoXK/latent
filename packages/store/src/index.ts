@@ -413,7 +413,9 @@ export class Store {
     const at = (input.at ?? new Date()).toISOString();
     return this.transaction(() => {
       const existing = this.#db
-        .prepare("SELECT * FROM jobs WHERE kind = ? AND key = ?")
+        .prepare(
+          "SELECT * FROM jobs WHERE kind = ? AND key = ? AND status NOT IN ('done', 'failed', 'cancelled')",
+        )
         .get(input.kind, input.key) as unknown as JobRow | undefined;
       if (existing) return rowToJob(existing);
       const id = newId("job");
@@ -486,6 +488,33 @@ export class Store {
       }
       return reclaimed;
     });
+  }
+
+  /**
+   * Cancel a job (#184 AC4). A terminal job is left as it is — cancelling a
+   * finished job is not an error, it is a no-op — while any other state moves
+   * to `cancelled`, which releases the key because only open jobs hold it.
+   */
+  cancelJob(id: string, at?: Date): Job {
+    const job = this.getJob(id);
+    if (!job) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
+    if (job.status === "cancelled" || job.status === "done" || job.status === "failed") {
+      return job;
+    }
+    return this.transitionJob(id, "cancelled", at);
+  }
+
+  /**
+   * How many jobs hold a slot. `MAX_OPEN_JOBS`-style caps count this set, so a
+   * cancel frees one without the cap ever being read here (#184 AC4).
+   */
+  openJobCount(): number {
+    const row = this.#db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued', 'running', 'paused')",
+      )
+      .get() as unknown as { n: number };
+    return Number(row.n);
   }
 
   /** Resume a paused job from its checkpoint (#184 AC2). */
@@ -1615,9 +1644,12 @@ CREATE TABLE IF NOT EXISTS jobs (
   checkpoint TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  error TEXT,
-  UNIQUE (kind, key)
+  error TEXT
 );
+-- Only an *open* job owns its key: once a job is done, failed or cancelled the
+-- same key may be submitted again, which is what makes a cancel recoverable.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_key_open ON jobs(kind, key)
+  WHERE status NOT IN ('done', 'failed', 'cancelled');
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, updated_at);
 `;
 

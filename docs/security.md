@@ -231,7 +231,7 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
   and the memory graph (`latent memory export`) export today. A whole-idea
   directory export is `planned #187`.
 - **Delete**: deleting a fragment deletes it and its derived rows; derived ideas
-  are marked `orphaned` and require an explicit decision (`orphanedIdeas`, `packages/store/src/index.ts:838-844`).
+  are marked `orphaned` and require an explicit decision (`orphanedIdeas`, `packages/store/src/index.ts`).
 - **Retention**: audit events expire on a 90-day window
   (`LATENT_AUDIT_RETENTION_DAYS`, default 90, at most 36500). Nothing purges on
   its own: `latent audit purge` deletes the events past the window and the outbox
