@@ -42,6 +42,16 @@ export interface ServerOptions {
   modelProvider?: string;
   /** Test seam: collect the log lines this server writes. */
   logStream?: LogSink;
+  /**
+   * Test seam for the socket ceilings. The shipped values are the defaults in
+   * `buildServer`; a test that wants to see the 408 does not need to wait ten
+   * seconds for it, but the defaults stay pinned by their own assertion.
+   */
+  timeouts?: {
+    requestTimeout?: number;
+    connectionTimeout?: number;
+    maxRequestsPerSocket?: number;
+  };
 }
 
 // #345: the served version is read from the root `package.json` instead of a
@@ -159,8 +169,40 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // it. `coerceTypes` is off so `{"query": 42}` and `{"minScore": true}` reach the
   // handler as the wrong types they are and keep their named refusals instead of
   // being silently turned into a valid request.
-  const app = Fastify({ logger, ajv: { customOptions: { coerceTypes: false } } });
+  // #169 AC3: a request that never finishes is a 408 the caller can read, not a
+  // socket held open until the process dies. Ten seconds is the ceiling for one
+  // handler; five seconds is the ceiling for a client that has not sent anything.
+  // `maxRequestsPerSocket` bounds keep-alive reuse, and `requestIdHeader` lets a
+  // caller correlate the id its gateway already assigned.
+  const app = Fastify({
+    logger,
+    ajv: { customOptions: { coerceTypes: false } },
+    requestTimeout: options.timeouts?.requestTimeout ?? 10_000,
+    connectionTimeout: options.timeouts?.connectionTimeout ?? 5_000,
+    maxRequestsPerSocket: options.timeouts?.maxRequestsPerSocket ?? 1_000,
+    requestIdHeader: "x-request-id",
+  });
   const { store } = options;
+  // Node's `requestTimeout` bounds how long a client may take to *send* a request;
+  // it says nothing about how long a handler may take to answer. `#169` AC3 asks
+  // for the second promise, so the deadline is enforced here and answered in the
+  // same envelope as every other refusal. A handler that finishes first clears it.
+  const handlerTimeout = options.timeouts?.requestTimeout ?? 10_000;
+  app.addHook("onRequest", (req, reply, done) => {
+    const timer = setTimeout(() => {
+      if (!reply.sent) {
+        void reply.code(408).send({
+          error: {
+            code: "REQUEST_TIMEOUT",
+            message: "the request did not finish within 10 seconds",
+          },
+        });
+      }
+    }, handlerTimeout);
+    timer.unref();
+    reply.raw.once("close", () => clearTimeout(timer));
+    done();
+  });
   const metrics = options.metrics ?? createMetrics();
   const provider = options.modelProvider ?? "template";
   const base = options.reconstructor ?? new TemplateReconstructor();
@@ -635,4 +677,25 @@ if (isMain) {
       console.error(error instanceof Error ? error.message : String(error));
       process.exit(1);
     });
+
+  // #169 AC4: a deploy sends SIGTERM and expects the in-flight request to finish,
+  // then an orderly close. Without this the SQLite handle is dropped mid-write.
+  let closing = false;
+  const shutdown = (signal: string): void => {
+    if (closing) return;
+    closing = true;
+    console.error(`latent shutting down on ${signal}`);
+    void app
+      .close()
+      .then(() => {
+        store.close();
+        process.exit(0);
+      })
+      .catch((error: unknown) => {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exit(1);
+      });
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
 }

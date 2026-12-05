@@ -70,6 +70,13 @@ export function classifyError(error: unknown): ErrorEnvelope | null {
       message: "the request body is larger than this route accepts",
     };
   }
+  if (status === 408 || code === "FST_ERR_REQUEST_TIMEOUT") {
+    return {
+      status: 408,
+      code: "REQUEST_TIMEOUT",
+      message: "the request did not finish within 10 seconds",
+    };
+  }
   if (candidate.validation !== undefined) {
     const details = validationDetails(candidate.validation);
     return {

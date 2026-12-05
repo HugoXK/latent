@@ -21,7 +21,25 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   a second resource. When `#170` lands, a replay returns the first result.
 - Pagination: `?limit=50`. `limit` is an integer from 1 to 200 (default 50); `status` is one of the nine idea statuses. A present value outside those sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response carries `next_cursor`, always `null` today: cursor paging is not implemented and is not in the OpenAPI document.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
-  `code`.
+  `code`, for every refusal the server can produce. The table below is the
+  contract, not an example of it; `#169` fixed the cases that used to fall through
+  to a generic 500.
+
+  | Status | `code` | When |
+  |---|---|---|
+  | 400 | `MALFORMED_JSON` | the body is not JSON |
+  | 400 | `INVALID_INPUT` | a field has the wrong type, with `details` naming each path |
+  | 400 | `INVALID_QUERY` | a query parameter is outside its documented set |
+  | 404 | `NOT_FOUND` | the fragment or idea does not exist |
+  | 408 | `REQUEST_TIMEOUT` | the handler did not finish within 10 seconds |
+  | 409 | `IDEMPOTENCY_CONFLICT` | one `Idempotency-Key`, two different bodies |
+  | 413 | `PAYLOAD_TOO_LARGE` | the body exceeds the limit |
+  | 415 | `UNSUPPORTED_MEDIA_TYPE` | the `Content-Type` is not JSON |
+  | 500 | `INTERNAL` | anything unclassified; the message is exactly `internal error` |
+
+  Five seconds of silence from a client closes the connection, and a keep-alive
+  socket serves at most 1000 requests. `SIGTERM` and `SIGINT` close the listener,
+  let the in-flight request finish, close the store and exit 0.
 
 ## Auth
 
