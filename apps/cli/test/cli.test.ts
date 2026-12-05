@@ -468,6 +468,17 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.match(earlyPayload.id, /^frg_/);
     pinEnvelope("capture");
 
+    // #199: `digest` answers the same envelope on an empty or seeded store.
+    const digest = run(["digest", "--json"]);
+    assert.equal(digest.status, 0, digest.stderr);
+    const digestPayload = dataOf<{ items: unknown[]; generated_at: string }>(
+      digest.stdout,
+      "digest",
+    );
+    assert.ok(Array.isArray(digestPayload.items));
+    assert.equal(typeof digestPayload.generated_at, "string");
+    pinEnvelope("digest");
+
     const literal = run(["capture", "--", "--json"]);
     assert.equal(literal.status, 0, literal.stderr);
     const literalId = dataOf<{ id: string }>(literal.stdout, "capture").id;
