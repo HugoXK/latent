@@ -50,10 +50,11 @@ def walk(
     node: object,
     seen: dict[str, dict],
     edges: dict[str, set[str]] | None = None,
+    lockfile: dict[str, str] | None = None,
 ) -> None:
     if isinstance(node, list):
         for item in node:
-            walk(item, seen, edges)
+            walk(item, seen, edges, lockfile)
         return
     if not isinstance(node, dict):
         return
@@ -78,12 +79,23 @@ def walk(
         if not isinstance(dependencies, dict):
             continue
         for dependency_name, dependency in dependencies.items():
+            if isinstance(dependency, str):
+                version = dependency
+                if re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?", version) is None:
+                    versions = {
+                        key.rsplit("@", 1)[1]
+                        for key in (lockfile or {})
+                        if key.startswith(f"{dependency_name}@")
+                    }
+                    if len(versions) != 1:
+                        continue
+                    version = versions.pop()
+                dependency = {"name": dependency_name, "version": version}
             if not isinstance(dependency, dict):
-                # A bare string has no version; do not invent one.
                 continue
             child = dict(dependency)
             child.setdefault("name", dependency_name)
-            walk(child, seen, edges)
+            walk(child, seen, edges, lockfile)
             child_name = child.get("name")
             child_version = child.get("version")
             if (
@@ -290,6 +302,8 @@ def verify(document: dict) -> list[str]:
         problems.append("no components: an SBOM with nothing in it proves nothing")
         return problems
 
+    if len(components) > 1 and not any(isinstance(c, dict) and c.get("dependencies") for c in components):
+        problems.append("no dependency edges: a component list without edges is not evidence")
     known = {
         component.get("purl")
         for component in components
@@ -400,12 +414,13 @@ def main(argv: list[str] | None = None) -> int:
 
     seen: dict[str, dict] = {}
     edges: dict[str, set[str]] = {}
-    walk(raw, seen, edges)
+    lockfile = read_lockfile(Path(args.lockfile))
+    walk(raw, seen, edges, lockfile)
     document = build(
         seen,
         root,
         args.timestamp,
-        lockfile=read_lockfile(Path(args.lockfile)),
+        lockfile=lockfile,
         node_modules=Path(args.node_modules),
         edges=edges,
         workspace_license=repository_license(

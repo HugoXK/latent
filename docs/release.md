@@ -194,10 +194,13 @@ changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal 
 - `.github/scripts/sbom.py` — deterministic CycloneDX 1.5 from the pnpm list;
   tested in `test_sbom.py`. The root component is metadata, not a dependency.
   `--verify sbom.json` is the gate the workflow runs before attesting: purl form,
-  one hash per component, one license per component, and no edge to a component
-  the document does not contain.
+  one hash per component, one license per component, an edge only to a component
+  the document contains, and at least one edge when it lists several. A hash
+  proves the lockfile's `integrity`, not the installed bytes; a missing upstream
+  license stays `NOASSERTION`; a name without one lockfile version is omitted.
 - `.github/scripts/release.py --sha256sums FILE...` — the checksum manifest, in
-  `sha256sum -c` format; tested in `test_release_sums.py`.
+  `sha256sum -c` format; tested in `test_release_sums.py`; not attested itself,
+  because it is derivable from the two attested subjects.
 
 Both scripts are stdlib-only. The workflows themselves are exercised only on
 GitHub; the scripts are exercised in `gate-tests` and in `pnpm check`.

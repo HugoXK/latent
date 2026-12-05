@@ -60,9 +60,10 @@ class BuildTests(unittest.TestCase):
         tree = TempTree()
         try:
             integrity, hex_digest = digest()
-            tree.lockfile({"a@1.0.0": integrity, "@scope/b@2.0.0": integrity})
+            tree.lockfile({"a@1.0.0": integrity, "@scope/b@2.0.0": integrity, "c@3.0.0": integrity})
             tree.license("a", "MIT")
             tree.license("@scope/b", "Apache-2.0")
+            tree.license("c", "MIT")
             value = [
                 {
                     "name": "latent",
@@ -73,19 +74,21 @@ class BuildTests(unittest.TestCase):
                             "version": "1.0.0",
                             "dependencies": {
                                 "@scope/b": {"name": "@scope/b", "version": "2.0.0"},
+                                "c": "^3.0.0",
                             },
                         },
                     },
                 }
             ]
+            lockfile = sbom.read_lockfile(tree.root / "pnpm-lock.yaml")
             seen: dict[str, dict] = {}
             edges: dict[str, set[str]] = {}
-            sbom.walk(value, seen, edges)
+            sbom.walk(value, seen, edges, lockfile)
             document = sbom.build(
                 seen,
                 ROOT,
                 TIMESTAMP,
-                lockfile=sbom.read_lockfile(tree.root / "pnpm-lock.yaml"),
+                lockfile=lockfile,
                 node_modules=tree.root / "node_modules",
                 edges=edges,
             )
@@ -97,11 +100,18 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(by_name["a"]["licenses"], [{"license": {"name": "MIT"}}])
             self.assertEqual(by_name["@scope/b"]["purl"], "pkg:npm/%40scope/b@2.0.0")
             self.assertEqual(
-                by_name["a"]["dependencies"], [{"ref": "pkg:npm/%40scope/b@2.0.0"}]
+                by_name["a"]["dependencies"],
+                [{"ref": "pkg:npm/%40scope/b@2.0.0"}, {"ref": "pkg:npm/c@3.0.0"}],
             )
             self.assertEqual(sbom.verify(document), [])
         finally:
             tree.cleanup()
+
+    def test_a_component_list_without_edges_is_refused(self) -> None:
+        c = {"hashes": [{"alg": "SHA-512", "content": "0" * 128}], "licenses": [{"license": {"name": "MIT"}}]}
+        document = {"bomFormat": "CycloneDX", "specVersion": "1.5", "components": [
+            {"purl": "pkg:npm/a@1.0.0", **c}, {"purl": "pkg:npm/b@1.0.0", **c}]}
+        self.assertIn("no dependency edges", " ".join(sbom.verify(document)))
 
     def test_the_lockfile_reader_handles_quoted_keys_and_missing_files(self) -> None:
         tree = TempTree()

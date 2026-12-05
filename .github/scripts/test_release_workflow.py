@@ -266,6 +266,14 @@ class ProcessGroupSignalTest(unittest.TestCase):
         self.check("HUP")
 
 
+class PublishOrderTest(unittest.TestCase):
+    def test_the_publish_step_verifies_before_it_attests(self) -> None:
+        step = expand(step_script(PUBLISH_STEP))
+        self.assertLess(step.index("--verify sbom.json"), step.index("git archive"))
+        self.assertLess(step.index("--sha256sums"), step.index("gh release upload"))
+        self.assertIn('--sha256sums "latent-$VERSION.tar.gz" sbom.json', step)
+
+
 class DraftRefusalTest(unittest.TestCase):
     """An existing draft must fail the publish step by name, not be re-created."""
 
