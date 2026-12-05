@@ -215,6 +215,17 @@ export interface ConstraintView {
   priors: QuestionPrior[];
 }
 
+/** `#194`: what a person did with one reconstructed variant. */
+export type ReconstructionDecision = "accept" | "edit" | "keep" | "delete";
+
+/** Event type per decision; the event names are the card's, not the verbs'. */
+const RECONSTRUCTION_EVENT_SUFFIX: Record<ReconstructionDecision, string> = {
+  accept: "accepted",
+  edit: "edited",
+  keep: "kept",
+  delete: "deleted",
+};
+
 export interface IdeaView {
   idea: Idea;
   claims: Claim[];
@@ -259,6 +270,17 @@ export interface Application {
   compileBrief(ideaId: string): Promise<Brief>;
   /** Append a stored version as the new current brief; history keeps both (#191). */
   undoBrief(ideaId: string, to?: number): { from: number; to: number; version: number };
+  /**
+   * `#194` AC1: record that a person accepted, edited, kept or deleted one
+   * variant of a reconstruction. One call writes exactly one event; the rate is
+   * computed later from these events, never incremented here.
+   */
+  recordReconstructionDecision(
+    ideaId: string,
+    variant: string,
+    decision: ReconstructionDecision,
+    options?: { diffSize?: number },
+  ): { event_id: string; type: string };
   getIdeaView(ideaId: string): IdeaView;
   getBriefView(ideaId: string): Brief | null;
   nextQuestion(ideaId: string): ConstraintView;
@@ -535,6 +557,20 @@ export function createApplication(options: ApplicationOptions): Application {
           data,
           at,
         );
+        // `#194` AC2: the denominator of every rate is a showing, written where the
+        // variants are handed to a person. It rides the same transaction as the
+        // idea, so an idea without a `shown` event cannot exist.
+        if (result.idea.hypotheses.length > 0) {
+          store.appendEvent(
+            "reconstruction.shown",
+            result.idea.id,
+            {
+              idea_id: result.idea.id,
+              variants: result.idea.hypotheses.map((h) => h.variant),
+            },
+            at,
+          );
+        }
       });
       return result;
     },
@@ -794,6 +830,55 @@ export function createApplication(options: ApplicationOptions): Application {
      * `BRIEF_VERSION_CURRENT`: appending the same body as `n+1` would grow the
      * history without changing what a reader sees.
      */
+    /**
+     * `#194`: one explicit decision, one event.
+     *
+     * The variant must exist on the idea, because an event naming a variant that
+     * was never shown would enter the denominator of nothing and the numerator of
+     * a rate. `diff_size` is only meaningful for an edit and is refused elsewhere
+     * rather than stored and ignored.
+     */
+    recordReconstructionDecision(
+      ideaId: string,
+      variant: string,
+      decision: ReconstructionDecision,
+      decisionOptions: { diffSize?: number } = {},
+    ): { event_id: string; type: string } {
+      const idea = requireIdea(ideaId);
+      const known = idea.hypotheses.some((h) => h.variant === variant);
+      if (!known) {
+        throw new ApplicationValidationError(
+          "UNKNOWN_VARIANT",
+          `variant "${variant}" is not one of ${idea.id}'s hypotheses`,
+        );
+      }
+      if (decisionOptions.diffSize !== undefined) {
+        if (decision !== "edit") {
+          throw new ApplicationValidationError(
+            "DIFF_SIZE_REQUIRES_EDIT",
+            "diff_size is only recorded for an edit",
+          );
+        }
+        if (!Number.isInteger(decisionOptions.diffSize) || decisionOptions.diffSize < 0) {
+          throw new ApplicationValidationError(
+            "INVALID_DIFF_SIZE",
+            "diff_size must be a non-negative integer",
+          );
+        }
+      }
+      const at = now();
+      const type = `reconstruction.${RECONSTRUCTION_EVENT_SUFFIX[decision]}`;
+      const data: Record<string, unknown> = {
+        reconstruction_id: `${idea.id}#${variant}`,
+        idea_id: idea.id,
+        variant,
+        at,
+      };
+      if (decisionOptions.diffSize !== undefined) data.diff_size = decisionOptions.diffSize;
+      const eventId = store.appendEvent(type, idea.id, data, at);
+      return { event_id: eventId, type };
+    },
+
     undoBrief(ideaId: string, to?: number): { from: number; to: number; version: number } {
       requireIdea(ideaId);
       const versions = store.getBriefVersions(ideaId);
