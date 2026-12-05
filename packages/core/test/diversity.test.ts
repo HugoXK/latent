@@ -197,6 +197,8 @@ test("an empty or single-variant set is not a diversity failure", () => {
 test("the floor is inclusive, configurable, and a typo falls back to the default", () => {
   assert.equal(diversityFloor({}), DEFAULT_DIVERSITY_FLOOR);
   assert.equal(diversityFloor({ LATENT_DIVERSITY_FLOOR: "0.5" }), 0.5);
+  // "0" is the deliberate off switch; it is not a typo and must not fall back.
+  assert.equal(diversityFloor({ LATENT_DIVERSITY_FLOOR: "0" }), 0);
   assert.equal(diversityFloor({ LATENT_DIVERSITY_FLOOR: "not a number" }), DEFAULT_DIVERSITY_FLOOR);
   assert.equal(diversityFloor({ LATENT_DIVERSITY_FLOOR: "2" }), DEFAULT_DIVERSITY_FLOOR);
 
