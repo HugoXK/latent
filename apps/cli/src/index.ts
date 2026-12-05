@@ -33,6 +33,7 @@ import {
 import type {
   CalibrationReport,
   Claim,
+  FragmentKind,
   Idea,
   MemoryNodeType,
   QuestionDefinition,
@@ -137,7 +138,7 @@ const GLOBAL_FLAGS: readonly string[] = ["json", "help"];
  * of a flag that is silently swallowed.
  */
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
-  capture: [],
+  capture: ["kind", "media", "language", "privacy", "source"],
   develop: ["bsl", "preview", "exclude"],
   confirm: ["all", "refute"],
   decide: ["all", "reason"],
@@ -206,6 +207,11 @@ const VALUE_FLAGS = new Set([
   "prior",
   "blast",
   "url",
+  "kind",
+  "media",
+  "language",
+  "privacy",
+  "source",
 ]);
 
 interface Parsed {
@@ -568,7 +574,10 @@ const PREVIEW_USAGE =
 const HELP = `latent — capture a fragment, develop it, decide the gates, compile a brief
 
 Usage:
-  latent capture <text>                       capture a text fragment
+  latent capture <text>                       capture a fragment
+                                              [--kind text|voice|image|link|sketch]
+                                              [--media <sha256>] [--language <tag>]
+                                              [--privacy private|team|public] [--source <src>]
   latent develop <fragment-id>                reconstruct into hypotheses + gates
   latent develop <fragment-id> --preview      show the exact bytes a send would carry
   latent ask <idea-id>                        the next highest-information question
@@ -702,7 +711,25 @@ async function main(): Promise<number> {
       case "capture": {
         const content = positionals.join(" ").trim();
         if (!content) throw new CliError("latent capture <text>");
-        const fragment = app.capture(content, { source: "cli" });
+        // #190: the five schema kinds are reachable from the CLI. A kind the
+        // schema does not have is INVALID_KIND from the application layer, not a
+        // silent text capture.
+        const kind = typeof flags.kind === "string" ? flags.kind : undefined;
+        const media = typeof flags.media === "string" ? flags.media : undefined;
+        const language =
+          typeof flags.language === "string" ? flags.language : undefined;
+        const privacy =
+          flags.privacy === "team" || flags.privacy === "public"
+            ? flags.privacy
+            : undefined;
+        const source = typeof flags.source === "string" ? flags.source : "cli";
+        const fragment = app.capture(content, {
+          source,
+          ...(kind === undefined ? {} : { kind: kind as FragmentKind }),
+          ...(media === undefined ? {} : { media }),
+          ...(language === undefined ? {} : { language }),
+          ...(privacy === undefined ? {} : { privacy }),
+        });
         emit({ id: fragment.id, status: "captured" });
         return 0;
       }

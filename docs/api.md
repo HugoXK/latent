@@ -374,7 +374,7 @@ Shipped in `v0.2 alpha` (this list is checked against `apps/cli/src/index.ts`; t
 claim worth checking):
 
 ```
-latent capture <text> [--json]
+latent capture <text> [--kind text|voice|image|link|sketch] [--media <sha256>] [--language <tag>] [--privacy private|team|public] [--source <src>] [--json]
 latent develop <fragment-id> [--json]
 latent ask <idea-id>                        # highest-information-gain question
 latent interview <idea-id> [--json]         # ask every remaining question in one sitting
@@ -554,7 +554,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment and prints its id | implemented | `apps/cli/src/index.ts:518` |
+| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:711` |
 | `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:573` |
 | `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:685` |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/interview.ts:120` |
@@ -589,7 +589,7 @@ reader can tell a missing feature from an undocumented one.
 | `latent export <idea-id> --out <dir>` | write an idea as a portable directory | #187 |
 | `latent job list [--status running]` | list incubation and research jobs | #187 |
 | `latent list`, `latent status`, `latent verify` | finish the loop outside `show` | #187 |
-| `latent capture --voice/--image/--link` | non-text capture with local transcription | #190 |
+| `latent capture --kind voice/--kind image` with local transcription | the flags land here; transcription is the rest of #190 |
 | `latent` with an auth token | a `--token` flag once the server authenticates | #164 |
 
 ## Jobs and callbacks
