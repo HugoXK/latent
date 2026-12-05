@@ -47,6 +47,17 @@
       },
       "additionalProperties": false
     },
+    "diversity": {
+      "description": "Set-level distance between the compiled variants (#195). Optional so a brief written before the field existed still validates.",
+      "type": "object",
+      "required": ["score", "floor", "pass"],
+      "properties": {
+        "score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "floor": { "type": "number", "minimum": 0, "maximum": 1 },
+        "pass": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
     "sections": {
       "type": "array",
       "items": { "$ref": "#/$defs/extraSection" }

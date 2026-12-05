@@ -196,6 +196,13 @@ export interface BriefExtraSection {
   text: string;
 }
 
+/** Set-level diversity of the hypotheses a brief was compiled from (#195). */
+export interface BriefDiversity {
+  score: number;
+  floor: number;
+  pass: boolean;
+}
+
 export interface Brief {
   id: string;
   idea_id: string;
@@ -213,6 +220,7 @@ export interface Brief {
   unknowns: string[];
   compiled_at?: string;
   validators: BriefValidator[];
+  diversity?: BriefDiversity;
   schema_version?: "1.0.0";
 }
 

@@ -50,7 +50,11 @@ const seed = replay.expected_candidates.find((candidate) => candidate.is_seed);
 if (!seed) throw new Error("the fixture needs a seed candidate");
 
 class FakeReconstructor implements Reconstructor {
-  constructor(private readonly statement: string) {}
+  constructor(
+    private readonly statement: string,
+    private readonly second = "Print a cell-free paper strip for water testing.",
+    private readonly third = "Borrow a lateral-flow readout from diagnostics.",
+  ) {}
 
   async reconstruct(): Promise<ReconstructOutput> {
     return {
@@ -65,13 +69,13 @@ class FakeReconstructor implements Reconstructor {
         },
         {
           variant: "ambitious",
-          statement: this.statement,
+          statement: this.second,
           confidence: 0.3,
           confidence_basis: "C",
         },
         {
           variant: "cross_domain",
-          statement: this.statement,
+          statement: this.third,
           confidence: 0.2,
           confidence_basis: "C",
         },
@@ -107,7 +111,14 @@ test("a reconstructor that misses the seed fails", async () => {
   const result = await runReplayCase({
     case: replay,
     vertical,
-    reconstructor: new FakeReconstructor("unrelated words about the weather"),
+    // Three distinct, unrelated variants: the diversity gate (#195) refuses a
+    // stub that repeats one sentence, so "misses the seed" is modelled with a
+    // reconstructor that produces plausible but unrelated options.
+    reconstructor: new FakeReconstructor(
+      "unrelated words about the weather",
+      "A weather satellite over the coast.",
+      "Tidal gauges near the harbour.",
+    ),
     now: "2026-11-25T00:00:00Z",
   });
   assert.equal(result.candidate.seed_found, false);

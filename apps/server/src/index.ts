@@ -7,6 +7,7 @@ import {
   ApplicationNotFoundError,
   ApplicationValidationError,
   BiosafetyError,
+  DiversityError,
   BriefValidationError,
   ConstraintAnswerError,
   ConstraintError,
@@ -799,6 +800,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       return reply.code(201).send(payload);
     } catch (error) {
       if (scoped !== null) store.releaseIdempotency(scoped);
+      if (error instanceof DiversityError) {
+        // The variants collapsed (#195). Nothing was written: `develop` raises
+        // before the idea is stored, so a retry with better variants is safe.
+        return reply.code(422).send({
+          error: {
+            code: error.code,
+            message: error.message,
+            details: { score: error.score, floor: error.floor },
+          },
+        });
+      }
       if (error instanceof BiosafetyError) {
         return reply.code(422).send({
           error: {

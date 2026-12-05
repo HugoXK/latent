@@ -1,3 +1,4 @@
+import { assertDiversity, hypothesisVariants } from "./diversity.js";
 import {
   BiosafetyError,
   RuleBasedBiosafetyClassifier,
@@ -149,6 +150,13 @@ export async function develop(input: DevelopInput): Promise<DevelopResult> {
     updated_at: now,
     schema_version: "1.0.0",
   };
+
+  // A reconstructor that returns three near-copy variants has not produced
+  // three options (#195). Refuse here, before `application.develop` writes an
+  // idea: a 422 the caller can act on beats a stored idea with a dead choice.
+  // The gate is lexical; a semantic paraphrase with replaced vocabulary is out
+  // of scope (ADR 0060).
+  assertDiversity(hypothesisVariants(hypotheses));
 
   return { idea, claims, gates, constraint };
 }
