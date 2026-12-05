@@ -282,6 +282,36 @@ export class Store {
     return rows.map((r) => JSON.parse(r.data) as Fragment);
   }
 
+  /**
+   * One page of the fragment list (#170 AC2), in the order `listFragments`
+   * already uses. `after` is a position in that order — `(captured_at, id)` —
+   * so a boundary cannot drop or repeat a row when several fragments share a
+   * millisecond. The row read past `limit` is what `hasMore` means: the caller
+   * mints a cursor only when there is a next page.
+   */
+  listFragmentsPage(
+    limit: number,
+    after?: { capturedAt: string; id: string },
+  ): { items: Fragment[]; hasMore: boolean } {
+    const rows = this.#db
+      .prepare(
+        `SELECT data FROM fragments WHERE deleted_at IS NULL
+           AND (? = 0 OR captured_at < ? OR (captured_at = ? AND id < ?))
+         ORDER BY captured_at DESC, id DESC LIMIT ?`,
+      )
+      .all(
+        after === undefined ? 0 : 1,
+        after?.capturedAt ?? "",
+        after?.capturedAt ?? "",
+        after?.id ?? "",
+        limit + 1,
+      ) as Row[];
+    return {
+      items: rows.slice(0, limit).map((r) => JSON.parse(r.data) as Fragment),
+      hasMore: rows.length > limit,
+    };
+  }
+
   // --- ideas ---------------------------------------------------------------
 
   putIdea(idea: Idea): void {
@@ -612,6 +642,100 @@ export class Store {
           .all(status) as Row[])
       : (this.#db.prepare("SELECT data FROM ideas ORDER BY id").all() as Row[]);
     return rows.map((r) => JSON.parse(r.data) as Idea);
+  }
+
+  /**
+   * One page of the idea list (#170 AC2), ordered by `(created_at, id)` DESC —
+   * the same composite key the cursor carries. `created_at` is optional on an
+   * idea, so an idea without one sorts under the empty string rather than
+   * disappearing from a page; the filter is applied before the boundary, so a
+   * `status` page never mixes in another status.
+   */
+  listIdeasPage(options: {
+    limit: number;
+    status?: IdeaStatus;
+    after?: { createdAt: string; id: string };
+  }): { items: Idea[]; hasMore: boolean } {
+    const { limit, status, after } = options;
+    const created = "COALESCE(json_extract(data, '$.created_at'), '')";
+    const rows = this.#db
+      .prepare(
+        `SELECT data FROM ideas
+         WHERE (? = 0 OR ${created} < ? OR (${created} = ? AND id < ?))
+           AND (? = 0 OR status = ?)
+         ORDER BY ${created} DESC, id DESC LIMIT ?`,
+      )
+      .all(
+        after === undefined ? 0 : 1,
+        after?.createdAt ?? "",
+        after?.createdAt ?? "",
+        after?.id ?? "",
+        status === undefined ? 0 : 1,
+        status ?? "",
+        limit + 1,
+      ) as Row[];
+    return {
+      items: rows.slice(0, limit).map((r) => JSON.parse(r.data) as Idea),
+      hasMore: rows.length > limit,
+    };
+  }
+
+  // --- idempotency (#170) --------------------------------------------------
+
+  /**
+   * The response the first request with this key produced, or `null`. Read
+   * before a write so a replay never runs the write path at all.
+   */
+  getIdempotency(
+    key: string,
+  ): { fingerprint: string; status: number; body: string } | null {
+    const row = this.#db
+      .prepare("SELECT fingerprint, status, body FROM idempotency_keys WHERE key = ?")
+      .get(key) as
+      | { fingerprint: string; status: number; body: string }
+      | undefined;
+    return row ?? null;
+  }
+
+  /**
+   * Record the response for a key, and say what happened: `stored` when this
+   * call won, `replayed` when the same key/fingerprint was already there, and
+   * `conflict` when the key exists for a different request. The insert is
+   * `ON CONFLICT DO NOTHING` inside one transaction, so two racing requests
+   * cannot both believe they stored the first response.
+   */
+  recordIdempotency(input: {
+    key: string;
+    fingerprint: string;
+    status: number;
+    body: string;
+    createdAt: string;
+  }): { outcome: "stored" | "replayed" | "conflict"; status: number; body: string } {
+    return this.transaction(() => {
+      const inserted = this.#db
+        .prepare(
+          `INSERT INTO idempotency_keys (key, fingerprint, status, body, created_at)
+           VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`,
+        )
+        .run(
+          input.key,
+          input.fingerprint,
+          input.status,
+          input.body,
+          input.createdAt,
+        ) as { changes: number };
+      const row = this.getIdempotency(input.key);
+      if (row === null) {
+        throw new IdempotencyError("idempotency row vanished after insert");
+      }
+      if (inserted.changes > 0) {
+        return { outcome: "stored" as const, status: row.status, body: row.body };
+      }
+      if (row.fingerprint !== input.fingerprint) {
+        return { outcome: "conflict" as const, status: row.status, body: row.body };
+      }
+      return { outcome: "replayed" as const, status: row.status, body: row.body };
+    });
   }
 
   // --- claims --------------------------------------------------------------
@@ -1706,6 +1830,27 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, updated_at);
 MIGRATIONS[MIGRATIONS.length] = JOBS_SCHEMA;
 
 /**
+ * Idempotent writes (#170 AC1). One row per `Idempotency-Key`: the request
+ * fingerprint it was first used for, and the response that first request
+ * produced, so a retry replays bytes instead of writing again. `status` holds a
+ * 2xx only — a refused request is not recorded, so a corrected retry with the
+ * same key is a fresh attempt, not a conflict.
+ *
+ * Migration 9 -> 10.
+ */
+const IDEMPOTENCY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  key TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`;
+
+MIGRATIONS[MIGRATIONS.length] = IDEMPOTENCY_SCHEMA;
+
+/**
  * The `PRAGMA user_version` this build writes. Exported so a test that only
  * means "the shipped version" does not have to hard-code a number that every
  * migration changes (#160).
@@ -1779,6 +1924,14 @@ export class JobError extends Error {
   ) {
     super(message);
     this.name = "JobError";
+  }
+}
+
+/** A refused idempotency write: the row it just inserted is not readable. */
+export class IdempotencyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IdempotencyError";
   }
 }
 

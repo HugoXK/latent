@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -41,6 +42,12 @@ export interface ServerOptions {
   modelProvider?: string;
   /** Test seam: collect the log lines this server writes. */
   logStream?: LogSink;
+  /**
+   * #170 clock seam. The readiness cache expires after a second and the public
+   * rate-limit window after a minute; a test that had to sleep for either would
+   * be slow and flaky, so both read the clock through here.
+   */
+  now?: () => number;
 }
 
 // #345: the served version is read from the root `package.json` instead of a
@@ -108,8 +115,78 @@ class InvalidQuery extends Error {
   }
 }
 
+/**
+ * #170 AC2: a cursor that is not a position in the list. A caller's mistake is a
+ * 400, never an empty page — an empty page reads as "that is all there is".
+ */
+class InvalidCursor extends Error {
+  constructor(message = "cursor is not a valid position") {
+    super(message);
+    this.name = "InvalidCursor";
+  }
+}
+
+/** #170 AC1: a present but unusable `Idempotency-Key` header. */
+class InvalidIdempotencyKey extends Error {
+  constructor(message = "Idempotency-Key must be a non-empty string") {
+    super(message);
+    this.name = "InvalidIdempotencyKey";
+  }
+}
+
 const LIST_LIMIT_DEFAULT = 50;
 const LIST_LIMIT_MAX = 200;
+const READY_CACHE_MS = 1_000;
+const PUBLIC_RATE_LIMIT = 60;
+const PUBLIC_RATE_WINDOW_MS = 60_000;
+
+/**
+ * A cursor is the `(created_at, id)` pair the order is built on, base64url'd so
+ * it survives a query string. The round-trip is checked on the way in: a string
+ * that decodes to something that would not encode back the same way is a
+ * malformed cursor, not a position.
+ */
+function encodeCursor(createdAt: string, id: string): string {
+  return Buffer.from(`${createdAt},${id}`, "utf8").toString("base64url");
+}
+
+function decodeCursor(raw: unknown): { createdAt: string; id: string } | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw === "" || !/^[A-Za-z0-9_-]+$/.test(raw)) {
+    throw new InvalidCursor();
+  }
+  const decoded = Buffer.from(raw, "base64url").toString("utf8");
+  if (Buffer.from(decoded, "utf8").toString("base64url") !== raw) {
+    throw new InvalidCursor();
+  }
+  const comma = decoded.lastIndexOf(",");
+  if (comma <= 0 || comma === decoded.length - 1) throw new InvalidCursor();
+  return { createdAt: decoded.slice(0, comma), id: decoded.slice(comma + 1) };
+}
+
+/** The request identity a key is bound to: method, route and exact body. */
+function fingerprintOf(method: string, route: string, body: unknown): string {
+  return createHash("sha256")
+    .update(`${method} ${route}\n${JSON.stringify(body ?? null)}`)
+    .digest("hex");
+}
+
+/**
+ * The public surface #170 AC3 limits: the static UI, `/healthz` and `/readyz`.
+ * `/v1/*` carries its own authentication and limits (#164) and is excluded on
+ * purpose; `/metrics` is excluded because a scrape that counts itself makes
+ * every reading depend on how often it is read.
+ */
+function isPublicRoute(path: string): boolean {
+  return (
+    path === "/" ||
+    path === "/index.html" ||
+    path === "/healthz" ||
+    path === "/readyz" ||
+    path.startsWith("/ui") ||
+    path.startsWith("/assets/")
+  );
+}
 
 function invalidQueryBody(error: InvalidQuery) {
   return {
@@ -156,6 +233,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       : false;
   const app = Fastify({ logger });
   const { store } = options;
+  const now = options.now ?? (() => Date.now());
   const metrics = options.metrics ?? createMetrics();
   const provider = options.modelProvider ?? "template";
   const base = options.reconstructor ?? new TemplateReconstructor();
@@ -198,6 +276,40 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return retrievalIndex;
   };
 
+  // #170 AC1: a write is replayable only when it succeeded, and only when the
+  // key names the same request. `InvalidIdempotencyKey` is caught by the route,
+  // so a header that cannot mean anything is a 400 rather than a silent write.
+  const idempotencyFor = (
+    method: string,
+    route: string,
+    body: unknown,
+    raw: string | string[] | undefined,
+  ): { key: string; fingerprint: string } | null => {
+    if (raw === undefined) return null;
+    const key = typeof raw === "string" ? raw.trim() : "";
+    if (key === "") throw new InvalidIdempotencyKey();
+    if (key.length > 255) throw new InvalidIdempotencyKey("Idempotency-Key is at most 255 characters");
+    return { key, fingerprint: fingerprintOf(method, route, body) };
+  };
+
+  const replayResponse = (
+    reply: FastifyReply,
+    prior: { status: number; body: string },
+  ) =>
+    reply
+      .code(prior.status)
+      .header("idempotency-replayed", "true")
+      .type("application/json; charset=utf-8")
+      .send(prior.body);
+
+  const conflictResponse = (reply: FastifyReply) =>
+    reply.code(409).send({
+      error: {
+        code: "IDEMPOTENCY_CONFLICT",
+        message: "this Idempotency-Key was already used for a different request",
+      },
+    });
+
   // #205 AC1: aggregates only — no fragment, claim or key ever reaches this
   // body, so the endpoint needs no auth. `onResponse` skips it: a scrape that
   // counts itself makes every reading depend on how often it is read.
@@ -208,11 +320,41 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // Callback style on purpose: `runWithTrace` opens an AsyncLocalStorage around
   // `done()`, so every handler and every ledger write downstream of this hook —
   // not only the one route that remembered to wrap itself — sees the id.
+  // #170 AC3: the public surface is limited per client address, one fixed
+  // window per address. The map lives with the server, so two servers in one
+  // process do not share a budget and a test cannot leak into another file.
+  const publicHits = new Map<string, { count: number; windowStart: number }>();
+
   app.addHook("onRequest", (req, reply, done) => {
     (req as unknown as { startedAtNs?: bigint }).startedAtNs = process.hrtime.bigint();
     const traceId = traceIdFrom(req.headers["x-request-id"]);
     (req as unknown as { traceId?: string }).traceId = traceId;
     reply.header("x-request-id", traceId);
+    const path = (req.url ?? "").split("?")[0] ?? "";
+    if (isPublicRoute(path)) {
+      const at = now();
+      const seen = publicHits.get(req.ip);
+      const windowStart =
+        seen === undefined || at - seen.windowStart >= PUBLIC_RATE_WINDOW_MS
+          ? at
+          : seen.windowStart;
+      const count = seen === undefined || windowStart !== seen.windowStart ? 0 : seen.count;
+      if (count >= PUBLIC_RATE_LIMIT) {
+        const retryAfter = Math.max(
+          1,
+          Math.ceil((windowStart + PUBLIC_RATE_WINDOW_MS - at) / 1_000),
+        );
+        reply.header("retry-after", String(retryAfter));
+        void reply.code(429).send({
+          error: {
+            code: "RATE_LIMITED",
+            message: `public routes allow ${PUBLIC_RATE_LIMIT} requests per minute; retry in ${retryAfter}s`,
+          },
+        });
+        return done();
+      }
+      publicHits.set(req.ip, { count: count + 1, windowStart });
+    }
     runWithTrace(traceId, done);
   });
   app.addHook("onResponse", async (req, reply) => {
@@ -225,7 +367,25 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   });
 
   app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
-  app.get("/readyz", async () => ({ status: "ok", counts: service.counts() }));
+
+  // #170 AC4: readiness used to answer 200 with eight COUNTs on every request,
+  // including while the store was unreadable. It now answers from a one-second
+  // cache, and a store that throws is `503 NOT_READY` — "not ready yet" is an
+  // answer, a cheerful 200 from a dead database is not.
+  let readyCache: { at: number; counts: ReturnType<typeof service.counts> } | undefined;
+  app.get("/readyz", async (_req, reply) => {
+    const at = now();
+    try {
+      if (readyCache === undefined || at - readyCache.at >= READY_CACHE_MS) {
+        readyCache = { at, counts: service.counts() };
+      }
+      return { status: "ok", counts: readyCache.counts };
+    } catch {
+      return reply.code(503).send({
+        error: { code: "NOT_READY", message: "the store is not readable" },
+      });
+    }
+  });
 
   app.get("/", async (_req, reply) => serveStatic(reply, "index.html"));
   app.get("/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
@@ -245,11 +405,27 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/v1/fragments", async (req, reply) => {
     try {
-      const limit = limitFrom((req.query as { limit?: unknown }).limit);
-      return { items: service.listFragments(limit), next_cursor: null };
+      const query = req.query as { limit?: unknown; cursor?: unknown };
+      const limit = limitFrom(query.limit);
+      const cursor = decodeCursor(query.cursor);
+      const page = store.listFragmentsPage(
+        limit,
+        cursor === undefined ? undefined : { capturedAt: cursor.createdAt, id: cursor.id },
+      );
+      const last = page.items[page.items.length - 1];
+      return {
+        items: page.items,
+        next_cursor:
+          page.hasMore && last !== undefined ? encodeCursor(last.captured_at, last.id) : null,
+      };
     } catch (error) {
       if (error instanceof InvalidQuery) {
         return reply.code(400).send(invalidQueryBody(error));
+      }
+      if (error instanceof InvalidCursor) {
+        return reply.code(400).send({
+          error: { code: "INVALID_CURSOR", message: error.message },
+        });
       }
       throw error;
     }
@@ -316,19 +492,56 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     try {
       // `status` is validated first so a request that gets both wrong is told
       // about `status`; the order is part of the card's contract.
-      const query = req.query as { limit?: unknown; status?: unknown };
+      const query = req.query as { limit?: unknown; status?: unknown; cursor?: unknown };
       const status = statusFrom(query.status);
       const limit = limitFrom(query.limit);
-      return { items: service.listIdeas({ status, limit }), next_cursor: null };
+      const after = decodeCursor(query.cursor);
+      const page = store.listIdeasPage({
+        limit,
+        ...(status === undefined ? {} : { status }),
+        ...(after === undefined ? {} : { after }),
+      });
+      const last = page.items[page.items.length - 1];
+      return {
+        items: page.items,
+        next_cursor:
+          page.hasMore && last !== undefined
+            ? encodeCursor(last.created_at ?? "", last.id)
+            : null,
+      };
     } catch (error) {
       if (error instanceof InvalidQuery) {
         return reply.code(400).send(invalidQueryBody(error));
+      }
+      if (error instanceof InvalidCursor) {
+        return reply.code(400).send({
+          error: { code: "INVALID_CURSOR", message: error.message },
+        });
       }
       throw error;
     }
   });
 
   app.post("/v1/fragments", async (req, reply) => {
+    let idem: { key: string; fingerprint: string } | null;
+    try {
+      idem = idempotencyFor(req.method, "/v1/fragments", req.body, req.headers["idempotency-key"]);
+    } catch (error) {
+      if (error instanceof InvalidIdempotencyKey) {
+        return reply.code(400).send({
+          error: { code: "INVALID_IDEMPOTENCY_KEY", message: error.message },
+        });
+      }
+      throw error;
+    }
+    if (idem !== null) {
+      const prior = store.getIdempotency(idem.key);
+      if (prior !== null) {
+        return prior.fingerprint === idem.fingerprint
+          ? replayResponse(reply, prior)
+          : conflictResponse(reply);
+      }
+    }
     const body = req.body as
       | { kind?: unknown; content?: string; privacy?: string }
       | null;
@@ -354,6 +567,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         ? body.privacy
         : "private";
     const fragment = service.capture(body.content, { privacy, source: "api" });
+    if (idem !== null) {
+      const recorded = store.recordIdempotency({
+        key: idem.key,
+        fingerprint: idem.fingerprint,
+        status: 201,
+        body: JSON.stringify(fragment),
+        createdAt: new Date(now()).toISOString(),
+      });
+      if (recorded.outcome === "conflict") return conflictResponse(reply);
+      if (recorded.outcome === "replayed") return replayResponse(reply, recorded);
+    }
     return reply.code(201).send(fragment);
   });
 
@@ -369,6 +593,25 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   });
 
   app.post("/v1/ideas", async (req, reply) => {
+    let idem: { key: string; fingerprint: string } | null;
+    try {
+      idem = idempotencyFor(req.method, "/v1/ideas", req.body, req.headers["idempotency-key"]);
+    } catch (error) {
+      if (error instanceof InvalidIdempotencyKey) {
+        return reply.code(400).send({
+          error: { code: "INVALID_IDEMPOTENCY_KEY", message: error.message },
+        });
+      }
+      throw error;
+    }
+    if (idem !== null) {
+      const prior = store.getIdempotency(idem.key);
+      if (prior !== null) {
+        return prior.fingerprint === idem.fingerprint
+          ? replayResponse(reply, prior)
+          : conflictResponse(reply);
+      }
+    }
     const body = req.body as
       | { fragment_id?: string; vertical?: string; bsl?: number }
       | null;
@@ -396,9 +639,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       const result = await service.develop(fragmentId, {
         teamBsl: body.bsl,
       });
-      return reply
-        .code(201)
-        .send({ idea: result.idea, claims: result.claims, gates: result.gates });
+      const payload = { idea: result.idea, claims: result.claims, gates: result.gates };
+      if (idem !== null) {
+        const recorded = store.recordIdempotency({
+          key: idem.key,
+          fingerprint: idem.fingerprint,
+          status: 201,
+          body: JSON.stringify(payload),
+          createdAt: new Date(now()).toISOString(),
+        });
+        if (recorded.outcome === "conflict") return conflictResponse(reply);
+        if (recorded.outcome === "replayed") return replayResponse(reply, recorded);
+      }
+      return reply.code(201).send(payload);
     } catch (error) {
       if (error instanceof BiosafetyError) {
         return reply.code(422).send({

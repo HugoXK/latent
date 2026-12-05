@@ -16,12 +16,60 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 - Timestamps: RFC 3339, UTC.
 - Versioning: the path carries the major version (`/v1`); additive fields do not
   bump it.
-- Idempotency: `Idempotency-Key` on mutating requests is **not implemented yet**
-  (`planned #170`); the header is accepted and ignored, so a retried write creates
-  a second resource. When `#170` lands, a replay returns the first result.
-- Pagination: `?limit=50`. `limit` is an integer from 1 to 200 (default 50); `status` is one of the nine idea statuses. A present value outside those sets is `400 INVALID_QUERY` with `details.parameter` naming it. The response carries `next_cursor`, always `null` today: cursor paging is not implemented and is not in the OpenAPI document.
+- Idempotency: `Idempotency-Key` on `POST /v1/fragments` and `POST /v1/ideas`, see
+  `## Idempotency` below.
+- Pagination: `?limit=50&cursor=...`, see `## Pagination` below.
+- Rate limits: the public routes are limited per client address, see
+  `## Rate limits` below.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
   `code`.
+
+## Idempotency
+
+`POST /v1/fragments` and `POST /v1/ideas` accept an `Idempotency-Key` header
+(1–255 characters after trimming). The first request with a key stores its
+response; a retry with the **same key and the same body** returns that stored
+response — same status, same JSON, plus `Idempotency-Replayed: true` — and writes
+nothing a second time.
+
+| Situation | Answer |
+|---|---|
+| No header | unchanged: every request writes |
+| Same key, same body | the first response, `Idempotency-Replayed: true` |
+| Same key, different body | `409 IDEMPOTENCY_CONFLICT`, nothing written |
+| Header present but empty, longer than 255, or repeated | `400 INVALID_IDEMPOTENCY_KEY` |
+
+The key is scoped to one route: the same key on `/v1/fragments` and `/v1/ideas`
+are two different keys. A request that was refused (4xx) does not record the key,
+so a corrected retry with the same key is a fresh attempt rather than a conflict.
+Keys are not garbage-collected yet (`#170` non-goal; retention belongs with the
+outbox and audit cleanup, `#159`).
+
+## Pagination
+
+`GET /v1/fragments` and `GET /v1/ideas` take `limit` and `cursor` and return
+`items` plus `next_cursor`.
+
+- `limit` — integer 1..200, default 50. A present value outside that is
+  `400 INVALID_QUERY` with `details.parameter: "limit"`.
+- Order — `created_at DESC, id DESC`, stable across pages. Fragments order by
+  `captured_at`; an idea without `created_at` sorts under the empty string rather
+  than disappearing.
+- `next_cursor` — opaque base64url of `created_at,id`; pass it back verbatim as
+  `?cursor=`. It is `null` on the last page.
+- A cursor that does not decode to a `(created_at, id)` pair is
+  `400 INVALID_CURSOR` — a bad cursor is never an empty page, because an empty
+  page reads as "that is all there is".
+- `status` on `/v1/ideas` filters before the page boundary, so a filtered walk
+  never mixes in another status and never repeats or skips a row.
+
+```http
+GET /v1/fragments?limit=20
+GET /v1/fragments?limit=20&cursor=MjAyNi0xMi0wNVQwMjowMDowMC4wMDBaLGZyZ18wMWg
+```
+
+The OpenAPI document does not describe `cursor` yet; it is documented here and in
+the server tests, and adding it to the spec is a separate card.
 
 ## Auth
 
@@ -51,8 +99,9 @@ Memory is CLI-only today (`latent memory search|connect|export|delete`, see
 
 ### Capture a fragment
 
-The `Idempotency-Key` line in this example is the target contract (`planned #170`),
-not current behavior: the server ignores the header today.
+The `Idempotency-Key` line in this example is in force: a retry with the same key
+and the same body replays the first response instead of capturing a second
+fragment. See `## Idempotency`.
 
 ```http
 POST /v1/fragments
@@ -453,7 +502,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication, sessions and token handling | planned #164 | — |
 | encryption at rest for fragments, blobs and provider keys | planned #168 | — |
 | owner scoping on every read and write | planned #165 | — |
-| idempotency keys and pagination on the HTTP API | planned #170 | — |
+| idempotency keys and cursor pagination on the HTTP API | implemented | `apps/server/test/idempotency.test.ts:22`, `apps/server/test/pagination.test.ts:55` |
 | `latent export <idea-id> --out <dir>` | planned #187 | — |
 | `latent job list [--status running]` | planned #187 | — |
 | `latent list`, `latent status`, `latent verify` | planned #187 | — |
@@ -493,6 +542,12 @@ The core never writes to a user repository.
 
 ## Rate limits and quotas
 
+- The public routes — `/healthz`, `/readyz`, `/`, `/index.html`, `/ui*`,
+  `/assets/*` — allow 60 requests per minute per client address, one shared budget
+  for the whole group. The 61st answer is `429 RATE_LIMITED` with a `Retry-After`
+  header in seconds (at most 60). `/v1/*` is not limited by this counter; its
+  authentication and per-principal limits are `#164`. `/metrics` is exempt: a
+  scrape that counts itself makes every reading depend on how often it is read.
 - Local install: no rate limit; a per-job budget and a global concurrency cap.
 - Hosted: per-token rate limit, per-user daily budget, and a hard stop with
   `402 QUOTA_EXHAUSTED`.
