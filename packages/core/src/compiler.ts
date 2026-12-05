@@ -1,4 +1,5 @@
 import { newId } from "./ids.js";
+import { assertDiversity, hypothesisVariants } from "./diversity.js";
 import { blockingGates } from "./gates.js";
 import { contradictedClaims, validateLedger } from "./ledger.js";
 import type {
@@ -38,6 +39,8 @@ export interface CompileInput {
   collisions?: BriefCollision[];
   sections?: BriefExtraSection[];
   extraRisks?: BriefRisk[];
+  /** Overrides `LATENT_DIVERSITY_FLOOR`; tests pin it, callers rarely do. */
+  diversityFloor?: number;
 }
 
 export function compileBrief(input: CompileInput): Brief {
@@ -78,6 +81,14 @@ export function compileBrief(input: CompileInput): Brief {
   if (issues.length > 0) {
     throw new BriefValidationError(issues);
   }
+
+  // Diversity is a set-level gate, not a hint (#195). Three variants that say
+  // the same thing are one variant with three labels, so the brief is not
+  // produced at all: throwing here is what keeps a caller from storing one.
+  const diversity = assertDiversity(
+    hypothesisVariants(input.idea.hypotheses),
+    input.diversityFloor,
+  );
 
   const evidence = input.claims
     .filter((c) => c.status === "verified" || c.status === "inferred")
@@ -194,6 +205,7 @@ export function compileBrief(input: CompileInput): Brief {
     unknowns,
     compiled_at: now,
     validators,
+    diversity,
     schema_version: "1.0.0",
   };
 }

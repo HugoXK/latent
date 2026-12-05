@@ -62,19 +62,19 @@ function fakeReconstructor(calls: { count: number }): Reconstructor {
         hypotheses: [
           {
             variant: "conservative",
-            statement: "s1",
+            statement: "Use a characterised whole-cell reporter for soil lead.",
             confidence: 0.4,
             confidence_basis: "C",
           },
           {
             variant: "ambitious",
-            statement: "s2",
+            statement: "Print a cell-free paper strip for water testing.",
             confidence: 0.3,
             confidence_basis: "C",
           },
           {
             variant: "cross_domain",
-            statement: "s3",
+            statement: "Borrow a lateral-flow readout from diagnostics.",
             confidence: 0.2,
             confidence_basis: "C",
           },

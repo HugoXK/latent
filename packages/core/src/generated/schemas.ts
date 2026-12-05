@@ -16,6 +16,11 @@ export interface Brief {
     status: "checked" | "not_checked";
     note: string;
   };
+  diversity?: {
+    score: number;
+    floor: number;
+    pass: boolean;
+  };
   sections?: BriefExtraSection[];
   next_steps: string[];
   unknowns: string[];

@@ -73,3 +73,28 @@ test("every schema has a valid and an invalid fixture", () => {
     );
   }
 });
+
+test("a brief carrying a diversity block validates (#195)", () => {
+  assert.doesNotThrow(() =>
+    assertValid("brief", load(`${FIXTURE_DIR}/brief/valid-with-diversity.json`)),
+  );
+});
+
+test("a diversity score outside [0, 1] is refused (#195)", () => {
+  assert.throws(
+    () =>
+      assertValid(
+        "brief",
+        load(`${FIXTURE_DIR}/brief/invalid-diversity-score-range.json`),
+      ),
+    SchemaValidationError,
+  );
+});
+
+test("a brief written before diversity existed still validates (#195)", () => {
+  // `brief/valid.json` predates the field: it has no `diversity` key, no
+  // migration runs, and it must keep validating exactly as written.
+  assert.doesNotThrow(() =>
+    assertValid("brief", load(`${FIXTURE_DIR}/brief/valid.json`)),
+  );
+});

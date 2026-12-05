@@ -78,5 +78,10 @@
       "detail": "not implemented in v0.2"
     }
   ],
+  "diversity": {
+    "score": 1,
+    "floor": 0.25,
+    "pass": true
+  },
   "schema_version": "1.0.0"
 }
