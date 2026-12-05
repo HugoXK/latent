@@ -108,6 +108,27 @@ def walk(
                 edges[key].add(f"{child_name}@{child_version}")
 
 
+def workspace_projects(raw: object) -> set[str]:
+    """`name@version` of every workspace project in a `pnpm list --json` result.
+
+    The command emits one top-level entry per workspace project, each with a
+    `path`; dependencies are nested inside `dependencies` and also carry a
+    `path` into `node_modules`, so a `path` anywhere below the top level is not
+    membership evidence. Only projects are marked as workspace packages and
+    exempt from the registry-hash rule.
+    """
+    projects = raw if isinstance(raw, list) else [raw]
+    found: set[str] = set()
+    for project in projects:
+        if not isinstance(project, dict) or not isinstance(project.get("path"), str):
+            continue
+        name = project.get("name")
+        version = project.get("version")
+        if isinstance(name, str) and isinstance(version, str):
+            found.add(f"{name}@{version}")
+    return found
+
+
 def purl(name: str, version: str) -> str:
     """The canonical npm purl: the scope separator `/` stays literal, `@` is `%40`.
 
@@ -127,8 +148,9 @@ def read_lockfile(path: Path) -> dict[str, str]:
 
     The lockfile is machine-written and the two shapes that matter are a two-space
     package key followed by a `resolution:` line, which is all this reads. A missing
-    lockfile is an empty map, not a crash: the verifier then refuses every component
-    for having no hash, which is the honest outcome.
+    lockfile is an empty map, not a crash: the verifier then refuses every registry
+    component for having no hash, which is the honest outcome. A workspace package is
+    identified from its `path` in the `pnpm list` input, never from a missing hash.
     """
     if not path.exists():
         return {}
@@ -231,10 +253,12 @@ def build(
     lockfile: dict[str, str] | None = None,
     node_modules: Path | None = None,
     edges: dict[str, set[str]] | None = None,
+    workspace: set[str] | None = None,
     workspace_license: str = "UNLICENSED",
 ) -> dict:
     lockfile = lockfile or {}
     edges = edges or {}
+    workspace = workspace or set()
     root_key = f"{root.get('name')}@{root.get('version')}"
     rendered: list[dict] = []
     for key in sorted(components, key=lambda item: item.lower()):
@@ -243,9 +267,10 @@ def build(
         component = dict(components[key])
         integrity = lockfile.get(key)
         digest = hash_entry(integrity) if integrity is not None else None
+        is_workspace = key in workspace
         if digest is not None:
             component["hashes"] = [digest]
-        else:
+        elif is_workspace:
             # A workspace package is built from this repository, so no registry
             # integrity exists for it. Say so in the document instead of leaving
             # the absence unexplained.
@@ -257,7 +282,7 @@ def build(
                 node_modules, str(component["name"]), str(component["version"])
             )
         if license_name is None:
-            if digest is None:
+            if is_workspace:
                 license_name = workspace_license
             else:
                 license_name = "NOASSERTION"
@@ -414,6 +439,7 @@ def main(argv: list[str] | None = None) -> int:
 
     seen: dict[str, dict] = {}
     edges: dict[str, set[str]] = {}
+    workspace = workspace_projects(raw)
     lockfile = read_lockfile(Path(args.lockfile))
     walk(raw, seen, edges, lockfile)
     document = build(
@@ -423,6 +449,7 @@ def main(argv: list[str] | None = None) -> int:
         lockfile=lockfile,
         node_modules=Path(args.node_modules),
         edges=edges,
+        workspace=workspace,
         workspace_license=repository_license(
             Path(args.root_package).resolve().parent, root
         ),

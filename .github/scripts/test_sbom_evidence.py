@@ -113,6 +113,111 @@ class BuildTests(unittest.TestCase):
             {"purl": "pkg:npm/a@1.0.0", **c}, {"purl": "pkg:npm/b@1.0.0", **c}]}
         self.assertIn("no dependency edges", " ".join(sbom.verify(document)))
 
+    def test_workspace_comes_from_the_project_path_not_a_missing_hash(self) -> None:
+        tree = TempTree()
+        try:
+            value = [
+                {"name": "latent", "version": "0.3.0", "path": "/repo"},
+                {"name": "@latent/core", "version": "0.2.0", "path": "/repo/packages/core"},
+                {
+                    "name": "latent",
+                    "version": "0.3.0",
+                    "path": "/repo",
+                    "dependencies": {
+                        "a": {
+                            "name": "a",
+                            "version": "1.0.0",
+                            "dependencies": {
+                                "@latent/core": {"name": "@latent/core", "version": "0.2.0"},
+                            },
+                        }
+                    },
+                },
+            ]
+            seen: dict[str, dict] = {}
+            edges: dict[str, set[str]] = {}
+            sbom.walk(value, seen, edges, {})
+            document = sbom.build(
+                seen,
+                ROOT,
+                TIMESTAMP,
+                lockfile={},
+                node_modules=tree.root / "node_modules",
+                edges=edges,
+                workspace=sbom.workspace_projects(value),
+            )
+            by_name = {component["name"]: component for component in document["components"]}
+
+            self.assertEqual(
+                by_name["@latent/core"]["properties"],
+                [{"name": "latent:source", "value": "workspace"}],
+            )
+            self.assertNotIn(
+                "latent:source",
+                {entry["name"] for entry in by_name["a"].get("properties", [])},
+            )
+            self.assertNotIn("hashes", by_name["a"])
+            self.assertEqual(
+                sbom.verify(document),
+                ["pkg:npm/a@1.0.0: no hash and not marked as a workspace package"],
+            )
+        finally:
+            tree.cleanup()
+
+    def test_a_missing_lockfile_is_refused_instead_of_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "package.json").write_text(
+                json.dumps({"name": "latent", "version": "0.3.0", "license": "Apache-2.0"}),
+                encoding="utf-8",
+            )
+            (root / "pnpm-list.json").write_text(
+                json.dumps(
+                    [
+                        {"name": "latent", "version": "0.3.0", "path": str(root)},
+                        {
+                            "name": "@latent/core",
+                            "version": "0.2.0",
+                            "path": str(root / "packages" / "core"),
+                        },
+                        {
+                            "name": "latent",
+                            "version": "0.3.0",
+                            "path": str(root),
+                            "dependencies": {"a": {"name": "a", "version": "1.0.0"}},
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            output = root / "sbom.json"
+            self.assertEqual(
+                sbom.main(
+                    [
+                        "--input",
+                        str(root / "pnpm-list.json"),
+                        "--output",
+                        str(output),
+                        "--lockfile",
+                        str(root / "absent.yaml"),
+                        "--node-modules",
+                        str(root / "node_modules"),
+                        "--root-package",
+                        str(root / "package.json"),
+                        "--timestamp",
+                        TIMESTAMP,
+                    ]
+                ),
+                0,
+            )
+            document = json.loads(output.read_text(encoding="utf-8"))
+            by_name = {component["name"]: component for component in document["components"]}
+            self.assertNotIn(
+                "latent:source",
+                {entry["name"] for entry in by_name["a"].get("properties", [])},
+            )
+            self.assertEqual(sbom.main(["--verify", str(output)]), 1)
+
     def test_the_lockfile_reader_handles_quoted_keys_and_missing_files(self) -> None:
         tree = TempTree()
         try:

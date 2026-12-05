@@ -63,8 +63,9 @@ version is a prerelease and stays valid. It then:
    it does not create the tag itself;
 5. refuses to continue if `sbom.py --verify` rejects `sbom.json` — every
    component must carry the canonical npm purl, a hash from `pnpm-lock.yaml` and a
-   license from the installed `node_modules`, so the document that names the
-   dependencies is checked before it is attested;
+   license from the installed `node_modules` (a workspace package carries
+   `latent:source=workspace` instead of a registry hash), so the document that
+   names the dependencies is checked before it is attested;
 6. writes `SHA256SUMS` for the archive and the SBOM;
 7. uploads `sbom.json`, the source archive, `SHA256SUMS` and
    `release-signing-key.asc`;
@@ -195,10 +196,14 @@ changes nothing. Forbidden workarounds: `--target`, an unsigned tag, a personal 
 - `.github/scripts/sbom.py` — deterministic CycloneDX 1.5 from the pnpm list;
   tested in `test_sbom.py`. The root component is metadata, not a dependency.
   `--verify sbom.json` is the gate the workflow runs before attesting: purl form,
-  one hash per component, one license per component, an edge only to a component
-  the document contains, and at least one edge when it lists several. A hash
-  proves the lockfile's `integrity`, not the installed bytes; a missing upstream
-  license stays `NOASSERTION`; a name without one lockfile version is omitted.
+  one hash per registry component, one license per component, an edge only to a
+  component the document contains, and at least one edge when it lists several.
+  A workspace package (a project with a `path` in the `pnpm list` input) carries
+  `latent:source=workspace` in place of a registry hash; no other component is
+  exempt, so a lockfile this reader cannot parse is refused rather than relabelled.
+  A hash proves the lockfile's `integrity`, not the installed bytes; a missing
+  upstream license stays `NOASSERTION`; a name without one lockfile version is
+  omitted.
 - `.github/scripts/release.py --sha256sums FILE...` — the checksum manifest, in
   `sha256sum -c` format; tested in `test_release_sums.py`; attested with the
   archive and the SBOM, so a manifest carries its own provenance.
