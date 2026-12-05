@@ -374,7 +374,7 @@ Shipped in `v0.2 alpha` (this list is checked against `apps/cli/src/index.ts`; t
 claim worth checking):
 
 ```
-latent capture <text> [--kind text|voice|image|link|sketch] [--media <sha256>] [--language <tag>] [--privacy private|team|public] [--source <src>] [--json]
+latent capture <text> [--kind text|voice|image|link|sketch] [--media <path>] [--language <tag>] [--privacy private|team|public] [--source <src>] [--json]
 latent develop <fragment-id> [--json]
 latent ask <idea-id>                        # highest-information-gain question
 latent interview <idea-id> [--json]         # ask every remaining question in one sitting
@@ -439,7 +439,7 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
@@ -458,7 +458,9 @@ table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
 `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE` and `UNREACHABLE`, exit `2` for
 `NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`.
-`INVALID_JSON`, `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
+`apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
+`MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`. `INVALID_JSON`,
+`INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
 are not driven by any test, so those rows rest on a read of `failureOf` and
 `EXIT_BY_CODE` rather than on a check: an edit that flipped one would keep
 `pnpm check` green. `2` is produced by
@@ -554,7 +556,8 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:711` |
+| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:722` |
+| `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts:1` |
 | `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:573` |
 | `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:685` |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/interview.ts:120` |
@@ -589,7 +592,6 @@ reader can tell a missing feature from an undocumented one.
 | `latent export <idea-id> --out <dir>` | write an idea as a portable directory | #187 |
 | `latent job list [--status running]` | list incubation and research jobs | #187 |
 | `latent list`, `latent status`, `latent verify` | finish the loop outside `show` | #187 |
-| `latent capture --kind voice/--kind image` with local transcription | the flags land here; transcription is the rest of #190 |
 | `latent` with an auth token | a `--token` flag once the server authenticates | #164 |
 
 ## Jobs and callbacks

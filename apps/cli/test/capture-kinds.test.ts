@@ -184,3 +184,50 @@ test("CLI: capture --media with a missing file refuses and writes nothing", () =
     cleanup();
   }
 });
+
+// #190 A1/B1: an image capture goes through OCR, not through whisper, and its
+// provenance names the OCR binary.
+test("CLI: capture --kind image reads the text with OCR and names the model", () => {
+  const fixtures = fileURLToPath(new URL("../../../packages/adapters/test/fixtures/", import.meta.url));
+  try {
+    const captured = run(
+      ["capture", "--kind", "image", "--media", `${fixtures}capture.png`],
+      { LATENT_TESSERACT_BIN: `${fixtures}fake-tesseract.sh` },
+    );
+    assert.equal(captured.status, 0, captured.stderr);
+    const { id } = data<{ id: string }>(captured.stdout);
+    const row = fragment(id);
+    assert.equal(row.kind, "image");
+    assert.equal(row.content, "a soil biosensor sketch");
+    assert.match(row.media ?? "", /^[0-9a-f]{64}$/);
+    assert.equal(row.source, "transcript:fake-tesseract.sh@5.4.1-fake");
+  } finally {
+    cleanup();
+  }
+});
+
+// #190 D1: an explicit privacy is kept, and an unknown one is refused rather
+// than narrowed to `private`.
+test("CLI: capture --privacy team is kept and an unknown privacy refuses", () => {
+  try {
+    const team = run(["capture", "shared note", "--privacy", "team"]);
+    assert.equal(team.status, 0, team.stderr);
+    const { id } = data<{ id: string }>(team.stdout);
+    assert.equal(fragment(id).privacy, "team");
+
+    const refused = run(["capture", "hi", "--privacy", "secret"]);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /^error: INVALID_PRIVACY/);
+    const db = new DatabaseSync(dbPath);
+    try {
+      const { n } = db.prepare("SELECT COUNT(*) AS n FROM fragments").get() as {
+        n: number;
+      };
+      assert.equal(n, 1);
+    } finally {
+      db.close();
+    }
+  } finally {
+    cleanup();
+  }
+});

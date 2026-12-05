@@ -113,7 +113,8 @@ type CliCode =
   | "BRIEF_BLOCKED"
   | "UNREACHABLE"
   | "TRANSCRIBER_UNAVAILABLE"
-  | "MEDIA_UNREADABLE";
+  | "MEDIA_UNREADABLE"
+  | "INVALID_PRIVACY";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -137,6 +138,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   BRIEF_BLOCKED: 3,
   TRANSCRIBER_UNAVAILABLE: 1,
   MEDIA_UNREADABLE: 1,
+  INVALID_PRIVACY: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -728,9 +730,26 @@ async function main(): Promise<number> {
           typeof flags.media === "string" ? flags.media : undefined;
         let language =
           typeof flags.language === "string" ? flags.language : undefined;
+        // #190 D1: an explicit privacy the schema does not have is a refusal.
+        // Falling back to `private` would silently narrow or widen what the
+        // operator asked for, and `public` is the one value that must never be
+        // guessed.
+        const requestedPrivacy =
+          typeof flags.privacy === "string" ? flags.privacy : undefined;
+        if (
+          requestedPrivacy !== undefined &&
+          requestedPrivacy !== "private" &&
+          requestedPrivacy !== "team" &&
+          requestedPrivacy !== "public"
+        ) {
+          throw new CliError(
+            `error: INVALID_PRIVACY: ${JSON.stringify(requestedPrivacy)}; expected private, team or public`,
+            "INVALID_PRIVACY",
+          );
+        }
         const privacy =
-          flags.privacy === "team" || flags.privacy === "public"
-            ? flags.privacy
+          requestedPrivacy === "team" || requestedPrivacy === "public"
+            ? requestedPrivacy
             : undefined;
         let source = typeof flags.source === "string" ? flags.source : "cli";
         let content = positionals.join(" ").trim();
