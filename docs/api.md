@@ -393,6 +393,9 @@ latent spec <idea-id> [--format md|json]
 latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due
 latent followup list [--now <iso>] [--json]   # follow-ups whose due date has passed, oldest first
 latent report decisions [--json]   # total/parked/killed/briefed and the decided share, 3 decimals
+latent park <idea-id> --reason "..." [--json]   # a human parks an idea; revive returns it to where it was
+latent kill <idea-id> --reason "..." [--json]   # a human kills an idea; terminal
+latent revive <idea-id> [--json]                # only a parked idea can be revived
 latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
@@ -511,6 +514,9 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent develop <fragment-id> --json` | `data: {id, status, hypotheses, assumptions, questions, blocking, first_question, gates}`, `--bsl <1-4>` sets the team level | — |
 | `latent followup add <idea-id> --due <iso> --note <text> --json` | `data: {id, idea_id, due_at, note, recorded_at}` | the same note for the same idea and due date is one row; a second call returns it |
 | `latent followup list [--now <iso>] --json` | `data: [{id, idea_id, due_at, note, recorded_at}]` | oldest due first; `--now` is the clock, so the boundary is exact |
+| `latent park <idea-id> --reason "…" --json` | `data: {id, status}` | a human decision; one `idea.parked` audit event with the reason |
+| `latent kill <idea-id> --reason "…" --json` | `data: {id, status}` | terminal: a later park is `IDEA_INVALID_TRANSITION`, exit `1` |
+| `latent revive <idea-id> --json` | `data: {id, status}` | returns to the last `idea.parked` event's `from`; a non-parked idea refuses |
 | `latent report decisions --json` | `data: {total, parked, killed, briefed, decided_share}` | `decided_share = (parked+killed)/total` to three decimals; an empty store is `0`, not `NaN` |
 | `latent confirm <idea-id> --all [--refute] --json` | `data: {id, assumptions}` | a human decision; the audit event records it |
 | `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"` | a human decision; `decided_by` is `human` |

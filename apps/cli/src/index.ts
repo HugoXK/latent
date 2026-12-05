@@ -28,6 +28,7 @@ import {
   compileSpec,
   createConstraintState,
   GATE_AGREEMENT_THRESHOLD,
+  IdeaOutcomeError,
   exportBriefHtml,
   findQuestion,
   questionKind,
@@ -123,7 +124,9 @@ type CliCode =
   | "UNREACHABLE"
   | "TRANSCRIBER_UNAVAILABLE"
   | "MEDIA_UNREADABLE"
-  | "INVALID_PRIVACY";
+  | "INVALID_PRIVACY"
+  | "IDEA_INVALID_TRANSITION"
+  | "HUMAN_REQUIRED";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -148,6 +151,8 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   TRANSCRIBER_UNAVAILABLE: 1,
   MEDIA_UNREADABLE: 1,
   INVALID_PRIVACY: 1,
+  IDEA_INVALID_TRANSITION: 1,
+  HUMAN_REQUIRED: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -171,6 +176,9 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   spec: ["format"],
   ledger: [],
   followup: [],
+  park: ["reason"],
+  kill: ["reason"],
+  revive: [],
   report: [],
   "report decisions": [],
   "followup add": ["due", "note"],
@@ -626,6 +634,9 @@ Usage:
   latent followup add <idea-id> --due <iso> --note <text>  record a follow-up
   latent followup list [--now <iso>]           follow-ups that are due
   latent report decisions [--json]             how many ideas reached a decision
+  latent park <idea-id> [--reason "..."]       park an idea (human); revive returns it
+  latent kill <idea-id> [--reason "..."]       kill an idea (human); terminal
+  latent revive <idea-id>                      bring a parked idea back (human)
   latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked);
                                                   'brief undo <idea-id> [--to <version>]' appends a stored version
   latent spec <idea-id> [--format md|json]            compile an implementation spec
@@ -916,6 +927,34 @@ async function main(): Promise<number> {
             status: a.status,
           })),
         });
+        return 0;
+      }
+
+      case "park":
+      case "kill": {
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError(`latent ${command} <idea-id> [--reason "..."]`);
+        const reason = typeof flags.reason === "string" ? flags.reason.trim() : "";
+        if (reason === "") {
+          throw new CliError(`--reason is required: latent ${command} <idea-id> --reason "..."`);
+        }
+        const options = {
+          reason,
+          principal: { kind: "human" as const, id: "cli" },
+        };
+        const updated =
+          command === "park" ? app.parkIdea(ideaId, options) : app.killIdea(ideaId, options);
+        emit({ id: updated.id, status: updated.status });
+        return 0;
+      }
+
+      case "revive": {
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent revive <idea-id>");
+        const updated = app.reviveIdea(ideaId, {
+          principal: { kind: "human", id: "cli" },
+        });
+        emit({ id: updated.id, status: updated.status });
         return 0;
       }
 
@@ -1912,6 +1951,9 @@ function failureOf(error: unknown): Failure {
       details: { category: error.verdict.category, bsl: error.verdict.bsl },
       plain: error.verdict.category,
     };
+  }
+  if (error instanceof IdeaOutcomeError) {
+    return { code: error.code, message: error.message };
   }
   if (error instanceof TransitionError) {
     return { code: "GATE_BLOCKED", message: `${error.code}: ${error.message}` };

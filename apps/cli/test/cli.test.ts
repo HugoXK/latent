@@ -787,6 +787,37 @@ test("the command list states `eval calibration`'s role, not only its name in th
 // AC5 of #186: the envelope test must cover every command `HELP` lists, not the
 // subset someone happened to run. `HELP` minus `help` must equal the pinned set
 // exactly; a new command that ships without a pin fails here.
+test("park, revive and kill answer envelopes (#203 AC1)", () => {
+  const idea = (text: string): string => {
+    const captured = run(["capture", text, "--json"]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+    const developed = run(["develop", fragmentId, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    return dataOf<{ id: string }>(developed.stdout, "develop").id;
+  };
+
+  const parkedId = idea("An idea to park from the CLI");
+  const parked = run(["park", parkedId, "--reason", "waiting on the lab", "--json"]);
+  assert.equal(parked.status, 0, parked.stderr);
+  assert.deepEqual(dataOf<{ id: string; status: string }>(parked.stdout, "park"), {
+    id: parkedId,
+    status: "parked",
+  });
+  pinEnvelope("park");
+
+  const revived = run(["revive", parkedId, "--json"]);
+  assert.equal(revived.status, 0, revived.stderr);
+  assert.equal(dataOf<{ status: string }>(revived.stdout, "revive").status, "developed");
+  pinEnvelope("revive");
+
+  const killedId = idea("An idea to kill from the CLI");
+  const killed = run(["kill", killedId, "--reason", "the assumption was refuted", "--json"]);
+  assert.equal(killed.status, 0, killed.stderr);
+  assert.equal(dataOf<{ status: string }>(killed.stdout, "kill").status, "killed");
+  pinEnvelope("kill");
+});
+
 test("report decisions answers an envelope (#203 AC4)", () => {
   const captured = run(["capture", "An idea for the decisions report", "--json"]);
   assert.equal(captured.status, 0, captured.stderr);
