@@ -34,6 +34,7 @@ const NAMES: Record<string, string> = {
   idea: "idea",
   gate: "gate",
   brief: "brief",
+  spec: "spec",
   edge: "edge",
   "replay-case": "replayCase",
   "reconstruct-output": "reconstructOutput",

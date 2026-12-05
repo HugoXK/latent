@@ -148,6 +148,42 @@ test("the store rejects an invalid write for every primitive", () => {
   }
 });
 
+test("putBriefWithVersion rolls the current row back when the version write fails", () => {
+  // The compile path must not be able to leave `briefs` written and
+  // `brief_versions` empty: `getBriefByIdea` reads the latest version, so that
+  // state reads as an absent brief. A trigger on the version insert is the crash
+  // window, reproduced without killing the process.
+  const dir = mkdtempSync(join(tmpdir(), "latent-brief-atomic-"));
+  const dbPath = join(dir, "brief.sqlite");
+  try {
+    const store = new Store(dbPath);
+    try {
+      const brief = fixture("brief/valid.json") as Brief;
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec(
+          `CREATE TRIGGER test_refuse_brief_version BEFORE INSERT ON brief_versions
+           BEGIN SELECT RAISE(ABORT, 'test crash'); END;`,
+        );
+      } finally {
+        db.close();
+      }
+
+      assert.throws(() => store.putBriefWithVersion(brief), /test crash/);
+      assert.equal(
+        store.getBrief(brief.id),
+        null,
+        "the current row rolled back with the refused version",
+      );
+      assert.deepEqual(store.getBriefVersions(brief.idea_id), []);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("events are append-only and queryable", () => {
   const store = new Store(":memory:");
   try {
@@ -187,6 +223,56 @@ test("the store refuses an illegal new claim or gate and writes nothing", () => 
     assert.equal(store.getGate("gate_fixhard01"), null, "no partial write");
   } finally {
     store.close();
+  }
+});
+
+test("migration 10 -> 11 adds the history tables to a version-10 database", () => {
+  // A real v10 file has no `brief_versions`/`spec_versions`; the reopen is the
+  // migration path. Build the current schema, rewind it to 10, then open it with
+  // the shipped code and prove the two tables exist and the history append works.
+  const dir = mkdtempSync(join(tmpdir(), "latent-migrate-11-"));
+  const dbPath = join(dir, "v10.sqlite");
+  try {
+    new Store(dbPath).close();
+    const v10 = new DatabaseSync(dbPath);
+    try {
+      v10.exec("DROP TABLE brief_versions;");
+      v10.exec("DROP TABLE spec_versions;");
+      v10.exec("PRAGMA user_version = 10;");
+    } finally {
+      v10.close();
+    }
+
+    const upgraded = new Store(dbPath);
+    try {
+      assert.equal(upgraded.schemaVersion(), 11);
+      const brief = fixture("brief/valid.json") as Brief;
+      assert.equal(upgraded.putBriefWithVersion(brief), 1);
+      assert.equal(upgraded.getBriefByIdea(brief.idea_id)?.id, brief.id);
+      assert.deepEqual(
+        upgraded.getBriefVersions(brief.idea_id).map((entry) => entry.version),
+        [1],
+      );
+    } finally {
+      upgraded.close();
+    }
+
+    const check = new DatabaseSync(dbPath);
+    try {
+      const tables = check
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('brief_versions', 'spec_versions') ORDER BY name",
+        )
+        .all() as { name: string }[];
+      assert.deepEqual(
+        tables.map((table) => table.name),
+        ["brief_versions", "spec_versions"],
+      );
+    } finally {
+      check.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
