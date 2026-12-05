@@ -8,7 +8,7 @@ import { newId } from "./ids.js";
  *
  * `Principal` is declared here because `#166` (the API's principal model) is not
  * merged yet; it is the same shape, and this local declaration collapses into
- * that one when it lands. See `docs/decisions/0054-suggestion-state-machine.md`.
+ * that one when it lands. See `docs/decisions/0056-suggestion-state-machine.md`.
  */
 export interface Principal {
   id: string;
