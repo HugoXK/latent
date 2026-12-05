@@ -164,6 +164,24 @@ test("eval replay runs the harness on a valid case", () => {
   }
 });
 
+// #193: the collision baseline is a command, so its envelope is pinned here
+// like every other one; `#280` ties the pin to the docs/api.md table.
+test("eval collisions reports the labelled baseline", () => {
+  const result = run(["eval", "collisions", "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  const parsed = dataOf<{
+    labelled: number;
+    n: number;
+    unchecked_share: number;
+    misclassified: unknown[];
+  }>(result.stdout, "eval collisions");
+  assert.equal(parsed.labelled, 36);
+  assert.equal(parsed.n, 36);
+  assert.equal(parsed.unchecked_share, 0);
+  assert.equal(parsed.misclassified.length, 4);
+  pinEnvelope("eval collisions");
+});
+
 test("capture -> develop -> confirm -> decide -> brief", () => {
   try {
     const capture = run(["capture", "soil biosensor for heavy metals"]);

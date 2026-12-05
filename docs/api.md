@@ -291,6 +291,7 @@ latent show <id>
 latent eval validate <fixture.json>
 latent eval replay <fixture.json> [--format md|json]       # one case
 latent eval replay --cases <dir> [--out <report.json>] [--format md]  # whole suite; `--out` is suite-only
+latent eval collisions [--labels <file>] [--cases <dir>] [--format md|json]  # recall/FPR baseline
 latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
 latent memory search <query> [--owner <id>]
 latent memory connect <from-id> <to-id> [--depth N]
@@ -397,6 +398,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |
 | `latent eval replay --cases <dir> [--out <path>]` | the suite prints `cases:`/`passed:`/`failed:`/`report:` and writes `{generated_at, suite, cases, misses, totals}` to `--out` (default `data/runtime/replay-report.json`); the process exits `1` when `totals.failed > 0` | each case carries `case_id`, `passed` and its named `misses[]`; one invalid case fails the run instead of being skipped and its reason is printed as `code at path: message`; `--format md` prints a `## Misses` section with one line per miss; `--out` without `--cases` is a `USAGE` refusal |
+| `latent eval collisions [--labels <file>] [--cases <dir>] --json` | `data` is `{labelled, n, recall, false_positive_rate, ci, unchecked_share, misclassified}`; `--format md` prints `## Collision metrics` | labels are checked against the replay cases named in them, and a label naming a missing case, candidate or prior is `INVALID_REPLAY_CASE`; a missing file is `NOT_FOUND`; an unexamined prior counts in `unchecked_share`, never as a checked negative |
 | `latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] --json` | `data` is the collision report (`verdict`, `hits` with `matched`/`blocks`/`evidence`, counts) | `--format md` prints the escaped table; a candidate missing a core axis is `INVALID_CANDIDATE` with `details.issues` |
 | `latent memory search <query> [--owner <id>] --json` | `data: {owner_id, hits}` | — |
 | `latent memory connect <from-id> <to-id> [--depth N] --json` | `data` is the connection explanation | — |

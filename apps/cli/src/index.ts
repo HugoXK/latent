@@ -47,15 +47,21 @@ import { buildStoreIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import {
   NoveltyGraph,
+  checkCollisionLabels,
+  collisionMetrics,
   collisionReport,
   graphFromPriorArt,
   parseBlastTabular,
   renderCollisionMarkdown,
+  renderCollisionMetricsMarkdown,
   validateCandidate,
   validatePriors,
 } from "@latent/novelty";
 import type {
+  CandidateCollisionReport,
   CandidateMechanism,
+  CollisionLabelCase,
+  LabelledCollisions,
   PriorArtEntry,
   SequenceHit,
 } from "@latent/novelty";
@@ -151,6 +157,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval validate": [],
   "eval replay": ["format", "cases", "out"],
   "eval calibration": ["format"],
+  "eval collisions": ["labels", "cases", "format"],
   novelty: [],
   "novelty check": ["prior", "blast", "format"],
   ops: ["url"],
@@ -198,6 +205,7 @@ const VALUE_FLAGS = new Set([
   "min-score",
   "cases",
   "out",
+  "labels",
   "prior",
   "blast",
   "url",
@@ -580,6 +588,7 @@ Usage:
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
+  latent eval collisions [--labels <file>] [--cases <dir>]  measure collision recall and false positives
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
@@ -999,7 +1008,7 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir>";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval collisions [--labels <file>] [--cases <dir>]";
         if (sub === "calibration") {
           // `latent eval calibration [--format json|md]` (#196). It reads the
           // store, not a file: the outcomes and the answered variables are
@@ -1037,23 +1046,6 @@ async function main(): Promise<number> {
             print(report);
           }
           return 0;
-        }
-        if (sub !== "validate" && sub !== "replay") {
-          throw new CliError(evalUsage);
-        }
-        if (casesDir !== undefined) {
-          if (sub !== "replay") throw new CliError(evalUsage);
-          if (format !== undefined && format !== "md") {
-            throw new CliError(`--format must be one of md, got "${format}"`);
-          }
-        } else if (!file) {
-          throw new CliError(evalUsage);
-        } else if (flags.out !== undefined) {
-          // `--out` names the suite report; accepting it for one case would
-          // silently write nothing (review finding 5 at `79dd032`).
-          throw new CliError("--out only applies to --cases <dir>");
-        } else if (format !== undefined && !["md", "json"].includes(format)) {
-          throw new CliError(`--format must be one of md, json, got "${format}"`);
         }
         const readCase = (path: string, label: string): ReplayCase => {
           let raw: string;
@@ -1093,6 +1085,140 @@ async function main(): Promise<number> {
           return value as ReplayCase;
         };
 
+        if (sub === "collisions") {
+          // `latent eval collisions [--labels <file>] [--cases <dir>]` (#193).
+          // The labels are ground truth and live in the repo; the reports are
+          // recomputed here from the replay cases, so the number moves when the
+          // collision engine moves.
+          const collisionUsage =
+            "latent eval collisions [--labels <file>] [--cases <dir>] [--format md|json]";
+          if (file !== undefined) throw new CliError(collisionUsage);
+          if (format !== undefined && !["md", "json"].includes(format)) {
+            throw new CliError(`--format must be one of md, json, got "${format}"`);
+          }
+          const labelsLabel =
+            typeof flags.labels === "string"
+              ? flags.labels
+              : "data/eval/collision-labels.json";
+          let labelsRaw: string;
+          try {
+            labelsRaw = readFileSync(resolve(labelsLabel), "utf8");
+          } catch {
+            throw new CliError(`collision labels not found: ${labelsLabel}`, "NOT_FOUND");
+          }
+          let labelsValue: unknown;
+          try {
+            labelsValue = JSON.parse(labelsRaw) as unknown;
+          } catch {
+            throw new CliError("collision labels are not valid JSON", "INVALID_JSON");
+          }
+          if (
+            typeof labelsValue !== "object" ||
+            labelsValue === null ||
+            !Array.isArray((labelsValue as { labels?: unknown }).labels)
+          ) {
+            throw new CliError(
+              "collision labels must be an object with a labels array",
+              "INVALID_JSON",
+            );
+          }
+          const document = labelsValue as LabelledCollisions;
+          const suiteDir = resolve(
+            typeof flags.cases === "string"
+              ? flags.cases
+              : "data/replay/fixtures/valid",
+          );
+          let names: string[];
+          try {
+            names = readdirSync(suiteDir)
+              .filter((name) => name.endsWith(".json"))
+              .sort();
+          } catch {
+            throw new CliError(`replay suite not found: ${suiteDir}`, "NOT_FOUND");
+          }
+          if (names.length === 0) {
+            throw new CliError(
+              `replay suite has no cases: ${suiteDir}`,
+              "INVALID_REPLAY_CASE",
+            );
+          }
+          const replay = new Map<string, ReplayCase>();
+          const known = new Map<string, CollisionLabelCase>();
+          for (const name of names) {
+            const parsed = readCase(join(suiteDir, name), name);
+            replay.set(parsed.metadata.id, parsed);
+            known.set(parsed.metadata.id, {
+              prior_ids: parsed.prior_art.map((prior) => prior.id),
+              candidates: parsed.expected_candidates.map((entry) => entry.id),
+            });
+          }
+          const issues = checkCollisionLabels(document, known);
+          if (issues.length > 0) {
+            // A label that names a case, candidate or prior that does not exist
+            // is a fabricated citation, so the whole file is refused.
+            throw new CliError(
+              `collision labels are invalid:\n${issues
+                .map((issue) => `  - ${issue}`)
+                .join("\n")}`,
+              "INVALID_REPLAY_CASE",
+              { issues },
+            );
+          }
+          const reports: CandidateCollisionReport[] = [];
+          for (const caseId of new Set(document.labels.map((entry) => entry.case))) {
+            const parsed = replay.get(caseId);
+            if (parsed === undefined) continue;
+            const graph = graphFromPriorArt(
+              parsed.prior_art.map((prior) => ({
+                id: prior.id,
+                label: prior.title,
+                mechanism: prior.mechanism,
+                interface: prior.interface,
+                host: "",
+                readout: "",
+                url: prior.url,
+              })),
+            );
+            for (const candidate of parsed.expected_candidates) {
+              const report = collisionReport(
+                {
+                  id: candidate.id,
+                  mechanism: candidate.mechanism,
+                  interface: candidate.interface,
+                  host: candidate.host,
+                  readout: candidate.readout,
+                },
+                graph,
+              );
+              reports.push({ candidate: candidate.id, hits: report.hits });
+            }
+          }
+          const metrics = collisionMetrics(document.labels, reports);
+          if (format === "md") {
+            console.log(renderCollisionMetricsMarkdown(metrics));
+          } else {
+            emit(metrics);
+          }
+          return 0;
+        }
+
+        if (sub !== "validate" && sub !== "replay") {
+          throw new CliError(evalUsage);
+        }
+        if (casesDir !== undefined) {
+          if (sub !== "replay") throw new CliError(evalUsage);
+          if (format !== undefined && format !== "md") {
+            throw new CliError(`--format must be one of md, got "${format}"`);
+          }
+        } else if (!file) {
+          throw new CliError(evalUsage);
+        } else if (flags.out !== undefined) {
+          // `--out` names the suite report; accepting it for one case would
+          // silently write nothing (review finding 5 at `79dd032`).
+          throw new CliError("--out only applies to --cases <dir>");
+        } else if (format !== undefined && !["md", "json"].includes(format)) {
+          throw new CliError(`--format must be one of md, json, got "${format}"`);
+        }
         // Directory mode: `latent eval replay --cases <dir>`. One bad case
         // fails the whole run instead of being skipped and averaged away.
         if (sub === "replay" && casesDir !== undefined) {
