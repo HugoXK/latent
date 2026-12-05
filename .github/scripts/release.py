@@ -194,6 +194,46 @@ def find_duplicate_bullet(changelog: str, fragments: list[dict]) -> str | None:
     return None
 
 
+TRAILING_REF_RE = re.compile(r"\s*\(#\d+\)$")
+
+
+def bullet_key(fragment: dict) -> str:
+    """The sentence `find_duplicate_fragment` compares: the emitted bullet minus its ref.
+
+    The convention is `title (#<pull request>)`, so two fragments carrying the same
+    sentence and differing only in that reference are unequal as emitted bullets
+    while rendering the same sentence twice under one heading — the case #401
+    accepts as a duplicate. Dropping the trailing reference is the narrowest
+    normalisation that catches it: everything before it must still match, so a
+    reworded bullet is not caught.
+    """
+    return TRAILING_REF_RE.sub("", bullet_of(fragment)).rstrip()
+
+
+def find_duplicate_fragment(fragments: list[dict]) -> str | None:
+    """Name the first fragment that repeats a bullet of an earlier one in this fold (#401).
+
+    `#391` covers a bullet that already shipped; this covers the other half: two
+    fragments in the same fold render the same bullet into one section, and
+    because `CHANGELOG.md` is append-only the duplicate becomes permanent history
+    the shipped-bullet guard can no longer see. The comparison is per type, on
+    `bullet_key`, so a `changed` and a `fixed` fragment carrying the same line are
+    different entries under different headings, while one sentence with two
+    different pull-request references is one duplicate.
+    """
+    seen: dict[tuple[str, str], dict] = {}
+    for fragment in sorted(fragments, key=lambda fragment: fragment["path"].name):
+        bullet = bullet_of(fragment)
+        earlier = seen.get((fragment["type"], bullet_key(fragment)))
+        if earlier is not None:
+            return (
+                f"duplicate changelog bullet in changelog.d/{fragment['path'].name}: "
+                f"\"{bullet}\" repeats changelog.d/{earlier['path'].name}"
+            )
+        seen[(fragment["type"], bullet_key(fragment))] = fragment
+    return None
+
+
 def prepare(root: Path, version: str, date: str) -> tuple[list[dict], str, str]:
     fragments = read_fragments(root / "changelog.d")
     if not fragments:
@@ -201,6 +241,9 @@ def prepare(root: Path, version: str, date: str) -> tuple[list[dict], str, str]:
     changelog_path = root / "CHANGELOG.md"
     changelog = changelog_path.read_text(encoding="utf-8")
     duplicate = find_duplicate_bullet(changelog, fragments)
+    if duplicate:
+        raise ReleaseError(duplicate)
+    duplicate = find_duplicate_fragment(fragments)
     if duplicate:
         raise ReleaseError(duplicate)
     section = fold(fragments, version, date)
