@@ -28,8 +28,12 @@ test("a crashed running job is reclaimed", () => {
       kind: "incubate",
       key: "idea-1",
       checkpoint: '{"segment":2}',
+      // Every clock is explicit: a fixture that read `new Date()` passed at
+      // 23:39Z and failed in CI at 00:39Z, because the row was then *newer*
+      // than the sweep's cutoff. A recovery test must not depend on wall time.
+      at: new Date("2026-12-05T00:00:00.000Z"),
     });
-    store.transitionJob(job.id, "running");
+    store.transitionJob(job.id, "running", new Date("2026-12-05T00:00:10.000Z"));
     // The process dies here: the row still says running, and its clock stops.
 
     const reclaimed = store.reclaimStaleJobs(new Date("2026-12-05T00:30:00.000Z"));
