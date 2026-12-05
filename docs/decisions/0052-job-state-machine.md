@@ -50,13 +50,23 @@ counts, with the cancel releasing a slot proven by that count.
    check *before* the transition rather than as a legal edge, so the edge table
    stays "what may happen to an open job".
 
-5. **Recovery is a sweep, not a startup hack.** `reclaimStaleJobs(now)` moves
-   `running` jobs whose last write predates `now - STALE_AFTER` to `paused`,
-   keeps the checkpoint and increments `attempts`. A live worker keeps
-   `updated_at` moving, so staleness is the absence of progress rather than the
-   presence of a process. `STALE_AFTER` is configurable (`LATENT_JOB_STALE_MS`,
-   default 10 min) and `now` is injectable, so the test drives a fake clock
-   instead of sleeping.
+5. **Recovery is a sweep with a heartbeat to read.** `reclaimStaleJobs(now)`
+   moves `running` jobs whose last write predates `now - STALE_AFTER` to
+   `paused`, keeps the checkpoint and increments `attempts`. `STALE_AFTER` is
+   configurable (`LATENT_JOB_STALE_MS`, default 10 min) and `now` is injectable,
+   so the test drives a fake clock instead of sleeping.
+
+   The heartbeat is `touchJob(id)`, and it exists because the first version of
+   this record wrongly assumed that a live worker keeps `updated_at` moving by
+   itself. It does not: the only writes to that column were status changes, and
+   `JOB_TRANSITIONS` has no `running -> running` edge, so a job that ran longer
+   than `STALE_AFTER` was indistinguishable from a crash — the sweep paused it
+   mid-run and a resume let a second worker take the same segment, which is the
+   double-run AC2 exists to prevent. A worker now calls `touchJob` at least every
+   `STALE_AFTER`; staleness therefore means "no heartbeat", not "long job". A
+   self-edge on `running` was the alternative and is rejected: a heartbeat is not
+   a transition, and modelling it as one would let a resume silently restart a
+   job it should have re-queued.
 
 6. **The checkpoint is an opaque string.** Each kind defines its own JSON; the
    store guarantees storage, ordering and that a resume starts from the last
@@ -66,6 +76,9 @@ counts, with the cancel releasing a slot proven by that count.
 
 - `resumeJob(id)` is `transitionJob(id, 'running')` plus the checkpoint in the
   returned row: a caller that gets `paused` knows where it stopped.
+- The heartbeat cadence is the caller's contract: a worker that cannot touch
+  within `STALE_AFTER` will be paused and re-queued. Kinds with long single
+  segments must touch from inside the segment, not between segments.
 - `attempts` counts reclaims, not executions. A job that is reclaimed twice has
   `attempts = 2` and is exactly the row an operator wants to see.
 - Nothing calls the sweep yet: a process crash is recovered by whichever startup

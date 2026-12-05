@@ -412,20 +412,32 @@ export class Store {
   }): Job {
     const at = (input.at ?? new Date()).toISOString();
     return this.transaction(() => {
-      const existing = this.#db
-        .prepare(
-          "SELECT * FROM jobs WHERE kind = ? AND key = ? AND status NOT IN ('done', 'failed', 'cancelled')",
-        )
-        .get(input.kind, input.key) as unknown as JobRow | undefined;
+      const live = () =>
+        this.#db
+          .prepare(
+            "SELECT * FROM jobs WHERE kind = ? AND key = ? AND status NOT IN ('done', 'failed', 'cancelled')",
+          )
+          .get(input.kind, input.key) as unknown as JobRow | undefined;
+
+      const existing = live();
       if (existing) return rowToJob(existing);
-      const id = newId("job");
-      this.#db
-        .prepare(
-          "INSERT INTO jobs (id, kind, key, status, attempts, checkpoint, created_at, updated_at) VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)",
-        )
-        .run(id, input.kind, input.key, input.checkpoint ?? null, at, at);
-      const created = this.#db.prepare("SELECT * FROM jobs WHERE id = ?").get(id);
-      return rowToJob(created as unknown as JobRow);
+      try {
+        const id = newId("job");
+        this.#db
+          .prepare(
+            "INSERT INTO jobs (id, kind, key, status, attempts, checkpoint, created_at, updated_at) VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)",
+          )
+          .run(id, input.kind, input.key, input.checkpoint ?? null, at, at);
+        const created = this.getJob(id);
+        if (created) return created;
+        throw new JobError(`job vanished after insert: ${id}`, "JOB_NOT_FOUND");
+      } catch (error) {
+        // The unique index is the backstop: if a writer won the race between
+        // the lookup above and this insert, return its row instead of failing.
+        const raced = live();
+        if (raced) return rowToJob(raced);
+        throw error;
+      }
     });
   }
 
@@ -441,21 +453,58 @@ export class Store {
    * `JOB_TRANSITIONS` is refused with `JOB_INVALID_TRANSITION`, which is a
    * store error rather than a silent no-op: a caller that asks a finished job to
    * run again has a bug, and hiding it would make the machine unobservable.
+   *
+   * `error` is only meaningful with `failed`, and is what makes a failed job say
+   * why. A stored status outside the machine (hand-edited row, or a state from a
+   * newer build) is a `JOB_UNKNOWN_STATUS` rather than a `TypeError` from
+   * indexing the edge table.
    */
-  transitionJob(id: string, status: JobStatus, at?: Date): Job {
+  transitionJob(id: string, status: JobStatus, at?: Date, error?: string): Job {
     const when = (at ?? new Date()).toISOString();
     return this.transaction(() => {
       const current = this.getJob(id);
       if (!current) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
-      if (!JOB_TRANSITIONS[current.status].includes(status)) {
+      if (!Object.hasOwn(JOB_TRANSITIONS, current.status)) {
         throw new JobError(
-          `JOB_INVALID_TRANSITION: ${current.status} -> ${status} (job ${id})`,
+          `JOB_UNKNOWN_STATUS: ${String(current.status)} (job ${id})`,
+          "JOB_UNKNOWN_STATUS",
+        );
+      }
+      const from = current.status;
+      if (!JOB_TRANSITIONS[from].includes(status)) {
+        throw new JobError(
+          `JOB_INVALID_TRANSITION: ${from} -> ${status} (job ${id})`,
           "JOB_INVALID_TRANSITION",
         );
       }
       this.#db
-        .prepare("UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?")
-        .run(status, when, id);
+        .prepare("UPDATE jobs SET status = ?, updated_at = ?, error = ? WHERE id = ?")
+        .run(status, when, status === "failed" ? (error ?? null) : null, id);
+      const next = this.getJob(id);
+      if (!next) throw new JobError(`job vanished: ${id}`, "JOB_NOT_FOUND");
+      return next;
+    });
+  }
+
+  /**
+   * Mark a running job alive (#184 AC2). This is the heartbeat the sweep reads:
+   * a worker calls it at least every `STALE_AFTER` while a segment runs, and
+   * then `reclaimStaleJobs` can tell "still working" from "the process died".
+   * Without a call like this the sweep is a timer that guesses, which the review
+   * of #417 reproduced as a live job being paused mid-run.
+   */
+  touchJob(id: string, at?: Date): Job {
+    const when = (at ?? new Date()).toISOString();
+    return this.transaction(() => {
+      const current = this.getJob(id);
+      if (!current) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
+      if (current.status !== "running") {
+        throw new JobError(
+          `JOB_NOT_RUNNING: ${current.status} (job ${id})`,
+          "JOB_NOT_RUNNING",
+        );
+      }
+      this.#db.prepare("UPDATE jobs SET updated_at = ? WHERE id = ?").run(when, id);
       const next = this.getJob(id);
       if (!next) throw new JobError(`job vanished: ${id}`, "JOB_NOT_FOUND");
       return next;
@@ -464,10 +513,11 @@ export class Store {
 
   /**
    * Reclaim jobs a dead process left `running`. A job is stale when its last
-   * write is older than `STALE_AFTER`, because a live worker keeps
-   * `updated_at` moving; the row moves to `paused` with the checkpoint intact
-   * and `attempts` incremented, so `resumeJob()` can continue from where it
-   * stopped instead of redoing a finished segment (#184 AC2).
+   * write is older than `STALE_AFTER`; a live worker keeps that fresh through
+   * `touchJob()`, so staleness means "no heartbeat", not "long job". The row
+   * moves to `paused` with the checkpoint intact and `attempts` incremented, so
+   * `resumeJob()` continues from where it stopped instead of redoing a finished
+   * segment (#184 AC2).
    */
   reclaimStaleJobs(now: Date = new Date()): Job[] {
     const cutoff = new Date(now.getTime() - STALE_AFTER_MS).toISOString();
@@ -1721,7 +1771,11 @@ export const STALE_AFTER_MS = Number(process.env.LATENT_JOB_STALE_MS ?? 10 * 60 
 export class JobError extends Error {
   constructor(
     message: string,
-    readonly code: "JOB_NOT_FOUND" | "JOB_INVALID_TRANSITION",
+    readonly code:
+      | "JOB_NOT_FOUND"
+      | "JOB_INVALID_TRANSITION"
+      | "JOB_UNKNOWN_STATUS"
+      | "JOB_NOT_RUNNING",
   ) {
     super(message);
     this.name = "JobError";

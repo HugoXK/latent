@@ -120,3 +120,89 @@ test("cancelling a finished job is a no-op, not an error", () => {
     store.close();
   }
 });
+
+test("a heartbeating job is not reclaimed, however long it runs", () => {
+  const store = new Store(":memory:");
+  try {
+    const start = new Date("2026-12-05T00:00:00.000Z");
+    const job = store.submitJob({ kind: "incubate", key: "idea-7", at: start });
+    store.transitionJob(job.id, "running", start);
+    // A 40-minute segment, beating every 5 minutes: the sweep must never see it
+    // as dead, because `updated_at` keeps moving while the work does.
+    for (let minute = 5; minute <= 40; minute += 5) {
+      const beat = new Date(start.getTime() + minute * 60_000);
+      store.touchJob(job.id, beat);
+      assert.deepEqual(store.reclaimStaleJobs(beat), []);
+      assert.equal(store.getJob(job.id)?.status, "running");
+    }
+  } finally {
+    store.close();
+  }
+});
+
+test("a job silent past the window is reclaimed even after one heartbeat", () => {
+  const store = new Store(":memory:");
+  try {
+    const start = new Date("2026-12-05T00:00:00.000Z");
+    const job = store.submitJob({ kind: "incubate", key: "idea-8", at: start });
+    store.transitionJob(job.id, "running", start);
+    store.touchJob(job.id, new Date(start.getTime() + 5 * 60_000));
+    // The heartbeat stops at +5 min; at +20 min the worker is 15 min silent.
+    const reclaimed = store.reclaimStaleJobs(new Date(start.getTime() + 20 * 60_000));
+    assert.deepEqual(
+      reclaimed.map((entry) => entry.id),
+      [job.id],
+    );
+    assert.equal(store.getJob(job.id)?.attempts, 1);
+  } finally {
+    store.close();
+  }
+});
+
+test("only a running job can heartbeat", () => {
+  const store = new Store(":memory:");
+  try {
+    const job = store.submitJob({ kind: "incubate", key: "idea-9" });
+    assert.throws(() => store.touchJob(job.id), /JOB_NOT_RUNNING/);
+  } finally {
+    store.close();
+  }
+});
+
+test("a failed job records why", () => {
+  const store = new Store(":memory:");
+  try {
+    const job = store.submitJob({ kind: "incubate", key: "idea-10" });
+    store.transitionJob(job.id, "running");
+    const failed = store.transitionJob(job.id, "failed", undefined, "model returned 529");
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.error, "model returned 529");
+  } finally {
+    store.close();
+  }
+});
+
+test("a corrupted status is a JobError, not a TypeError", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = mkdtempSync(join(tmpdir(), "latent-jobs-"));
+  const file = join(dir, "store.db");
+  try {
+    const store = new Store(file);
+    const job = store.submitJob({ kind: "incubate", key: "idea-11" });
+    store.close();
+    const db = new DatabaseSync(file);
+    db.prepare("UPDATE jobs SET status = 'teleported' WHERE id = ?").run(job.id);
+    db.close();
+    const reopened = new Store(file);
+    try {
+      assert.throws(() => reopened.transitionJob(job.id, "running"), /JOB_UNKNOWN_STATUS/);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
