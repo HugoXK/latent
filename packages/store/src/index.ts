@@ -24,8 +24,6 @@ import type {
   Outcome,
   PageCursor,
   Spec,
-  Suggestion,
-  SuggestionStatus,
   UsageOutcome,
   UsageQuery,
   UsageRecord,
@@ -2308,11 +2306,11 @@ export interface SuggestionRecord {
   idea_id: string;
   kind: string;
   payload: Record<string, unknown>;
-  status: SuggestionStatus;
+  status: string;
   proposed_by: string;
   decided_by: string | null;
   decided_at: string | null;
-  edit_diff?: Suggestion["edit_diff"];
+  edit_diff?: Record<string, { from: unknown; to: unknown }>;
   created_at: string;
   updated_at: string;
 }
@@ -2337,7 +2335,7 @@ function rowToSuggestion(row: SuggestionRow): SuggestionRecord {
     idea_id: row.idea_id,
     kind: row.kind,
     payload: JSON.parse(row.payload) as Record<string, unknown>,
-    status: row.status as SuggestionStatus,
+    status: row.status,
     proposed_by: row.proposed_by,
     decided_by: row.decided_by ?? null,
     decided_at: row.decided_at ?? null,
