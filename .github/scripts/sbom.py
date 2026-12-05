@@ -37,7 +37,12 @@ DEP_FIELDS = (
 HASH_ALGORITHMS = {"sha512": ("SHA-512", 128), "sha256": ("SHA-256", 64)}
 HEX_LENGTHS = {name: length for name, length in HASH_ALGORITHMS.values()}
 
-PURL = re.compile(r"^pkg:npm/(?:%40[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+@[A-Za-z0-9._+-]+$")
+# The one character set both sides use. `purl()` percent-encodes every byte that is
+# not unreserved with `quote(..., safe="")`, so the pattern admits an octet
+# (`%2B` for `+`, `%2F` for `/`, `%40` for `@`) rather than growing a list of
+# literal characters; `~` stays raw because RFC 3986 makes it unreserved.
+OCTET = r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})"
+PURL = re.compile(rf"^pkg:npm/(?:%40{OCTET}+/)?{OCTET}+@(?:[A-Za-z0-9._+~-]|%[0-9A-Fa-f]{{2}})+$")
 LOCK_KEY = re.compile(r"^  '?/?(.+@[^']+)'?:\s*$")
 LOCK_INTEGRITY = re.compile(r"integrity:\s*(sha(?:256|512))-([A-Za-z0-9+/=]+)")
 
@@ -134,6 +139,14 @@ def purl(name: str, version: str) -> str:
 
     `quote(name, safe="")` would turn `/` into `%2F`, which is not the form every
     purl consumer expects for `@scope/name`.
+
+    Every other byte goes through `quote(..., safe="")`, so the reference can carry
+    an escape (`%2B` for build metadata, `%2B` for a `+` in a name, `%2F` for a
+    trailing `/`) and `PURL` admits an octet for that reason. The alternative —
+    stripping build metadata before emitting — was rejected because it would make
+    the document name a different version than the lockfile and than the tarball a
+    consumer checks; the escape decodes back to the input, which
+    `test_sbom_purl_roundtrip.py` asserts.
     """
     if name.startswith("@") and "/" in name:
         scope, base = name.split("/", 1)
