@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SuggestionBook, SuggestionError } from "../src/suggestions.js";
-import type { Principal, SuggestionAuditEvent } from "../src/suggestions.js";
+import type { Principal, Suggestion, SuggestionAuditEvent } from "../src/suggestions.js";
 
 /**
  * #201's red half: the suggestion state machine and the human check.
@@ -24,6 +24,29 @@ function book(): { book: SuggestionBook; events: SuggestionAuditEvent[] } {
   });
   return { book: instance, events };
 }
+
+test("a book restored from storage lists its rows without re-emitting events", () => {
+  // #201 R1 1: the server restarts with an empty book unless it is seeded.
+  const stored: Suggestion = {
+    id: "sug_restored",
+    idea_id: "idea_arsenic",
+    kind: "hypothesis",
+    payload: { title: "restored" },
+    status: "accepted",
+    proposed_by: MODEL.id,
+    decided_by: HUMAN.id,
+    decided_at: NOW,
+    created_at: NOW,
+    updated_at: NOW,
+  };
+  const events: SuggestionAuditEvent[] = [];
+  const restored = new SuggestionBook({
+    appendEvent: (event) => events.push(event),
+    initial: [stored],
+  });
+  assert.deepEqual(restored.list("idea_arsenic"), [stored]);
+  assert.equal(events.length, 0);
+});
 
 function propose(target: SuggestionBook, payload: Record<string, unknown> = { title: "A cheaper arsenic sensor" }) {
   return target.propose({

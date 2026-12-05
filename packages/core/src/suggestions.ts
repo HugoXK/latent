@@ -102,6 +102,8 @@ export interface SuggestionBookOptions {
   now?: () => Date;
   /** Injected for deterministic ids in tests; defaults to `newId("sug")`. */
   idFactory?: () => string;
+  /** Rows restored from storage on a restart; seeding emits no audit event. */
+  initial?: readonly Suggestion[];
 }
 
 /**
@@ -120,6 +122,9 @@ export class SuggestionBook {
     this.#appendEvent = options.appendEvent;
     this.#now = options.now ?? (() => new Date());
     this.#idFactory = options.idFactory ?? (() => newId("sug"));
+    for (const suggestion of options.initial ?? []) {
+      this.#suggestions.set(suggestion.id, structuredClone(suggestion));
+    }
   }
 
   #at(): string {
