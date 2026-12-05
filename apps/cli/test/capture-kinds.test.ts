@@ -113,3 +113,74 @@ test("CLI: capture --kind bogus exits non-zero and writes no fragment", () => {
     cleanup();
   }
 });
+
+// #190 A1/B2: a voice capture transcribes the file locally, records the sha256
+// of the media rather than the operator's path, and names the transcribing
+// binary and version in `source`.
+test("CLI: capture --kind voice transcribes, hashes the media and names the model", () => {
+  const fixtures = fileURLToPath(new URL("../../../packages/adapters/test/fixtures/", import.meta.url));
+  try {
+    const captured = run(
+      ["capture", "--kind", "voice", "--media", `${fixtures}capture.wav`],
+      { LATENT_WHISPER_BIN: `${fixtures}fake-whisper.sh` },
+    );
+    assert.equal(captured.status, 0, captured.stderr);
+    const { id } = data<{ id: string }>(captured.stdout);
+    const row = fragment(id);
+    assert.equal(row.kind, "voice");
+    assert.equal(row.content, "a soil biosensor needs a readout");
+    assert.match(row.media ?? "", /^[0-9a-f]{64}$/);
+    assert.equal(row.language, "en");
+    assert.equal(row.source, "transcript:fake-whisper.sh@1.7.4-fake");
+  } finally {
+    cleanup();
+  }
+});
+
+// #190 C1: no binary means no fragment. The store is checked, not just the exit
+// code, because a refused capture that still wrote would be the silent downgrade.
+test("CLI: capture --kind voice without a binary refuses and writes nothing", () => {
+  const fixtures = fileURLToPath(new URL("../../../packages/adapters/test/fixtures/", import.meta.url));
+  try {
+    const refused = run(
+      ["capture", "--kind", "voice", "--media", `${fixtures}capture.wav`],
+      { LATENT_WHISPER_BIN: "" },
+    );
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /^error: TRANSCRIBER_UNAVAILABLE/);
+    const db = new DatabaseSync(dbPath);
+    try {
+      const { n } = db.prepare("SELECT COUNT(*) AS n FROM fragments").get() as {
+        n: number;
+      };
+      assert.equal(n, 0);
+    } finally {
+      db.close();
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+// #190 C2: a missing file is MEDIA_UNREADABLE before any subprocess, and the
+// capture writes nothing.
+test("CLI: capture --media with a missing file refuses and writes nothing", () => {
+  try {
+    const refused = run(["capture", "--kind", "voice", "--media", "/nonexistent/absent.wav"], {
+      LATENT_WHISPER_BIN: "/nonexistent/fake-whisper.sh",
+    });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /^error: MEDIA_UNREADABLE/);
+    const db = new DatabaseSync(dbPath);
+    try {
+      const { n } = db.prepare("SELECT COUNT(*) AS n FROM fragments").get() as {
+        n: number;
+      };
+      assert.equal(n, 0);
+    } finally {
+      db.close();
+    }
+  } finally {
+    cleanup();
+  }
+});

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { computeSlo } from "./slo.js";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
   ApplicationNotFoundError,
@@ -40,6 +41,12 @@ import type {
   ReplayCase,
   ReplayResult,
 } from "@latent/core";
+import {
+  MediaUnreadable,
+  TranscriberUnavailable,
+  ocrFromEnv,
+  transcriberFromEnv,
+} from "@latent/adapters";
 import {
   ModelReconstructor,
   PROMPT_FIELDS,
@@ -104,7 +111,9 @@ type CliCode =
   | "CONSTRAINT_BLOCKED"
   | "SPEC_BLOCKED"
   | "BRIEF_BLOCKED"
-  | "UNREACHABLE";
+  | "UNREACHABLE"
+  | "TRANSCRIBER_UNAVAILABLE"
+  | "MEDIA_UNREADABLE";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -126,6 +135,8 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   SPEC_BLOCKED: 3,
   UNREACHABLE: 1,
   BRIEF_BLOCKED: 3,
+  TRANSCRIBER_UNAVAILABLE: 1,
+  MEDIA_UNREADABLE: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -709,20 +720,45 @@ async function main(): Promise<number> {
   try {
     switch (command) {
       case "capture": {
-        const content = positionals.join(" ").trim();
-        if (!content) throw new CliError("latent capture <text>");
         // #190: the five schema kinds are reachable from the CLI. A kind the
         // schema does not have is INVALID_KIND from the application layer, not a
         // silent text capture.
         const kind = typeof flags.kind === "string" ? flags.kind : undefined;
-        const media = typeof flags.media === "string" ? flags.media : undefined;
-        const language =
+        const mediaArgument =
+          typeof flags.media === "string" ? flags.media : undefined;
+        let language =
           typeof flags.language === "string" ? flags.language : undefined;
         const privacy =
           flags.privacy === "team" || flags.privacy === "public"
             ? flags.privacy
             : undefined;
-        const source = typeof flags.source === "string" ? flags.source : "cli";
+        let source = typeof flags.source === "string" ? flags.source : "cli";
+        let content = positionals.join(" ").trim();
+        let media: string | undefined;
+        if (mediaArgument !== undefined) {
+          // The flag takes a path: the fragment records the content-addressed
+          // hash, never the operator's path (#190 A1). A transcription then
+          // becomes the fragment's content and its provenance becomes `source`.
+          if (!existsSync(mediaArgument)) {
+            throw new CliError(
+              `error: MEDIA_UNREADABLE: no such media file: ${mediaArgument}`,
+              "MEDIA_UNREADABLE",
+            );
+          }
+          media = createHash("sha256")
+            .update(readFileSync(mediaArgument))
+            .digest("hex");
+          if (kind === "voice" || kind === "image" || kind === "sketch") {
+            const recovered =
+              kind === "voice"
+                ? await transcriberFromEnv().transcribe({ path: mediaArgument })
+                : await ocrFromEnv().ocr({ path: mediaArgument });
+            content = recovered.text;
+            language = language ?? recovered.language ?? undefined;
+            source = `transcript:${basename(process.env.LATENT_WHISPER_BIN ?? process.env.LATENT_TESSERACT_BIN ?? "unknown")}@${versionOfModel(recovered.model)}`;
+          }
+        }
+        if (!content) throw new CliError("latent capture <text>");
         const fragment = app.capture(content, {
           source,
           ...(kind === undefined ? {} : { kind: kind as FragmentKind }),
@@ -1669,6 +1705,12 @@ interface Failure {
   plain?: string;
 }
 
+/** `whisper.cpp 1.7.4-fake` → `1.7.4-fake`: provenance carries the version, not the whole banner. */
+function versionOfModel(model: string): string {
+  const parts = model.trim().split(/\s+/);
+  return (parts.length > 1 ? parts.slice(1).join("-") : parts[0]) || "unknown";
+}
+
 function failureOf(error: unknown): Failure {
   if (error instanceof CliError) {
     return { code: error.code, message: error.message, details: error.details };
@@ -1715,6 +1757,15 @@ function failureOf(error: unknown): Failure {
   if (error instanceof ApplicationNotFoundError) {
     return { code: "NOT_FOUND", message: error.message };
   }
+  if (error instanceof TranscriberUnavailable || error instanceof MediaUnreadable) {
+    // #190 C1/C2: the first stderr line names the code, so a script can tell a
+    // missing binary from an unreadable file without parsing prose.
+    return {
+      code: error.code,
+      message: error.message,
+      plain: `error: ${error.code}: ${error.message}`,
+    };
+  }
   if (error instanceof ApplicationValidationError) {
     return { code: "USAGE", message: error.message };
   }
@@ -1742,7 +1793,11 @@ main()
       };
       console.error(JSON.stringify(envelope, null, 2));
     } else {
-      console.error(`${failure.code}: ${failure.plain ?? failure.message}`);
+      // A `plain` that already carries its prefix (`error: CODE: …`, #190) is the
+      // whole line; the other plains are the code's answer (a biosafety
+      // category) and take the `CODE: ` prefix.
+      const line = failure.plain ?? failure.message;
+      console.error(line.startsWith("error: ") ? line : `${failure.code}: ${line}`);
       const details = failure.details as
         | { issues?: unknown[]; variables?: string[] }
         | undefined;
