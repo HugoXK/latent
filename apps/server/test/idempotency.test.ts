@@ -80,6 +80,27 @@ test("the same key with a different body is a conflict, not a second row", async
   assert.equal((list.json() as { items: unknown[] }).items.length, 1);
 });
 
+/**
+ * `docs/api.md` `## Idempotency`: the body is fingerprinted over canonical JSON,
+ * so a retry that a client or proxy re-serialized with another field order is the
+ * same request. Hashing `JSON.stringify(body)` instead would answer it
+ * `409 IDEMPOTENCY_CONFLICT` against a key the caller already owns.
+ */
+test("a retry re-serialized with another field order replays instead of conflicting", async () => {
+  const app = await server();
+  const first = await post(app, { content: "re-serialized retry", privacy: "team" }, "key-order");
+  assert.equal(first.statusCode, 201, first.body);
+  const id = (first.json() as { id: string }).id;
+
+  const replay = await post(app, { privacy: "team", content: "re-serialized retry" }, "key-order");
+  assert.equal(replay.statusCode, 201, replay.body);
+  assert.equal((replay.json() as { id: string }).id, id);
+  assert.equal(String(replay.headers["idempotency-replayed"]), "true");
+
+  const list = await app.inject({ method: "GET", url: "/v1/fragments" });
+  assert.equal((list.json() as { items: unknown[] }).items.length, 1);
+});
+
 test("without the header two posts are still two fragments", async () => {
   const app = await server();
   await post(app, { content: "soil biosensor for heavy metals" });
