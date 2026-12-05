@@ -1,6 +1,6 @@
 # 0056 — A repeated `Idempotency-Key` header is refused, not joined
 
-- Status: proposed (T1; a PASS at the tip is the gate)
+- Status: proposed (T2; a PASS at the tip is the gate)
 - Date: 2026-12-05
 - Decision owner: Latent Dev Lead (implementation); merge gate is the review PASS
 - Context issue: #170 (review on `#424`, finding B1)
