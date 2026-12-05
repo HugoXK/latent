@@ -35,9 +35,10 @@ class CountingEmbedding implements EmbeddingProvider {
 
   #vector(text: string): number[] {
     // Four stable buckets: enough for cosine to be meaningful, no dependency.
-    const vector = [0, 0, 0, 0];
+    const vector: number[] = [0, 0, 0, 0];
     for (const [index, character] of [...text].entries()) {
-      vector[(character.charCodeAt(0) + index) % 4] += 1;
+      const bucket = (character.charCodeAt(0) + index) % 4;
+      vector[bucket] = (vector[bucket] ?? 0) + 1;
     }
     const norm = Math.hypot(...vector) || 1;
     return vector.map((value) => value / norm);
@@ -86,7 +87,7 @@ test(
   "reopening an index does not embed the corpus again",
   withStore(async (path) => {
     const embedding = new CountingEmbedding();
-    const first = PersistentRetrievalIndex.open({ path, embedding });
+    const first = await PersistentRetrievalIndex.open({ path, embedding });
     await first.upsert([ARSENIC, PAPER, SOIL]);
     assert.equal(embedding.documentCalls, 3);
     const before = await first.search("arsenic biosensor", 5);
@@ -96,7 +97,7 @@ test(
     );
     first.close();
 
-    const reopened = PersistentRetrievalIndex.open({ path, embedding });
+    const reopened = await PersistentRetrievalIndex.open({ path, embedding });
     try {
       assert.equal(embedding.documentCalls, 3, "open() must not embed documents");
       const after = await reopened.search("arsenic biosensor", 5);
@@ -116,7 +117,7 @@ test(
   "an upsert embeds only what changed",
   withStore(async (path) => {
     const embedding = new CountingEmbedding();
-    const index = PersistentRetrievalIndex.open({ path, embedding });
+    const index = await PersistentRetrievalIndex.open({ path, embedding });
     try {
       await index.upsert([ARSENIC, PAPER]);
       assert.equal(embedding.documentCalls, 2);
@@ -149,7 +150,7 @@ test(
   "a dropped FTS table fails closed and rebuild recovers",
   withStore(async (path) => {
     const embedding = new CountingEmbedding();
-    const index = PersistentRetrievalIndex.open({ path, embedding });
+    const index = await PersistentRetrievalIndex.open({ path, embedding });
     await index.upsert([ARSENIC, PAPER, SOIL]);
     index.close();
 
@@ -157,12 +158,12 @@ test(
     db.exec("DROP TABLE retrieval_fts");
     db.close();
 
-    assert.throws(
-      () => PersistentRetrievalIndex.open({ path, embedding }),
+    await assert.rejects(
+      PersistentRetrievalIndex.open({ path, embedding }),
       IndexCorruptError,
     );
 
-    const rebuilt = PersistentRetrievalIndex.open({ path, embedding, repair: "rebuild" });
+    const rebuilt = await PersistentRetrievalIndex.open({ path, embedding, repair: "rebuild" });
     try {
       assert.equal(rebuilt.stats().formatVersion, 1);
       assert.equal(rebuilt.stats().vectors, rebuilt.stats().documents);
@@ -182,7 +183,7 @@ test(
   "a stale format version rebuilds on open",
   withStore(async (path) => {
     const embedding = new CountingEmbedding();
-    const index = PersistentRetrievalIndex.open({ path, embedding });
+    const index = await PersistentRetrievalIndex.open({ path, embedding });
     await index.upsert([ARSENIC, PAPER]);
     index.close();
 
@@ -190,7 +191,7 @@ test(
     db.prepare("UPDATE retrieval_meta SET value = '0' WHERE key = 'format_version'").run();
     db.close();
 
-    const reopened = PersistentRetrievalIndex.open({ path, embedding });
+    const reopened = await PersistentRetrievalIndex.open({ path, embedding });
     try {
       assert.equal(reopened.stats().formatVersion, 1);
       assert.equal(embedding.documentCalls, 4, "two writes plus a rebuild of two");
@@ -204,11 +205,11 @@ test(
   "an expected schema version mismatch rebuilds instead of half-reading",
   withStore(async (path) => {
     const embedding = new CountingEmbedding();
-    const index = PersistentRetrievalIndex.open({ path, embedding });
+    const index = await PersistentRetrievalIndex.open({ path, embedding });
     await index.upsert([ARSENIC, PAPER]);
     index.close();
 
-    const reopened = PersistentRetrievalIndex.open({ path, embedding, expectedSchemaVersion: 2 });
+    const reopened = await PersistentRetrievalIndex.open({ path, embedding, expectedSchemaVersion: 2 });
     try {
       assert.equal(embedding.documentCalls, 4);
       assert.equal(reopened.stats().documents, 2);
@@ -222,7 +223,7 @@ test(
   "searching never rebuilds the corpus",
   withStore(async (path) => {
     const embedding = new CountingEmbedding();
-    const index = PersistentRetrievalIndex.open({ path, embedding });
+    const index = await PersistentRetrievalIndex.open({ path, embedding });
     try {
       await index.upsert([ARSENIC, PAPER, SOIL]);
       for (let attempt = 0; attempt < 50; attempt += 1) {
