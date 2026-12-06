@@ -52,7 +52,7 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE` | the route or the use case that read the argument |
   | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
   | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `HUMAN_REQUIRED`, `REASON_REQUIRED`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the gate engine, the model budget, the idempotency key |
-  | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED` | the biosafety verdict, the brief compiler |
+  | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED`, `DIVERSITY_TOO_LOW`, `DUPLICATE_VARIANTS` | the biosafety verdict, the brief compiler, the diversity gate |
 
   `FRAGMENT_IN_USE` is not in this table: only the CLI produces it, on
   `latent delete` of a fragment an idea still cites (exit `1`), and no HTTP route
@@ -481,7 +481,7 @@ Exit codes:
 | `0` | Success | — |
 | `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
-| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
+| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, a brief/spec that does not compile, or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `DIVERSITY_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
 | `5` | Provider or runtime error — not produced today (planned #179) | — |
 
@@ -497,9 +497,12 @@ The code → exit mapping lives in one table in `apps/cli/src/index.ts`
 table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
 `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE` and `UNREACHABLE`, exit `2` for
-`NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`.
+`NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED`, `SPEC_BLOCKED` and
+`DIVERSITY_BLOCKED`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
-`MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`. `INVALID_JSON`,
+`MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`, and
+`apps/cli/test/diversity-brief.test.ts` pins `DIVERSITY_BLOCKED` at exit `3` with
+`details.diversity_code`, `details.score` and `details.floor`. `INVALID_JSON`,
 `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
 are not driven by any test, so those rows rest on a read of `failureOf` and
 `EXIT_BY_CODE` rather than on a check: an edit that flipped one would keep
@@ -607,6 +610,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:685` |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/interview.ts:120` |
 | `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:994` |
+| `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:1` |
 | `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:987` |
 | `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:810` |
 | `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:856` |

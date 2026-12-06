@@ -94,6 +94,15 @@ exactly such a brief, and `packages/core/test/fixtures.test.ts` asserts it
 validates without a `diversity` key. A stored brief without `diversity` is read
 as "not measured", not as "passed".
 
+An **idea** stored before the gate existed is legal old data and is not rewritten:
+it stays readable and stays in the state it was in. It is no longer compilable,
+and both compile paths say so by name instead of answering an internal error:
+`POST /v1/ideas/{id}/brief` answers `422` with the gate's code, score and floor,
+and `latent brief` exits `3` with `DIVERSITY_BLOCKED` and
+`details.diversity_code` (plus `score` and `floor`). `LATENT_DIVERSITY_FLOOR=0` is
+the one-off pass for an operator who must compile the old row; the durable answer
+is a new idea with distinct variants. Nothing is migrated automatically.
+
 ## Alternatives
 
 - **Embedding distance.** Rejected: the card rules it out (offline, deterministic)

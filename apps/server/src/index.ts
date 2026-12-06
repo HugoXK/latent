@@ -969,6 +969,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   });
 
   app.setErrorHandler((error, _req, reply) => {
+    if (error instanceof DiversityError) {
+      // #444 F2: both brief-compile paths answer the same named refusal. An idea
+      // stored before the gate existed is legal old data, but its brief cannot
+      // be compiled; the row is not rewritten, so editing the variants (or one
+      // compile with LATENT_DIVERSITY_FLOOR=0) is the recovery.
+      return reply.code(422).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          details: { score: error.score, floor: error.floor },
+        },
+      });
+    }
     if (error instanceof BriefValidationError) {
       return reply.code(422).send({
         error: {
