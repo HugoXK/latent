@@ -161,6 +161,33 @@ class EvaluateTests(unittest.TestCase):
             ok, detail = review_gate.evaluate(pull(), "HugoXK-bot")
         self.assertTrue(ok)
 
+
+    def test_an_approval_may_use_the_heading_form(self) -> None:
+        """#429: the repository accepts `## Review — PASS`; approvals name the sha too."""
+        body = (
+            f"## Review — PASS at {HEAD[:7]}\n\n"
+            "Diff review:\n"
+            "- `packages/core/src/state.ts:12` — the guard returns early.\n"
+            "- `packages/core/test/state.test.ts:40` — the case is red first.\n\n"
+            "Ran: `pnpm check` -> `# pass 12`.\n"
+        )
+        fake = FakeApi(
+            reviews=[
+                {
+                    "id": 1,
+                    "user": {"login": "HugoXK-bot"},
+                    "commit_id": HEAD,
+                    "state": "APPROVED",
+                    "submitted_at": "2026-11-25T00:00:00Z",
+                    "body": body,
+                }
+            ],
+            files=[{"filename": "packages/core/src/state.ts"}],
+        )
+        with patch.object(review_gate, "api", fake):
+            ok, detail = review_gate.evaluate(pull(), "HugoXK-bot")
+        self.assertTrue(ok, detail)
+
     def test_an_approval_without_a_verdict_sha_is_refused(self) -> None:
         """#429 AC3: an APPROVED body without the sha fails closed and says why."""
         fake = FakeApi(

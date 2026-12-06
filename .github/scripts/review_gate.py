@@ -44,7 +44,7 @@ VERDICT_LINE_RE = re.compile(
 # GitHub moves that field to the new head when the branch moves, while the body
 # keeps naming the sha the reviewer actually read. The body's sha decides.
 APPROVAL_SHA_RE = re.compile(
-    r"^\s*Verdict\s*:\s*PASS\s+at\s+([0-9a-f]{7,40})\b",
+    r"^\s*(?:Verdict\s*:\s*|##\s*Review\s*[—-]\s*)PASS\s+at\s+([0-9a-f]{7,40})\b",
     re.IGNORECASE | re.MULTILINE,
 )
 FENCE_RE = re.compile(r"^(?P<marker>`{3,}|~{3,})")

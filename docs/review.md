@@ -23,8 +23,11 @@ The author of the tip may never PASS it. That rule is checked, not assumed.
 
 The gate reads four channels and takes the **newest verdict at the head SHA**:
 
-1. **PR review** — a review by `HugoXK-bot` with `state: APPROVED` and
-   `commit_id == head`.
+1. **PR review** — a review by `HugoXK-bot` with `state: APPROVED` whose body
+   names the head it read: `Verdict: PASS at <sha>` or `## Review — PASS at <sha>`
+   (7–40 hex, prefix of the head). The review object's `commit_id` is not used:
+   GitHub moves it to the new head when the branch moves, so a review can appear
+   to cover a tree its body never named (#429).
 2. **PR review body** — a `COMMENTED` review whose body contains
    `Verdict: PASS` (or `## Review — PASS`).
 3. **PR issue comment** — a comment by `HugoXK-bot` that contains the head SHA and

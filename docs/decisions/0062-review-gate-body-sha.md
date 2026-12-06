@@ -26,7 +26,9 @@ An `APPROVED` review counts only when its body names a `Verdict: PASS at <sha>`
 and that sha is a prefix of the current head:
 
 1. the sha is matched case-insensitively, at any indentation, as 7–40 hex digits
-   (`APPROVAL_SHA_RE`), and comparison is a prefix match on the head;
+   in either accepted form — `Verdict: PASS at <sha>` or
+   `## Review — PASS at <sha>` (`APPROVAL_SHA_RE`) — and comparison is a prefix
+   match on the head; `docs/review.md` names both forms;
 2. `commit_id` is no longer evidence for an `APPROVED` review — a body naming a
    stale sha is refused even when `commit_id == head` (the `#421` shape);
 3. an `APPROVED` body with no parseable sha is refused, and the refusal names the
@@ -76,5 +78,5 @@ this commit, which returns the gate to trusting `commit_id` and re-opens the
 
 - GitHub stops moving `commit_id` on new pushes (check `original_commit_id` on a
   fresh review before relying on it) — then the body sha is redundant, not wrong.
-- A verdict format other than `Verdict: PASS at <sha>` becomes the reviewer's
-  contract in `docs/review.md`; this ADR and `APPROVAL_SHA_RE` move together.
+- A third verdict prefix appears in review bodies; `docs/review.md` and
+  `APPROVAL_SHA_RE` move together, as they did here for the heading form.
