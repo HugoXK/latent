@@ -287,24 +287,18 @@ to the option's typed value.
 
 ### Record an outcome
 
-```http
-POST /v1/ideas/{id}/outcome
-Idempotency-Key: 2b71...
+`POST /v1/ideas/{id}/outcome` takes `decision`, optional `realised_success` and `notes`,
+and an `Idempotency-Key` (the request shape is in `openapi/latent.openapi.json`). The id
+(`out_…`) and `decided_at` (server clock) are minted server-side. The table is append-only:
+a correction is a new outcome whose `supersedes` names an earlier one of the same idea, and
+`GET` returns the history oldest first. A row without `realised_success` is stored but never
+used as evidence, so it moves no prior.
 
-{ "decision": "tested", "realised_success": true, "notes": "Pilot showed a 6x dynamic range" }
-```
-
-The id is minted server-side (`out_…`) and `decided_at` defaults to the server's
-clock. The table is append-only: a correction is a new outcome whose `supersedes`
-names an earlier one of the same idea, and `GET /v1/ideas/{id}/outcome` returns the
-history oldest first. An outcome without `realised_success` is stored but never used
-as evidence, so it does not move a prior.
-
-`GET /v1/priors` pools realised outcomes across ideas into one prior per vertical
-question; `source` is `uniform` under the minimum sample count. `GET /v1/calibration`
-scores the confidence each answered variable published against what happened: a Brier
-score, `bins` buckets (`?bins=2..20`, default 5) with Wilson 95 % intervals, and the
-counts it excluded rather than guessed. Both read the store and change nothing.
+`GET /v1/priors` pools realised outcomes into one prior per vertical question; `source` is
+`uniform` under the minimum sample count. `GET /v1/calibration` scores the confidence each
+answered variable published against what happened: a Brier score, `bins` buckets
+(`?bins=2..20`, default 5) with Wilson 95 % intervals, and the counts it excluded rather
+than guessed. Both read the store and change nothing.
 
 ### Where gates come from
 
