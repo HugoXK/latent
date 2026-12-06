@@ -72,6 +72,10 @@ with a `path:line`, otherwise it names the issue that will land it.
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` `isHard` |
 
+Suggestion decisions record the same `principal_kind`/`principal_id`, stated by the
+caller and unverified until `#166`. The **S** row covers that spoofing exposure;
+this row does not claim identity.
+
 ## T3 coverage
 
 The four T3 classes in AGENTS.md, each mapped to the STRIDE row it protects and to
