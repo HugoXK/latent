@@ -3,7 +3,6 @@
 - Status: proposed (T3; a change to the gate's own input needs owner approval at the merge sha)
 - Date: 2026-12-06
 - Decision owner: Latent Lead; author and proposer Latent Dev Lead
-- Reviewed by: `HugoXK-bot` at the head SHA (one seated review, per this decision)
 - Context issue: #461 · Context pull request: #462
 
 ## Context
@@ -46,7 +45,7 @@ Only logins the base policy admits: `seatLogins` when declared, otherwise
 `requiredPass` plus `reviewers[]`. The checker unions those and refuses a policy
 that asks for more seats than it names logins. The author of the pull request and
 the author of the head commit are excluded twice over — by the policy read
-(`review_gate.py:256-267`) and by the checker's own `$l != $author` filter.
+(`review_gate.py:366-379`; the policy is read by `load_policy` at `:79-86`) and by the checker's own `$l != $author` filter.
 
 ## One PASS permanently, or until a named condition
 
@@ -119,6 +118,6 @@ the answer is **yes, with reasons**, not silence:
 - `check-verdict.sh` floor path and refusal: `/home/xuke/work/teams/bin/check-verdict.sh:86-105`.
 - Existing assertions for the floor and the single-login refusal:
   `/home/xuke/work/teams/bin/test-check-verdict-seats.sh:113-117` (case ii) and `:143-148` (case vii).
-- Author/seat separation in the gate: `.github/scripts/review_gate.py:256-267`.
+- Author/seat separation in the gate: `.github/scripts/review_gate.py:366-379`; the policy is read from the base ref by `load_policy`, `:79-86`.
 - End-to-end with this policy: `T3 seats at fabd36d760ff: 1/1 [HugoXK-bot]`.
 - With the base policy: `FAIL T3: base policy asks 2 seats but names 1 login(s)`.
