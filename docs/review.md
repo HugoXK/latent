@@ -23,8 +23,11 @@ The author of the tip may never PASS it. That rule is checked, not assumed.
 
 The gate reads four channels and takes the **newest verdict at the head SHA**:
 
-1. **PR review** — a review by `HugoXK-bot` with `state: APPROVED` and
-   `commit_id == head`.
+1. **PR review** — a review by `HugoXK-bot` with `state: APPROVED` whose body
+   names the head it read: `Verdict: PASS at <sha>` or `## Review — PASS at <sha>`
+   (7–40 hex, prefix of the head). The review object's `commit_id` is not used:
+   GitHub moves it to the new head when the branch moves, so a review can appear
+   to cover a tree its body never named (#429).
 2. **PR review body** — a `COMMENTED` review whose body contains
    `Verdict: PASS` (or `## Review — PASS`).
 3. **PR issue comment** — a comment by `HugoXK-bot` that contains the head SHA and
@@ -185,10 +188,13 @@ invitation `346189841` are two separate things: the invitation stays withdrawn,
 while the account's current permission on the repository is `write`, which is what
 makes channel 1 possible.
 
-The bot submits a **PR review** (`APPROVED` with `commit_id == head`, channel 1)
-and has also posted commit comments (channel 4). Both remain valid, and a commit
-comment is enough without a submitted review — the gate does not require the
-review, only a verdict bound to the head.
+The bot submits a **PR review** whose body names the head it read — `APPROVED`
+with `Verdict: PASS at <sha>` (channel 1) — and has also posted commit comments
+(channel 4). Both remain valid, and a commit comment is enough without a
+submitted review: the gate does not require the review, only a verdict bound to
+the head. Do not read `commit_id` to decide what a review covers. GitHub moves it
+to the new head when the branch moves, so only the body says which tree the
+reviewer read — see [What counts as a PASS](#what-counts-as-a-pass) (#429).
 
 ## Fork pull requests
 
