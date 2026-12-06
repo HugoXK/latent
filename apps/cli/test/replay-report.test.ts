@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,12 +55,12 @@ test("the report pairs the pass rate with its interval", () => {
   assert.equal(result.status, 0, result.stderr);
   const summary = data<Summary>(result.stdout);
 
-  assert.equal(summary.cases, 4);
+  assert.equal(summary.cases, 20);
   assert.equal(summary.agreement, 1);
   assert.equal(summary.wilson.point, 1);
   assert.ok(
     summary.wilson.low < 1,
-    `four cases cannot support a lower bound of ${summary.wilson.low}`,
+    `twenty cases cannot support a lower bound of ${summary.wilson.low}`,
   );
   assert.equal(summary.wilson.high, 1);
   assert.equal(summary.disagreements.length, 0);
@@ -97,7 +97,7 @@ test("a disagreement is printed with both sides and the reason", () => {
   assert.equal(disagreement?.misses[0]?.axis, "candidate");
   assert.equal(disagreement?.misses[0]?.expected, "seed candidate recovered");
   assert.match(disagreement?.misses[0]?.actual ?? "", /best overlap/);
-  assert.equal(summary.agreement, 0.75);
+  assert.equal(summary.agreement, 0.95);
   assert.ok(summary.wilson.high < 1, "one disagreement is visible in the interval");
 });
 
@@ -105,7 +105,7 @@ test("the markdown form leads with the interval, not the percentage", () => {
   const result = run(["eval", "report", "--suite", fixtures, "--format", "md"]);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /agreement: 100\.0% \(95% CI /);
-  assert.match(result.stdout, /illustrative: 4 of 4/);
+  assert.match(result.stdout, /illustrative: 4 of 20/);
 });
 
 test("the report refuses what it cannot report on", () => {
@@ -125,7 +125,7 @@ test("the report refuses what it cannot report on", () => {
 
   const empty = join(dir, "empty");
   cpSync(fixtures, empty, { recursive: true });
-  for (const name of ["igem-illustrative-001.json", "replay_igem-illustrative-002.json", "replay_igem-illustrative-003.json", "replay_igem-illustrative-004.json"]) {
+  for (const name of readdirSync(empty).filter((name) => name.endsWith(".json"))) {
     rmSync(join(empty, name));
   }
   const noCases = run(["eval", "report", "--suite", empty]);
