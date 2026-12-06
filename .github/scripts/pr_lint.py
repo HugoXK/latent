@@ -98,22 +98,26 @@ def exists_on_base(path: str, base: str) -> bool:
 
 
 def bundle_error(body: str) -> str | None:
-    """The `Bundle:` line must list two to four distinct `#N`, comma separated.
+    """Every `Bundle:` line lists two to four distinct `#N`, comma separated.
 
     `Bundle:` links the cards a pull request carries; it closes nothing, so the
     closing keyword stays `Fixes` (#478). A malformed line is reported as its own
-    error instead of passing as a linked issue.
+    error instead of passing as a linked issue, and every bundle line is checked:
+    validating only the first one let a second line carry any number of cards
+    past the 2-4 cap (#485).
     """
-    match = BUNDLE_LINE_RE.search(body)
-    if match is None:
-        return None
-    items = [part.strip() for part in match.group("rest").split(",")]
-    if not 2 <= len(items) <= 4:
-        return 'a "Bundle:" line links 2-4 issues, separated by commas'
-    if any(BUNDLE_ITEM_RE.match(item) is None for item in items):
-        return 'a "Bundle:" line wants "#N" entries, like "Bundle: #12, #13"'
+    items: list[str] = []
+    for match in BUNDLE_LINE_RE.finditer(body):
+        parts = [part.strip() for part in match.group("rest").split(",")]
+        if not 2 <= len(parts) <= 4:
+            return 'a "Bundle:" line links 2-4 issues, separated by commas'
+        if any(BUNDLE_ITEM_RE.match(part) is None for part in parts):
+            return 'a "Bundle:" line wants "#N" entries, like "Bundle: #12, #13"'
+        items.extend(parts)
     if len(set(items)) != len(items):
         return 'a "Bundle:" line repeats an issue'
+    if len(items) > 4:
+        return 'a "Bundle:" line links 2-4 issues, separated by commas'
     return None
 
 

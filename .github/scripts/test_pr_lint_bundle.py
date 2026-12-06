@@ -64,6 +64,31 @@ class BundleRejected(unittest.TestCase):
     def test_missing_comma(self) -> None:
         self.check("Bundle: #12 #13", "2-4")
 
+    def test_a_second_bundle_line_is_validated_too(self) -> None:
+        # #485 F1: `search` saw only the first line, so the second escaped the cap.
+        body = "Bundle: #12, #13\nBundle: #1, #2, #3, #4, #5\n"
+        problem = pr_lint.bundle_error(body)
+        self.assertIsNotNone(problem)
+        self.assertIn("2-4", problem)
+        self.assertEqual(pr_lint.link_error(body), problem)
+
+    def test_a_one_card_second_line_is_rejected(self) -> None:
+        body = "Bundle: #12, #13\nBundle: #14\n"
+        self.assertIn("2-4", pr_lint.bundle_error(body) or "")
+
+    def test_a_repeat_across_two_lines_is_rejected(self) -> None:
+        body = "Bundle: #12, #13\nBundle: #13, #14\n"
+        self.assertIn("repeats", pr_lint.bundle_error(body) or "")
+
+
+class BundleAcrossLines(unittest.TestCase):
+    """Two valid lines may split the cards, as long as the total is still 2-4."""
+
+    def test_two_lines_totalling_four_cards_pass(self) -> None:
+        body = "Bundle: #1, #2\nBundle: #3, #4\n"
+        self.assertIsNone(pr_lint.bundle_error(body))
+        self.assertIsNone(pr_lint.link_error(body))
+
 
 class LinkRuleUnchanged(unittest.TestCase):
     """The old shapes keep working, and a body with none still fails."""
