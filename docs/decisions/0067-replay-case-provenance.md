@@ -1,6 +1,7 @@
 # 0067 — A replay case names the public page it came from
 
-- Status: proposed (additive; `#192`'s corpus is not written yet)
+- Status: accepted (2026-12-06; `#192`'s corpus shipped in `fabd36d7` — twenty
+  cases, sixteen of them real)
 - Date: 2026-12-06
 - Decision owner: Latent Dev Lead, reviewed by `HugoXK-bot`
 - Context issue: #192
@@ -65,7 +66,29 @@ obligation lands on new real cases through the corpus test, not on the schema.
 `packages/core/test/replay-case-schema.test.ts` builds a real case with both
 fields and asserts clean validation, then asserts the two refusals (an unknown
 `source_grade`, a non-URI `url`), and asserts an untouched illustrative case still
-validates. The sixteen cases themselves are blocked on sourcing — see the
-2026-12-06 comment on `#192`: `parts.igem.org` answers an AWS WAF challenge
-(`405`, `<title>Human Verification</title>`) and `api.igem.org` has no anonymous
-route, so no page could be read to cite.
+validates. `packages/core/test/replay-corpus.test.ts` holds the shipped corpus
+at twenty cases, sixteen of them real: every `url` must be on `igem.org`,
+`parts.igem.org` or `registry.igem.org`, and the URLs must be unique.
+
+### Why `license` stays null
+
+All sixteen ship `license: null`. That is a statement, not a gap: the iGEM
+registry publishes no per-part licence, and writing `CC-BY-4.0` because the site
+footer says so would attribute a licence to a record that does not carry one. A
+null says the source states none, which is the only claim the record supports.
+If the registry publishes a per-part licence, the value is additive in the same
+way `source_grade` was.
+
+## Sourcing, corrected after this record was first drafted
+
+The day this was drafted, `parts.igem.org` answered an AWS WAF challenge (`405`,
+`<title>Human Verification</title>`) and `api.igem.org` had no anonymous route, so
+the draft concluded no page could be read and the corpus was blocked. That
+conclusion was wrong. The records are reachable through
+`api.registry.igem.org/v1/parts?name=<slug>`, which returns a JSON record whose
+`title` is the hidden seed, whose `audit.created` dates the part and whose
+`usageCount` is the usage figure; the citable human page is
+`registry.igem.org/part/<slug>`. The transcript is in the `#192` comment of
+2026-12-06, and the sixteen cases cite that page rather than quoting it, because
+`registry.igem.org/part/X` is a single-page shell that renders nothing without
+JavaScript.
