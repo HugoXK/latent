@@ -581,6 +581,8 @@ export class EnsembleClaimVerifier implements ClaimVerifier {
         span_hash: null,
       };
     }
+    const span = firstSpan(claim);
+    const hash = span === null ? null : spanHash(span);
     const verdicts: Array<{ name: string; supported?: boolean; error?: string }> = [];
     for (const signal of this.#signals) {
       try {
@@ -602,7 +604,7 @@ export class EnsembleClaimVerifier implements ClaimVerifier {
         reason: `ensemble signal error: ${detail}`,
         verifier: ENSEMBLE_VERSION,
         checked_at: checkedAt,
-        span_hash: null,
+        span_hash: hash,
       };
     }
     const dissent = verdicts.filter((v) => v.supported === false);
@@ -614,7 +616,7 @@ export class EnsembleClaimVerifier implements ClaimVerifier {
         reason: `ensemble disagreement: ${detail}`,
         verifier: ENSEMBLE_VERSION,
         checked_at: checkedAt,
-        span_hash: null,
+        span_hash: hash,
       };
     }
     return {
@@ -623,7 +625,7 @@ export class EnsembleClaimVerifier implements ClaimVerifier {
       reason: `ensemble agreement: ${verdicts.map((v) => v.name).join(", ")}`,
       verifier: ENSEMBLE_VERSION,
       checked_at: checkedAt,
-      span_hash: null,
+      span_hash: hash,
     };
   }
 }

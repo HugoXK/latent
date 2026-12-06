@@ -1,4 +1,4 @@
-# 0061 — Verification is a three-signal ensemble, and a span is capped JSON data
+# 0071 — Verification is a three-signal ensemble, and a span is capped JSON data
 
 - Status: accepted (T3: frozen path `verifier`; owner approval is comment
   `7398465005` at `2026-12-04T02:00:06Z` on #182, `Approved-by: HugoXK`,
