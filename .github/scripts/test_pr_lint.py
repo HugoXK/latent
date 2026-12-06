@@ -66,7 +66,7 @@ def run(
         if path.startswith("/contents/"):
             if base_adr:
                 return {"sha": "base"}
-            raise RuntimeError("GitHub API 404 " + path)
+            raise pr_lint.NotFound("GitHub API 404 " + path)
         raise AssertionError("unexpected api call: " + path)
 
     out = io.StringIO()
@@ -83,10 +83,36 @@ def run(
 
 
 ADR = "docs/decisions/0072-one-invariant-one-enforcement-point.md"
+MULTI_TIER_BODY = """\
+Fixes #157
+
+## What and why
+
+Change.
+
+## Evidence
+
+Ran: the tests below.
+Not run: nothing.
+
+## Risk tier
+
+- [x] T0 docs only
+- [x] T3 frozen path
+"""
 ADR_FILE = {"filename": ADR, "status": "added"}
 
 
 class RejectedBodies(unittest.TestCase):
+    def test_two_checked_tiers_fail(self) -> None:
+        code, out = run(MULTI_TIER_BODY)
+        self.assertEqual(code, 1)
+        self.assertIn("check exactly one risk tier", out)
+
+    def test_an_adr_line_naming_the_readme_fails(self) -> None:
+        code, out = run(body("T2", adr="docs/decisions/README.md"), files=[], base_adr=True)
+        self.assertEqual(code, 1)
+        self.assertIn("a T2 or T3 pull request needs an ADR line", out)
     def test_t2_without_an_adr_line_fails(self) -> None:
         code, out = run(body("T2"))
         self.assertEqual(code, 1)
@@ -107,6 +133,24 @@ class RejectedBodies(unittest.TestCase):
         self.assertIn(
             "the ADR file is not on the base branch and not in this pull request", out
         )
+
+
+class LookupFailures(unittest.TestCase):
+    def test_a_failed_base_lookup_is_not_a_missing_adr(self) -> None:
+        pull = {"user": {"login": "dev"}, "body": body("T2", adr=ADR), "changed_files": 0}
+
+        def fake_api(path: str):
+            if path == "/pulls/1":
+                return pull
+            raise RuntimeError("GitHub API 500 " + path)
+
+        with mock.patch.object(pr_lint, "api", side_effect=fake_api), mock.patch.object(
+            pr_lint, "all_files", return_value=[]
+        ), mock.patch.object(pr_lint, "PR", "1"), mock.patch.object(
+            pr_lint, "TOKEN", "t"
+        ), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(RuntimeError):
+                pr_lint.main()
 
 
 class AcceptedBodies(unittest.TestCase):
