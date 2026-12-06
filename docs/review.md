@@ -107,7 +107,8 @@ The script checks out the **base** ref, reads the reviewer from
 
 ## Getting a PASS
 
-1. Open the PR with the template filled in (`Fixes #N` or `No-issue:`, one risk
+1. Open the PR with the template filled in (`Fixes #N`, `Part of #N`, `Refs #N`,
+   a `Bundle: #N, #N` line of two to four cards, or `No-issue:`; one risk
    tier, `Ran:` and `Not run:`).
 2. Wait for `ci-ok` and `pr-lint`.
 3. Let `HugoXK-bot` review the head. If it comments on the commit, the scheduled
