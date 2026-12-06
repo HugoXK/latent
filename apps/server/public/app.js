@@ -1,10 +1,11 @@
-import { createRenderers } from "./lib/render.js";
+import { createAuditCache, createRenderers } from "./lib/render.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
 // The DOM writers and the ledger/brief renderers live in `lib/render.js` so
 // `node --test` can call them with a fake document; this page passes the real one.
 const renderers = createRenderers(document);
+const auditCache = createAuditCache();
 const { el, clear, num, renderLedger, renderBrief, renderAudit } = renderers;
 
 /* ------------------------------------------------------------------ state */
@@ -18,7 +19,6 @@ const state = {
   selection: null,
   data: null,
   brief: null,
-  audit: null,
   tab: "ledger",
   loadSeq: 0,
 };
@@ -596,24 +596,28 @@ function renderBriefTab() {
 
 /* ------------------------------------------------------------------ audit */
 
-// The audit view is read once per idea and kept in `state`: a silent refresh of
-// the same idea must not re-fetch what has not changed. A different idea
-// invalidates it; the response carries `idea_id`, which is the check.
+// The audit view is read once per idea and kept until a write lands: a silent
+// refresh of an untouched idea must not re-fetch, while every write from the
+// console invalidates the cache in `refresh()` so the next render shows the row
+// it just recorded. `createAuditCache` (lib/render.js) owns that contract, so
+// `node --test` proves it without a DOM.
 async function renderAuditTab() {
   const box = clear($("#tab-audit"));
   const id = state.data?.idea?.id;
   if (!id) return;
-  if (!state.audit || state.audit.idea_id !== id) {
-    box.append(el("p", { class: "hint", text: "Reading the audit trail…" }));
-    try {
-      state.audit = await api(`/v1/ideas/${id}/audit`);
-    } catch (error) {
-      box.append(el("p", { class: "hint", text: error.message }));
-      return;
-    }
-    if (state.data?.idea?.id !== id) return;
+  let audit;
+  try {
+    audit = await auditCache.read(
+      id,
+      (ideaId) => api(`/v1/ideas/${ideaId}/audit`),
+      () => box.append(el("p", { class: "hint", text: "Reading the audit trail…" })),
+    );
+  } catch (error) {
+    box.append(el("p", { class: "hint", text: error.message }));
+    return;
   }
-  renderAudit(state.audit, box);
+  if (state.data?.idea?.id !== id) return;
+  renderAudit(audit, box);
 }
 
 function briefMarkdown(brief) {
@@ -695,6 +699,8 @@ for (const button of document.querySelectorAll(".tabs button[data-tab]")) {
 async function refresh() {
   if (!state.data) return;
   const id = state.data.idea.id;
+  // A write just landed, so the cached trail is missing its newest row.
+  auditCache.invalidate();
   await Promise.all([loadIdea(id, { silent: true }), loadSheet()]);
 }
 

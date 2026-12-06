@@ -18,4 +18,11 @@ export interface Renderers {
   ): void;
 }
 
+export interface AuditCache {
+  invalidate(): void;
+  read(ideaId: string, load: (ideaId: string) => Promise<any>, onPending?: (ideaId: string) => void): Promise<any>;
+}
+
+export function createAuditCache(): AuditCache;
+
 export function createRenderers(doc?: any): Renderers;
