@@ -1,3 +1,11 @@
+/**
+ * The runtime port, end to end, against a local fake.
+ *
+ * Named "local-runtime" on purpose: `AGENTS.md` rule 0 scopes a Latent approval to
+ * Latent and forbids wiring it to FlyBot beyond the documented port. Nothing here
+ * talks to FlyBot — the counterpart is a `node:http` server on port 0 in this file —
+ * and the name should not suggest otherwise.
+ */
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -18,7 +26,7 @@ import { buildServer } from "../src/index.js";
  * name. The fake runtime is the criterion; the real run belongs in `Not run:`.
  */
 
-const SECRET = "callback-secret-for-the-flybot-e2e-0";
+const SECRET = "callback-secret-for-the-local-runtime-e2e-0";
 const KID = "v1";
 const TOKEN = "runtime-token-for-the-e2e-0";
 

@@ -239,7 +239,7 @@ the core defines the contract.
 
 The contract is exercised end to end without a network service: a `node:http`
 fake on port 0 takes a job through `HttpAgentRuntime` and answers by signing a
-callback, so `apps/server/test/flybot-e2e.test.ts` covers the same dialect a real
+callback, so `apps/server/test/local-runtime-e2e.test.ts` covers the same dialect a real
 runtime speaks. A hosted run is not a criterion — it cannot run in CI. See
 `#202`.
 
