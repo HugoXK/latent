@@ -303,6 +303,7 @@ export class Store {
   #migrate(path: string, backup: string | null): void {
     const current = this.#version();
     let backfill = false;
+    let ownerScoping = false;
     try {
       for (let index = current; index < MIGRATIONS.length; index += 1) {
         const sql = MIGRATIONS[index];
@@ -317,10 +318,14 @@ export class Store {
           throw error;
         }
         if (index === IDEA_VERSIONS_MIGRATION) backfill = true;
+        if (index === OWNER_MIGRATION) ownerScoping = true;
       }
       // The backfill is part of the migration, not an afterthought: it is the step
       // that reads the new column, so a failure there leaves the same half-state.
       if (backfill) this.#backfillIdeaVersions();
+      // Same contract as the backfill: applying the columns is part of the
+      // migration, so a failure there restores the pre-open bytes.
+      if (ownerScoping) this.#applyOwnerScoping();
     } catch (error) {
       // `ROLLBACK` undoes the SQL, not the bytes: SQLite keeps the file it grew into
       // and its `-wal`. Restore the verified copy so "byte-identical" is literal.
@@ -344,6 +349,40 @@ export class Store {
       `INSERT OR IGNORE INTO idea_versions (idea_id, version, data)
        SELECT id, version, data FROM ideas;`,
     );
+  }
+
+  /**
+   * Add the tenant column to every table that exists and lacks it. Idempotent on
+   * purpose: a database rewound to the previous `user_version` (a test fixture, a
+   * restored backup from the same day) runs this migration again, and a second
+   * `ADD COLUMN` would abort with `duplicate column name`.
+   */
+  #applyOwnerScoping(): void {
+    const tables = [
+      "fragments",
+      "ideas",
+      "claims",
+      "gates",
+      "briefs",
+      "constraint_states",
+      "events",
+      "snapshots",
+    ] as const;
+    for (const table of tables) {
+      const exists = this.#db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table) as { ok?: number } | undefined;
+      if (exists === undefined) continue;
+      const columns = this.#db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+        name: string;
+      }>;
+      if (!columns.some((column) => column.name === "owner_id")) {
+        this.#db.exec(
+          `ALTER TABLE ${table} ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local';`,
+        );
+      }
+      this.#db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_owner ON ${table}(owner_id);`);
+    }
   }
 
   schemaVersion(): number {
@@ -2093,6 +2132,20 @@ CREATE TRIGGER IF NOT EXISTS spec_versions_no_replace
 `;
 
 MIGRATIONS[MIGRATIONS.length] = VERSION_HISTORY_SCHEMA;
+
+/**
+ * Owner scoping (#165). The columns are added in code, not in this SQL: a v1
+ * database need not have every table (`ideas` was introduced by the second
+ * migration), and `ALTER TABLE` on a table that does not exist aborts the whole
+ * migration for a file that is still a valid old Latent (#160). The SQL is a
+ * comment so the ordered runner still advances `user_version` in the same
+ * transaction as the work.
+ */
+const OWNER_SCHEMA = `
+-- owner scoping is applied in #applyOwnerScoping (#165)
+`;
+MIGRATIONS[MIGRATIONS.length] = OWNER_SCHEMA;
+const OWNER_MIGRATION = MIGRATIONS.length - 1;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only

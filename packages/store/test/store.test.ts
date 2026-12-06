@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { Store } from "../src/index.js";
+import { SCHEMA_VERSION, Store } from "../src/index.js";
 import {
   assertValid,
   createConstraintState,
@@ -226,7 +226,7 @@ test("the store refuses an illegal new claim or gate and writes nothing", () => 
   }
 });
 
-test("migration 10 -> 11 adds the history tables to a version-10 database", () => {
+test("migration 10 -> current adds the history tables to a version-10 database", () => {
   // A real v10 file has no `brief_versions`/`spec_versions`; the reopen is the
   // migration path. Build the current schema, rewind it to 10, then open it with
   // the shipped code and prove the two tables exist and the history append works.
@@ -245,7 +245,9 @@ test("migration 10 -> 11 adds the history tables to a version-10 database", () =
 
     const upgraded = new Store(dbPath);
     try {
-      assert.equal(upgraded.schemaVersion(), 11);
+      // The shipped version, not the literal 11: this migration is still the one
+      // under test, and a later migration must not make this line fail (#165).
+      assert.equal(upgraded.schemaVersion(), SCHEMA_VERSION);
       const brief = fixture("brief/valid.json") as Brief;
       assert.equal(upgraded.putBriefWithVersion(brief), 1);
       assert.equal(upgraded.getBriefByIdea(brief.idea_id)?.id, brief.id);
