@@ -844,6 +844,43 @@ export class Store {
 
   /** Finish a running job (#197 AC1). A job that is not running is refused. */
   /**
+   * Finish a job and spend the callback nonce as one unit (#183 AC2). The
+   * reviewer's counterexample: recording the nonce first, then transitioning,
+   * burns the credential when the transition throws -- the runtime sees 409,
+   * retries the same signed delivery, and is told it replayed a nonce whose
+   * callback never landed. Here a failed transition rolls the INSERT back, so the
+   * same delivery is retried against the real state instead of a dead one.
+   */
+  completeJobOnce(
+    id: string,
+    nonce: string,
+    meta: Record<string, unknown> = {},
+    at: Date = new Date(),
+  ): Job {
+    return this.transaction(() => {
+      if (!this.recordCallbackNonce(nonce, id, at)) {
+        throw new JobError(
+          `CALLBACK_REPLAYED: nonce ${nonce} was already accepted`,
+          "CALLBACK_REPLAYED",
+        );
+      }
+      const job = this.getJob(id);
+      if (!job) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
+      if (job.status !== "running") {
+        throw new JobError(`JOB_NOT_RUNNING: ${job.status} (job ${id})`, "JOB_NOT_RUNNING");
+      }
+      const done = this.#transitionJobInTx(id, "done", at);
+      this.appendEvent(
+        "job.completed",
+        `job:${id}`,
+        { job_id: id, nonce, ...meta },
+        at.toISOString(),
+      );
+      return done;
+    });
+  }
+
+  /**
    * Record an accepted callback nonce (#183 AC2). `true` means this call won the
    * primary key, so the caller may apply the callback; `false` means another
    * delivery already consumed it. The INSERT decides, not a prior SELECT: a
@@ -2944,7 +2981,8 @@ export class JobError extends Error {
       | "JOB_INVALID_TRANSITION"
       | "JOB_UNKNOWN_STATUS"
       | "JOB_NOT_RUNNING"
-      | "CALLBACK_NONCE_EMPTY",
+      | "CALLBACK_NONCE_EMPTY"
+      | "CALLBACK_REPLAYED",
   ) {
     super(message);
     this.name = "JobError";

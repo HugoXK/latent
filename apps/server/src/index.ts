@@ -53,6 +53,12 @@ export interface ServerOptions {
    */
   callbackSecret?: string;
   /**
+   * `#183`: the key ids a callback may name. The root secret derives one job
+   * secret per key id, so an unknown id is a typo'd signer, not a new key: it is
+   * refused rather than quietly derived. Rotation adds ids here.
+   */
+  callbackKeyIds?: readonly string[];
+  /**
    * Test seam for the socket ceilings. The shipped values are the defaults in
    * `buildServer`; a test that wants to see the 408 does not need to wait ten
    * seconds for it, but the defaults stay pinned by their own assertion.
@@ -1069,6 +1075,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           },
         });
       }
+      const keyIds = options.callbackKeyIds ?? ["v1"];
+      if (!keyIds.includes(kid)) {
+        return reply.code(401).send({
+          error: {
+            code: "CALLBACK_KID_UNKNOWN",
+            message: `key id ${JSON.stringify(kid)} is not configured; this server accepts ${keyIds.join(", ")}`,
+          },
+        });
+      }
       if (!Buffer.isBuffer(req.body)) {
         return reply.code(415).send({
           error: {
@@ -1115,14 +1130,6 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           },
         });
       }
-      if (!store.recordCallbackNonce(nonce, jobId)) {
-        // The nonce was already spent. 409 rather than 200: the caller's job is
-        // not re-completed, and a runtime that retries blindly learns it was a
-        // duplicate instead of believing it succeeded twice.
-        return reply.code(409).send({
-          error: { code: "CALLBACK_REPLAYED", message: `nonce ${nonce} was already accepted` },
-        });
-      }
       if (record.status !== undefined && record.status !== "done") {
         return reply.code(400).send({
           error: {
@@ -1132,10 +1139,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         });
       }
       try {
-        const completed = store.completeJob(jobId);
-        store.appendEvent("job.completed", `job:${jobId}`, { job_id: jobId, kid, nonce });
+        // One transaction: the nonce is spent only if the transition commits, so
+        // a retry of a delivery that hit a 409 still finds its nonce available.
+        const completed = store.completeJobOnce(jobId, nonce, { kid });
         return reply.code(200).send({ job_id: jobId, status: completed.status });
       } catch (error) {
+        if (error instanceof JobError && error.code === "CALLBACK_REPLAYED") {
+          // The nonce was already spent by a delivery that committed. 409 rather
+          // than 200: a runtime that retries learns it was a duplicate instead of
+          // believing it succeeded twice.
+          return reply.code(409).send({
+            error: { code: "CALLBACK_REPLAYED", message: error.message },
+          });
+        }
         if (error instanceof JobError && error.code === "JOB_NOT_RUNNING") {
           return reply.code(409).send({
             error: { code: "CALLBACK_JOB_NOT_RUNNING", message: error.message },

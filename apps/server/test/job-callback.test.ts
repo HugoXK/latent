@@ -36,6 +36,7 @@ function signedHeaders(input: {
     timestamp,
     nonce: input.nonce,
     body: input.body,
+    keyId: KID,
   });
   return {
     "content-type": "application/json",
@@ -131,6 +132,50 @@ test("the route refuses to run without a secret instead of accepting anything", 
       payload: body,
     });
     assert.equal(res.statusCode, 503, res.body);
+    assert.equal(store.getJob(job.id)?.status, "running");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("a refused transition does not spend the nonce", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store, callbackSecret: SECRET });
+  try {
+    // Queued, not running: the transition will refuse. If the nonce were spent
+    // first, the retry a runtime makes after a 409 would be told it replayed.
+    const job = store.submitJob({ kind: "incubate", key: "idea-cb-5" });
+    const body = JSON.stringify({ job_id: job.id, status: "done" });
+    const headers = signedHeaders({ jobId: job.id, nonce: "nonce-5", body });
+
+    const early = await app.inject({ method: "POST", url: "/v1/jobs/callback", headers, payload: body });
+    assert.equal(early.statusCode, 409, early.body);
+    assert.match(early.body, /CALLBACK_JOB_NOT_RUNNING/);
+
+    store.claimNextJob();
+    const retry = await app.inject({ method: "POST", url: "/v1/jobs/callback", headers, payload: body });
+    assert.equal(retry.statusCode, 200, retry.body);
+    assert.equal(store.getJob(job.id)?.status, "done");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("a key id this server does not know is refused", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store, callbackSecret: SECRET });
+  try {
+    const job = makeJob(store);
+    const body = JSON.stringify({ job_id: job.id, status: "done" });
+    const headers = signedHeaders({ jobId: job.id, nonce: "nonce-6", body });
+    // Signed with the same root but a different key id: the secret derives per
+    // key id, so without a closed set this verifies as a "rotation".
+    headers["x-latent-kid"] = "v9";
+    const res = await app.inject({ method: "POST", url: "/v1/jobs/callback", headers, payload: body });
+    assert.equal(res.statusCode, 401, res.body);
+    assert.match(res.body, /CALLBACK_KID_UNKNOWN/);
     assert.equal(store.getJob(job.id)?.status, "running");
   } finally {
     await app.close();
