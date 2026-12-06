@@ -667,6 +667,13 @@ async function compileBrief() {
     state.brief = brief;
     selectTab("brief");
     renderBriefTab();
+    // The POST appended `claims.verified` and `brief.compiled`, so the cached
+    // trail is missing the rows it just wrote. `selectTab` only toggles panels and
+    // never repaints one, so dropping the cache is not enough on its own: the
+    // audit panel has to be written again here, because nothing else runs before
+    // the person switches tabs.
+    auditCache.invalidate();
+    await renderAuditTab();
     stageNote("Brief compiled.");
   } catch (error) {
     if (error.status === 409 && error.payload?.error?.details) {
