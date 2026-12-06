@@ -5,7 +5,7 @@
 - Decision owner: Latent Lead (ruling on #278, 2026-12-01), implemented by
   Latent Dev 2
 - Context issues: #274 (the merge that exposed it), #278 (the rule), #469 (the
-  same contradiction in `CONTRIBUTING.md`)
+  same contradiction in `CONTRIBUTING.md`, fixed in PR #472)
 - Frozen path: the gate engine, `.github/scripts/review_gate.py` — T3, owner
   approval before merge
 
