@@ -32,7 +32,7 @@ function handlerAt(index: number) {
   return assert.fail("unbalanced handler");
 }
 
-test("A3: every console write reaches the audit cache's invalidation", () => {
+test("A3: every console write reaches the audit cache's invalidation and repaint", () => {
   const writes = [...SOURCE.matchAll(WRITE)].map((match) => ({
     path: match[1]!,
     verb: match[2]!,
@@ -45,12 +45,25 @@ test("A3: every console write reaches the audit cache's invalidation", () => {
   }
 
   // `refresh()` reads the idea again; it is an accepted answer only while it
-  // invalidates, which the next test pins.
-  const reached = (after: string) => /auditCache\.invalidate\(\)/.test(after) || /await refresh\(\)/.test(after);
+  // invalidates, which the next test pins. The other answer has to invalidate
+  // *and* repaint: `selectTab()` only toggles `hidden`/`aria-current`, so the
+  // panel's DOM is written by `renderAuditTab()` alone and an invalidation with no
+  // repaint leaves the pre-write rows on screen. Pinning only the invalidation let
+  // `compileBrief` stay green with its `renderAuditTab()` deleted.
+  const repaints = (after: string) => {
+    if (/await refresh\(\)/.test(after)) return true;
+    const invalidated = after.search(/auditCache\.invalidate\(\)/);
+    return invalidated >= 0 && after.indexOf("renderAuditTab()", invalidated) > invalidated;
+  };
   const unreached = writes
     .filter((write) => !NEW_KEY_PATHS.includes(write.path))
-    .filter((write) => !reached(SOURCE.slice(write.at, handlerAt(write.at).end)))
-    .map((write) => `app.js:${write.line} ${write.verb} ${write.path} never invalidates the audit cache`);
+    .flatMap((write) => {
+      const after = SOURCE.slice(write.at, handlerAt(write.at).end);
+      if (repaints(after)) return [];
+      const label = `app.js:${write.line} ${write.verb} ${write.path}`;
+      if (!/auditCache\.invalidate\(\)/.test(after)) return [`${label} never invalidates the audit cache`];
+      return [`${label} invalidates the audit cache but never repaints the trail`];
+    });
   assert.deepEqual(unreached, []);
 });
 
