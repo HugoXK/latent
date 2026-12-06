@@ -556,6 +556,10 @@ export class Store {
             "INSERT INTO jobs (id, kind, key, status, attempts, checkpoint, created_at, updated_at) VALUES (?, ?, ?, 'queued', 0, ?, ?, ?)",
           )
           .run(id, input.kind, input.key, input.checkpoint ?? null, at, at);
+        // `#202` AC1: a reader of `events` has to be able to see the job the
+        // queue accepted, not just the one a callback finished. Written in the
+        // insert's transaction so a rolled-back submit does not announce itself.
+        this.appendEvent("job.queued", `job:${id}`, { job_id: id, kind: input.kind }, at);
         const created = this.getJob(id);
         if (created) return created;
         throw new JobError(`job vanished after insert: ${id}`, "JOB_NOT_FOUND");
@@ -820,6 +824,10 @@ export class Store {
    * them, and continuing one is a decision the caller makes with `resumeJob()`.
    */
   claimNextJob(at: Date = new Date()): Job | null {
+    return this.transaction(() => this.#claimNextJobInTx(at));
+  }
+
+  #claimNextJobInTx(at: Date): Job | null {
     const row = this.#db
       .prepare(
         `UPDATE jobs
@@ -839,6 +847,14 @@ export class Store {
     // The delay did its job when the row was claimed; leaving it behind would
     // make the next requeue start from a stale instant.
     this.#db.prepare("DELETE FROM job_retry WHERE job_id = ?").run(row.id);
+    // `#202` AC1: the claim is the moment a job stops waiting and starts running,
+    // and it is the only place that knows both the instant and the attempt.
+    this.appendEvent(
+      "job.started",
+      `job:${row.id}`,
+      { job_id: row.id, attempt: row.attempts },
+      at.toISOString(),
+    );
     return rowToJob(row);
   }
 
