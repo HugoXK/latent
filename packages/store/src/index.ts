@@ -527,12 +527,23 @@ export class Store {
     checkpoint?: string | null;
     at?: Date;
   }): Job {
+    return this.transaction(() => this.#submitJobInTx(input));
+  }
+
+  /** `submitJob` without its transaction, for callers that write more with it. */
+  #submitJobInTx(input: {
+    kind: string;
+    key: string;
+    checkpoint?: string | null;
+    at?: Date;
+  }): Job {
     const at = (input.at ?? new Date()).toISOString();
-    return this.transaction(() => {
+    {
       const live = () =>
         this.#db
           .prepare(
-            "SELECT * FROM jobs WHERE kind = ? AND key = ? AND status NOT IN ('done', 'failed', 'cancelled')",
+            `SELECT jobs.*, (SELECT not_before FROM job_retry WHERE job_id = jobs.id) AS not_before
+               FROM jobs WHERE kind = ? AND key = ? AND status NOT IN ('done', 'failed', 'cancelled')`,
           )
           .get(input.kind, input.key) as unknown as JobRow | undefined;
 
@@ -555,13 +566,16 @@ export class Store {
         if (raced) return rowToJob(raced);
         throw error;
       }
-    });
+    }
   }
 
   getJob(id: string): Job | null {
-    const row = this.#db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as unknown as
-      | JobRow
-      | undefined;
+    const row = this.#db
+      .prepare(
+        `SELECT jobs.*, (SELECT not_before FROM job_retry WHERE job_id = jobs.id) AS not_before
+           FROM jobs WHERE id = ?`,
+      )
+      .get(id) as unknown as JobRow | undefined;
     return row ? rowToJob(row) : null;
   }
 
@@ -577,8 +591,18 @@ export class Store {
    * indexing the edge table.
    */
   transitionJob(id: string, status: JobStatus, at?: Date, error?: string): Job {
+    return this.transaction(() => this.#transitionJobInTx(id, status, at, error));
+  }
+
+  /**
+   * The body of `transitionJob` without its transaction, so a caller that has
+   * to write more than the transition in the same block can own the
+   * `BEGIN IMMEDIATE` itself. `spendJobBudget` is the caller that needs this:
+   * the failure and the `job.budget_exhausted` event must commit together.
+   */
+  #transitionJobInTx(id: string, status: JobStatus, at?: Date, error?: string): Job {
     const when = (at ?? new Date()).toISOString();
-    return this.transaction(() => {
+    {
       const current = this.getJob(id);
       if (!current) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
       if (!Object.hasOwn(JOB_TRANSITIONS, current.status)) {
@@ -600,7 +624,7 @@ export class Store {
       const next = this.getJob(id);
       if (!next) throw new JobError(`job vanished: ${id}`, "JOB_NOT_FOUND");
       return next;
-    });
+    }
   }
 
   /**
@@ -779,6 +803,328 @@ export class Store {
     const job = this.getJob(id);
     if (!job) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
     return this.transitionJob(id, "running", at);
+  }
+
+  /**
+   * Take the oldest queued job and mark it running, or return null (#197 AC1).
+   *
+   * The row selection and the write are one statement on purpose. A
+   * `SELECT` followed by an `UPDATE ... WHERE id = ?` looks equivalent and is
+   * not: two connections both read the same queued row and both write it, so
+   * the second worker runs a job the first is already running. Here the loser's
+   * `AND status = 'queued'` re-checks the row inside the same statement and
+   * matches nothing, which is why the two-connection test in
+   * `job-queue.test.ts` is the one that decides whether this works.
+   *
+   * `paused` rows are never returned: after a crash `reclaimStaleJobs()` parks
+   * them, and continuing one is a decision the caller makes with `resumeJob()`.
+   */
+  claimNextJob(at: Date = new Date()): Job | null {
+    const row = this.#db
+      .prepare(
+        `UPDATE jobs
+            SET status = 'running', attempts = attempts + 1, updated_at = ?
+          WHERE id = (
+            SELECT id FROM jobs WHERE status = 'queued'
+              AND NOT EXISTS (
+                SELECT 1 FROM job_retry r WHERE r.job_id = jobs.id AND r.not_before > ?
+              )
+            ORDER BY created_at ASC, id ASC LIMIT 1
+          )
+            AND status = 'queued'
+          RETURNING *`,
+      )
+      .get(at.toISOString(), at.toISOString()) as unknown as JobRow | undefined;
+    if (!row) return null;
+    // The delay did its job when the row was claimed; leaving it behind would
+    // make the next requeue start from a stale instant.
+    this.#db.prepare("DELETE FROM job_retry WHERE job_id = ?").run(row.id);
+    return rowToJob(row);
+  }
+
+  /** Finish a running job (#197 AC1). A job that is not running is refused. */
+  completeJob(id: string, at?: Date): Job {
+    const job = this.getJob(id);
+    if (!job) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
+    if (job.status !== "running") {
+      throw new JobError(`JOB_NOT_RUNNING: ${job.status} (job ${id})`, "JOB_NOT_RUNNING");
+    }
+    return this.transitionJob(id, "done", at);
+  }
+
+  /** Give up on a running job, recording why (#197 AC1). */
+  failJob(id: string, reason: string, at?: Date): Job {
+    const job = this.getJob(id);
+    if (!job) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
+    if (reason.trim() === "") {
+      throw new JobBudgetError(
+        "JOB_FAIL_REASON_EMPTY: a failed job must say why",
+        "JOB_FAIL_REASON_EMPTY",
+      );
+    }
+    return this.transitionJob(id, "failed", at, reason);
+  }
+
+  /** Read a job's budget ledger, or null when none was set (#197 AC3). */
+  getJobBudget(id: string): JobBudget | null {
+    const row = this.#db
+      .prepare('SELECT job_id, unit, "limit", used, updated_at FROM job_budget WHERE job_id = ?')
+      .get(id) as unknown as JobBudgetRow | undefined;
+    return row ? rowToJobBudget(row) : null;
+  }
+
+  /**
+   * Set (or replace) the budget a job may spend (#197 AC3).
+   *
+   * The unit is checked against the three currencies rather than stored as
+   * given: a typo like `"euro"` would otherwise create a ledger that the guard
+   * never reads, which is an unmetered job that believes it is metered.
+   */
+  setJobBudget(
+    id: string,
+    budget: { unit: JobBudgetUnit; limit: number },
+    at: Date = new Date(),
+  ): JobBudget {
+    const job = this.getJob(id);
+    if (!job) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
+    if (!JOB_BUDGET_UNITS.includes(budget.unit)) {
+      throw new JobBudgetError(
+        `JOB_BUDGET_INVALID_UNIT: ${String(budget.unit)} (job ${id})`,
+        "JOB_BUDGET_INVALID_UNIT",
+      );
+    }
+    if (!Number.isInteger(budget.limit) || budget.limit <= 0) {
+      throw new JobBudgetError(
+        `JOB_BUDGET_INVALID_LIMIT: ${String(budget.limit)} (job ${id})`,
+        "JOB_BUDGET_INVALID_LIMIT",
+      );
+    }
+    this.#db
+      .prepare(
+        `INSERT INTO job_budget (job_id, unit, "limit", used, updated_at) VALUES (?, ?, ?, 0, ?)
+         ON CONFLICT(job_id) DO UPDATE SET unit = excluded.unit, "limit" = excluded."limit",
+           updated_at = excluded.updated_at`,
+      )
+      .run(id, budget.unit, budget.limit, at.toISOString());
+    const stored = this.getJobBudget(id);
+    if (!stored) throw new JobError(`budget vanished after write: ${id}`, "JOB_NOT_FOUND");
+    return stored;
+  }
+
+  /**
+   * Spend against a job's budget, refusing before the work happens (#197 AC3).
+   *
+   * The overrun is decided *before* the caller is allowed to make the model
+   * call, and the failure and its event are written in one transaction: a job
+   * that ran out of budget and nobody was told about is the state this card
+   * exists to make impossible. The throw happens after the transaction
+   * commits, because throwing inside it would roll the failure back.
+   */
+  spendJobBudget(id: string, delta: number, at: Date = new Date()): number {
+    const job = this.getJob(id);
+    if (!job) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
+    if (!Number.isInteger(delta) || delta <= 0) {
+      throw new JobBudgetError(
+        `JOB_BUDGET_INVALID_DELTA: ${String(delta)} (job ${id})`,
+        "JOB_BUDGET_INVALID_DELTA",
+      );
+    }
+    if (job.status !== "running") {
+      throw new JobBudgetError(
+        `JOB_BUDGET_NOT_RUNNING: ${job.status} (job ${id})`,
+        "JOB_BUDGET_NOT_RUNNING",
+      );
+    }
+    const budget = this.getJobBudget(id);
+    if (!budget) {
+      throw new JobBudgetError(
+        `JOB_BUDGET_NOT_FOUND: no ledger for job ${id}`,
+        "JOB_BUDGET_NOT_FOUND",
+      );
+    }
+    const used = budget.used;
+    if (used + delta > budget.limit) {
+      const when = at.toISOString();
+      this.transaction(() => {
+        this.#transitionJobInTx(
+          id,
+          "failed",
+          at,
+          `budget exhausted: ${delta} needed, ${budget.limit - used} of ${budget.limit} ${budget.unit} left`,
+        );
+        this.appendEvent(
+          "job.budget_exhausted",
+          `job:${id}`,
+          { job_id: id, unit: budget.unit, limit: budget.limit, used, requested: delta },
+          when,
+        );
+      });
+      throw new JobBudgetError(
+        `JOB_BUDGET_EXHAUSTED: ${delta} needed, ${budget.limit - used} left (job ${id})`,
+        "JOB_BUDGET_EXHAUSTED",
+      );
+    }
+    const next = used + delta;
+    this.#db
+      .prepare("UPDATE job_budget SET used = ?, updated_at = ? WHERE job_id = ?")
+      .run(next, at.toISOString(), id);
+    return budget.limit - next;
+  }
+
+  /**
+   * Re-queue a running job after a transient failure, or bury it (#197 AC4).
+   *
+   * `attempts` is the number of claims, so the delay doubles with each one:
+   * `baseDelayMs * 2^(attempts-1)`. The delay is stored as `not_before` and
+   * `claimNextJob` skips rows before it, which is the difference between a retry
+   * and a hot loop that burns the whole budget in a second.
+   *
+   * When the attempts are gone the job does not silently disappear: it fails
+   * with a reason a person can read and leaves a `dead_letter` row, because a
+   * failure nobody can list is a failure nobody can fix.
+   */
+  scheduleRetry(
+    id: string,
+    options: { reason: string; maxAttempts?: number; baseDelayMs?: number; at?: Date },
+  ): { kind: "job"; job: Job } | { kind: "dead_letter"; letter: DeadLetter } {
+    const at = options.at ?? new Date();
+    const maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+    const baseDelayMs = options.baseDelayMs ?? DEFAULT_RETRY_BASE_MS;
+    if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+      throw new RetryError(
+        `JOB_RETRY_INVALID_MAX: ${String(maxAttempts)} (job ${id})`,
+        "JOB_RETRY_INVALID_MAX",
+      );
+    }
+    if (!Number.isInteger(baseDelayMs) || baseDelayMs < 0) {
+      throw new RetryError(
+        `JOB_RETRY_INVALID_DELAY: ${String(baseDelayMs)} (job ${id})`,
+        "JOB_RETRY_INVALID_DELAY",
+      );
+    }
+    const job = this.getJob(id);
+    if (!job) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
+    if (job.status !== "running") {
+      throw new RetryError(
+        `JOB_RETRY_NOT_RUNNING: ${job.status} (job ${id})`,
+        "JOB_RETRY_NOT_RUNNING",
+      );
+    }
+    const reason = options.reason.trim();
+    if (reason === "") {
+      throw new RetryError(
+        `JOB_RETRY_REASON_EMPTY: a retry must say what failed (job ${id})`,
+        "JOB_RETRY_REASON_EMPTY",
+      );
+    }
+
+    if (job.attempts >= maxAttempts) {
+      const letter = this.transaction(() => {
+        const letterId = newId("dlq");
+        this.#db
+          .prepare(
+            `INSERT INTO dead_letter (id, job_id, kind, key, reason, attempts, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(letterId, job.id, job.kind, job.key, reason, job.attempts, at.toISOString());
+        this.#transitionJobInTx(
+          job.id,
+          "failed",
+          at,
+          `retries exhausted after ${job.attempts} attempts: ${reason}`,
+        );
+        this.appendEvent(
+          "job.dead_letter",
+          `job:${job.id}`,
+          { job_id: job.id, kind: job.kind, reason, attempts: job.attempts },
+          at.toISOString(),
+        );
+        const row = this.getDeadLetter(letterId);
+        if (!row) throw new JobError(`dead letter vanished: ${letterId}`, "JOB_NOT_FOUND");
+        return row;
+      });
+      return { kind: "dead_letter", letter };
+    }
+
+    const delay = baseDelayMs * 2 ** (job.attempts - 1);
+    const notBefore = new Date(at.getTime() + delay).toISOString();
+    const requeued = this.transaction(() => {
+      this.#transitionJobInTx(job.id, "queued", at);
+      this.#db
+        .prepare(
+          "INSERT INTO job_retry (job_id, not_before) VALUES (?, ?) ON CONFLICT(job_id) DO UPDATE SET not_before = excluded.not_before",
+        )
+        .run(job.id, notBefore);
+      this.appendEvent(
+        "job.retry_scheduled",
+        `job:${job.id}`,
+        { job_id: job.id, reason, attempt: job.attempts, delay_ms: delay, not_before: notBefore },
+        at.toISOString(),
+      );
+      const next = this.getJob(job.id);
+      if (!next) throw new JobError(`job vanished: ${job.id}`, "JOB_NOT_FOUND");
+      return next;
+    });
+    return { kind: "job", job: requeued };
+  }
+
+  /** Read one dead letter, or null (#197 AC4). */
+  getDeadLetter(id: string): DeadLetter | null {
+    const row = this.#db.prepare("SELECT * FROM dead_letter WHERE id = ?").get(id) as unknown as
+      | DeadLetterRow
+      | undefined;
+    return row ? rowToDeadLetter(row) : null;
+  }
+
+  /** Every dead letter, oldest first (#197 AC4). */
+  listDeadLetters(): DeadLetter[] {
+    const rows = this.#db
+      .prepare("SELECT * FROM dead_letter ORDER BY created_at ASC, id ASC")
+      .all() as unknown as DeadLetterRow[];
+    return rows.map(rowToDeadLetter);
+  }
+
+  /**
+   * Re-run a dead letter as a *new* job, for a human only (#197 AC4).
+   *
+   * A model may not call this: replaying is re-spending budget on work that
+   * already failed, which is a decision, and decisions that spend money are the
+   * human's (`#201`'s rule). The failed job is left exactly as it was; the
+   * replay creates a fresh queued row and records on the letter who did it, so
+   * "replayed twice" is refused rather than duplicated.
+   */
+  replayDeadLetter(id: string, principal: ReplayPrincipal, at: Date = new Date()): Job {
+    if (principal?.kind !== "human") {
+      throw new DeadLetterError(
+        `JOBDLQ_FORBIDDEN: replay of ${id} needs a human principal, got ${String(principal?.kind)}`,
+        "JOBDLQ_FORBIDDEN",
+      );
+    }
+    return this.transaction(() => {
+      const letter = this.getDeadLetter(id);
+      if (!letter) {
+        throw new DeadLetterError(`JOBDLQ_NOT_FOUND: ${id}`, "JOBDLQ_NOT_FOUND");
+      }
+      if (letter.replayed_job_id !== null) {
+        throw new DeadLetterError(
+          `JOBDLQ_ALREADY_REPLAYED: ${id} became ${letter.replayed_job_id}`,
+          "JOBDLQ_ALREADY_REPLAYED",
+        );
+      }
+      const job = this.#submitJobInTx({ kind: letter.kind, key: letter.key, at });
+      this.#db
+        .prepare(
+          "UPDATE dead_letter SET replayed_job_id = ?, replayed_by = ?, replayed_at = ? WHERE id = ?",
+        )
+        .run(job.id, principal.id, at.toISOString(), id);
+      this.appendEvent(
+        "job.dead_letter_replayed",
+        `job:${letter.job_id}`,
+        { dead_letter_id: id, job_id: letter.job_id, replayed_job_id: job.id, by: principal.id },
+        at.toISOString(),
+      );
+      return job;
+    });
   }
 
   readOutcomes(ideaId: string): Outcome[] {
@@ -2247,6 +2593,55 @@ MIGRATIONS[MIGRATIONS.length] = FOLLOWUPS_SCHEMA;
  * means "the shipped version" does not have to hard-code a number that every
  * migration changes (#160).
  */
+/**
+ * `#197`, migration -> +1: the per-job budget ledger. A `NULL`-free row per
+ * job: the unit is one of `credits`, `tokens`, `CNY`, and `used` only ever
+ * grows, so a ledger read after a crash cannot claim less was spent than the
+ * caller was told. `"limit"` is quoted everywhere because it is an SQL keyword.
+ */
+const JOB_BUDGET_SCHEMA = `
+CREATE TABLE IF NOT EXISTS job_budget (
+  job_id TEXT PRIMARY KEY,
+  unit TEXT NOT NULL CHECK (unit IN ('credits', 'tokens', 'CNY')),
+  "limit" INTEGER NOT NULL CHECK ("limit" > 0),
+  used INTEGER NOT NULL DEFAULT 0 CHECK (used >= 0),
+  updated_at TEXT NOT NULL
+);
+`;
+MIGRATIONS[MIGRATIONS.length] = JOB_BUDGET_SCHEMA;
+
+/**
+ * `#197` AC4, migration -> +1: the retry delay and the dead-letter table.
+ *
+ * The delay lives in `job_retry` rather than a `jobs.not_before` column on
+ * purpose. `ALTER TABLE ... ADD COLUMN` is not idempotent, and the migration
+ * tests build a current schema, rewind `user_version`, and reopen it — an
+ * `ADD COLUMN` then fails with "duplicate column name" on a table that already
+ * has it. A table created with `IF NOT EXISTS` survives that rewind, which is
+ * the same reason every other migration here is a `CREATE TABLE IF NOT
+ * EXISTS`.
+ */
+const JOB_RETRY_SCHEMA = `
+CREATE TABLE IF NOT EXISTS job_retry (
+  job_id TEXT PRIMARY KEY,
+  not_before TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dead_letter (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  attempts INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  replayed_job_id TEXT,
+  replayed_by TEXT,
+  replayed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_dead_letter_job ON dead_letter(job_id);
+`;
+MIGRATIONS[MIGRATIONS.length] = JOB_RETRY_SCHEMA;
+
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
 /** The states a job can be in (#184 AC1). */
@@ -2263,6 +2658,8 @@ export interface Job {
   created_at: string;
   updated_at: string;
   error: string | null;
+  /** A re-queued job is not claimable before this instant (#197 AC4). */
+  not_before: string | null;
 }
 
 interface JobRow {
@@ -2275,6 +2672,7 @@ interface JobRow {
   created_at: string;
   updated_at: string;
   error: string | null;
+  not_before: string | null;
 }
 
 function rowToJob(row: JobRow): Job {
@@ -2288,6 +2686,7 @@ function rowToJob(row: JobRow): Job {
     created_at: row.created_at,
     updated_at: row.updated_at,
     error: row.error ?? null,
+    not_before: row.not_before ?? null,
   };
 }
 
@@ -2351,7 +2750,11 @@ function rowToSuggestion(row: SuggestionRow): SuggestionRecord {
 /** Every legal edge. A terminal state has no outgoing edge. */
 export const JOB_TRANSITIONS: Readonly<Record<JobStatus, readonly JobStatus[]>> = {
   queued: ["running", "failed", "cancelled"],
-  running: ["paused", "done", "failed", "cancelled"],
+  // `queued` is the retry edge (#197 AC4): a failed attempt goes back to the
+  // queue with a `not_before` delay, which is what makes a retry a wait rather
+  // than a spin. It is not in `paused`: a pause is for a human, a retry is for a
+  // transient error.
+  running: ["paused", "done", "failed", "cancelled", "queued"],
   paused: ["running", "failed", "cancelled"],
   done: [],
   failed: [],
@@ -2360,6 +2763,139 @@ export const JOB_TRANSITIONS: Readonly<Record<JobStatus, readonly JobStatus[]>> 
 
 /** A job is stale after this long without a write, overridable for tests. */
 export const STALE_AFTER_MS = Number(process.env.LATENT_JOB_STALE_MS ?? 10 * 60 * 1000);
+
+/** The three currencies a job budget may be written in (#197 AC3). */
+export const JOB_BUDGET_UNITS = ["credits", "tokens", "CNY"] as const;
+export type JobBudgetUnit = (typeof JOB_BUDGET_UNITS)[number];
+
+/** How many attempts a job gets before it becomes a dead letter (#197 AC4). */
+export const DEFAULT_MAX_ATTEMPTS = 3;
+
+/** The first retry delay; each attempt doubles it (#197 AC4). */
+export const DEFAULT_RETRY_BASE_MS = 1000;
+
+/** One row of `dead_letter`. `replayed_job_id` is null until a human replays it. */
+export interface DeadLetter {
+  id: string;
+  job_id: string;
+  kind: string;
+  key: string;
+  reason: string;
+  attempts: number;
+  created_at: string;
+  replayed_job_id: string | null;
+  replayed_by: string | null;
+  replayed_at: string | null;
+}
+
+interface DeadLetterRow {
+  id: string;
+  job_id: string;
+  kind: string;
+  key: string;
+  reason: string;
+  attempts: number;
+  created_at: string;
+  replayed_job_id: string | null;
+  replayed_by: string | null;
+  replayed_at: string | null;
+}
+
+function rowToDeadLetter(row: DeadLetterRow): DeadLetter {
+  return {
+    id: String(row.id),
+    job_id: String(row.job_id),
+    kind: String(row.kind),
+    key: String(row.key),
+    reason: String(row.reason),
+    attempts: Number(row.attempts),
+    created_at: String(row.created_at),
+    replayed_job_id: row.replayed_job_id === null ? null : String(row.replayed_job_id),
+    replayed_by: row.replayed_by === null ? null : String(row.replayed_by),
+    replayed_at: row.replayed_at === null ? null : String(row.replayed_at),
+  };
+}
+
+/**
+ * Who is asking to replay a dead letter. The same shape as
+ * `packages/core/src/suggestions.ts`'s `Principal`, declared here so the store
+ * does not depend on core; they collapse when `#166` lands.
+ */
+export interface ReplayPrincipal {
+  id: string;
+  kind: "human" | "model";
+}
+
+/** A refused retry, named so a caller can branch on `code`. */
+export class RetryError extends Error {
+  constructor(
+    message: string,
+    readonly code:
+      | "JOB_RETRY_NOT_RUNNING"
+      | "JOB_RETRY_INVALID_MAX"
+      | "JOB_RETRY_INVALID_DELAY"
+      | "JOB_RETRY_REASON_EMPTY",
+  ) {
+    super(message);
+    this.name = "RetryError";
+  }
+}
+
+/** A refused dead-letter operation, named so a caller can branch on `code`. */
+export class DeadLetterError extends Error {
+  constructor(
+    message: string,
+    readonly code: "JOBDLQ_FORBIDDEN" | "JOBDLQ_NOT_FOUND" | "JOBDLQ_ALREADY_REPLAYED",
+  ) {
+    super(message);
+    this.name = "DeadLetterError";
+  }
+}
+
+/** One row of `job_budget`. */
+export interface JobBudget {
+  job_id: string;
+  unit: JobBudgetUnit;
+  limit: number;
+  used: number;
+  updated_at: string;
+}
+
+interface JobBudgetRow {
+  job_id: string;
+  unit: string;
+  limit: number;
+  used: number;
+  updated_at: string;
+}
+
+function rowToJobBudget(row: JobBudgetRow): JobBudget {
+  return {
+    job_id: String(row.job_id),
+    unit: row.unit as JobBudgetUnit,
+    limit: Number(row.limit),
+    used: Number(row.used),
+    updated_at: String(row.updated_at),
+  };
+}
+
+/** A refused budget operation, named so a caller can branch on `code`. */
+export class JobBudgetError extends Error {
+  constructor(
+    message: string,
+    readonly code:
+      | "JOB_BUDGET_INVALID_UNIT"
+      | "JOB_BUDGET_INVALID_LIMIT"
+      | "JOB_BUDGET_INVALID_DELTA"
+      | "JOB_BUDGET_NOT_FOUND"
+      | "JOB_BUDGET_NOT_RUNNING"
+      | "JOB_BUDGET_EXHAUSTED"
+      | "JOB_FAIL_REASON_EMPTY",
+  ) {
+    super(message);
+    this.name = "JobBudgetError";
+  }
+}
 
 /** A refused job operation, named so a caller can branch on `code`. */
 export class JobError extends Error {

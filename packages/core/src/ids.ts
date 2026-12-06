@@ -11,6 +11,7 @@ export type IdPrefix =
   | "use"
   | "edg"
   | "job"
+  | "dlq"
   | "sug";
 
 export function newId(prefix: IdPrefix): string {
