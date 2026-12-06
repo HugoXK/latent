@@ -118,7 +118,7 @@ class SeatLoginsDoNotDrift(unittest.TestCase):
         # The policy file is the gate's input; the ADR is why it may say what it says.
         # A missing ADR, or one that is silent on a policy change clearing under the
         # policy it changes, is the gap this test keeps closed.
-        adr = ROOT / "docs" / "decisions" / "0068-review-gate-t3-seats.md"
+        adr = ROOT / "docs" / "decisions" / "0070-review-gate-t3-seats.md"
         self.assertTrue(adr.is_file(), "the t3Seats ruling has no ADR")
         body = adr.read_text(encoding="utf-8").lower()
         for phrase in ("## what \"seated\" means", "## who counts as a seat", "## self-application"):

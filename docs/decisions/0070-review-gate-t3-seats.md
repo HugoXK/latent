@@ -1,4 +1,4 @@
-# 0068 — One seated PASS clears a T3, and what a seat is
+# 0070 — One seated PASS clears a T3, and what a seat is
 
 - Status: proposed (T3; a change to the gate's own input needs owner approval at the merge sha)
 - Date: 2026-12-06
