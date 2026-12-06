@@ -141,6 +141,7 @@ here; its budgets belong to the caller identity in `#164`.
 | Claim | `/v1/ideas/{id}` | Claims come back in the idea view; there is no separate claims route |
 | Gate | `/v1/ideas/{id}` | Produced by `POST /v1/ideas` and returned in the idea view; decide or waive at `POST /v1/ideas/{id}/gates/{gateId}/decide` |
 | Brief | `/v1/ideas/{id}/brief` | Compile `POST`, get `GET` |
+| Outcome | `/v1/ideas/{id}/park`, `/kill`, `/revive` | `POST` with a human `principal`; `/park` and `/kill` also require a `reason`. `403 HUMAN_REQUIRED` for a model, `409 IDEA_INVALID_TRANSITION` for an illegal edge; the body is `{id, status}` |
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
 

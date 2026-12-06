@@ -13,6 +13,7 @@ import {
   ConstraintError,
   GateError,
   SuggestionBook,
+  IdeaOutcomeError,
   SuggestionError,
   TransitionError,
   createApplication,
@@ -985,6 +986,79 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return reply.code(201).send(brief);
   });
 
+
+  // #203 AC1/AC5: the outcome verbs over HTTP. The caller states the principal
+  // until #166; a model principal is refused by the core with 403 the same way
+  // the CLI refuses it. `/brief` above is the read; these are the writes.
+  app.post(
+    "/v1/ideas/:id/park",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["reason", "principal"],
+          properties: { reason: { type: "string", minLength: 1 }, principal: {} },
+        },
+      },
+    },
+    async (req) => {
+      const { id } = req.params as { id: string };
+      const body = req.body as { reason?: unknown; principal?: unknown } | null;
+      if (typeof body?.reason !== "string" || body.reason.trim() === "") {
+        throw new ApplicationValidationError("INVALID_REASON", "reason is required");
+      }
+      const idea = service.parkIdea(id, {
+        reason: body.reason,
+        principal: principalFrom(body?.principal),
+      });
+      return { id: idea.id, status: idea.status };
+    },
+  );
+
+  app.post(
+    "/v1/ideas/:id/kill",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["reason", "principal"],
+          properties: { reason: { type: "string", minLength: 1 }, principal: {} },
+        },
+      },
+    },
+    async (req) => {
+      const { id } = req.params as { id: string };
+      const body = req.body as { reason?: unknown; principal?: unknown } | null;
+      if (typeof body?.reason !== "string" || body.reason.trim() === "") {
+        throw new ApplicationValidationError("INVALID_REASON", "reason is required");
+      }
+      const idea = service.killIdea(id, {
+        reason: body.reason,
+        principal: principalFrom(body?.principal),
+      });
+      return { id: idea.id, status: idea.status };
+    },
+  );
+
+  app.post(
+    "/v1/ideas/:id/revive",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["principal"],
+          properties: { principal: {} },
+        },
+      },
+    },
+    async (req) => {
+      const { id } = req.params as { id: string };
+      const body = req.body as { principal?: unknown } | null;
+      const idea = service.reviveIdea(id, { principal: principalFrom(body?.principal) });
+      return { id: idea.id, status: idea.status };
+    },
+  );
+
   app.get("/v1/ideas/:id/brief", async (req, reply) => {
     const { id } = req.params as { id: string };
     const brief = service.getBriefView(id);
@@ -1121,6 +1195,13 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           message: "Answer the blocking constraints first.",
           details: error.variables,
         },
+      });
+    }
+    if (error instanceof IdeaOutcomeError) {
+      // The status the outcome verb assigned: 403 for a model that tries to
+      // park/kill, 409 for an illegal edge (#203 AC1).
+      return reply.code(error.status).send({
+        error: { code: error.code, message: error.message },
       });
     }
     if (error instanceof SuggestionError) {

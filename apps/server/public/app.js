@@ -362,11 +362,51 @@ async function loadIdea(id, { silent = false } = {}) {
   }
 }
 
+// #203 AC5: the outcome verbs are human-only. Until #166 lands the UI states a
+// human principal the same way the CLI states "cli"; the server still refuses a
+// model principal.
+const UI_PRINCIPAL = { id: "ui", kind: "human" };
+
+async function moveIdea(kind, button) {
+  if (!state.data) return;
+  const id = state.data.idea.id;
+  const reason = kind === "revive" ? null : window.prompt(`Why ${kind} this idea?`);
+  if (kind !== "revive" && !reason) return;
+  if (button) button.disabled = true;
+  stageNote(`${kind === "revive" ? "Reviving" : kind === "park" ? "Parking" : "Killing"}…`);
+  try {
+    await api(`/v1/ideas/${id}/${kind}`, {
+      method: "POST",
+      body: kind === "revive" ? { principal: UI_PRINCIPAL } : { reason, principal: UI_PRINCIPAL },
+    });
+    await refresh();
+    stageNote(`Idea is now ${$("#idea-status").textContent}.`);
+  } catch (error) {
+    stageNote(error.message, { error: true });
+    if (button) button.disabled = false;
+  }
+}
+
 function renderIdea() {
   const { idea, claims, gates, constraint, blocking, next_question } = state.data;
   $("#frame-code").textContent = `${frameCode(idea.id)} · ${idea.status} · v${idea.version}`;
   $("#idea-title").textContent = idea.title || "Untitled idea";
   $("#idea-one-liner").textContent = idea.one_liner || "";
+
+  // #203 AC5: the status is visible on the card, and the button that is legal
+  // from that status is the only one offered.
+  const parked = idea.status === "parked";
+  const killed = idea.status === "killed";
+  $("#idea-status").textContent = idea.status;
+  const park = $("#park-idea");
+  const kill = $("#kill-idea");
+  const revive = $("#revive-idea");
+  park.hidden = parked || killed;
+  kill.hidden = parked || killed;
+  revive.hidden = !parked && !killed;
+  park.onclick = () => moveIdea("park", park);
+  kill.onclick = () => moveIdea("kill", kill);
+  revive.onclick = () => moveIdea("revive", revive);
 
   const meta = clear($("#idea-meta"));
   for (const [label, value] of [
