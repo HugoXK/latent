@@ -1215,7 +1215,7 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval calibration [--format json|md]";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json]";
         if (sub === "reconstruction") {
           // `latent eval reconstruction [--days 7] [--json]` (#194). It reads the
           // event log, not a file: a hand-built file would be a second source of
