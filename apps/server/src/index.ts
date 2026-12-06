@@ -20,8 +20,9 @@ import {
   BudgetExceededError,
   TemplateReconstructor,
   reconstructorFromEnv,
+  verifyJobCallback,
 } from "@latent/adapters";
-import { Store } from "@latent/store";
+import { JobError, Store } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
@@ -44,6 +45,13 @@ export interface ServerOptions {
   modelProvider?: string;
   /** Test seam: collect the log lines this server writes. */
   logStream?: LogSink;
+  /**
+   * `#183`: the root secret a callback is signed with. Read from
+   * `LATENT_CALLBACK_SECRET` when a test does not pass one. Absent is a 503, not
+   * an unverified accept: a route that cannot check a signature must not act on
+   * one, and a default secret would be the same as no signature at all.
+   */
+  callbackSecret?: string;
   /**
    * Test seam for the socket ceilings. The shipped values are the defaults in
    * `buildServer`; a test that wants to see the 408 does not need to wait ten
@@ -1022,6 +1030,125 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
     }
     return reply.code(500).send({ error: { code: "INTERNAL", message: "internal error" } });
+  });
+
+  // #183 AC1: the signature covers the raw bytes, so this route needs them
+  // verbatim -- a JSON parser that returns an object cannot reproduce them. The
+  // parser is added inside a scope so the routes above keep the shared one;
+  // `parseAs: "buffer"` is what makes the exact bytes available, and the limit is
+  // the same 64 KiB ceiling the signer enforces (`MAX_PAYLOAD_BYTES`, adapters).
+  const callbackSecret = options.callbackSecret ?? process.env.LATENT_CALLBACK_SECRET;
+  void app.register(async (scope) => {
+    scope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_req, body, done) => {
+      done(null, body);
+    });
+    scope.post("/v1/jobs/callback", { bodyLimit: 65_536 }, async (req, reply) => {
+      if (!callbackSecret) {
+        return reply.code(503).send({
+          error: {
+            code: "CALLBACK_SECRET_MISSING",
+            message:
+              "this server has no LATENT_CALLBACK_SECRET, so it cannot verify a callback and will not act on one",
+          },
+        });
+      }
+      const header = (name: string): string | null => {
+        const value = req.headers[name];
+        return typeof value === "string" && value !== "" ? value : null;
+      };
+      const signature = header("x-latent-signature");
+      const kid = header("x-latent-kid");
+      const nonce = header("x-latent-nonce");
+      const timestamp = header("x-latent-timestamp");
+      if (!signature || !kid || !nonce || !timestamp) {
+        return reply.code(400).send({
+          error: {
+            code: "CALLBACK_HEADERS_MISSING",
+            message:
+              "a callback needs x-latent-signature, x-latent-kid, x-latent-nonce and x-latent-timestamp",
+          },
+        });
+      }
+      if (!Buffer.isBuffer(req.body)) {
+        return reply.code(415).send({
+          error: {
+            code: "CALLBACK_BODY_NOT_RAW",
+            message: "the callback route needs a raw application/json body",
+          },
+        });
+      }
+      const body = req.body.toString("utf8");
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        return reply.code(400).send({
+          error: { code: "CALLBACK_BODY_INVALID", message: "the callback body is not JSON" },
+        });
+      }
+      const record =
+        typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+      const jobId = typeof record.job_id === "string" ? record.job_id : "";
+      if (jobId === "") {
+        return reply.code(400).send({
+          error: { code: "CALLBACK_JOB_ID_MISSING", message: "the callback body needs a job_id" },
+        });
+      }
+      // The verifier requires a Set; a fresh one leaves the decision to the table
+      // below. A process-local Set would accept the second delivery after a
+      // restart, and two instances would each accept the same nonce.
+      const accepted = verifyJobCallback({
+        secret: callbackSecret,
+        jobId,
+        timestamp,
+        nonce,
+        body,
+        keyId: kid,
+        signature,
+        seenNonces: new Set<string>(),
+      });
+      if (!accepted) {
+        return reply.code(401).send({
+          error: {
+            code: "CALLBACK_SIGNATURE_INVALID",
+            message: "the callback signature does not verify for this job",
+          },
+        });
+      }
+      if (!store.recordCallbackNonce(nonce, jobId)) {
+        // The nonce was already spent. 409 rather than 200: the caller's job is
+        // not re-completed, and a runtime that retries blindly learns it was a
+        // duplicate instead of believing it succeeded twice.
+        return reply.code(409).send({
+          error: { code: "CALLBACK_REPLAYED", message: `nonce ${nonce} was already accepted` },
+        });
+      }
+      if (record.status !== undefined && record.status !== "done") {
+        return reply.code(400).send({
+          error: {
+            code: "CALLBACK_STATUS_UNSUPPORTED",
+            message: `a callback may only report "done", got ${JSON.stringify(record.status)}`,
+          },
+        });
+      }
+      try {
+        const completed = store.completeJob(jobId);
+        store.appendEvent("job.completed", `job:${jobId}`, { job_id: jobId, kid, nonce });
+        return reply.code(200).send({ job_id: jobId, status: completed.status });
+      } catch (error) {
+        if (error instanceof JobError && error.code === "JOB_NOT_RUNNING") {
+          return reply.code(409).send({
+            error: { code: "CALLBACK_JOB_NOT_RUNNING", message: error.message },
+          });
+        }
+        if (error instanceof JobError && error.code === "JOB_NOT_FOUND") {
+          return reply.code(404).send({
+            error: { code: "CALLBACK_JOB_NOT_FOUND", message: error.message },
+          });
+        }
+        throw error;
+      }
+    });
   });
 
   return app;

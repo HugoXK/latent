@@ -1,0 +1,139 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Store } from "@latent/store";
+import { signJobCallback } from "@latent/adapters";
+import { buildServer } from "../src/index.js";
+
+/**
+ * `#183` AC1/AC2: the callback route is the only place a runtime's word turns
+ * into a finished job, so these cases are about what it refuses rather than what
+ * it accepts. A route that only gets the happy path right is the route that
+ * completes a job twice.
+ */
+
+const SECRET = "callback-secret-for-the-route-tests-0";
+// The signer derives a job secret for this key id by default; the header has to
+// name the same one, since the key id is inside the signed string.
+const KID = "v1";
+
+function makeJob(store: Store) {
+  const job = store.submitJob({ kind: "incubate", key: "idea-cb-1" });
+  store.claimNextJob();
+  return job;
+}
+
+function signedHeaders(input: {
+  jobId: string;
+  nonce: string;
+  body: string;
+  timestamp?: string;
+  secret?: string;
+}) {
+  const timestamp = input.timestamp ?? new Date().toISOString();
+  const signature = signJobCallback({
+    secret: input.secret ?? SECRET,
+    jobId: input.jobId,
+    timestamp,
+    nonce: input.nonce,
+    body: input.body,
+  });
+  return {
+    "content-type": "application/json",
+    "x-latent-signature": signature,
+    "x-latent-kid": KID,
+    "x-latent-nonce": input.nonce,
+    "x-latent-timestamp": timestamp,
+  };
+}
+
+test("a signed callback finishes the job exactly once", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store, callbackSecret: SECRET });
+  try {
+    const job = makeJob(store);
+    const body = JSON.stringify({ job_id: job.id, status: "done" });
+
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/jobs/callback",
+      headers: signedHeaders({ jobId: job.id, nonce: "nonce-1", body }),
+      payload: body,
+    });
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(store.getJob(job.id)?.status, "done");
+
+    // Same signature, same nonce: the durable record is what refuses it, not a
+    // per-process Set that a restart would forget.
+    const replay = await app.inject({
+      method: "POST",
+      url: "/v1/jobs/callback",
+      headers: signedHeaders({ jobId: job.id, nonce: "nonce-1", body }),
+      payload: body,
+    });
+    assert.equal(replay.statusCode, 409, replay.body);
+    assert.equal(store.getJob(job.id)?.status, "done");
+    const completed = store.listEvents(`job:${job.id}`).filter((e) => e.type === "job.completed");
+    assert.equal(completed.length, 1);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("a callback with a bad signature is refused and changes nothing", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store, callbackSecret: SECRET });
+  try {
+    const job = makeJob(store);
+    const body = JSON.stringify({ job_id: job.id, status: "done" });
+    const headers = signedHeaders({ jobId: job.id, nonce: "nonce-2", body });
+    headers["x-latent-signature"] = "0".repeat(64);
+
+    const res = await app.inject({ method: "POST", url: "/v1/jobs/callback", headers, payload: body });
+    assert.equal(res.statusCode, 401, res.body);
+    assert.equal(store.getJob(job.id)?.status, "running");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("a callback for another job's signature is refused", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store, callbackSecret: SECRET });
+  try {
+    const job = makeJob(store);
+    const other = store.submitJob({ kind: "incubate", key: "idea-cb-2" });
+    const body = JSON.stringify({ job_id: other.id, status: "done" });
+    // Signed for `job`, sent for `other`: the job id is inside the signed string,
+    // so this must not verify for the second job.
+    const headers = signedHeaders({ jobId: job.id, nonce: "nonce-3", body });
+
+    const res = await app.inject({ method: "POST", url: "/v1/jobs/callback", headers, payload: body });
+    assert.equal(res.statusCode, 401, res.body);
+    assert.equal(store.getJob(other.id)?.status, "queued");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("the route refuses to run without a secret instead of accepting anything", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ store });
+  try {
+    const job = makeJob(store);
+    const body = JSON.stringify({ job_id: job.id, status: "done" });
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/jobs/callback",
+      headers: signedHeaders({ jobId: job.id, nonce: "nonce-4", body }),
+      payload: body,
+    });
+    assert.equal(res.statusCode, 503, res.body);
+    assert.equal(store.getJob(job.id)?.status, "running");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});

@@ -843,6 +843,28 @@ export class Store {
   }
 
   /** Finish a running job (#197 AC1). A job that is not running is refused. */
+  /**
+   * Record an accepted callback nonce (#183 AC2). `true` means this call won the
+   * primary key, so the caller may apply the callback; `false` means another
+   * delivery already consumed it. The INSERT decides, not a prior SELECT: a
+   * check-then-write passes a single-caller test and loses the race to two
+   * deliveries that arrive together, which is the case this table exists for.
+   */
+  recordCallbackNonce(nonce: string, jobId: string, at: Date = new Date()): boolean {
+    if (nonce.trim() === "") {
+      throw new JobError(
+        "CALLBACK_NONCE_EMPTY: a callback must carry a nonce",
+        "CALLBACK_NONCE_EMPTY",
+      );
+    }
+    const info = this.#db
+      .prepare(
+        "INSERT INTO callback_nonces (nonce, job_id, seen_at) VALUES (?, ?, ?) ON CONFLICT(nonce) DO NOTHING",
+      )
+      .run(nonce, jobId, at.toISOString());
+    return Number(info.changes) === 1;
+  }
+
   completeJob(id: string, at?: Date): Job {
     const job = this.getJob(id);
     if (!job) throw new JobError(`job not found: ${id}`, "JOB_NOT_FOUND");
@@ -2642,6 +2664,22 @@ CREATE INDEX IF NOT EXISTS idx_dead_letter_job ON dead_letter(job_id);
 `;
 MIGRATIONS[MIGRATIONS.length] = JOB_RETRY_SCHEMA;
 
+/**
+ * `#183` AC2: the durable half of callback replay protection. The verifier keeps
+ * a per-process `Set`, which a restart or a second instance forgets; this
+ * primary key is what actually refuses the second delivery. Appended like every
+ * other migration -- the rewind tests rebuild a current schema, set `user_version`
+ * back and reopen it, so the array index has to stay stable for each snapshot.
+ */
+const CALLBACK_NONCE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS callback_nonces (
+  nonce TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  seen_at TEXT NOT NULL
+);
+`;
+MIGRATIONS[MIGRATIONS.length] = CALLBACK_NONCE_SCHEMA;
+
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
 /** The states a job can be in (#184 AC1). */
@@ -2905,7 +2943,8 @@ export class JobError extends Error {
       | "JOB_NOT_FOUND"
       | "JOB_INVALID_TRANSITION"
       | "JOB_UNKNOWN_STATUS"
-      | "JOB_NOT_RUNNING",
+      | "JOB_NOT_RUNNING"
+      | "CALLBACK_NONCE_EMPTY",
   ) {
     super(message);
     this.name = "JobError";
