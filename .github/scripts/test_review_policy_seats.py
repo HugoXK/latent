@@ -71,34 +71,27 @@ class T3SeatsKey(unittest.TestCase):
         self.assertGreaterEqual(policy["version"], 2, "bump version when the policy changes")
 
 
-class RulingIsWrittenInTheNote(unittest.TestCase):
-    def test_states_the_two_seat_floor_is_departed_deliberately(self) -> None:
-        note = note_text(load_policy())
-        self.assertIn("11.16", note)
-        self.assertIn("floor", note)
-        self.assertTrue(
-            "deliberat" in note or "depart" in note,
-            "the note must call this a deliberate departure from the floor",
-        )
+class TheRulingIsPointedAtNotRestated(unittest.TestCase):
+    """The note is one sentence and a pointer; the ruling lives in the ADR.
 
-    def test_states_that_one_login_cannot_hold_two_seats(self) -> None:
-        note = note_text(load_policy())
-        self.assertIn("11.17", note)
-        self.assertTrue(
-            "distinct" in note or "different" in note,
-            "seat independence comes from distinct logins, not one account twice",
-        )
+    A 1,500-character ruling inside a JSON diff is truncated by whoever reads it
+    next, and a note that restates the ADR drifts from it. The note therefore has
+    to name the record and the ADR, and the ADR has to answer the questions.
+    """
 
-    def test_states_the_t3_merge_condition(self) -> None:
+    def test_note_names_the_ruling_record(self) -> None:
         note = note_text(load_policy())
-        self.assertIn("seated", note)
-        self.assertIn("security clear", note)
-        self.assertIn("owner", note)
+        self.assertIn("7453423417", note, "the note must cite the #461 ruling comment")
 
-    def test_states_how_the_count_may_return_to_two(self) -> None:
+    def test_note_points_at_the_adr(self) -> None:
         note = note_text(load_policy())
-        self.assertIn("seatlogins", note)
-        self.assertIn("distinct", note)
+        self.assertIn("0070-review-gate-t3-seats.md", note)
+
+    def test_note_names_the_consumer(self) -> None:
+        # The key is read by the team-level merge checker, which is outside this
+        # repository; a note that does not say so leaves it looking like a dead key.
+        note = note_text(load_policy())
+        self.assertIn("check-verdict", note)
 
 
 class SeatLoginsDoNotDrift(unittest.TestCase):
@@ -121,7 +114,13 @@ class SeatLoginsDoNotDrift(unittest.TestCase):
         adr = ROOT / "docs" / "decisions" / "0070-review-gate-t3-seats.md"
         self.assertTrue(adr.is_file(), "the t3Seats ruling has no ADR")
         body = adr.read_text(encoding="utf-8").lower()
-        for phrase in ("## what \"seated\" means", "## who counts as a seat", "## self-application"):
+        for phrase in (
+            "## what \"seated\" means",
+            "## who counts as a seat",
+            "## who consumes this key",
+            "## numbering",
+            "## self-application",
+        ):
             self.assertIn(phrase, body, f"the ADR does not answer {phrase!r}")
         self.assertIn("one-time", body, "the ADR must say the first application is a one-time event")
 

@@ -18,10 +18,13 @@ $ bash /home/xuke/work/teams/bin/check-verdict.sh latent 462
 FAIL T3: base policy asks 2 seats but names 1 login(s) — refusing instead of counting one login twice
 ```
 
-The result is not a hard gate, it is a wall: every T3 in latent is unmergeable by
-construction, whatever its content. That pressure is not hypothetical — it is what
-produced the forged second seats on fledge #1611. A rule nobody can satisfy gets
-satisfied by lying.
+The refusal is real but it is not the repository's own check: `scripts/review_gate.py`
+does not read `t3Seats` at all, which is why `#460` — a T3 whose base policy also
+lacks the key — reports `review-gate: PASS` at `06:14:16Z` with a single seated
+`APPROVED` at `06:14:07Z`. The two-seat floor is applied by the **team-level merge
+checker**, the command a Lead runs before merging, not by the CI check. Stating that
+difference is the point of this record: the wall is at the merge decision, and it is
+what pressure to forge a second seat (fledge #1611) pushes against.
 
 ## Decision
 
@@ -29,6 +32,10 @@ satisfied by lying.
 the second signature a T3 needs is not a second review login: it is **one seated
 review object bound to the merge sha, plus an explicit Security CLEAR at that sha,
 plus the Chief's delegated owner line**.
+
+The ruling itself is recorded at `#461` comment `7453423417` (Latent Lead,
+2026-12-06) — decided content, decider and consumer in one artefact, so this ADR
+cites a record instead of asserting an authority.
 
 ## What "seated" means
 
@@ -46,6 +53,34 @@ Only logins the base policy admits: `seatLogins` when declared, otherwise
 that asks for more seats than it names logins. The author of the pull request and
 the author of the head commit are excluded twice over — by the policy read
 (`review_gate.py:366-379`; the policy is read by `load_policy` at `:79-86`) and by the checker's own `$l != $author` filter.
+
+## Who consumes this key
+
+Nothing inside this repository reads `t3Seats` or `seatLogins`, and that is by
+design: the policy file is configuration for the **team-level merge checker**, not
+for the CI gate, which only reads `reviewers`/`requiredPass` (`scripts/review_gate.py`).
+The consumer is `/home/xuke/work/teams/bin/check-verdict.sh` (outside this repository;
+the copy this record was verified against, sha256
+`e30af969312e9426c3491b8ae74e18b80bcc0ec4f1534431da484012dc795eb6`):
+
+- it fetches `.github/agent/review-policy.json` **at the pull request's base ref**
+  (`:75-79`), so a pull request cannot weaken the gate it is judged by;
+- it reads `t3Seats` and validates it as a positive integer (`:80-88`);
+- when the key is absent it applies the PLAYBOOK §11.16 floor of **two** seats
+  (`:89-92`) and refuses a policy that names fewer logins than it asks for;
+- when `seatLogins` is present it is the admitted-seat list, otherwise it unions
+  `requiredPass` and `reviewers[]` (`:94-97`).
+
+A repository that wants a different T3 width configures it here; a checker that
+invented its own floor is exactly the bug this key removes. That is also why the
+key has to exist in the file rather than in a comment: the checker reads the file.
+
+## Numbering
+
+`0070` is assigned by the triage on `#462` (comment `7453078435`), which reserves
+`0068` for `#456` and `0069` for `#460`'s renumber. The number is therefore not a
+skip in a sequential series, and `0061` being claimed by several open pull requests
+is the reason the triage hands out ranges rather than taking `main`'s maximum.
 
 ## One PASS permanently, or until a named condition
 
