@@ -349,3 +349,69 @@ test("N3: a single question posts the option it was clicked for", () => {
   click(findByTag(box, "button")[0]);
   assert.deepEqual(calls, [["success.metric", "detection_limit"]]);
 });
+
+/* --------------------------------------------------------------------- audit */
+
+function renderAuditFixture(overrides: Record<string, unknown> = {}) {
+  const { doc } = makeDoc();
+  const ui = createRenderers(doc);
+  const box = doc.createElement("section");
+  ui.renderAudit(
+    {
+      idea_id: "idea_1",
+      transitions: [
+        {
+          id: "evt_1",
+          at: "2026-01-02T00:00:00Z",
+          type: "gate.decided",
+          data: { reason: "human pass" },
+        },
+      ],
+      claims: [
+        {
+          id: "clm_1",
+          status: "verified",
+          verifier: "deterministic-span-v1",
+          verified_at: "2026-01-03T10:00:00Z",
+          sources: [
+            {
+              kind: "paper",
+              url: "https://example.org/x",
+              span_sha256: "abc123",
+            },
+          ],
+        },
+      ],
+      ...overrides,
+    },
+    box,
+  );
+  return { box, ui };
+}
+
+test("A1: the audit view shows each transition's type and time and each derived span hash", () => {
+  const { box } = renderAuditFixture();
+  const shown = text(box);
+  assert.match(shown, /gate\.decided/);
+  assert.match(shown, /2026-01-02T00:00:00Z/);
+  assert.match(shown, /deterministic-span-v1/);
+  assert.match(shown, /2026-01-03T10:00:00Z/);
+  assert.match(shown, /abc123/);
+});
+
+test("A1: a missing audit value renders an em dash, never undefined or null", () => {
+  const { box } = renderAuditFixture({
+    transitions: [{ type: null, at: null }],
+    claims: [
+      {
+        id: "clm_2",
+        verifier: null,
+        verified_at: null,
+        sources: [{ span_sha256: null }],
+      },
+    ],
+  });
+  const shown = text(box);
+  assert.match(shown, /—/);
+  assert.doesNotMatch(shown, /undefined|null/);
+});

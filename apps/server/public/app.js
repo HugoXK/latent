@@ -5,7 +5,7 @@ const $ = (selector, root = document) => root.querySelector(selector);
 // The DOM writers and the ledger/brief renderers live in `lib/render.js` so
 // `node --test` can call them with a fake document; this page passes the real one.
 const renderers = createRenderers(document);
-const { el, clear, num, renderLedger, renderBrief } = renderers;
+const { el, clear, num, renderLedger, renderBrief, renderAudit } = renderers;
 
 /* ------------------------------------------------------------------ state */
 
@@ -18,6 +18,7 @@ const state = {
   selection: null,
   data: null,
   brief: null,
+  audit: null,
   tab: "ledger",
   loadSeq: 0,
 };
@@ -398,6 +399,7 @@ function renderIdea() {
   renderLedger(claims, state.brief);
   renderGates(gates);
   renderBriefTab();
+  renderAuditTab();
 }
 
 function renderAssumptions(idea, constraint) {
@@ -590,6 +592,28 @@ function renderBriefTab() {
     print: () => window.print(),
     recompile: compileBrief,
   });
+}
+
+/* ------------------------------------------------------------------ audit */
+
+// The audit view is read once per idea and kept in `state`: a silent refresh of
+// the same idea must not re-fetch what has not changed. A different idea
+// invalidates it; the response carries `idea_id`, which is the check.
+async function renderAuditTab() {
+  const box = clear($("#tab-audit"));
+  const id = state.data?.idea?.id;
+  if (!id) return;
+  if (!state.audit || state.audit.idea_id !== id) {
+    box.append(el("p", { class: "hint", text: "Reading the audit trail…" }));
+    try {
+      state.audit = await api(`/v1/ideas/${id}/audit`);
+    } catch (error) {
+      box.append(el("p", { class: "hint", text: error.message }));
+      return;
+    }
+    if (state.data?.idea?.id !== id) return;
+  }
+  renderAudit(state.audit, box);
 }
 
 function briefMarkdown(brief) {

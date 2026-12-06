@@ -141,6 +141,7 @@ here; its budgets belong to the caller identity in `#164`.
 | Claim | `/v1/ideas/{id}` | Claims come back in the idea view; there is no separate claims route |
 | Gate | `/v1/ideas/{id}` | Produced by `POST /v1/ideas` and returned in the idea view; decide or waive at `POST /v1/ideas/{id}/gates/{gateId}/decide` |
 | Brief | `/v1/ideas/{id}/brief` | Compile `POST`, get `GET` |
+| Audit | `/v1/ideas/{id}/audit` | Read-only `GET`: the event log verbatim, and the claims with a derived span hash |
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
 
@@ -334,6 +335,35 @@ The compiler refuses to write if any of the four validators fails:
   }
 }
 ```
+
+### Read the audit view
+
+```http
+GET /v1/ideas/{id}/audit
+```
+
+The answer is what the store already recorded, not a summary: `transitions`
+carries every event row for the idea (`id`, `at`, `type`, `data` — `data` is
+returned verbatim, so a recorded reason stays readable), and `claims` carries
+each claim's `verifier`, `verified_at` and per-source `span_sha256`. The span
+hash is derived from the stored `span` at read time; it is not persisted.
+
+```json
+{
+  "idea_id": "idea_01h...",
+  "transitions": [
+    { "id": "evt_01h...", "at": "2026-01-02T00:00:00Z", "type": "gate.decided",
+      "data": { "gate_id": "gat_01h...", "status": "pass", "decided_by": "human" } }
+  ],
+  "claims": [
+    { "id": "clm_01h...", "status": "verified", "verifier": "deterministic-span-v1",
+      "verified_at": "2026-01-03T10:00:00Z",
+      "sources": [{ "kind": "paper", "url": "https://example.org/x", "span_sha256": "9f2c..." }] }
+  ]
+}
+```
+
+An unknown idea answers `404 NOT_FOUND`.
 
 ### Search retrieval evidence
 
