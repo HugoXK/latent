@@ -664,7 +664,7 @@ test("every command answers the same envelope, and a refusal is one too", () => 
       wilson: { point: number; low: number; high: number };
       disagreements: unknown[];
     }>(report.stdout, "eval report");
-    assert.equal(reportData.cases, 4);
+    assert.equal(reportData.cases, 20);
     assert.equal(reportData.agreement, 1);
     assert.equal(reportData.wilson.point, 1);
     assert.ok(reportData.wilson.low < 1);
