@@ -511,8 +511,33 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     const fragmentId = dataOf<{ id: string }>(fragment.stdout, "capture").id;
     const developed = run(["develop", fragmentId, "--json"]);
     assert.equal(developed.status, 0, developed.stderr);
-    const ideaId = dataOf<{ id: string }>(developed.stdout, "develop").id;
+    const developBody = dataOf<{
+      id: string;
+      hypotheses: Array<{ variant: string }>;
+    }>(developed.stdout, "develop");
+    const ideaId = developBody.id;
     pinEnvelope("develop");
+
+    // #194: the metric reads the store, and the `variant` command is its only
+    // writer; both answer the envelope like every other command.
+    const reconstruction = run(["eval", "reconstruction", "--json"]);
+    assert.equal(reconstruction.status, 0, reconstruction.stderr);
+    const metricBody = dataOf<{ shown: number; low_sample: boolean }>(
+      reconstruction.stdout,
+      "eval reconstruction",
+    );
+    assert.ok(metricBody.shown >= 1, "the develop above is the showing");
+    pinEnvelope("eval reconstruction");
+
+    const variant = developBody.hypotheses[0]?.variant;
+    assert.ok(variant, "a developed idea carries at least one variant");
+    const decision = run(["variant", "keep", ideaId, variant, "--json"]);
+    assert.equal(decision.status, 0, decision.stderr);
+    assert.equal(
+      dataOf<{ event_type: string }>(decision.stdout, "variant").event_type,
+      "reconstruction.kept",
+    );
+    pinEnvelope("variant");
 
     const constraints = run(["constraints", ideaId, "--json"]);
     assert.equal(constraints.status, 0, constraints.stderr);

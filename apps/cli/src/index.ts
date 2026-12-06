@@ -25,6 +25,8 @@ import {
   TransitionError,
   screenBiosafety,
   createApplication,
+  reconstructionMetrics,
+  type ReconstructionMetrics,
   compileSpec,
   createConstraintState,
   GATE_AGREEMENT_THRESHOLD,
@@ -191,7 +193,9 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval validate": [],
   "eval replay": ["format", "cases", "out"],
   "eval calibration": ["format"],
+  "eval reconstruction": ["days"],
   novelty: [],
+  variant: ["diff-size"],
   "novelty check": ["prior", "blast", "format"],
   ops: ["url"],
   memory: [],
@@ -248,6 +252,9 @@ const VALUE_FLAGS = new Set([
   "blast",
   "url",
   "kind",
+  // `#194`: an eval window and an edit distance are numbers, not switches.
+  "days",
+  "diff-size",
   "media",
   "language",
   "privacy",
@@ -278,6 +285,28 @@ class CliError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+/**
+ * `#194` AC3/AC4: the text report. A rate is printed with its denominator and the
+ * sample note, because a percentage with neither is the claim this card replaces.
+ */
+function reconstructionReport(metrics: ReconstructionMetrics, days: number): string {
+  const pct = (value: number): string => `${(value * 100).toFixed(1)}%`;
+  const lines = [
+    `reconstruction over the last ${days} day(s):`,
+    `  shown     ${metrics.shown}`,
+    `  accepted  ${metrics.accepted}  (${pct(metrics.accept_rate)} of shown)`,
+    `  kept      ${metrics.kept}  (${pct(metrics.keep_rate)} of shown)`,
+    `  edited    ${metrics.edited}`,
+    `  deleted   ${metrics.deleted}`,
+    `  sample    ${metrics.sample_size}${metrics.low_sample ? " (low)" : ""}`,
+  ];
+  if (metrics.mean_edit_size !== null) {
+    lines.push(`  mean edit ${metrics.mean_edit_size}`);
+  }
+  lines.push(`  note      ${metrics.bias_note}`);
+  return lines.join("\n");
 }
 
 function parseArgs(args: string[]): Parsed {
@@ -645,6 +674,8 @@ Usage:
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
   latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
+  latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
+  latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
@@ -1237,6 +1268,34 @@ async function main(): Promise<number> {
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
           "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval calibration [--format json|md]";
+        if (sub === "reconstruction") {
+          // `latent eval reconstruction [--days 7] [--json]` (#194). It reads the
+          // event log, not a file: a hand-built file would be a second source of
+          // truth for the same counts, and the window is a parameter of the read.
+          if (file !== undefined || casesDir !== undefined) {
+            throw new CliError("latent eval reconstruction [--days <n>] [--json]");
+          }
+          const rawDays = flags.days;
+          // `Number` accepts `" 7 "`, `"7e0"` and `"0x7"`; a window is a count of
+          // days, so only the canonical spelling is accepted and the refusal
+          // message is true of everything it rejects.
+          if (rawDays !== undefined && (typeof rawDays !== "string" || !/^[1-9]\d*$/.test(rawDays))) {
+            throw new CliError(
+              `--days must be a positive whole number, got "${String(rawDays)}"`,
+            );
+          }
+          const days = rawDays === undefined ? 7 : Number(rawDays);
+          const metrics = reconstructionMetrics(openStore().listEvents(), {
+            windowDays: days,
+            now: new Date(),
+          });
+          if (flags.json) {
+            emit(metrics);
+          } else {
+            console.log(reconstructionReport(metrics, days));
+          }
+          return 0;
+        }
         if (sub === "calibration") {
           // `latent eval calibration [--format json|md]` (#196). It reads the
           // store, not a file: the outcomes and the answered variables are
@@ -1426,6 +1485,51 @@ async function main(): Promise<number> {
         } else {
           emit(result);
         }
+        return 0;
+      }
+
+      case "variant": {
+        // `latent variant accept|edit|keep|delete <idea-id> <variant> [--diff-size n]`
+        // (#194). One command, one event: the metric is derived from these rows, so
+        // a command that wrote two would silently double a numerator.
+        const verb = positionals[0];
+        const ideaId = positionals[1];
+        const variant = positionals[2];
+        const verbToDecision: Record<string, "accept" | "edit" | "keep" | "delete"> = {
+          accept: "accept",
+          edit: "edit",
+          keep: "keep",
+          delete: "delete",
+        };
+        const decision = verb === undefined ? undefined : verbToDecision[verb];
+        if (!decision) {
+          throw new CliError(
+            "latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size <n>]",
+          );
+        }
+        if (ideaId === undefined || variant === undefined) {
+          throw new CliError("both an idea id and a variant are required");
+        }
+        const rawDiff = flags["diff-size"];
+        let diffSize: number | undefined;
+        if (rawDiff !== undefined) {
+          diffSize = Number(rawDiff);
+          if (!Number.isInteger(diffSize) || diffSize < 0) {
+            throw new CliError(
+              `--diff-size must be a non-negative whole number, got "${String(rawDiff)}"`,
+            );
+          }
+        }
+        const recorded = app.recordReconstructionDecision(ideaId, variant, decision, {
+          ...(diffSize === undefined ? {} : { diffSize }),
+        });
+        emit({
+          idea_id: ideaId,
+          variant,
+          decision,
+          event_id: recorded.event_id,
+          event_type: recorded.type,
+        });
         return 0;
       }
 
