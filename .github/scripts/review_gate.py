@@ -40,6 +40,13 @@ VERDICT_LINE_RE = re.compile(
     r"^(?:Verdict\s*:\s*|##\s*Review\s*[—-]\s*)(PASS|REQUEST_CHANGES)\b",
     re.IGNORECASE,
 )
+# #429: an APPROVED review's `commit_id` is not evidence of which tree it read —
+# GitHub moves that field to the new head when the branch moves, while the body
+# keeps naming the sha the reviewer actually read. The body's sha decides.
+APPROVAL_SHA_RE = re.compile(
+    r"^\s*Verdict\s*:\s*PASS\s+at\s+([0-9a-f]{7,40})\b",
+    re.IGNORECASE | re.MULTILINE,
+)
 FENCE_RE = re.compile(r"^(?P<marker>`{3,}|~{3,})")
 # A list item marker and the spaces after it. The content column is where the
 # item's own content starts, which is what a fence inside the item is measured
@@ -314,6 +321,17 @@ def changed_lines(number: int) -> int:
     return total
 
 
+def approval_sha(body: str) -> str | None:
+    """The sha an APPROVED review's body names, if it names one (#429 AC1)."""
+    match = APPROVAL_SHA_RE.search(body or "")
+    return match.group(1).lower() if match else None
+
+
+def names_head(sha: str, head: str) -> bool:
+    """A 7–40 hex prefix matches the head it abbreviates (#429 AC1)."""
+    return head.lower().startswith(sha.lower())
+
+
 def references_head(body: str, head: str) -> bool:
     lowered = (body or "").lower()
     return head.lower() in lowered or head[:7].lower() in lowered
@@ -383,6 +401,7 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
     reviews = api(f"/pulls/{number}/reviews?per_page=100")
     bodies: dict[str, str] = {}
     earlier_changes: list[str] = []
+    refused_approvals: list[str] = []
     for review in reviews:
         if str(review.get("user", {}).get("login", "")) != reviewer:
             continue
@@ -390,11 +409,23 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
         stamp = str(review.get("submitted_at") or "")
         if state == "CHANGES_REQUESTED":
             earlier_changes.append(stamp)
-        if str(review.get("commit_id", "")) != head:
-            continue
         if state == "APPROVED":
+            # AC2: judge by the body, not by `commit_id`. AC3: an APPROVED body
+            # with no parseable sha is refused, and the refusal names the object,
+            # its commit_id, the sha the body names and the head.
+            body = str(review.get("body") or "")
+            named = approval_sha(body)
+            if named is None or not names_head(named, head):
+                refused_approvals.append(
+                    f"review {review.get('id')} state=APPROVED "
+                    f"commit_id={review.get('commit_id')} "
+                    f"body-names={named or 'none'} head={head}"
+                )
+                continue
             verdicts.append((stamp, "PASS", "approving review"))
-            bodies[stamp] = str(review.get("body") or "")
+            bodies[stamp] = body
+        elif str(review.get("commit_id", "")) != head:
+            continue
         elif state == "CHANGES_REQUESTED":
             verdicts.append((stamp, "REQUEST_CHANGES", "changes-requested review"))
         elif state == "COMMENTED":
@@ -427,7 +458,10 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
             bodies[stamp] = str(comment.get("body") or "")
 
     if not verdicts:
-        return None, f"no verdict from {reviewer} at {head[:7]}"
+        detail = f"no verdict from {reviewer} at {head[:7]}"
+        if refused_approvals:
+            detail += ": " + "; ".join(refused_approvals)
+        return None, detail
 
     verdicts.sort(key=lambda item: item[0])
     stamp, verdict, source = verdicts[-1]

@@ -110,6 +110,7 @@ class EvaluateTests(unittest.TestCase):
                     "state": "APPROVED",
                     "submitted_at": "2026-11-25T00:00:00Z",
                     "body": (
+                        f"Verdict: PASS at {HEAD}\n\n"
                         "Diff review:\n"
                         "- `packages/core/src/state.ts:12` — the guard returns early.\n"
                         "- `packages/core/test/state.test.ts:40` — the case is red first.\n\n"
@@ -123,6 +124,63 @@ class EvaluateTests(unittest.TestCase):
             ok, detail = review_gate.evaluate(pull(), "HugoXK-bot")
         self.assertTrue(ok)
         self.assertIn("PASS", detail)
+
+
+    def test_an_approval_must_name_the_head_in_its_body(self) -> None:
+        """#429 AC2: the object's commit_id is not evidence; the body sha is."""
+        stale = "b" * 40
+        body = (
+            f"Verdict: PASS at {stale}\n\n"
+            "Diff review:\n"
+            "- `packages/core/src/state.ts:12` — the guard returns early.\n"
+            "- `packages/core/test/state.test.ts:40` — the case is red first.\n\n"
+            "Ran: `pnpm check` -> `# pass 12`.\n"
+        )
+        fake = FakeApi(
+            reviews=[
+                {
+                    "id": 6200332609,
+                    "user": {"login": "HugoXK-bot"},
+                    "commit_id": HEAD,
+                    "state": "APPROVED",
+                    "submitted_at": "2026-11-25T00:00:00Z",
+                    "body": body,
+                }
+            ],
+            files=[{"filename": "packages/core/src/state.ts"}],
+        )
+        with patch.object(review_gate, "api", fake):
+            ok, detail = review_gate.evaluate(pull(), "HugoXK-bot")
+        self.assertFalse(ok)
+        self.assertIn(stale, detail)
+        self.assertIn(HEAD, detail)
+        self.assertIn("6200332609", detail)
+
+        fake.reviews[0]["body"] = body.replace(stale, HEAD)
+        with patch.object(review_gate, "api", fake):
+            ok, detail = review_gate.evaluate(pull(), "HugoXK-bot")
+        self.assertTrue(ok)
+
+    def test_an_approval_without_a_verdict_sha_is_refused(self) -> None:
+        """#429 AC3: an APPROVED body without the sha fails closed and says why."""
+        fake = FakeApi(
+            reviews=[
+                {
+                    "id": 6200332610,
+                    "user": {"login": "HugoXK-bot"},
+                    "commit_id": HEAD,
+                    "state": "APPROVED",
+                    "submitted_at": "2026-11-25T00:00:00Z",
+                    "body": "LGTM",
+                }
+            ],
+            files=[{"filename": "packages/core/src/state.ts"}],
+        )
+        with patch.object(review_gate, "api", fake):
+            ok, detail = review_gate.evaluate(pull(), "HugoXK-bot")
+        self.assertFalse(ok)
+        self.assertIn("6200332610", detail)
+        self.assertIn(HEAD, detail)
 
     def test_an_approval_with_an_empty_body_blocks(self) -> None:
         fake = FakeApi(
@@ -139,8 +197,10 @@ class EvaluateTests(unittest.TestCase):
         with patch.object(review_gate, "api", fake):
             ok, detail = review_gate.evaluate(pull(), "HugoXK-bot")
         self.assertFalse(ok)
-        self.assertIn("not checkable", detail)
-        self.assertIn("Diff review:", detail)
+        self.assertIn("no verdict", detail)
+        self.assertIn("state=APPROVED", detail)
+        self.assertIn("body-names=none", detail)
+        self.assertIn(HEAD, detail)
 
     def test_reviewer_cannot_approve_its_own_tip(self) -> None:
         fake = FakeApi(files=[{"filename": "docs/review.md"}])
