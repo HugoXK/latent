@@ -27,7 +27,10 @@ statements and, when both sides carry them, three structural fields:
   and the overlap coefficient, so a near-copy that adds or drops a few words is
   still close. `variantDistance(a, b)` is `1 - similarity` in `[0, 1]`.
 - When both variants carry `mechanism`, `interface` or `readout`, agreement on
-  those fields contributes `0.4` of the similarity; text contributes `0.6`. A
+  those fields contributes `0.4` of the similarity; text contributes `0.6`. The
+  structural share is measured over the fields both sides carry, so a pair that
+  shares one field and agrees on it is a duplicate (`0`), while a pair that
+  shares one field and differs on it stays at `0.4` and is not refused. A
   hypothesis supplies only a statement, so a brief is scored on text; the
   structural half exists for replay candidates, which do carry the fields.
 - Two statements whose tokens are all short or stop words (`Use AI`, `Use ML`)
