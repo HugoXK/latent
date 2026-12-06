@@ -142,6 +142,9 @@ here; its budgets belong to the caller identity in `#164`.
 | Gate | `/v1/ideas/{id}` | Produced by `POST /v1/ideas` and returned in the idea view; decide or waive at `POST /v1/ideas/{id}/gates/{gateId}/decide` |
 | Brief | `/v1/ideas/{id}/brief` | Compile `POST`, get `GET` |
 | Audit | `/v1/ideas/{id}/audit` | Read-only `GET`: the event log verbatim, and the claims with a derived span hash |
+| Outcome | `/v1/ideas/{id}/outcome` | Record `POST` (append-only; a correction names `supersedes`), list `GET` |
+| Priors | `/v1/priors` | Read `GET`: pooled priors per vertical question, from realised outcomes |
+| Calibration | `/v1/calibration` | Read `GET`: Brier score, bins and Wilson intervals; `?bins=2..20` |
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
 
@@ -282,6 +285,22 @@ POST /v1/ideas/{id}/constraints/answer
 The response returns the updated state, the remaining blocking variables and the
 next question. A string value that matches an option value or label is normalised
 to the option's typed value.
+
+### Record an outcome
+
+`POST /v1/ideas/{id}/outcome` takes `decision`, optional `realised_success` and `notes`,
+and an `Idempotency-Key` (the request shape is in `openapi/latent.openapi.json`). The id
+(`out_…`) is minted server-side, and `decided_at` defaults to the server's clock when
+omitted; when sent it must be ISO 8601, or the route answers `400`. The table is append-only:
+a correction is a new outcome whose `supersedes` names an earlier one of the same idea, and
+`GET` returns the history oldest first. A row without `realised_success` is
+stored but never used as evidence, so it moves no prior.
+
+`GET /v1/priors` pools realised outcomes into one prior per vertical question; `source` is
+`uniform` under the minimum sample count. `GET /v1/calibration` scores the confidence each
+answered variable published against what happened: a Brier score, `bins` buckets
+(`?bins=2..20`, default 5) with Wilson 95 % intervals, and the counts it excluded rather
+than guessed. Both read the store and change nothing.
 
 ### Where gates come from
 
