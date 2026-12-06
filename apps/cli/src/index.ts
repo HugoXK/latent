@@ -1210,7 +1210,6 @@ async function main(): Promise<number> {
               `--format must be one of md, json, got "${format}"`,
             );
           }
-          const store = openStore();
           const states = new Map<
             string,
             { variables: Record<string, { confidence: number; updated_at?: string | null }>; updated_at?: string | null }
