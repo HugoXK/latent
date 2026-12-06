@@ -67,7 +67,7 @@ confidence, and no schema changes.
 
 ## Consequences
 
-- `latent eval calibration --json|md` prints `{n, excluded_backdated,
+- `latent eval calibration --format json|md` prints `{n, excluded_backdated,
   excluded_unlabelled, brier, bins:[{confidence, observed, n, ci, low_sample}]}`.
   The two exclusion counts are separate fields rather than one number with two
   meanings: `excluded_backdated` is a timestamp problem the record itself
