@@ -162,3 +162,25 @@ test("an unknown suggestion is a typed error", () => {
   const { book: target } = book();
   assert.equal(codeOf(() => target.decide("sugg_missing", "accepted", HUMAN)), "SUGGESTION_NOT_FOUND");
 });
+
+test("a failing audit log leaves the row undecided", () => {
+  // #201 review B5: the event is written before the row, so a log that throws
+  // leaves no decision that the log does not record — "no write path is silent".
+  const events: SuggestionAuditEvent[] = [];
+  let logDown = false;
+  const target = new SuggestionBook({
+    appendEvent: (event) => {
+      if (logDown) throw new Error("event log down");
+      events.push(event);
+    },
+    now: () => new Date(NOW),
+  });
+  const suggestion = propose(target);
+  logDown = true;
+  assert.throws(() => target.decide(suggestion.id, "accepted", HUMAN), /event log down/);
+  const after = target.get(suggestion.id);
+  assert.equal(after?.status, "proposed", "a failed audit write must not decide the row");
+  assert.equal(after?.decided_by, null);
+  assert.equal(after?.decided_at, null);
+  assert.deepEqual(events.map((event) => event.type), ["suggestion.proposed"]);
+});

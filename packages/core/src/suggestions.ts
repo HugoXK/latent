@@ -231,11 +231,14 @@ export class SuggestionBook {
       );
     }
     const at = this.#at();
+    // The audit event is written before the row: if the log throws, the
+    // decision did not happen. The event is built from id/idea_id/principal/at
+    // only, so appending it first cannot record the wrong state.
+    this.#emit(`suggestion.${decision}` as SuggestionEventType, suggestion, principal, at);
     suggestion.status = decision;
     suggestion.decided_by = principal.id;
     suggestion.decided_at = at;
     suggestion.updated_at = at;
-    this.#emit(`suggestion.${decision}` as SuggestionEventType, suggestion, principal, at);
     return structuredClone(suggestion);
   }
 
