@@ -2,7 +2,7 @@
 
 <!-- One paragraph. Link the issue. -->
 
-Closes #
+Fixes #
 
 ## Evidence
 
