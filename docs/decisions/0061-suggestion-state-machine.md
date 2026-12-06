@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-05
 - **Issue:** [#201](https://github.com/HugoXK/latent/issues/201)
-- **Risk:** T2
+- **Risk:** T3
 
 ## Context
 
@@ -125,19 +125,23 @@ the actor of a decision — so it carries a local shape rather than waiting.
 - **Block 1 alone cannot serve a real proposal.** The in-memory book loses its rows
   on restart. That is deliberate while there is no consumer outside tests; if block
   2 slips, block 1's body says so and no route claims persistence.
-- **Documentation anchors move.** `application.ts` grows, so `docs/security.md`'s
-  repudiation anchor moves from line 646 to 790 in the same pull request;
-  `check-doc-anchors` fails with `E-NEEDLE` if it does not. The anchor is a line
-  reference, not a second copy of the rule.
+- **Documentation anchors do not move.** This block no longer touches
+  `packages/core/src/application.ts`: the outcome verbs (`parkIdea`, `killIdea`,
+  `reviveIdea`, `IdeaOutcomeError`) were carved out to their own carrier, so the
+  `docs/security.md` repudiation anchor stays at `application.ts:682` and the
+  **R** row gains only a note below the table. `check-doc-anchors` must still
+  report `0 failed`; a moved anchor would mean the carve-out missed a line.
 - **Rollback** is `git revert` of this block's merge: no data, no feature flag, no
   migration has run. After block 2 has been used, rollback also means dropping the
   `suggestions` table, which loses suggestions only.
 
 ## Frozen path
 
-`#201` calls this a frozen path ("promotion/suggestion gate") while its risk line says
-T2; fail-closed that makes it T3, so a merge needs the normal PASS plus an Owner approval
-recorded on the pull request by the delegated Chief. Until it exists, the PR is draft.
+`#201` calls this a frozen path ("promotion/suggestion gate"); a declared frozen
+path is T3 even though the four literal frozen paths (ledger, verifier, gate engine,
+promotion rule) are untouched here. A merge therefore needs the normal PASS plus an
+Owner approval recorded on the pull request by the delegated Chief. Until it exists,
+the PR is draft.
 
 ## Reconsider when
 
