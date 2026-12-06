@@ -6,6 +6,7 @@ import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import {
   ApplicationNotFoundError,
   ApplicationValidationError,
+  AdmissionError,
   BiosafetyError,
   DiversityError,
   BriefValidationError,
@@ -13,10 +14,11 @@ import {
   ConstraintError,
   GateError,
   TransitionError,
+  assertAdmission,
   createApplication,
   resolvePrincipal,
 } from "@latent/core";
-import type { FragmentKind, IdeaStatus, PageCursor, Principal, Privacy } from "@latent/core";
+import type { AdmissionResult, FragmentKind, IdeaStatus, PageCursor, Principal, Privacy } from "@latent/core";
 import {
   BudgetExceededError,
   TemplateReconstructor,
@@ -349,6 +351,71 @@ function statusFrom(raw: unknown): IdeaStatus | undefined {
 
 export function buildServer(options: ServerOptions): FastifyInstance {
   const principal = options.principal ?? resolvePrincipal(process.env);
+
+  /**
+   * `#167` — one gate in front of every route that takes scientific text. A
+   * refusal is content-free: the category, BSL and policy version go out, the
+   * matched text does not. An override is recorded once per admission and only
+   * ever reaches here for a human principal (`assertAdmission` refuses an agent).
+   */
+  const runAdmission = (
+    text: string,
+    teamBsl: number,
+    subject: string,
+  ):
+    | { ok: true }
+    | { ok: false; status: number; body: unknown } => {
+    let result: AdmissionResult;
+    try {
+      result = assertAdmission(text, {
+        team_bsl: teamBsl,
+        principal,
+        env: process.env,
+      });
+    } catch (error) {
+      if (error instanceof BiosafetyError) {
+        return {
+          ok: false,
+          status: 422,
+          body: {
+            error: {
+              code: error.code,
+              message: error.message,
+              details: {
+                category: error.verdict.category,
+                bsl: error.verdict.bsl,
+                reason: error.verdict.reason,
+                policy_version: error.verdict.policy_version,
+              },
+            },
+          },
+        };
+      }
+      if (error instanceof AdmissionError) {
+        return {
+          ok: false,
+          status: 403,
+          body: {
+            error: {
+              code: error.code,
+              message: error.message,
+              details: { policy_version: error.policy_version },
+            },
+          },
+        };
+      }
+      throw error;
+    }
+    if (result.overridden) {
+      options.store.appendEvent("biosafety.override", subject, principal.ownerId, {
+        principal_id: result.principal_id,
+        principal_kind: result.principal_kind,
+        reason: "LATENT_BIOSAFETY=off",
+        policy_version: result.policy_version,
+      });
+    }
+    return { ok: true };
+  };
   // #205 AC4: resolved even when logging is off, so a typo in
   // LATENT_LOG_LEVEL fails at startup instead of at the first log line.
   const logLevel = resolveLogLevel(process.env.LATENT_LOG_LEVEL);
@@ -697,6 +764,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         .code(400)
         .send({ error: { code: "INVALID_FRAGMENT", message: "content is required" } });
     }
+    const admitted = runAdmission(body.content, 2, "capture");
+    if (!admitted.ok) return reply.code(admitted.status).send(admitted.body);
     const privacy: Privacy =
       body.privacy === "team" || body.privacy === "public"
         ? body.privacy
@@ -777,6 +846,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
     }
     const fragmentId = body.fragment_id;
+    const existingFragment = options.store.getFragment(fragmentId, principal.ownerId);
+    if (existingFragment !== null) {
+      const admitted = runAdmission(existingFragment.content, body.bsl ?? 2, fragmentId);
+      if (!admitted.ok) return reply.code(admitted.status).send(admitted.body);
+    }
     const repeatedKey = repeatedIdempotencyKeyMessage(req.raw.headersDistinct);
     if (repeatedKey !== null) {
       return reply
@@ -827,6 +901,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
             details: {
               category: error.verdict.category,
               bsl: error.verdict.bsl,
+              reason: error.verdict.reason,
+              policy_version: error.verdict.policy_version,
             },
           },
         });
@@ -872,6 +948,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         },
       });
     }
+    const answerText =
+      typeof body.value === "string" ? body.value : JSON.stringify(body.value ?? "");
+    const admitted = runAdmission(answerText, 2, id);
+    if (!admitted.ok) return reply.code(admitted.status).send(admitted.body);
     const confidence = body.confidence ?? 1;
     const view = service.answerConstraint(
       id,
@@ -930,6 +1010,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.post("/v1/ideas/:id/brief", { schema: { body: { type: ["object", "null"] } } }, async (req, reply) => {
     const { id } = req.params as { id: string };
+    const idea = options.store.getIdea(id, principal.ownerId);
+    if (idea !== null) {
+      const text = [
+        idea.title,
+        idea.one_liner,
+        ...idea.hypotheses.map((hypothesis) => hypothesis.statement),
+        ...idea.assumptions.map((assumption) => assumption.statement),
+      ].join("\n");
+      const admitted = runAdmission(text, 2, id);
+      if (!admitted.ok) return reply.code(admitted.status).send(admitted.body);
+    }
     const brief = await service.compileBrief(id);
     return reply.code(201).send(brief);
   });

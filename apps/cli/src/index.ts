@@ -14,9 +14,11 @@ import { computeSlo } from "./slo.js";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
+  AdmissionError,
   ApplicationNotFoundError,
   ApplicationValidationError,
   BiosafetyError,
+  assertAdmission,
   BriefValidationError,
   ConstraintAnswerError,
   ConstraintError,
@@ -119,6 +121,7 @@ type CliCode =
   | "INVALID_FREQUENCY"
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
+  | "HUMAN_REQUIRED"
   | "FRAGMENT_IN_USE"
   | "NOT_FOUND"
   | "GATE_BLOCKED"
@@ -142,7 +145,8 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   NEEDS_TTY: 1,
   INVALID_FREQUENCY: 1,
   INTERNAL: 1,
-  BIOSAFETY_BLOCKED: 1,
+  BIOSAFETY_BLOCKED: 3,
+  HUMAN_REQUIRED: 3,
   FRAGMENT_IN_USE: 1,
   NOT_FOUND: 2,
   GATE_BLOCKED: 3,
@@ -835,6 +839,18 @@ async function main(): Promise<number> {
           }
         }
         if (!content) throw new CliError("latent capture <text>");
+        const admission = assertAdmission(content, {
+          team_bsl: 2,
+          principal: PRINCIPAL,
+        });
+        if (admission.overridden) {
+          store.appendEvent("biosafety.override", "capture", PRINCIPAL.ownerId, {
+            principal_id: admission.principal_id,
+            principal_kind: admission.principal_kind,
+            reason: "LATENT_BIOSAFETY=off",
+            policy_version: admission.policy_version,
+          });
+        }
         const fragment = app.capture(content, {
           source,
           ...(kind === undefined ? {} : { kind: kind as FragmentKind }),
@@ -2026,12 +2042,25 @@ function failureOf(error: unknown): Failure {
   if (error instanceof ConstraintAnswerError) {
     return { code: "INVALID_ANSWER", message: error.message };
   }
+  if (error instanceof AdmissionError) {
+    return {
+      code: "HUMAN_REQUIRED",
+      message: error.message,
+      details: { policy_version: error.policy_version },
+      plain: "agent and service principals cannot disable the biosafety screen",
+    };
+  }
   if (error instanceof BiosafetyError) {
     // The category is the machine answer; the message never echoes the term.
     return {
       code: "BIOSAFETY_BLOCKED",
       message: error.message,
-      details: { category: error.verdict.category, bsl: error.verdict.bsl },
+      details: {
+        category: error.verdict.category,
+        bsl: error.verdict.bsl,
+        reason: error.verdict.reason,
+        policy_version: error.verdict.policy_version,
+      },
       plain: error.verdict.category,
     };
   }

@@ -35,7 +35,7 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
-| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only (`127.0.0.1`, `apps/server/src/index.ts:1089`) |
+| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only (`127.0.0.1`, `apps/server/src/index.ts:1180`) |
 | `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:284` and `packages/adapters/src/index.ts:309`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:177`) |
@@ -80,7 +80,7 @@ exist in this repository yet, whatever a README says.
 
 | T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
-| auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1089`) and checks no identity |
+| auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1180`) and checks no identity |
 | encryption | **I** — Information disclosure | implemented for store payloads: AES-256-GCM under a per-database DEK wrapped by a KEK outside the database (`packages/store/src/crypto.ts`), `ENC_KEY_MISSING` without the key and `DECRYPT_FAILED` on tamper; ADR 0058 records the boundary. Model/provider keys are read from the environment and stored in no table |
 | promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`isHard`, `packages/core/src/gates.ts:22`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
 | frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`. A change needs an ADR and owner approval |
@@ -89,7 +89,7 @@ exist in this repository yet, whatever a README says.
 
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
-| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1089`: the server binds `127.0.0.1` and serves one local store |
+| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1180`: the server binds `127.0.0.1` and serves one local store |
 | hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | partial: row-level owner scoping ships in #165, the server resolves one deployment principal from `LATENT_OWNER_ID`, and payload columns are encrypted at rest (#168); caller identity (#164) is not implemented |
 
 ## Abuse cases
@@ -99,7 +99,7 @@ exist in this repository yet, whatever a README says.
 | prompt injection through retrieved content | the retrieval path is not wired yet: `packages/retrieval` is a library with no consumer under `apps/*`, so no retrieved text reaches a prompt today; the adapter JSON-encodes any text it is given and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
 | cross-tenant read | `owner_id` columns and owner arguments now exist (#165), but the loopback API still has no caller identity, so one process can only be one owner | every store read, list, search and delete takes an owner and refuses a missing one; the remaining boundary is the loopback bind until `#164` gives each request an identity |
 | fake citation | span-level citation verifier (`assessSpan`, `packages/core/src/verifier.ts:177`) | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
-| dual-use science direction | biosafety classifier on the shared reconstruction path: `checkBiosafety(` `packages/core/src/biosafety.ts:258`, called from `packages/core/src/develop.ts:55` | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `1`), with a content-free `biosafety.refused` event |
+| dual-use science direction | one admission gate in front of every science entry point: `assertAdmission(` `packages/core/src/biosafety.ts:340`, called by capture, ideas, brief, constraint answers and the reconstruction path | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `3`), details `{category, bsl, reason, policy_version}` and no matched text; a content-free `biosafety.refused` event on the reconstruction path |
 | callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`Authorization`, `packages/adapters/src/http-runtime.ts:222`; `idempotencyHeader`, `packages/adapters/src/http-runtime.ts:269`) | there is no inbound callback route yet: a signed callback with a nonce and key rotation is `planned #183`, so a replayed callback has no endpoint to reach |
 
 ## Controls
@@ -188,22 +188,31 @@ today.
 
 ### Biosafety
 
-The biosafety and dual-use classifier runs on the shared reconstruction path,
-before `reconstruct()`, for every vertical. There is no per-pack opt-in or
-opt-out: a pack cannot switch the screen off, and a model cannot override it. The
-screen reads the fragment text and any string constraint values; a match for a
-select agent, toxin, pathogen enhancement or deliberate harm is refused, not
-softened, with a typed `BiosafetyError` whose code is `BIOSAFETY_BLOCKED`.
+The biosafety and dual-use classifier is an **admission policy** (#167), not one
+check on one path. `assertAdmission` runs in front of every route and command
+that accepts scientific text: `POST /v1/fragments`, `POST /v1/ideas`,
+`POST /v1/ideas/:id/brief`, `POST /v1/ideas/:id/constraints/answer`, and
+`latent capture`; the reconstruction path keeps its own screen for a fragment
+seeded outside the API. There is no per-pack switch: a vertical cannot opt out,
+and no request body can disable the classifier.
 
-- **CLI**: the command exits `1` and prints the refusal reason.
-- **API**: `422` with `BIOSAFETY_BLOCKED` and `details: {category, bsl}`
-  (see [api.md](api.md)).
-- **Audit**: a content-free `biosafety.refused` event records `{category, bsl}`.
-  The matched term and the fragment text are never written to the event.
-- **Human review, not a waiver**: a refusal stops the reconstruction; a person can
-  change the direction, but no path turns the screen off. BSL-aware gates remain a
-  vertical rule — for iGEM, a team without BSL-2 clearance cannot be routed to a
-  BSL-2 host.
+- **CLI**: exit `3`, one readable line naming the category; no matched term.
+- **API**: `422` with `BIOSAFETY_BLOCKED` and
+  `details: {category, bsl, reason, policy_version}` (see [api.md](api.md)).
+- **Policy version**: every verdict carries `policy_version` (`2026.1` today). A
+  change to the term lists bumps it, so an old refusal cannot silently pass as a
+  new decision.
+- **Override**: `LATENT_BIOSAFETY=off` is a local-mode opt-out for a **human**
+  principal only. It writes one `biosafety.override` event with the principal id,
+  kind, reason and policy version; an `agent` or `service` principal that carries
+  the variable gets `403 HUMAN_REQUIRED` and no write.
+- **Audit**: the reconstruction path writes a content-free `biosafety.refused`
+  event (`{category, bsl}`); the matched term and the fragment text are never in
+  an event or a response.
+- **Human review, not a waiver**: a refusal stops the work; a person can change
+  the direction, and the override is that person's recorded decision. BSL-aware
+  gates remain a vertical rule — for iGEM, a team without BSL-2 clearance cannot
+  be routed to a BSL-2 host.
 
 See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
 

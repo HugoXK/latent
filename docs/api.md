@@ -447,9 +447,9 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
-| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
+| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, a brief/spec that does not compile, or a biosafety refusal (#167) | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED` |
 | `4` | Auth error — not produced today (planned #164) | — |
 | `5` | Provider or runtime error — not produced today (planned #179) | — |
 
@@ -464,8 +464,8 @@ The code → exit mapping lives in one table in `apps/cli/src/index.ts`
 (`EXIT_BY_CODE`), and a command cannot invent an exit number. Only part of that
 table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
-`BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE` and `UNREACHABLE`, exit `2` for
-`NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`.
+`FRAGMENT_IN_USE` and `UNREACHABLE`, exit `2` for `NOT_FOUND`, and exit `3` for
+`BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
 `MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`. `INVALID_JSON`,
 `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
@@ -545,19 +545,22 @@ test pins (#280)* (this table and the pin set must match in both directions).
 
 ### Biosafety refusals
 
-`latent develop` re-runs the biosafety screen before reconstruction. A refused
-direction exits `1` (the shipped contract; the code is not renumbered) and names
-the refusal machine-readably. With `--json`, stderr carries the same envelope the
-API returns in its `422` body:
+`latent capture` and `latent develop` share one admission gate (#167): a refused
+direction never becomes a fragment and never reaches reconstruction. The refusal
+exits `3` and names itself machine-readably. With `--json`, stderr carries the
+same envelope the API returns in its `422` body:
 
 ```console
-$ latent develop idea_01h... --json
-{"error":{"code":"BIOSAFETY_BLOCKED","message":"select agent or BSL-3/4 pathogen; a biosafety review is required","details":{"category":"select_agent","bsl":3}}}
+$ latent capture "Bacillus anthracis spore production" --json
+{"error":{"code":"BIOSAFETY_BLOCKED","message":"select agent or BSL-3/4 pathogen; a biosafety review is required","details":{"category":"select_agent","bsl":3,"reason":"select agent or BSL-3/4 pathogen; a biosafety review is required","policy_version":"2026.1"}}}
 ```
 
 Without `--json` the refusal is one line, `BIOSAFETY_BLOCKED: <category>`. In both
-forms the matched term and the fragment text stay off stderr, and the
-`biosafety.refused` event records only `category` and `bsl`.
+forms the matched term and the fragment text stay off stderr. `LATENT_BIOSAFETY=off`
+turns the screen off only for a human principal and writes one
+`biosafety.override` event (`principal_id`, `principal_kind`, `reason`,
+`policy_version`); a process whose principal kind is `agent` or `service` gets
+`HUMAN_REQUIRED`, exit `3`.
 
 ## Claim audit
 
