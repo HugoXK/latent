@@ -101,5 +101,30 @@ class RulingIsWrittenInTheNote(unittest.TestCase):
         self.assertIn("distinct", note)
 
 
+class SeatLoginsDoNotDrift(unittest.TestCase):
+    def test_seat_logins_name_exactly_the_reviewers(self) -> None:
+        # `seatLogins`, when present, is what the checker admits; a second list of
+        # logins that drifts from `reviewers` would let the gate admit a login the
+        # policy's own reviewer list does not name.
+        policy = load_policy()
+        self.assertIn("seatLogins", policy, "the seat must be named in a field, not implied")
+        self.assertEqual(
+            sorted(policy["seatLogins"]),
+            sorted(policy["reviewers"]),
+            "seatLogins must name exactly the reviewers admitted at this repository",
+        )
+
+    def test_adr_states_the_self_application_answer(self) -> None:
+        # The policy file is the gate's input; the ADR is why it may say what it says.
+        # A missing ADR, or one that is silent on a policy change clearing under the
+        # policy it changes, is the gap this test keeps closed.
+        adr = ROOT / "docs" / "decisions" / "0068-review-gate-t3-seats.md"
+        self.assertTrue(adr.is_file(), "the t3Seats ruling has no ADR")
+        body = adr.read_text(encoding="utf-8").lower()
+        for phrase in ("## what \"seated\" means", "## who counts as a seat", "## self-application"):
+            self.assertIn(phrase, body, f"the ADR does not answer {phrase!r}")
+        self.assertIn("one-time", body, "the ADR must say the first application is a one-time event")
+
+
 if __name__ == "__main__":
     unittest.main()
