@@ -4,6 +4,10 @@ The body is read through the GitHub API; no pull request code is executed. The
 rules mirror the repository's PULL_REQUEST_TEMPLATE.md and stay deliberately
 small: a linked issue (or an explicit no-issue line), one risk tier, an evidence
 block, and a changelog fragment when code or a schema changes.
+
+A sprint-sized pull request may carry up to four cards; its body names them with
+`Bundle: #a, #b`. `Bundle:` links, `Fixes` closes: the bundle line is a fourth
+way to satisfy the linked-issue rule and it closes nothing by itself.
 """
 
 from __future__ import annotations
@@ -22,6 +26,8 @@ TOKEN = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
 PR = os.environ.get("PR", "")
 SKIP_AUTHORS = {"dependabot[bot]", "github-actions[bot]"}
 LINK_RE = re.compile(r"(?im)^\s*(?:Fixes|Part of|Refs)\s+#\d+\b")
+BUNDLE_LINE_RE = re.compile(r"(?im)^\s*Bundle\s*:(?P<rest>[^\n]*)$")
+BUNDLE_ITEM_RE = re.compile(r"^#\d+$")
 NO_ISSUE_RE = re.compile(r"(?im)^\s*(?:No-issue|Investigates)\s*:")
 TIER_RE = re.compile(r"(?m)^\s*-\s*\[[xX]\]\s*(T[0-3])\b")
 ADR_LINE_RE = re.compile(
@@ -91,6 +97,42 @@ def exists_on_base(path: str, base: str) -> bool:
         return False
 
 
+def bundle_error(body: str) -> str | None:
+    """The `Bundle:` line must list two to four distinct `#N`, comma separated.
+
+    `Bundle:` links the cards a pull request carries; it closes nothing, so the
+    closing keyword stays `Fixes` (#478). A malformed line is reported as its own
+    error instead of passing as a linked issue.
+    """
+    match = BUNDLE_LINE_RE.search(body)
+    if match is None:
+        return None
+    items = [part.strip() for part in match.group("rest").split(",")]
+    if not 2 <= len(items) <= 4:
+        return 'a "Bundle:" line links 2-4 issues, separated by commas'
+    if any(BUNDLE_ITEM_RE.match(item) is None for item in items):
+        return 'a "Bundle:" line wants "#N" entries, like "Bundle: #12, #13"'
+    if len(set(items)) != len(items):
+        return 'a "Bundle:" line repeats an issue'
+    return None
+
+
+def link_error(body: str) -> str | None:
+    """The linked-issue rule: `Fixes`/`Part of`/`Refs`, a bundle line, or no-issue.
+
+    Returns the message to report, or None when the body is acceptable.
+    """
+    problem = bundle_error(body)
+    if problem is not None:
+        return problem
+    if LINK_RE.search(body) or NO_ISSUE_RE.search(body) or BUNDLE_LINE_RE.search(body):
+        return None
+    return (
+        'add "Fixes #N", "Part of #N", "Refs #N", "Bundle: #N, #N", '
+        '"No-issue:" or "Investigates:"'
+    )
+
+
 def main() -> None:
     if not PR:
         print("pr-lint: no pull request number")
@@ -105,10 +147,9 @@ def main() -> None:
     body = str(pull.get("body") or "")
     errors: list[str] = []
 
-    if not LINK_RE.search(body) and not NO_ISSUE_RE.search(body):
-        errors.append(
-            'add "Fixes #N", "Part of #N", "Refs #N", "No-issue:" or "Investigates:"'
-        )
+    link_problem = link_error(body)
+    if link_problem is not None:
+        errors.append(link_problem)
     tiers = TIER_RE.findall(body)
     tier_match = tiers[0] if tiers else None
     if len(set(tiers)) != 1:
