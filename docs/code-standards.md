@@ -113,6 +113,23 @@ A review states:
   head SHA), or the claim is removed. "Review found…" without a citation is
   not evidence.
 
+### One invariant, one enforcement point
+
+Every invariant — a hard gate is decided by a human, a verified claim has a
+supporting span, promotion is a single gate, a contradiction blocks the brief,
+owner scope is applied by the store — names exactly one enforcement point path
+and the entry points allowed to call it. A second implementation of the same rule
+is the defect, not a convenience. The invariant table and its entry points are
+recorded in `docs/decisions/0072-one-invariant-one-enforcement-point.md`; the
+multi-entry test that proves it arrives with #154.
+
+The merge-gate copy is checkable from the pull request body alone:
+`- ADR: docs/decisions/NNNN-<slug>.md` is required when the checked tier is T2 or
+T3 and must name a file on the base branch or in the pull request, and
+`- Owner approval: <comment id> at <ISO timestamp>` is required when the checked
+tier is T3. `pr_lint.py` reads the checked tier and never computes one from the
+diff — that would be a second enforcement point for the same invariant.
+
 ### ADR frozen-path statement
 
 Every ADR that records a tier decision must state plainly whether the change
