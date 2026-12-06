@@ -34,6 +34,27 @@ exclusion. Fixtures with `metadata.illustrative: true` are excluded from the
 panel: an illustrative case has no historical outcome, so agreement on it says
 nothing about calibration.
 
+### Where the twenty cases come from
+
+Sixteen of the twenty are registry **part** records, not team projects. Each was
+built from a record read through `api.registry.igem.org/v1/parts` and cites the
+human-readable page on `registry.igem.org/part/<slug>`; `source_grade` is
+`registry`, the hidden seed is the record's own title, `temporal_cutoff` is its
+creation date, `owner` is the registry, and `village` is `"unstated"` because a
+part record names no village. Each case's `outcome.notes` states which sentence
+came from the record and that the incompleteness is authored rather than
+recovered. `packages/core/test/replay-corpus.test.ts` asserts the count, the
+unique URL and the allow-listed host, so a case cannot cite a page outside
+`igem.org`, `parts.igem.org` or `registry.igem.org`.
+
+What that bounds: a part is a documented device with a date, a role and a usage
+count, and no iGEM judge ever scored it. Agreement on these sixteen therefore
+measures whether two reviewers reconstruct the same hypothesis from the same
+documented device. It does not measure whether a panel would have agreed with a
+jamboree result; that claim needs team pages, which the registry does not serve
+and this host could not read. The case notes record the difference instead of
+rewriting it.
+
 ## 2. Panel composition
 
 - Two reviewers per case, at least one outside the project.
@@ -116,9 +137,20 @@ bare percentage invites over-reading. Cases that reached arbitration stay in the
 denominator: dropping the hard ones is how a panel reports agreement it did not
 have.
 
-The machine-readable agreement report (`latent eval report`) is **not shipped**;
-it is the remaining half of `#192`. Until it exists, agreement is computed from
-the sheet by the checklist in §7.
+The command that prints this is `latent eval report --suite
+data/replay/fixtures/valid --format md` (JSON with `--format json`). It reads the
+same loader as `latent eval replay --cases <dir>`, prints the agreement beside
+its Wilson interval, lists every disagreement with both sides, names how many of
+the cases were illustrative, and exits 0 even when cases disagree: a report is a
+measurement, not a gate.
+
+One limit to keep straight. What that command computes is `passed / cases` over
+the suite runner's named misses — reconstruction versus the case's expected
+candidate — not two humans' decisions. It is the machine-readable half of this
+protocol, and it will quote a panel's numbers once a sheet from §5 exists; it does
+not stand in for one. Until then, no expert agreement number exists in this
+repository, and the `Not run` note at the end of this document is the record of
+that.
 
 ## 7. Reproducibility checklist
 
