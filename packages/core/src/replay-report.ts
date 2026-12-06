@@ -61,10 +61,6 @@ function round4(value: number): number {
   return Math.round(value * 10_000) / 10_000;
 }
 
-function clamp01(value: number): number {
-  return Math.min(1, Math.max(0, value));
-}
-
 /**
  * The same Wilson interval `calibration.ts` uses, with the point estimate beside
  * it and one difference: an empty suite is "no information", so the bounds are
