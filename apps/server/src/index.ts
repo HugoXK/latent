@@ -988,7 +988,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.post("/v1/ideas/:id/gates/:gateId/decide", { schema: { body: { type: "object" } } }, async (req, reply) => {
     const { id, gateId } = req.params as { id: string; gateId: string };
-    const body = req.body as { status?: string; reason?: string } | null;
+    const body = req.body as {
+      status?: string;
+      reason?: string;
+      approval_id?: string;
+    } | null;
     const status = body?.status;
     if (
       status !== "pass" &&
@@ -1005,6 +1009,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
     return service.decideGate(id, gateId, status, {
       reason: body?.reason ?? null,
+      // `#166`: the human approval record behind a waiver. The status is read
+      // from the body by this route, but the principal is not: it comes from the
+      // deployment, so a request cannot promote itself to `human`.
+      approval_id: typeof body?.approval_id === "string" ? body.approval_id : null,
     });
   });
 
@@ -1093,7 +1101,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       return reply.code(409).send({ error: { code: error.code, message: error.message } });
     }
     if (error instanceof GateError) {
-      return reply.code(409).send({ error: { code: error.code, message: error.message } });
+      // `#166`: the status names the refusal. A non-human hard-gate decision is
+      // 403 (the caller is not allowed), a waiver missing half its evidence is
+      // 400 (the caller's payload is incomplete), and everything else the gate
+      // engine refuses stays the 409 conflict it was.
+      const status =
+        error.code === "HUMAN_REQUIRED"
+          ? 403
+          : error.code === "APPROVAL_REQUIRED"
+            ? 400
+            : 409;
+      return reply.code(status).send({ error: { code: error.code, message: error.message } });
     }
     const classified = classifyError(error, handlerTimeout);
     if (classified !== null) {

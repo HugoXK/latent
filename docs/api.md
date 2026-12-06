@@ -49,9 +49,10 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 
   | Status | `code` | Named by |
   |---|---|---|
-  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE` | the route or the use case that read the argument |
+  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE`, `APPROVAL_REQUIRED` | the route or the use case that read the argument; the gate engine for a waiver missing its reason or its approval id |
+  | 403 | `HUMAN_REQUIRED` | the gate engine, when a non-human principal tries to pass or waive a gate, and the biosafety admission for a non-human override |
   | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
-  | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `HUMAN_REQUIRED`, `REASON_REQUIRED`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the gate engine, the model budget, the idempotency key |
+  | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the model budget, the idempotency key |
   | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED` | the biosafety verdict, the brief compiler |
 
   `FRAGMENT_IN_USE` is not in this table: only the CLI produces it, on
@@ -296,13 +297,28 @@ There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 POST /v1/ideas/{id}/gates/{gate_id}/decide
 {
   "status": "pass",
-  "reason": "Pilot showed a 6× dynamic range",
-  "evidence": ["clm_01h..."]
+  "reason": "Pilot showed a 6× dynamic range"
 }
 ```
 
-A hard gate cannot be decided by a model. The `decided_by` field is `human` for any
-gate that changes scope, spend or safety.
+```http
+POST /v1/ideas/{id}/gates/{gate_id}/decide
+{
+  "status": "waive",
+  "reason": "Out of scope for this pilot",
+  "approval_id": "evt_01h..."
+}
+```
+
+The principal is not in the body: it is the deployment's, resolved once
+(`LATENT_PRINCIPAL_KIND`), so a request cannot name itself `human` (#166).
+A hard gate can only be passed by a human and any gate can only be waived by a
+human; a non-human principal gets `403 HUMAN_REQUIRED`. A soft gate
+(`hard: false`) may be passed by an agent, recorded with `decided_by: "model"`.
+A waiver needs both a non-empty `reason` and a human `approval_id`; missing
+either is `400 APPROVAL_REQUIRED`. The `gate.decided` event carries
+`principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and
+`reason`; see ADR 0064.
 
 ### Compile a brief
 
@@ -386,7 +402,8 @@ latent interview <idea-id> [--json]         # ask every remaining question in on
 latent answer <idea-id> <variable> <value>  # answer a blocking constraint
 latent constraints <idea-id> [--json]       # state, blocking set, next question
 latent confirm <idea-id> <assumption-id> | --all [--refute]
-latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."]
+latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."] [--approval-id <id>]
+                                            # a waive needs both --reason and --approval-id (#166)
 latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent brief undo <idea-id> [--to <version>]     # appends an earlier version; --to <current> is refused
 latent spec <idea-id> [--format md|json]
@@ -449,7 +466,7 @@ Exit codes:
 | `0` | Success | — |
 | `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
-| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, a brief/spec that does not compile, or a biosafety refusal (#167) | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED` |
+| `3` | Blocked: a hard gate is `fail` or `unknown`, a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, or a biosafety refusal (#167) | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED` |
 | `4` | Auth error — not produced today (planned #164) | — |
 | `5` | Provider or runtime error — not produced today (planned #179) | — |
 
@@ -465,7 +482,8 @@ The code → exit mapping lives in one table in `apps/cli/src/index.ts`
 table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
 `FRAGMENT_IN_USE` and `UNREACHABLE`, exit `2` for `NOT_FOUND`, and exit `3` for
-`BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`.
+`BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `CONSTRAINT_BLOCKED`
+and `SPEC_BLOCKED`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
 `MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`. `INVALID_JSON`,
 `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
@@ -509,7 +527,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent capture <text> --json` | `data: {id, status}` | — |
 | `latent develop <fragment-id> --json` | `data: {id, status, hypotheses, assumptions, questions, blocking, first_question, gates}`, `--bsl <1-4>` sets the team level | — |
 | `latent confirm <idea-id> --all [--refute] --json` | `data: {id, assumptions}` | a human decision; the audit event records it |
-| `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"` | a human decision; `decided_by` is `human` |
+| `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"`, `--approval-id <id>` | a human decision; `decided_by` is `human` for a human principal, and a `waive` without both `--reason` and `--approval-id` is `APPROVAL_REQUIRED`, exit `3` (#166) |
 | `latent ask <idea-id> --json` | `data: {idea_id, ready, blocking, question, priors}`; `priors` is one `QuestionPrior` per vertical question (`id`, `variable`, `sample_count`, `source`, `options[].{value,label,prior,samples}`) | the prior is outcome-backed and global across ideas; an idea without a realised outcome is not evidence, and below five samples it stays uniform (`#28`) |
 | `latent answer <idea-id> <variable> <value> --json` | `data: {idea_id, variable, value, blocking, next_question}` | — |
 | `latent interview <idea-id> --json` | `data: {idea_id, remaining, complete}` after the loop, where `remaining` is the number of questions that can still be asked — `0` when `complete` is `true`, including an interview the loop finished in this run | the prompts and progress lines go to stderr so stdout is one document; an open interview without a TTY is `NEEDS_TTY`, exit `1`, empty stdout |

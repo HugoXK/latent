@@ -1,4 +1,4 @@
-# 0059 — Biosafety is an admission policy, not one check on the develop path
+# 0063 — Biosafety is an admission policy, not one check on the develop path
 
 - Status: proposed (T3; a PASS at the tip and Owner approval are the gate)
 - Date: 2026-12-06

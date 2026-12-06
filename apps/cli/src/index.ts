@@ -122,6 +122,7 @@ type CliCode =
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
   | "HUMAN_REQUIRED"
+  | "APPROVAL_REQUIRED"
   | "FRAGMENT_IN_USE"
   | "NOT_FOUND"
   | "GATE_BLOCKED"
@@ -147,6 +148,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INTERNAL: 1,
   BIOSAFETY_BLOCKED: 3,
   HUMAN_REQUIRED: 3,
+  APPROVAL_REQUIRED: 3,
   FRAGMENT_IN_USE: 1,
   NOT_FOUND: 2,
   GATE_BLOCKED: 3,
@@ -172,7 +174,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   capture: ["kind", "media", "language", "privacy", "source"],
   develop: ["bsl", "preview", "exclude"],
   confirm: ["all", "refute"],
-  decide: ["all", "reason"],
+  decide: ["all", "reason", "approval-id"],
   ask: [],
   answer: [],
   constraints: [],
@@ -251,6 +253,8 @@ const VALUE_FLAGS = new Set([
   // `#194`: an eval window and an edit distance are numbers, not switches.
   "days",
   "diff-size",
+  // `#166`: the approval record behind a gate waiver is an id, not a switch.
+  "approval-id",
   "media",
   "language",
   "privacy",
@@ -657,6 +661,7 @@ Usage:
   latent confirm <idea-id> --all [--refute]   confirm/refute every assumption (human)
   latent decide <idea-id> --all <status>      decide every gate (human)
   latent decide <idea-id> <gate-id> <status>  decide one gate (human)
+                                              a waive also needs --reason and --approval-id
   latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked);
                                                   'brief undo <idea-id> [--to <version>]' appends a stored version
   latent spec <idea-id> [--format md|json]            compile an implementation spec
@@ -972,14 +977,20 @@ async function main(): Promise<number> {
         const gateId = all ? null : positionals[1];
         const rawStatus = positionals[all ? 1 : 2] ?? "";
         const reason = typeof flags.reason === "string" ? flags.reason : null;
+        // `#166`: a waiver carries the id of the human approval that authorised
+        // it. The CLI does not invent one; the same engine refusal the API
+        // answers is what stops a waiver without it.
+        const approvalId =
+          typeof flags["approval-id"] === "string" ? flags["approval-id"] : null;
+        const options = { reason, approval_id: approvalId };
 
         if (!all && !gateId) {
           throw new CliError("latent decide <idea-id> <gate-id> <status>");
         }
 
         const updated = all
-          ? app.decideGates(ideaId, rawStatus, { reason })
-          : [app.decideGate(ideaId, gateId as string, rawStatus, { reason })];
+          ? app.decideGates(ideaId, rawStatus, options)
+          : [app.decideGate(ideaId, gateId as string, rawStatus, options)];
         emit({
           id: ideaId,
           gates: updated.map((g) => ({
@@ -2068,6 +2079,13 @@ function failureOf(error: unknown): Failure {
     return { code: "GATE_BLOCKED", message: `${error.code}: ${error.message}` };
   }
   if (error instanceof GateError) {
+    // `#166`: the CLI names the same code the API answers — a non-human hard-gate
+    // decision is `HUMAN_REQUIRED`, a waiver missing half its evidence is
+    // `APPROVAL_REQUIRED` — so a script can key on one string across both
+    // surfaces instead of parsing `GATE_BLOCKED: CODE:` out of prose.
+    if (error.code === "HUMAN_REQUIRED" || error.code === "APPROVAL_REQUIRED") {
+      return { code: error.code, message: error.message };
+    }
     return { code: "GATE_BLOCKED", message: `${error.code}: ${error.message}` };
   }
   if (error instanceof ApplicationNotFoundError) {

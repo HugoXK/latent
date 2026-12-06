@@ -1,4 +1,4 @@
-# 0057 — Owner scoping is a row-level column, and the store never guesses the owner
+# 0061 — Owner scoping is a row-level column, and the store never guesses the owner
 
 - Status: proposed (T3; a PASS at the tip and Owner approval are the gate)
 - Date: 2026-12-06

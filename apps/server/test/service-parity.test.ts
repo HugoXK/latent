@@ -54,7 +54,12 @@ test("the four gate statuses the CLI accepts are the four the API accepts", asyn
       const res = await app.inject({
         method: "POST",
         url: `/v1/ideas/${idea.id}/gates/${gates[0]!.id}/decide`,
-        payload: { status, reason: status === "waive" ? "out of scope" : undefined },
+        payload: {
+          status,
+          ...(status === "waive"
+            ? { reason: "out of scope", approval_id: "evt_approval0001" }
+            : {}),
+        },
       });
       assert.equal(res.statusCode, 200, `${status} should be accepted`);
       const gate = res.json() as { status: string; decided_by: string };
@@ -84,16 +89,26 @@ test("an unknown gate status is the same code the service raises", async () => {
   }
 });
 
-test("waiving without a reason is refused by the gate engine, not silently stored", async () => {
+test("a waiver missing its evidence is refused by the gate engine, not silently stored", async () => {
   const { app, idea, gates } = await fixture();
   try {
-    const res = await app.inject({
-      method: "POST",
-      url: `/v1/ideas/${idea.id}/gates/${gates[0]!.id}/decide`,
-      payload: { status: "waive" },
-    });
-    assert.equal(res.statusCode, 409);
-    assert.equal((res.json() as { error: { code: string } }).error.code, "REASON_REQUIRED");
+    for (const payload of [
+      { status: "waive" },
+      { status: "waive", reason: "out of scope" },
+      { status: "waive", approval_id: "evt_approval0001" },
+    ]) {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/ideas/${idea.id}/gates/${gates[0]!.id}/decide`,
+        payload,
+      });
+      assert.equal(res.statusCode, 400, JSON.stringify(payload));
+      assert.equal(
+        (res.json() as { error: { code: string } }).error.code,
+        "APPROVAL_REQUIRED",
+        JSON.stringify(payload),
+      );
+    }
   } finally {
     await app.close();
   }

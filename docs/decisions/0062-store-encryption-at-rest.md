@@ -1,4 +1,4 @@
-# 0058 — Envelope encryption at rest, with the key outside the database
+# 0062 — Envelope encryption at rest, with the key outside the database
 
 - Status: proposed (T3; a PASS at the tip and Owner approval are the gate)
 - Date: 2026-12-06

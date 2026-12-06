@@ -20,7 +20,7 @@ within 72 hours.
 
 | Class | Examples | Default handling |
 |---|---|---|
-| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; captured text is encrypted at rest under the store envelope (#168, ADR 0058) |
+| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; captured text is encrypted at rest under the store envelope (#168, ADR 0062) |
 | **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Claim rows are encrypted at rest under the same envelope (#168); runtime log redaction is `planned #205` |
 | **Internal** | Audit events, job metadata, timings, counters | Log redaction is `planned #205`; audit events expire on a 90-day window and `latent audit purge` deletes the events past it |
 | **Public** | Retrieved public sources, compiled briefs the user marks public | Retrieval is not wired into `apps/*` yet, so no source is fetched or snapshotted at runtime; briefs are stored in the local SQLite `briefs` table |
@@ -35,7 +35,7 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
-| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only (`127.0.0.1`, `apps/server/src/index.ts:1180`) |
+| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only (`127.0.0.1`, `apps/server/src/index.ts:1198`) |
 | `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:284` and `packages/adapters/src/index.ts:309`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:177`) |
@@ -50,7 +50,7 @@ above; the diagram is [architecture.md](architecture.md).
 | Fabricated citation | A plausible but unsupported source | Span-level citation verifier; existence check; demote to `unsupported` |
 | Numeric deception | A wrong unit or order of magnitude | Unit normalisation and sanity bounds |
 | Silent spend | Incubator or research jobs | Per-job budget, quota, hard stop, human approval for overage |
-| Gate bypass | A model waives a hard gate | Frozen gate engine; human-only waiver; audit event |
+| Gate bypass | A model waives a hard gate | Frozen gate engine; a non-human principal is refused, a waiver needs a reason and a human approval id, and every decision writes an audit event (#166) |
 | Cross-tenant leak | Shared hosted store | Row-level isolation; per-tenant keys; no shared caches of private content |
 | Secret leak | Logs, errors, telemetry | Redaction; no request bodies; no fragment content in logs by default |
 | Supply chain | A malicious dependency or model | Lockfile, dependency audit, pinned actions, SBOM |
@@ -66,11 +66,11 @@ with a `path:line`, otherwise it names the issue that will land it.
 | Class | Boundary / asset | Observable consequence | Control and status |
 | --- | --- | --- | --- |
 | **S** — Spoofing | the loopback HTTP API has no caller identity | any local process can act as the owner | planned #164; the store now scopes every row to one resolved principal (#165), which is not per-caller authentication |
-| **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:22` `isHard` |
-| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` (the field, `packages/core/src/gates.ts:46`; the `GateDecider` enum, `packages/core/src/types.ts:97`) and writes an audit event (`appendEvent("gate.decided"`, `packages/core/src/application.ts:689-691`) |
+| **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:47` `isHard`; the engine refuses a pass or waiver by a non-human principal (`needsHuman`, `packages/core/src/gates.ts:50`) |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role and the principal: `decided_by` keeps the schema's `rule`/`model`/`human` (`packages/core/src/types.ts:97`), the engine maps the principal kind to it (`deciderOf`, `packages/core/src/gates.ts:75`), and the `gate.decided` event records `principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and `reason` (`packages/core/src/application.ts:704`, ADR 0064) |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
-| **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` `isHard` |
+| **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented: the deployment principal's `kind` decides, never a request field (`needsHuman`, `packages/core/src/gates.ts:50`), and a waiver additionally needs a reason and a human `approval_id` (`APPROVAL_REQUIRED`, `packages/core/src/gates.ts:66`) |
 
 ## T3 coverage
 
@@ -80,16 +80,16 @@ exist in this repository yet, whatever a README says.
 
 | T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
-| auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1180`) and checks no identity |
-| encryption | **I** — Information disclosure | implemented for store payloads: AES-256-GCM under a per-database DEK wrapped by a KEK outside the database (`packages/store/src/crypto.ts`), `ENC_KEY_MISSING` without the key and `DECRYPT_FAILED` on tamper; ADR 0058 records the boundary. Model/provider keys are read from the environment and stored in no table |
-| promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`isHard`, `packages/core/src/gates.ts:22`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
-| frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`. A change needs an ADR and owner approval |
+| auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1198`) and checks no identity |
+| encryption | **I** — Information disclosure | implemented for store payloads: AES-256-GCM under a per-database DEK wrapped by a KEK outside the database (`packages/store/src/crypto.ts`), `ENC_KEY_MISSING` without the key and `DECRYPT_FAILED` on tamper; ADR 0062 records the boundary. Model/provider keys are read from the environment and stored in no table |
+| promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`needsHuman`, `packages/core/src/gates.ts:50`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
+| frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`, and the gate-engine change here is ADR 0064. A change needs an ADR and owner approval |
 
 ## Deployment boundary
 
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
-| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1180`: the server binds `127.0.0.1` and serves one local store |
+| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1198`: the server binds `127.0.0.1` and serves one local store |
 | hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | partial: row-level owner scoping ships in #165, the server resolves one deployment principal from `LATENT_OWNER_ID`, and payload columns are encrypted at rest (#168); caller identity (#164) is not implemented |
 
 ## Abuse cases
@@ -112,7 +112,7 @@ optional and must not be required to use the product.
 
 ### Encryption at rest
 
-**Implemented for store payloads** (#168, ADR 0058). A random 32-byte DEK
+**Implemented for store payloads** (#168, ADR 0062). A random 32-byte DEK
 encrypts `fragments.data`, `ideas.data`, `claims.data`, `events.data` and the
 `idea_versions` body with AES-256-GCM, one nonce per row; the DEK is wrapped by a
 KEK read from `LATENT_STORE_KEK` (base64) or a `0600` `LATENT_STORE_KEK_FILE`.

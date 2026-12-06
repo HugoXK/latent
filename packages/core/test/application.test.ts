@@ -315,17 +315,24 @@ test("decideGates with --all decides every gate and forwards the reason", async 
   const { app } = service();
   const fragment = app.capture("a soil biosensor for arsenic");
   const { idea } = await app.develop(fragment.id);
-  const decided = app.decideGates(idea.id, "waive", { reason: "out of scope" });
+  const decided = app.decideGates(idea.id, "waive", {
+    reason: "out of scope",
+    approval_id: "evt_approval0001",
+  });
   assert.ok(decided.length > 0);
   assert.ok(decided.every((g) => g.status === "waived"));
   assert.ok(decided.every((g) => g.reason === "out of scope"));
 });
 
-test("decideGates --all waive without a reason is refused, as one gate is", async () => {
+test("decideGates --all waive without evidence is refused, as one gate is", async () => {
   const { app } = service();
   const fragment = app.capture("a soil biosensor for arsenic");
   const { idea } = await app.develop(fragment.id);
-  assert.throws(() => app.decideGates(idea.id, "waive"), /needs a reason/);
+  assert.throws(() => app.decideGates(idea.id, "waive"), /needs a non-empty reason/);
+  assert.throws(
+    () => app.decideGates(idea.id, "waive", { reason: "out of scope" }),
+    /needs a non-empty reason/,
+  );
 });
 
 test("the brief cannot compile while a blocking question is open", async () => {

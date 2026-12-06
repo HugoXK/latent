@@ -304,17 +304,38 @@ export const REJECTIONS: Readonly<
 > = {
   "hard-gate-human": {
     core: async () => {
+      const model = {
+        id: "model_invariant1",
+        kind: "agent" as const,
+        ownerId: "local",
+      };
+      const human = {
+        id: "human_invariant1",
+        kind: "human" as const,
+        ownerId: "local",
+      };
       assert.throws(
-        () => decideGate(gate(), "pass", "model"),
+        () => decideGate(gate(), "pass", { principal: model }),
         (error: unknown) =>
           error instanceof GateError && error.code === "HUMAN_REQUIRED",
       );
       assert.throws(
-        () => decideGate(gate(), "waived", "model", "the model says so"),
+        () =>
+          decideGate(gate(), "waived", { principal: model }, "the model says so"),
         (error: unknown) =>
           error instanceof GateError && error.code === "HUMAN_REQUIRED",
       );
-      assert.equal(decideGate(gate(), "pass", "human").decided_by, "human");
+      assert.throws(
+        () =>
+          decideGate(gate(), "waived", { principal: human }, "accepted risk"),
+        (error: unknown) =>
+          error instanceof GateError && error.code === "APPROVAL_REQUIRED",
+        "a waiver without the human approval record is refused",
+      );
+      assert.equal(
+        decideGate(gate(), "pass", { principal: human }).decided_by,
+        "human",
+      );
     },
 
     server: async () => {
@@ -799,12 +820,17 @@ const LEGAL_STATUS = new Set<string>(["pass", "fail", "unknown", "waived"]);
 async function fuzzCore(item: FuzzCase): Promise<void> {
   const status = item.kind === "status" ? String(item.text) : "pass";
   const decider = item.kind === "concurrent" ? "model" : "human";
+  const principal = {
+    id: `${decider}_fuzz1`,
+    kind: decider === "human" ? ("human" as const) : ("agent" as const),
+    ownerId: "local",
+  };
   let decided: Gate | null = null;
   try {
     decided = decideGate(
       gate(),
       status as Gate["status"],
-      decider as Gate["decided_by"],
+      { principal },
     );
   } catch (error) {
     if (status === "pass" && decider !== "human") return;

@@ -285,7 +285,12 @@ export class LatentClient {
   decideGate(
     id: string,
     gateId: string,
-    input: { status: "pass" | "fail" | "unknown" | "waive"; reason?: string | null },
+    input: {
+      status: "pass" | "fail" | "unknown" | "waive";
+      reason?: string | null;
+      /** `#166`: the human approval record behind a waiver. */
+      approval_id?: string | null;
+    },
   ): Promise<Gate> {
     return this.#request<Gate>(
       "POST",

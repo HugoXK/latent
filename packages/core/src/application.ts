@@ -18,7 +18,7 @@ import type { ConstraintState, QuestionDefinition } from "./constraints.js";
 import { develop as developIdea } from "./develop.js";
 import { verifyEvidence } from "./evidence.js";
 import { validateLedger } from "./ledger.js";
-import { decideGate as applyGateDecision } from "./gates.js";
+import { decideGate as applyGateDecision, deciderOf } from "./gates.js";
 import { newId } from "./ids.js";
 import { developEdges } from "./memory.js";
 import { observationsFromOutcomes, questionPriors } from "./priors.js";
@@ -191,6 +191,18 @@ export interface DecideAssumptionsOptions extends DecideAssumptionOptions {
 
 export interface DecideGateOptions {
   reason?: string | null;
+  /**
+   * `#166`: the human approval record that authorises a waiver. The gate engine
+   * refuses a waiver without one; the API reads it from `approval_id` and the CLI
+   * from `--approval-id`.
+   */
+  approval_id?: string | null;
+  /**
+   * `#166`: decide as this principal instead of the application's. Production
+   * callers leave it unset — the deployment principal decides — and a test uses
+   * it to become an agent without rebuilding the process environment.
+   */
+  principal?: Pick<Principal, "id" | "kind">;
 }
 
 export interface ConstraintAnswerView {
@@ -670,10 +682,12 @@ export function createApplication(options: ApplicationOptions): Application {
       const gates = store.listGates(idea.id, principal.ownerId);
       const gate = gates.find((g) => g.id === gateId);
       if (!gate) throw new ApplicationNotFoundError("gate", gateId);
+      const actor = decideOptions.principal ?? principal;
+      const approvalId = decideOptions.approval_id ?? null;
       const decided = applyGateDecision(
         gate,
         parseGateStatus(status),
-        "human",
+        { principal: actor, approval_id: approvalId },
         decideOptions.reason ?? null,
         now(),
       );
@@ -686,7 +700,11 @@ export function createApplication(options: ApplicationOptions): Application {
         const data = {
           gate_id: gateId,
           status: decided.status,
-          decided_by: "human",
+          decided_by: decided.decided_by,
+          principal_id: actor.id,
+          principal_kind: actor.kind,
+          approval_id: approvalId,
+          reason: decided.reason ?? null,
         };
         const eventId = store.appendEvent("gate.decided", idea.id, principal.ownerId, data, at);
         store.enqueueOutbox?.(eventId, "gate.decided", idea.id, data, at);
@@ -702,10 +720,13 @@ export function createApplication(options: ApplicationOptions): Application {
       const idea = requireIdea(ideaId);
       const decidedStatus = parseGateStatus(status);
       const reason = decideOptions.reason ?? null;
+      const actor = decideOptions.principal ?? principal;
+      const approvalId = decideOptions.approval_id ?? null;
+      const evidence = { principal: actor, approval_id: approvalId };
       const gates = store
         .listGates(idea.id, principal.ownerId)
         .map((gate) =>
-          applyGateDecision(gate, decidedStatus, "human", reason, now()),
+          applyGateDecision(gate, decidedStatus, evidence, reason, now()),
         );
       // The bulk sibling of `decideGate` writes the same gate rows and appends
       // the same event type, so it takes the same transaction and enqueues the
@@ -717,8 +738,11 @@ export function createApplication(options: ApplicationOptions): Application {
         const data = {
           all: true,
           status: decidedStatus,
-          decided_by: "human",
-          ...(reason === null ? {} : { reason }),
+          decided_by: deciderOf(actor.kind),
+          principal_id: actor.id,
+          principal_kind: actor.kind,
+          approval_id: approvalId,
+          reason,
         };
         const eventId = store.appendEvent("gate.decided", idea.id, principal.ownerId, data, at);
         store.enqueueOutbox?.(eventId, "gate.decided", idea.id, data, at);
