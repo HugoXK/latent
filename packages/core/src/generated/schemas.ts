@@ -289,6 +289,8 @@ export interface ReplayCaseMetadata {
   created_at: string;
   owner: string;
   license?: string | null;
+  url?: string;
+  source_grade?: "registry" | "team-wiki" | "publication";
 }
 export interface ReplayCaseOutcome {
   hidden: true;
