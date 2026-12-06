@@ -36,16 +36,23 @@ nothing about calibration.
 
 ### Where the twenty cases come from
 
-Sixteen of the twenty are registry **part** records, not team projects. Each was
-built from a record read through `api.registry.igem.org/v1/parts` and cites the
-human-readable page on `registry.igem.org/part/<slug>`; `source_grade` is
-`registry`, the hidden seed is the record's own title, `temporal_cutoff` is its
-creation date, `owner` is the registry, and `village` is `"unstated"` because a
-part record names no village. Each case's `outcome.notes` states which sentence
-came from the record and that the incompleteness is authored rather than
-recovered. `packages/core/test/replay-corpus.test.ts` asserts the count, the
-unique URL and the allow-listed host, so a case cannot cite a page outside
-`igem.org`, `parts.igem.org` or `registry.igem.org`.
+Sixteen of the twenty are built from registry **part** records, not team
+projects. Each was read through `api.registry.igem.org/v1/parts` and cites the
+human-readable page on `registry.igem.org/part/<slug>` in `metadata.url`, with
+`source_grade: "registry"`. The hidden seed is the record's own title;
+`temporal_cutoff` is that season's boundary (`2009-12-31` for the 2009 case),
+not the record's creation date.
+
+Three fields are easy to misread, so: `owner` is `dev-lead`, the seat that
+authored the case — the registry appears in `url` and `source_grade`, not in
+`owner`. `license` is `null` because the registry publishes no per-part licence.
+`village` is `"unstated"` because a part record names no village. And
+`outcome.notes` is one byte-identical paragraph across the sixteen: it says the
+case was built from the record named in `metadata.url`, that the fragment
+paraphrases the record's subject and authors the incompleteness, and that no
+panel judged it — it does not name a sentence. The per-case sentence is in
+`fragment.content` (for example *"A device for arsenic in water: the registry
+files the device in 2009, not its readout."*), and it is authored.
 
 What that bounds: a part is a documented device with a date, a role and a usage
 count, and no iGEM judge ever scored it. Agreement on these sixteen therefore
