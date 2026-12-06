@@ -52,6 +52,22 @@ the actor of a decision — so it carries a local shape rather than waiting.
    favour of the import. Recording this here is the point of the ADR: the choice is
    a deliberate bridge with an expiry condition, not an oversight.
 
+## Frozen paths
+
+This change adds a review surface for proposals; it does not touch the ledger,
+the verifiers, the gate engine or the promotion rule. A suggestion is advisory:
+accepting one changes a row in `suggestions` and writes an audit event, and
+`compileBrief` still reads the idea's own claims and gates. The frozen paths are
+therefore unchanged.
+
+It is not a frozen path (ledger, verifier, gate engine, promotion rule), so
+owner approval beyond the ADR review is not required.
+
+Wiring a suggestion into the promotion rule would be a different decision: it
+would change a frozen path and require the owner approval that path names. This
+ADR does not authorize that, which is why "accept" here means "a human agreed to
+this proposal", not "this proposal now counts as evidence".
+
 ## Consequences
 
 - `403` appears in the OpenAPI contract for the first time, on the suggestion

@@ -416,6 +416,13 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // it and persists what it decided. Each audit event is written through the
   // store, so "who accepted this" is answerable from `events` alone.
   const suggestions = new SuggestionBook({
+    // The book is in memory; rehydrate it from the table so a restart keeps the
+    // list and `decide` still finds the row (#447 finding 1).
+    initial: store.listSuggestions().map(({ edit_diff, ...row }) => ({
+      ...row,
+      status: row.status as Suggestion["status"],
+      ...(edit_diff ? { edit_diff: edit_diff as NonNullable<Suggestion["edit_diff"]> } : {}),
+    })),
     appendEvent: (event) => {
       store.appendEvent(
         event.type,

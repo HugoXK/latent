@@ -140,3 +140,33 @@ test("a missing idea is a 404, and an unknown principal kind is refused", () => 
     (error: unknown) => error instanceof Error,
   );
 });
+
+test("revive returns to every status an idea can be parked from (#203 finding 2)", () => {
+  for (const status of ["developed", "incubating", "verifying", "viable"] as const) {
+    const { store, app } = setup(status);
+    app.parkIdea("idea_outcome1", { reason: `pause ${status}`, principal: HUMAN });
+    assert.equal(store.getIdea("idea_outcome1")?.status, "parked");
+    app.reviveIdea("idea_outcome1", { principal: HUMAN });
+    assert.equal(
+      store.getIdea("idea_outcome1")?.status,
+      status,
+      `parked from ${status} revives back to it`,
+    );
+    store.close();
+  }
+});
+
+test("parking schedules 30 and 90 day follow-ups (#203 finding 5)", () => {
+  const { store, app } = setup("developed");
+  app.parkIdea("idea_outcome1", { reason: "no budget this quarter", principal: HUMAN });
+  const at = (days: number): Date =>
+    new Date(new Date(NOW).getTime() + days * 24 * 60 * 60 * 1000);
+  assert.equal(store.dueFollowUps(at(29)).length, 0, "nothing is due before day 30");
+  const day30 = store.dueFollowUps(at(30));
+  assert.equal(day30.length, 1);
+  assert.match(day30[0]?.note ?? "", /30/);
+  assert.equal(day30[0]?.idea_id, "idea_outcome1");
+  const day90 = store.dueFollowUps(at(90));
+  assert.equal(day90.length, 2);
+  assert.match(day90[1]?.note ?? "", /90/);
+});

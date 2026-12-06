@@ -102,6 +102,12 @@ export interface SuggestionBookOptions {
   now?: () => Date;
   /** Injected for deterministic ids in tests; defaults to `newId("sug")`. */
   idFactory?: () => string;
+  /**
+   * Rows already in the store. The book is in memory, so a server that builds a
+   * fresh one on restart must hand the persisted rows back or it answers an
+   * empty list and `404` on decide (#447 finding 1).
+   */
+  initial?: readonly Suggestion[];
 }
 
 /**
@@ -120,6 +126,9 @@ export class SuggestionBook {
     this.#appendEvent = options.appendEvent;
     this.#now = options.now ?? (() => new Date());
     this.#idFactory = options.idFactory ?? (() => newId("sug"));
+    for (const suggestion of options.initial ?? []) {
+      this.#suggestions.set(suggestion.id, structuredClone(suggestion));
+    }
   }
 
   #at(): string {

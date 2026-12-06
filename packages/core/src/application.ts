@@ -82,6 +82,18 @@ export interface ApplicationStore {
    * SQLite write lock for the length of the network call (#159).
    */
   transaction<T>(fn: () => T & (T extends PromiseLike<unknown> ? never : T)): T;
+  /**
+   * Optional: record a follow-up that is due later. A park or a kill schedules
+   * one at 30 and one at 90 days through this, so `dueFollowUps(now)` has rows
+   * the user did not have to type (#203 AC3).
+   */
+  recordFollowUp?(input: {
+    id: string;
+    idea_id: string;
+    due_at: string;
+    note: string;
+    at?: Date;
+  }): unknown;
   /** Optional: record the event for delivery in the same transaction. */
   enqueueOutbox?(
     eventId: string,
@@ -453,8 +465,30 @@ export function createApplication(options: ApplicationOptions): Application {
         },
         at,
       );
+      // AC3: the follow-up exists because the idea left the pipeline, not
+      // because someone remembered to type `latent followup add`. Both rows are
+      // written in the same transaction as the state move.
+      scheduleFollowUps(next, to, at);
     });
     return next;
+  }
+
+  /**
+   * The 30/90-day follow-ups for a parked or killed idea. Ids include the move's
+   * timestamp, so parking the same idea twice in two quarters keeps both pairs.
+   */
+  function scheduleFollowUps(idea: Idea, outcome: IdeaStatus, at: string): void {
+    if (!store.recordFollowUp) return;
+    const base = new Date(at);
+    for (const days of [30, 90] as const) {
+      store.recordFollowUp({
+        id: `fu_${idea.id}_${days}_${base.getTime()}`,
+        idea_id: idea.id,
+        due_at: new Date(base.getTime() + days * 24 * 60 * 60 * 1000).toISOString(),
+        note: `${outcome}: revisit in ${days} days`,
+        at: base,
+      });
+    }
   }
 
   function requireIdea(ideaId: string): Idea {

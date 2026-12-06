@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildServer } from "../src/index.js";
 import { Store } from "@latent/store";
 
@@ -150,5 +153,42 @@ test("a malformed principal is a 400, not a 500", async () => {
   } finally {
     await app.close();
     store.close();
+  }
+});
+
+test("suggestions survive a server restart over one database file (#447 finding 1)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-suggestions-"));
+  const path = join(dir, "store.sqlite");
+  const first = new Store(path);
+  const app1 = buildServer({ store: first });
+  const suggestion = await propose(app1);
+  await app1.close();
+  first.close();
+
+  const second = new Store(path);
+  const app2 = buildServer({ store: second });
+  try {
+    const list = await app2.inject({
+      method: "GET",
+      url: "/v1/ideas/idea_arsenic/suggestions",
+    });
+    assert.equal(list.statusCode, 200);
+    assert.deepEqual(
+      (list.json() as { suggestions: { id: string }[] }).suggestions.map((row) => row.id),
+      [suggestion.id],
+      "the restart reads the row the first process wrote",
+    );
+
+    const decided = await app2.inject({
+      method: "POST",
+      url: `/v1/suggestions/${suggestion.id}/decide`,
+      payload: { decision: "accepted", principal: HUMAN },
+    });
+    assert.equal(decided.statusCode, 200);
+    assert.equal(second.getSuggestion(suggestion.id)?.status, "accepted");
+  } finally {
+    await app2.close();
+    second.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

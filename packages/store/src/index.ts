@@ -2304,7 +2304,7 @@ function rowToJob(row: JobRow): Job {
   };
 }
 
-/** One row of the `suggestions` table (#201). */
+/** One row of the `idea_followups` table (#203 AC3). */
 export interface FollowUpRecord {
   id: string;
   idea_id: string;
