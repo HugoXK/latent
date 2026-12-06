@@ -18,6 +18,7 @@ import {
   createApplication,
   observationsFromOutcomes,
   questionPriors,
+  spanHash,
 } from "@latent/core";
 import type {
   ConstraintState,
@@ -948,7 +949,50 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return brief;
   });
 
+  // #360: the audit view is a read surface, not a new write path. The idea view
+  // supplies the 404 rule; transitions are the event log verbatim (`data` is
+  // never summarised, so every recorded reason stays visible) and each source's
+  // span hash is derived here — the claim schema stores no such field.
+  app.get("/v1/ideas/:id/audit", async (req) => {
+    const { id } = req.params as { id: string };
+    service.getIdeaView(id);
+    const transitions = store.listEvents(id).map((event) => ({
+      id: event.id,
+      at: event.at,
+      type: event.type,
+      data: event.data,
+    }));
+    const claims = store.listClaims(id).map((claim) => ({
+      id: claim.id,
+      status: claim.status,
+      verifier: claim.verifier ?? null,
+      verified_at: claim.verified_at ?? null,
+      sources: (claim.sources ?? []).map((source) => ({
+        kind: source.kind,
+        url: source.url,
+        span_sha256:
+          typeof source.span === "string" && source.span.length > 0
+            ? spanHash(source.span)
+            : null,
+      })),
+    }));
+    return { idea_id: id, transitions, claims };
+  });
+
   app.setErrorHandler((error, _req, reply) => {
+    if (error instanceof DiversityError) {
+      // #444 F2: both brief-compile paths answer the same named refusal. An idea
+      // stored before the gate existed is legal old data, but its brief cannot
+      // be compiled; the row is not rewritten, so editing the variants (or one
+      // compile with LATENT_DIVERSITY_FLOOR=0) is the recovery.
+      return reply.code(422).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          details: { score: error.score, floor: error.floor },
+        },
+      });
+    }
     if (error instanceof BriefValidationError) {
       return reply.code(422).send({
         error: {

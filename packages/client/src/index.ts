@@ -45,6 +45,35 @@ export interface ListResponse<T> {
   next_cursor: string | null;
 }
 
+/** One event-log row, as the audit view returns it (#360). */
+export interface AuditTransition {
+  id: string;
+  at: string;
+  type: string;
+  data: unknown;
+}
+
+/** A claim's source in the audit view: the span hash is derived at read time. */
+export interface AuditSource {
+  kind: string;
+  url: string;
+  span_sha256: string | null;
+}
+
+export interface AuditClaim {
+  id: string;
+  status: string;
+  verifier: string | null;
+  verified_at: string | null;
+  sources: AuditSource[];
+}
+
+export interface AuditView {
+  idea_id: string;
+  transitions: AuditTransition[];
+  claims: AuditClaim[];
+}
+
 export interface DevelopResponse {
   idea: Idea;
   claims: Claim[];
@@ -163,6 +192,7 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "decideGate", method: "post", path: "/v1/ideas/{id}/gates/{gateId}/decide" },
   { operationId: "compileBrief", method: "post", path: "/v1/ideas/{id}/brief" },
   { operationId: "getBrief", method: "get", path: "/v1/ideas/{id}/brief" },
+  { operationId: "getIdeaAudit", method: "get", path: "/v1/ideas/{id}/audit" },
   { operationId: "searchRetrieval", method: "post", path: "/v1/retrieval/search" },
   // #262: the four operations `#134` trimmed and the tree can now serve.
   { operationId: "listPriors", method: "get", path: "/v1/priors" },
@@ -323,6 +353,13 @@ export class LatentClient {
     return this.#request<Brief>(
       "GET",
       `/v1/ideas/${encodeURIComponent(id)}/brief`,
+    );
+  }
+
+  getIdeaAudit(id: string): Promise<AuditView> {
+    return this.#request<AuditView>(
+      "GET",
+      `/v1/ideas/${encodeURIComponent(id)}/audit`,
     );
   }
 
