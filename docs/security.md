@@ -38,8 +38,8 @@ above; the diagram is [architecture.md](architecture.md).
 | `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback only (`127.0.0.1`, `apps/server/src/index.ts:1081`) |
 | `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:284` and `packages/adapters/src/index.ts:309`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
-| `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:177`) |
-| `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered (`status: "unsupported"`, `packages/core/src/verifier.ts:504`) |
+| `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:200`) |
+| `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered (`status: "unsupported"`, `packages/core/src/verifier.ts:527`) |
 
 ## Threat model
 
@@ -72,6 +72,10 @@ with a `path:line`, otherwise it names the issue that will land it.
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` `isHard` |
 
+Suggestion decisions record the same `principal_kind`/`principal_id`, stated by the
+caller and unverified until `#166`. The **S** row covers that spoofing exposure;
+this row does not claim identity.
+
 ## T3 coverage
 
 The four T3 classes in AGENTS.md, each mapped to the STRIDE row it protects and to
@@ -98,7 +102,7 @@ exist in this repository yet, whatever a README says.
 | --- | --- | --- |
 | prompt injection through retrieved content | the retrieval path is not wired yet: `packages/retrieval` is a library with no consumer under `apps/*`, so no retrieved text reaches a prompt today; the adapter JSON-encodes any text it is given and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
 | cross-tenant read | there is no tenant column and no caller identity, so there is nothing to scope today | the loopback bind is the only boundary; isolation is `planned #165` and caller identity `#164` |
-| fake citation | span-level citation verifier (`assessSpan`, `packages/core/src/verifier.ts:177`) | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
+| fake citation | span-level citation verifier (`assessSpan`, `packages/core/src/verifier.ts:200`) | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
 | dual-use science direction | biosafety classifier on the shared reconstruction path: `checkBiosafety(` `packages/core/src/biosafety.ts:258`, called from `packages/core/src/develop.ts:55` | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `1`), with a content-free `biosafety.refused` event |
 | callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`Authorization`, `packages/adapters/src/http-runtime.ts:222`; `idempotencyHeader`, `packages/adapters/src/http-runtime.ts:269`) | there is no inbound callback route yet: a signed callback with a nonce and key rotation is `planned #183`, so a replayed callback has no endpoint to reach |
 

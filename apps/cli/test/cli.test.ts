@@ -652,6 +652,26 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     dataOf(replay.stdout, "eval replay");
     pinEnvelope("eval replay");
 
+    // #192a: `eval report` is the suite read as a rate with an interval. It
+    // takes a directory, so the probe is the shipped suite, and the interval is
+    // asserted rather than the percentage: a rate without its interval is the
+    // thing the card exists to stop printing.
+    const report = run(["eval", "report", "--suite", "data/replay/fixtures/valid", "--json"]);
+    assert.equal(report.status, 0, report.stderr);
+    const reportData = dataOf<{
+      cases: number;
+      agreement: number;
+      wilson: { point: number; low: number; high: number };
+      disagreements: unknown[];
+    }>(report.stdout, "eval report");
+    assert.equal(reportData.cases, 20);
+    assert.equal(reportData.agreement, 1);
+    assert.equal(reportData.wilson.point, 1);
+    assert.ok(reportData.wilson.low < 1);
+    assert.equal(reportData.wilson.high, 1);
+    assert.equal(reportData.disagreements.length, 0);
+    pinEnvelope("eval report");
+
     // #414: `eval calibration` shipped with a flag key, a working command and
     // no advertised surface — no help line, no docs row, no pin, and `pnpm
     // check` green, because both list checks compared lists it was absent from.
