@@ -113,6 +113,25 @@ the answer is **yes, with reasons**, not silence:
   returns and every T3 blocks again, which is the current state, so a revert cannot
   make the repository worse than it is today.
 
+## Risk and rollback
+
+The risk is that one seat is read as "no review is needed": a later pull request could
+lower the bar again on the strength of this decision. The mitigation is structural — the
+key only lowers a count, the policy must still name the login, and the checker refuses a
+policy that asks for more seats than it names logins.
+
+Rollback is one revert of `t3Seats` (and `seatLogins`) in `.github/agent/review-policy.json`:
+with the key absent the §11.16 floor of two returns and every T3 blocks again. That is
+today's state, so a revert cannot leave the repository worse than it already is — it
+restores the deadlock, it does not create a new hole.
+
+## Reconsider when
+
+Reopen this decision when a **second admitted reviewer login exists** — not on a date
+and not after an incident count. At that point `t3Seats` may go to 2 in the same write
+that adds both logins to `seatLogins`, and this ADR is superseded by the one recording
+that change.
+
 ## Evidence
 
 - `check-verdict.sh` floor path and refusal: `/home/xuke/work/teams/bin/check-verdict.sh:86-105`.
