@@ -1,4 +1,4 @@
-# 0062 — A replay case names the public page it came from
+# 0067 — A replay case names the public page it came from
 
 - Status: proposed (additive; `#192`'s corpus is not written yet)
 - Date: 2026-12-06
