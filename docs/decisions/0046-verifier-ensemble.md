@@ -6,9 +6,9 @@
 - Context issue: #182
 - Approvals cited, and what each covers: comment `7398465005` approves the **issue spec only** — it binds the issue-body digest `b7e0e26f…`, not a commit sha; comment `7409912040` is the **"buildable now"** ruling that let the card start. Neither approves this ADR, and neither approves an implementation head.
 - Frozen path: **yes** — `packages/core/src/verifier.ts` (verifiers).
-- Revision: 4 — re-reads all thirteen citations at `4d25ba9` and stops denying the encoding and the cap the code now has; revision 3 had addressed review `6189728748` on head `190f47c` (D1 and D2 gave one input two verdicts, two statements about the claim schema and the store were false, and the header claimed an approval that does not exist).
+- Revision: 4 — re-reads all nineteen citations at `4d25ba9` and stops denying the encoding and the cap the code now has; revision 3 had addressed review `6189728748` on head `190f47c` (D1 and D2 gave one input two verdicts, two statements about the claim schema and the store were false, and the header claimed an approval that does not exist).
 
-Every `file:line` below was first read at `0e209fc`, re-read at `5e592a9`, and re-read again at `4d25ba9` for revision 4; only docs changed between `0e209fc` and `4d25ba9`, so a wrong number is mine and not a moved file.
+Every `file:line` below was first read at `0e209fc`, re-read at `5e592a9`, and re-read again at `4d25ba9` for revision 4. `0e209fc`…`4d25ba9` is **69 commits and 300 files**, not a docs-only range, so a citation can be stale either because I misread it or because the code moved under it; each number below is the one the file carried at `4d25ba9`, and the checker is what says whether it still holds.
 
 ## Context
 
