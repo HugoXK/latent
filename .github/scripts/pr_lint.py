@@ -23,9 +23,23 @@ PR = os.environ.get("PR", "")
 SKIP_AUTHORS = {"dependabot[bot]", "github-actions[bot]"}
 LINK_RE = re.compile(r"(?im)^\s*(?:Fixes|Part of|Refs)\s+#\d+\b")
 NO_ISSUE_RE = re.compile(r"(?im)^\s*(?:No-issue|Investigates)\s*:")
-TIER_RE = re.compile(r"(?m)^\s*-\s*\[[xX]\]\s*T[0-3]\b")
+TIER_RE = re.compile(r"(?m)^\s*-\s*\[[xX]\]\s*(T[0-3])\b")
+ADR_LINE_RE = re.compile(
+    r"(?im)^\s*-\s*ADR:\s*(docs/decisions/\d{4}-[A-Za-z0-9._-]+\.md)\s*$"
+)
+OWNER_APPROVAL_RE = re.compile(
+    r"(?im)^\s*-\s*Owner approval:\s*(\d+)\s+at\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\s*$"
+)
 CODE_PREFIXES = ("packages/", "apps/", "data/schemas/")
 CHANGELOG_RE = re.compile(r"^changelog\.d/[^/]+\.(added|changed|deprecated|removed|fixed|security)\.md$")
+
+
+class NotFound(RuntimeError):
+    """The API answered 404; the object is absent, which is an answer.
+
+    Every other HTTP status is a failure of the check, not a verdict, and is left
+    to propagate so a rate limit cannot read as a missing ADR.
+    """
 
 
 def api(path: str) -> Any:
@@ -45,7 +59,10 @@ def api(path: str) -> Any:
             return json.loads(response.read().decode())
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors="replace")[:300]
-        raise RuntimeError(f"GitHub API {exc.code} {path}: {body}") from exc
+        message = f"GitHub API {exc.code} {path}: {body}"
+        if exc.code == 404:
+            raise NotFound(message) from exc
+        raise RuntimeError(message) from exc
 
 
 def all_files(number: int, expected: int) -> list[dict[str, Any]]:
@@ -58,6 +75,20 @@ def all_files(number: int, expected: int) -> list[dict[str, Any]]:
         files.extend(batch)
         page += 1
     return files
+
+
+def exists_on_base(path: str, base: str) -> bool:
+    """True when the file exists at the pull request's base commit.
+
+    The ADR may be added by this pull request or already exist on the base; a
+    path in neither is a dangling reference, which is the case A1 rejects. A 404
+    is an answer, not an error, so only the request failure is caught.
+    """
+    try:
+        api(f"/contents/{path}?ref={base}")
+        return True
+    except NotFound:
+        return False
 
 
 def main() -> None:
@@ -78,7 +109,9 @@ def main() -> None:
         errors.append(
             'add "Fixes #N", "Part of #N", "Refs #N", "No-issue:" or "Investigates:"'
         )
-    if not TIER_RE.search(body):
+    tiers = TIER_RE.findall(body)
+    tier_match = tiers[0] if tiers else None
+    if len(set(tiers)) != 1:
         errors.append("check exactly one risk tier (T0–T3)")
     if "Ran:" not in body or "Not run:" not in body:
         errors.append("include the evidence block with both 'Ran:' and 'Not run:'")
@@ -98,6 +131,23 @@ def main() -> None:
         errors.append(
             "a code or schema change needs a changelog.d fragment or 'Changelog-not-needed:'"
         )
+
+    tier = tier_match if len(set(tiers)) == 1 else None
+    adr_match = ADR_LINE_RE.search(body)
+    if tier in ("T2", "T3"):
+        if adr_match is None:
+            errors.append("a T2 or T3 pull request needs an ADR line")
+        else:
+            adr_path = adr_match.group(1)
+            in_pull = any(file.get("filename") == adr_path for file in files)
+            if not in_pull and not exists_on_base(
+                adr_path, str(pull.get("base", {}).get("sha", ""))
+            ):
+                errors.append(
+                    "the ADR file is not on the base branch and not in this pull request"
+                )
+    if tier == "T3" and OWNER_APPROVAL_RE.search(body) is None:
+        errors.append("a T3 pull request needs an owner approval line")
 
     if errors:
         print("pr-lint: FAIL")
