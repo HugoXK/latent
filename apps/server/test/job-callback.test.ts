@@ -182,3 +182,43 @@ test("a key id this server does not know is refused", async () => {
     store.close();
   }
 });
+
+test("a client that floods the route is refused and the window reopens", async () => {
+  let clock = 1_000_000;
+  const store = new Store(":memory:");
+  const app = buildServer({
+    store,
+    callbackSecret: SECRET,
+    callbackRateLimit: { max: 2, windowMs: 1_000, now: () => clock },
+  });
+  try {
+    const job = makeJob(store);
+    const body = JSON.stringify({ job_id: job.id, status: "done" });
+    const bad = (nonce: string) => ({
+      ...signedHeaders({ jobId: job.id, nonce, body }),
+      // The wrong secret: refused, but only after the budget check, which is the
+      // point -- a flood must not buy HMAC work.
+      "x-latent-signature": "00".repeat(32),
+    });
+
+    assert.equal((await app.inject({ method: "POST", url: "/v1/jobs/callback", headers: bad("n-1"), payload: body })).statusCode, 401);
+    assert.equal((await app.inject({ method: "POST", url: "/v1/jobs/callback", headers: bad("n-2"), payload: body })).statusCode, 401);
+    const blocked = await app.inject({ method: "POST", url: "/v1/jobs/callback", headers: bad("n-3"), payload: body });
+    assert.equal(blocked.statusCode, 429, blocked.body);
+    assert.match(blocked.body, /CALLBACK_RATE_LIMITED/);
+    assert.ok(blocked.headers["retry-after"], "a 429 must say when to come back");
+
+    clock += 1_001;
+    const ok = await app.inject({
+      method: "POST",
+      url: "/v1/jobs/callback",
+      headers: signedHeaders({ jobId: job.id, nonce: "n-4", body }),
+      payload: body,
+    });
+    assert.equal(ok.statusCode, 200, ok.body);
+    assert.equal(store.getJob(job.id)?.status, "done");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});

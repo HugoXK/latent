@@ -59,6 +59,14 @@ export interface ServerOptions {
    */
   callbackKeyIds?: readonly string[];
   /**
+   * `#183`: the callback route is reachable without credentials, so it is also
+   * the cheapest place to make the server do HMAC work. CodeQL flagged the first
+   * version (`js/missing-rate-limiting`, high) and it was right: the window is
+   * per client, the counter is bounded, and `now` is injectable so the test can
+   * advance a clock instead of sleeping.
+   */
+  callbackRateLimit?: { max: number; windowMs: number; now?: () => number };
+  /**
    * Test seam for the socket ceilings. The shipped values are the defaults in
    * `buildServer`; a test that wants to see the 408 does not need to wait ten
    * seconds for it, but the defaults stay pinned by their own assertion.
@@ -1048,6 +1056,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     scope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_req, body, done) => {
       done(null, body);
     });
+    // `#183`: one fixed-window counter per client, owned by this server instance
+    // rather than the module, so a second instance (a test, a second listener)
+    // starts with a fresh window instead of inheriting a spent budget.
+    const callbackBuckets = new Map<string, { count: number; resetAt: number }>();
+
     scope.post("/v1/jobs/callback", { bodyLimit: 65_536 }, async (req, reply) => {
       if (!callbackSecret) {
         return reply.code(503).send({
@@ -1075,6 +1088,34 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           },
         });
       }
+      const limit = options.callbackRateLimit ?? { max: 30, windowMs: 60_000 };
+      const nowMs = (limit.now ?? Date.now)();
+      const client = req.ip;
+      const bucket = callbackBuckets.get(client) ?? { count: 0, resetAt: nowMs + limit.windowMs };
+      if (nowMs >= bucket.resetAt) {
+        bucket.count = 0;
+        bucket.resetAt = nowMs + limit.windowMs;
+      }
+      if (bucket.count >= limit.max) {
+        callbackBuckets.set(client, bucket);
+        const retryAfter = Math.max(0, Math.ceil((bucket.resetAt - nowMs) / 1000));
+        reply.header("retry-after", String(retryAfter));
+        return reply.code(429).send({
+          error: {
+            code: "CALLBACK_RATE_LIMITED",
+            message: `${limit.max} callbacks per ${limit.windowMs}ms from one client; retry after ${retryAfter}s`,
+          },
+        });
+      }
+      bucket.count += 1;
+      callbackBuckets.set(client, bucket);
+      if (callbackBuckets.size > 1_000) {
+        // Bounded: a spoofed source would otherwise grow the map without limit.
+        for (const [key, value] of callbackBuckets) {
+          if (nowMs >= value.resetAt) callbackBuckets.delete(key);
+        }
+      }
+
       const keyIds = options.callbackKeyIds ?? ["v1"];
       if (!keyIds.includes(kid)) {
         return reply.code(401).send({
