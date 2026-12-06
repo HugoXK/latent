@@ -7,6 +7,7 @@ export interface Renderers {
   clear(node: any): any;
   safeUrl(value: unknown): string | null;
   num(value: unknown, digits?: number): string;
+  renderAudit(audit: any, box: any): void;
   renderLedger(claims: any[], brief?: any): void;
   renderBrief(brief: any, box: any, actions?: Record<string, any>): void;
   renderQuestion(
