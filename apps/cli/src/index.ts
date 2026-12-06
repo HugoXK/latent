@@ -35,8 +35,10 @@ import {
   questionKind,
   renderBriefMarkdown,
   renderReplayMarkdown,
+  renderSuiteSummaryMarkdown,
   renderSpecMarkdown,
   runReplayCase,
+  summarizeReplaySuite,
   validateReplayCase,
   calibrationFromOutcomes,
   blocksBrief,
@@ -180,6 +182,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval validate": [],
   "eval replay": ["format", "cases", "out"],
   "eval calibration": ["format"],
+  "eval report": ["format", "suite"],
   "eval reconstruction": ["days"],
   novelty: [],
   variant: ["diff-size"],
@@ -232,6 +235,9 @@ const VALUE_FLAGS = new Set([
   "bsl",
   "min-score",
   "cases",
+  // `#192a`: a report names a directory, so `--suite` without one is a usage
+  // error rather than a boolean the branch would read as `true`.
+  "suite",
   "out",
   "prior",
   "blast",
@@ -649,6 +655,7 @@ Usage:
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
+  latent eval report --suite <dir> [--format json|md]  agreement with a 95% interval
   latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
   latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
@@ -1156,11 +1163,12 @@ async function main(): Promise<number> {
         const casesDir =
           typeof flags.cases === "string" ? flags.cases : undefined;
         const format = typeof flags.format === "string" ? flags.format : undefined;
+        const suiteDir = typeof flags.suite === "string" ? flags.suite : undefined;
         // #340: the printer adds `USAGE: `, so the literal never does. The
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval calibration [--format json|md]";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval calibration [--format json|md]";
         if (sub === "reconstruction") {
           // `latent eval reconstruction [--days 7] [--json]` (#194). It reads the
           // event log, not a file: a hand-built file would be a second source of
@@ -1227,10 +1235,35 @@ async function main(): Promise<number> {
           }
           return 0;
         }
-        if (sub !== "validate" && sub !== "replay") {
+        if (sub === "report") {
+          // `latent eval report --suite <dir> [--format json|md]` (#192a). It is
+          // the same run as `eval replay --cases`, read as a rate with an
+          // interval instead of a per-case list; neither refuses a case the
+          // other accepts.
+          if (casesDir !== undefined) {
+            throw new CliError("latent eval report reads --suite <dir>, not --cases");
+          }
+          if (suiteDir === undefined) {
+            throw new CliError("latent eval report --suite <dir> [--format json|md]");
+          }
+          if (file !== undefined) {
+            throw new CliError("latent eval report takes a directory, not a case file");
+          }
+          if (format !== undefined && !["md", "json"].includes(format)) {
+            throw new CliError(`--format must be one of md, json, got "${format}"`);
+          }
+          if (flags.out !== undefined) {
+            throw new CliError("--out is not a report flag: the report is printed");
+          }
+        }
+        // `--suite` on any other eval sub-command never reaches here: the flag
+        // registry refuses it by name before the branch runs.
+        if (sub !== "validate" && sub !== "replay" && sub !== "report") {
           throw new CliError(evalUsage);
         }
-        if (casesDir !== undefined) {
+        if (sub === "report") {
+          // Validated above; the run happens after `readCase` is in scope.
+        } else if (casesDir !== undefined) {
           if (sub !== "replay") throw new CliError(evalUsage);
           if (format !== undefined && format !== "md") {
             throw new CliError(`--format must be one of md, got "${format}"`);
@@ -1282,21 +1315,29 @@ async function main(): Promise<number> {
           return value as ReplayCase;
         };
 
-        // Directory mode: `latent eval replay --cases <dir>`. One bad case
-        // fails the whole run instead of being skipped and averaged away.
-        if (sub === "replay" && casesDir !== undefined) {
-          const dir = resolve(casesDir);
+        // One loader for both directory commands: `eval replay --cases` and
+        // `eval report --suite` must agree on what a suite is, so a report can
+        // never be computed over a different set of cases than the replay run.
+        const loadSuite = async (
+          casesDirPath: string,
+        ): Promise<{
+          suite: string;
+          cases: Array<ReplayResult & { misses: ReplayMiss[] }>;
+          misses: ReplayMiss[];
+          totals: { cases: number; passed: number; failed: number };
+        }> => {
+          const dir = resolve(casesDirPath);
           let names: string[];
           try {
             names = readdirSync(dir)
               .filter((name) => name.endsWith(".json"))
               .sort();
           } catch {
-            throw new CliError(`replay suite not found: ${casesDir}`, "NOT_FOUND");
+            throw new CliError(`replay suite not found: ${casesDirPath}`, "NOT_FOUND");
           }
           if (names.length === 0) {
             throw new CliError(
-              `replay suite has no cases: ${casesDir}`,
+              `replay suite has no cases: ${casesDirPath}`,
               "INVALID_REPLAY_CASE",
             );
           }
@@ -1323,8 +1364,7 @@ async function main(): Promise<number> {
           const misses = cases.flatMap((result) => result.misses);
           const passed = cases.filter((result) => result.misses.length === 0)
             .length;
-          const report = {
-            generated_at: new Date().toISOString(),
+          return {
             suite: dir,
             cases,
             misses,
@@ -1333,6 +1373,49 @@ async function main(): Promise<number> {
               passed,
               failed: cases.length - passed,
             },
+          };
+        };
+
+        if (sub === "report") {
+          const summary = summarizeReplaySuite(await loadSuite(suiteDir as string));
+          // A report is a rate with an interval, so `--json` and `--format md`
+          // print the same object; the status stays 0 even with disagreements,
+          // because a report that exits non-zero for a failed case is a gate,
+          // and every gate already exists (`docs/review.md`).
+          if (flags.json || format === "json") {
+            emit(summary);
+            return 0;
+          }
+          if (format === "md") {
+            console.log(renderSuiteSummaryMarkdown(summary));
+            return 0;
+          }
+          console.log(`cases: ${summary.cases}`);
+          console.log(
+            `agreement: ${(summary.agreement * 100).toFixed(1)}% (95% CI ${(summary.wilson.low * 100).toFixed(1)}%-${(summary.wilson.high * 100).toFixed(1)}%)`,
+          );
+          if (summary.illustrative > 0) {
+            console.log(
+              `illustrative: ${summary.illustrative} of ${summary.cases} (demo cases, not evidence)`,
+            );
+          }
+          console.log(`disagreements: ${summary.disagreements.length}`);
+          for (const disagreement of summary.disagreements) {
+            for (const miss of disagreement.misses) {
+              console.log(
+                `  ${disagreement.case_id} ${miss.axis}: expected ${miss.expected}, got ${miss.actual}`,
+              );
+            }
+          }
+          return 0;
+        }
+
+        // Directory mode: `latent eval replay --cases <dir>`. One bad case
+        // fails the whole run instead of being skipped and averaged away.
+        if (sub === "replay" && casesDir !== undefined) {
+          const report = {
+            generated_at: new Date().toISOString(),
+            ...(await loadSuite(casesDir)),
           };
           const out =
             typeof flags.out === "string"

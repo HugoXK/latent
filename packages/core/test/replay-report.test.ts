@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  suiteInterval,
   summarizeReplaySuite,
-  wilsonInterval,
   type SuiteReportInput,
 } from "../src/replay-report.js";
 
@@ -20,13 +20,19 @@ import {
 /** A case with the fields the report reads, so a synthetic suite is readable. */
 function replayCase(
   id: string,
-  options: { passed?: boolean; agreement?: number; misses?: Array<{ axis: string; expected: string; actual: string }> } = {},
+  options: {
+    passed?: boolean;
+    agreement?: number;
+    illustrative?: boolean;
+    misses?: Array<{ axis: string; expected: string; actual: string }>;
+  } = {},
 ) {
   const misses = (options.misses ?? []).map((miss) => ({ case_id: id, ...miss }));
   return {
     case_id: id,
     passed: options.passed ?? misses.length === 0,
     misses,
+    illustrative: options.illustrative ?? false,
     gate: {
       available: options.agreement !== undefined,
       agreement: options.agreement ?? null,
@@ -36,30 +42,20 @@ function replayCase(
 }
 
 function suite(cases: ReturnType<typeof replayCase>[]): SuiteReportInput {
-  const misses = cases.flatMap((entry) => entry.misses);
-  return {
-    suite: "synthetic",
-    cases,
-    misses,
-    totals: {
-      cases: cases.length,
-      passed: cases.filter((entry) => entry.passed).length,
-      failed: cases.filter((entry) => !entry.passed).length,
-    },
-  };
+  return { suite: "synthetic", cases };
 }
 
-test("wilson gives the interval, not the point estimate", () => {
-  const none = wilsonInterval(0, 10);
+test("the interval is the calibration Wilson, with a point estimate", () => {
+  const none = suiteInterval(0, 10);
   assert.equal(none.point, 0);
   assert.equal(none.low, 0, "a zero count still has a lower bound of zero");
   assert.ok(Math.abs(none.high - 0.2775) < 0.001, `high was ${none.high}`);
 
-  const half = wilsonInterval(5, 10);
+  const half = suiteInterval(5, 10);
   assert.ok(Math.abs(half.low - 0.2366) < 0.001, `low was ${half.low}`);
   assert.ok(Math.abs(half.high - 0.7634) < 0.001, `high was ${half.high}`);
 
-  const empty = wilsonInterval(0, 0);
+  const empty = suiteInterval(0, 0);
   assert.deepEqual(empty, { point: 0, low: 0, high: 1 }, "no cases is no information");
 });
 
