@@ -132,6 +132,31 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("rules that apply to main: unreadable", out)
 
+    def test_a_rules_404_is_unreadable_rather_than_empty(self) -> None:
+        """The false green: a 404 folded into `[]` printed ok from an unread source."""
+        rc, out, _ = run(
+            ["--check"],
+            {
+                branch_protection.PROTECTION: protection(*FOUR),
+                branch_protection.RULES: branch_protection.ApiError(404, "/rules", "x"),
+            },
+        )
+        self.assertEqual(rc, 2)
+        self.assertIn("rules that apply to main: unreadable (HTTP 404)", out)
+        self.assertNotIn("branch-protection: ok", out)
+
+    def test_an_empty_but_readable_rules_answer_still_passes(self) -> None:
+        """The other side of the same distinction: no rule, but we did read it."""
+        rc, out, _ = run(
+            ["--check"],
+            {
+                branch_protection.PROTECTION: protection(*FOUR),
+                branch_protection.RULES: [],
+            },
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("branch-protection: ok (4 contexts across 1 source(s))", out)
+
 
 class UnionTests(unittest.TestCase):
     def test_two_rulesets_are_unioned_with_the_classic_set(self) -> None:

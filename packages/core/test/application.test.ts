@@ -625,7 +625,7 @@ test("each reconstruction decision writes exactly one event (#194)", async () =>
   );
 });
 
-test("a decision about a variant that was never shown is refused (#194)", async () => {
+test("a decision about a variant that is not one of the idea's hypotheses is refused (#194)", async () => {
   const { store, app } = service();
   const fragment = app.capture("a soil biosensor for arsenic");
   const { idea } = await app.develop(fragment.id);

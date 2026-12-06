@@ -137,26 +137,38 @@ def ruleset_reads(rules: Any) -> list[tuple[int | None, list[str]]]:
     return reads
 
 
-def read_live() -> tuple[list[str] | None, str, list[tuple[int | None, list[str]]] | None]:
-    """(classic contexts or None, note, ruleset reads, or None when unreadable)."""
-    classic, note = classic_read()
+def read_live() -> tuple[
+    list[str] | None,
+    str,
+    list[tuple[int | None, list[str]]] | None,
+    str,
+]:
+    """(classic contexts or None, classic note, ruleset reads or None, rules note).
+
+    A 404 from the rules endpoint is *not* "this branch has no rules": GitHub gives
+    the same 404 for "no such endpoint" and for "your token cannot see it", and the
+    previous version folded it into `[]`, which is the value a readable branch with
+    no rule also produces. That made `check()` print `ok` from a source it never
+    read -- the exact asymmetry ADR 0075 consequence 1 names. Unreadable now stays
+    unreadable, and the note keeps the status so the message says which answer it
+    got.
+    """
+    classic, classic_note = classic_read()
     try:
         rules = api(RULES)
     except ApiError as exc:
-        if exc.status == 404:
-            return classic, note, []
-        return classic, note, None
-    return classic, note, ruleset_reads(rules)
+        return classic, classic_note, None, f"HTTP {exc.status}"
+    return classic, classic_note, ruleset_reads(rules), ""
 
 
 def check() -> int:
-    classic, note, rulesets = read_live()
+    classic, note, rulesets, rules_note = read_live()
     if classic is None:
         print(f"classic branch protection: unreadable ({note})")
         print("cannot verify the required set; re-run with a token that can read it")
         return 2
     if rulesets is None:
-        print(f"rules that apply to {BRANCH}: unreadable (HTTP error)")
+        print(f"rules that apply to {BRANCH}: unreadable ({rules_note})")
         print("cannot verify the required set; re-run with a token that can read it")
         return 2
     print(f"classic branch protection: {len(classic)} required context(s)")
@@ -179,12 +191,14 @@ def check() -> int:
 
 
 def apply() -> int:
-    classic, note, rulesets = read_live()
+    classic, note, rulesets, rules_note = read_live()
     where = []
     if classic is None:
         where.append(f"the classic setting (unreadable: {note})")
     else:
         where.append("the classic branch-protection setting")
+    if rulesets is None:
+        where.append(f"the rules that apply to {BRANCH} (unreadable: {rules_note})")
     for ruleset_id, _ in rulesets or []:
         where.append(f"ruleset {ruleset_id}")
     print(
