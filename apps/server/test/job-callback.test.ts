@@ -184,12 +184,13 @@ test("a key id this server does not know is refused", async () => {
 });
 
 test("a client that floods the route is refused and the window reopens", async () => {
-  let clock = 1_000_000;
   const store = new Store(":memory:");
   const app = buildServer({
     store,
     callbackSecret: SECRET,
-    callbackRateLimit: { max: 2, windowMs: 1_000, now: () => clock },
+    // A short window so the test can wait it out: the plugin owns the clock, and
+    // faking it would test my clock rather than the limiter that ships.
+    callbackRateLimit: { max: 2, windowMs: 400 },
   });
   try {
     const job = makeJob(store);
@@ -208,7 +209,7 @@ test("a client that floods the route is refused and the window reopens", async (
     assert.match(blocked.body, /CALLBACK_RATE_LIMITED/);
     assert.ok(blocked.headers["retry-after"], "a 429 must say when to come back");
 
-    clock += 1_001;
+    await new Promise((resolve) => setTimeout(resolve, 450));
     const ok = await app.inject({
       method: "POST",
       url: "/v1/jobs/callback",

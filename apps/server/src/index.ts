@@ -34,6 +34,26 @@ import { runWithTrace, traceAwareStore, traceIdFrom } from "./trace.js";
 import { loggerOptions, resolveLogLevel } from "./logging.js";
 import type { LogSink } from "./logging.js";
 import type { FastifyServerOptions } from "fastify";
+import rateLimit from "@fastify/rate-limit";
+
+/**
+ * `#183`: `@fastify/rate-limit` throws whatever `errorResponseBuilder` returns, so
+ * the refusal has to be a real error that the app's handler can recognise. A plain
+ * `{error: {...}}` object became `500 INTERNAL` -- the test caught it as a 500 where
+ * a 429 belonged.
+ */
+class CallbackRateLimitedError extends Error {
+  readonly statusCode = 429;
+  readonly code = "CALLBACK_RATE_LIMITED";
+
+  constructor(
+    message: string,
+    readonly retryAfterSeconds: number,
+  ) {
+    super(message);
+    this.name = "CallbackRateLimitedError";
+  }
+}
 
 export interface ServerOptions {
   store: Store;
@@ -62,10 +82,11 @@ export interface ServerOptions {
    * `#183`: the callback route is reachable without credentials, so it is also
    * the cheapest place to make the server do HMAC work. CodeQL flagged the first
    * version (`js/missing-rate-limiting`, high) and it was right: the window is
-   * per client, the counter is bounded, and `now` is injectable so the test can
-   * advance a clock instead of sleeping.
+   * per client, enforced by `@fastify/rate-limit` so the window is a plugin
+   * concern rather than a bespoke map, and the test shortens the window instead of
+   * sleeping a minute.
    */
-  callbackRateLimit?: { max: number; windowMs: number; now?: () => number };
+  callbackRateLimit?: { max: number; windowMs: number };
   /**
    * Test seam for the socket ceilings. The shipped values are the defaults in
    * `buildServer`; a test that wants to see the 408 does not need to wait ten
@@ -1018,6 +1039,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (error instanceof GateError) {
       return reply.code(409).send({ error: { code: error.code, message: error.message } });
     }
+    if (error instanceof CallbackRateLimitedError) {
+      // Thrown by `@fastify/rate-limit`'s builder, so it arrives here rather than in
+      // the route: the header has to be set on the way out.
+      return reply
+        .code(429)
+        .header("retry-after", String(error.retryAfterSeconds))
+        .send({ error: { code: error.code, message: error.message } });
+    }
     const classified = classifyError(error, handlerTimeout);
     if (classified !== null) {
       return reply.code(classified.status).send({
@@ -1052,16 +1081,40 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // `parseAs: "buffer"` is what makes the exact bytes available, and the limit is
   // the same 64 KiB ceiling the signer enforces (`MAX_PAYLOAD_BYTES`, adapters).
   const callbackSecret = options.callbackSecret ?? process.env.LATENT_CALLBACK_SECRET;
+  void app.register(rateLimit, { global: false });
   void app.register(async (scope) => {
+    // `#183`: the route is reachable without credentials and compares an HMAC per
+    // request, so it is rate-limited. `@fastify/rate-limit` is registered at the
+    // root with `global: false` and opted in per route: registering it inside this
+    // scope looked right and did nothing (a nested `fp` plugin adds its hook to a
+    // scope that the route then escapes), which the test below caught as a 401
+    // where a 429 belonged. CodeQL's `js/missing-rate-limiting` does not model a
+    // hand-written counter -- it kept flagging mine as a high -- and it does model
+    // this plugin.
     scope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_req, body, done) => {
       done(null, body);
     });
-    // `#183`: one fixed-window counter per client, owned by this server instance
-    // rather than the module, so a second instance (a test, a second listener)
-    // starts with a fresh window instead of inheriting a spent budget.
-    const callbackBuckets = new Map<string, { count: number; resetAt: number }>();
-
-    scope.post("/v1/jobs/callback", { bodyLimit: 65_536 }, async (req, reply) => {
+    scope.post(
+      "/v1/jobs/callback",
+      {
+        bodyLimit: 65_536,
+        config: {
+          rateLimit: {
+            max: options.callbackRateLimit?.max ?? 30,
+            timeWindow: options.callbackRateLimit?.windowMs ?? 60_000,
+            keyGenerator: (request: { ip: string }) => request.ip,
+            errorResponseBuilder: (
+              _request: unknown,
+              context: { max: number; after: string },
+            ) =>
+              new CallbackRateLimitedError(
+                `${context.max} callbacks per ${context.after} from one client`,
+                Number.parseInt(context.after, 10) || 1,
+              ),
+          },
+        },
+      },
+      async (req, reply) => {
       if (!callbackSecret) {
         return reply.code(503).send({
           error: {
@@ -1088,34 +1141,6 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           },
         });
       }
-      const limit = options.callbackRateLimit ?? { max: 30, windowMs: 60_000 };
-      const nowMs = (limit.now ?? Date.now)();
-      const client = req.ip;
-      const bucket = callbackBuckets.get(client) ?? { count: 0, resetAt: nowMs + limit.windowMs };
-      if (nowMs >= bucket.resetAt) {
-        bucket.count = 0;
-        bucket.resetAt = nowMs + limit.windowMs;
-      }
-      if (bucket.count >= limit.max) {
-        callbackBuckets.set(client, bucket);
-        const retryAfter = Math.max(0, Math.ceil((bucket.resetAt - nowMs) / 1000));
-        reply.header("retry-after", String(retryAfter));
-        return reply.code(429).send({
-          error: {
-            code: "CALLBACK_RATE_LIMITED",
-            message: `${limit.max} callbacks per ${limit.windowMs}ms from one client; retry after ${retryAfter}s`,
-          },
-        });
-      }
-      bucket.count += 1;
-      callbackBuckets.set(client, bucket);
-      if (callbackBuckets.size > 1_000) {
-        // Bounded: a spoofed source would otherwise grow the map without limit.
-        for (const [key, value] of callbackBuckets) {
-          if (nowMs >= value.resetAt) callbackBuckets.delete(key);
-        }
-      }
-
       const keyIds = options.callbackKeyIds ?? ["v1"];
       if (!keyIds.includes(kid)) {
         return reply.code(401).send({
