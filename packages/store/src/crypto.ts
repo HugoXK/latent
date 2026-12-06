@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 
 /**
  * `#168` — envelope encryption for the four free-text `data` columns.
@@ -56,22 +56,29 @@ export function loadKek(env: NodeJS.ProcessEnv = process.env): Buffer | null {
   }
   const file = env.LATENT_STORE_KEK_FILE;
   if (file !== undefined && file.trim() !== "") {
-    let stats;
+    // One descriptor for the permission check and the read: `stat` then
+    // `readFile` would check one inode and read another if the path is swapped
+    // between the two calls (CodeQL js/file-system-race).
+    let fd: number | null = null;
     try {
-      stats = statSync(file);
+      fd = openSync(file, "r");
+      const stats = fstatSync(fd);
+      if ((stats.mode & 0o077) !== 0) {
+        throw new StoreCryptoError(
+          "ENC_KEY_INVALID",
+          `LATENT_STORE_KEK_FILE ${file} must be 0600, not ${(stats.mode & 0o777).toString(8)}`,
+        );
+      }
+      return decodeKek(readFileSync(fd, "utf8"), `LATENT_STORE_KEK_FILE ${file}`);
     } catch (error) {
+      if (error instanceof StoreCryptoError) throw error;
       throw new StoreCryptoError(
         "ENC_KEY_INVALID",
         `LATENT_STORE_KEK_FILE is not readable: ${String((error as Error).message)}`,
       );
+    } finally {
+      if (fd !== null) closeSync(fd);
     }
-    if ((stats.mode & 0o077) !== 0) {
-      throw new StoreCryptoError(
-        "ENC_KEY_INVALID",
-        `LATENT_STORE_KEK_FILE ${file} must be 0600, not ${(stats.mode & 0o777).toString(8)}`,
-      );
-    }
-    return decodeKek(readFileSync(file, "utf8"), `LATENT_STORE_KEK_FILE ${file}`);
   }
   return null;
 }

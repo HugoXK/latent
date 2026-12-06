@@ -2359,10 +2359,6 @@ CREATE TABLE IF NOT EXISTS keyring (
 );
 `;
 MIGRATIONS[MIGRATIONS.length] = KEYRING_SCHEMA;
-const KEYRING_MIGRATION = MIGRATIONS.length - 1;
-
-/** Tables whose `data` column is sealed when the store has a key (#168 AC2). */
-const ENCRYPTED_TABLES = ["fragments", "ideas", "claims", "events"] as const;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only
