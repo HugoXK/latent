@@ -47,6 +47,107 @@
       "Claim": {
         "$ref": "../data/schemas/claim.schema.json"
       },
+      "AuditView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "idea_id",
+          "transitions",
+          "claims"
+        ],
+        "properties": {
+          "idea_id": {
+            "type": "string"
+          },
+          "transitions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "at",
+                "type",
+                "data"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "data": {}
+              }
+            }
+          },
+          "claims": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "status",
+                "verifier",
+                "verified_at",
+                "sources"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "verifier": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "verified_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "url",
+                      "span_sha256"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "span_sha256": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "Gate": {
         "$ref": "../data/schemas/gate.schema.json"
       },
@@ -1068,6 +1169,35 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Brief"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/ideas/{id}/audit": {
+      "get": {
+        "tags": [
+          "ideas"
+        ],
+        "operationId": "getIdeaAudit",
+        "summary": "Read the audit view: the event log verbatim and the claims with a derived span hash",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The audit view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditView"
                 }
               }
             }
