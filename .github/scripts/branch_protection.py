@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
-"""Require `dependency-review` on `main`'s branch protection (#351).
+"""Report the required status checks that gate `main` (#351).
 
-`dependency-review` runs in its own workflow, so it never reaches
-`ci-ok.needs`; a required status check is the only place the requirement can
-live. `--check` compares the live contexts with the expected set and names what
-is missing. `--apply` PATCHes the union, so it is idempotent and removes no
-existing context. Run it by hand with an admin token; CI never calls it.
+`dependency-review` runs in its own workflow, so it never reaches `ci-ok.needs`; a
+required status check is the only place the requirement can live.
+
+Two mechanisms can hold such a set, and both apply at once: the classic branch
+protection and every active ruleset with a `required_status_checks` rule. `--check`
+reads both and compares the union against `REQUIRED_CONTEXTS`; it never reads one
+source and calls it the truth.
+
+A 404 from the classic endpoint is ambiguous: GitHub answers it both when the
+setting is absent and when the token cannot read it (a reviewer token gets 404 where
+an admin token gets 200 on this repository). `--check` therefore returns 2 with
+"unreadable" rather than reporting an absence it cannot prove. Run it by hand with
+an admin token; CI never calls it.
+
+The write is out of scope in this change: `--apply` refuses (rc 3) and names where
+the set lives, because changing what may merge is a decision, not a script side
+effect.
 
     python3 .github/scripts/branch_protection.py --check
-    python3 .github/scripts/branch_protection.py --apply
 """
 
 from __future__ import annotations
@@ -24,14 +35,24 @@ API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 REPO = os.environ.get("GITHUB_REPOSITORY", "HugoXK/latent")
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
 BRANCH = "main"
-PROTECTION = f"/branches/{BRANCH}/protection/required_status_checks"
-# Order is irrelevant: `--check` compares sets and `--apply` takes the union.
+PROTECTION = f"/branches/{BRANCH}/protection"
+RULES = f"/rules/branches/{BRANCH}"
 REQUIRED_CONTEXTS: tuple[str, ...] = (
     "ci-ok",
     "pr-lint",
     "review-gate",
     "dependency-review",
 )
+
+
+class ApiError(RuntimeError):
+    """A non-2xx answer, carrying the status so a 404 can be reported honestly."""
+
+    def __init__(self, status: int, path: str, body: str) -> None:
+        super().__init__(f"GitHub API {status} {path}: {body}")
+        self.status = status
+        self.path = path
+        self.body = body
 
 
 def api(path: str, method: str = "GET", data: dict[str, Any] | None = None) -> Any:
@@ -55,7 +76,7 @@ def api(path: str, method: str = "GET", data: dict[str, Any] | None = None) -> A
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors="replace")[:300]
-        raise RuntimeError(f"GitHub API {exc.code} {path}: {body}") from exc
+        raise ApiError(exc.code, path, body) from exc
 
 
 def contexts_of(payload: Any) -> list[str]:
@@ -75,70 +96,105 @@ def contexts_of(payload: Any) -> list[str]:
     return []
 
 
-def app_bound_checks(payload: Any) -> list[dict[str, Any]] | None:
-    """The `checks` list when every entry carries a context and an app id.
-
-    A required check that an App reports is stored app-bound; sending the bare
-    `contexts` shape against such a set is answered with HTTP 500 (#351), so the
-    write has to keep the shape the read returned.
-    """
-    checks = payload.get("checks") if isinstance(payload, dict) else None
-    if not isinstance(checks, list) or not checks:
-        return None
-    entries = [
-        {"context": entry["context"], "app_id": entry["app_id"]}
-        for entry in checks
-        if isinstance(entry, dict)
-        and isinstance(entry.get("context"), str)
-        and isinstance(entry.get("app_id"), int)
-    ]
-    return entries if len(entries) == len(checks) else None
+def classic_read() -> tuple[list[str] | None, str]:
+    """The classic required set, or `None` when the read cannot prove it."""
+    try:
+        payload = api(PROTECTION)
+    except ApiError as exc:
+        if exc.status == 404:
+            return None, (
+                "404 — GitHub answers this both when the setting is absent and when "
+                "the token cannot read it, so absence cannot be concluded"
+            )
+        return None, f"HTTP {exc.status}"
+    section = payload.get("required_status_checks") if isinstance(payload, dict) else None
+    return contexts_of(section), "ok"
 
 
-def missing_contexts(contexts: list[str]) -> list[str]:
-    present = set(contexts)
-    return [name for name in REQUIRED_CONTEXTS if name not in present]
+def ruleset_reads(rules: Any) -> list[tuple[int | None, list[str]]]:
+    """Every required-status-check rule `main` receives, with its ruleset id."""
+    if not isinstance(rules, list):
+        return []
+    reads: list[tuple[int | None, list[str]]] = []
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+            continue
+        parameters = rule.get("parameters")
+        entries = (
+            parameters.get("required_status_checks")
+            if isinstance(parameters, dict)
+            else None
+        )
+        if not isinstance(entries, list):
+            entries = []
+        contexts = [
+            entry["context"]
+            for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("context"), str)
+        ]
+        ruleset_id = rule.get("ruleset_id")
+        reads.append((ruleset_id if isinstance(ruleset_id, int) else None, contexts))
+    return reads
 
 
-def patch_body(payload: Any, missing: list[str]) -> dict[str, Any]:
-    """Union the missing contexts into the shape the current protection uses."""
-    strict = bool(payload.get("strict", False)) if isinstance(payload, dict) else False
-    checks = app_bound_checks(payload)
-    if checks is not None:
-        app_ids = {entry["app_id"] for entry in checks}
-        if len(app_ids) == 1:  # a new context joins the App that owns the others
-            app_id = app_ids.pop()
-            return {
-                "strict": strict,
-                "checks": checks + [{"context": name, "app_id": app_id} for name in missing],
-            }
-    return {"strict": strict, "contexts": contexts_of(payload) + missing}
+def read_live() -> tuple[list[str] | None, str, list[tuple[int | None, list[str]]] | None]:
+    """(classic contexts or None, note, ruleset reads, or None when unreadable)."""
+    classic, note = classic_read()
+    try:
+        rules = api(RULES)
+    except ApiError as exc:
+        if exc.status == 404:
+            return classic, note, []
+        return classic, note, None
+    return classic, note, ruleset_reads(rules)
 
 
 def check() -> int:
-    contexts = contexts_of(api(PROTECTION))
-    missing = missing_contexts(contexts)
+    classic, note, rulesets = read_live()
+    if classic is None:
+        print(f"classic branch protection: unreadable ({note})")
+        print("cannot verify the required set; re-run with a token that can read it")
+        return 2
+    if rulesets is None:
+        print(f"rules that apply to {BRANCH}: unreadable (HTTP error)")
+        print("cannot verify the required set; re-run with a token that can read it")
+        return 2
+    print(f"classic branch protection: {len(classic)} required context(s)")
+    for ruleset_id, contexts in rulesets:
+        print(f"ruleset {ruleset_id}: {len(contexts)} required context(s)")
+    merged = list(classic)
+    for _, contexts in rulesets:
+        merged.extend(contexts)
+    present = set(merged)
+    missing = [name for name in REQUIRED_CONTEXTS if name not in present]
     if missing:
         for name in missing:
             print(f"missing required context: {name}")
         return 1
-    print(f"branch-protection: ok ({len(contexts)} contexts)")
+    print(
+        f"branch-protection: ok ({len(present)} contexts across "
+        f"{1 + len(rulesets)} source(s))"
+    )
     return 0
 
 
 def apply() -> int:
-    payload = api(PROTECTION)
-    contexts = contexts_of(payload)
-    missing = missing_contexts(contexts)
-    if not missing:
-        print(f"branch-protection: ok ({len(contexts)} contexts); nothing to apply")
-        return 0
-    union = contexts + missing
-    api(PROTECTION, "PATCH", patch_body(payload, missing))
-    for name in missing:
-        print(f"added required context: {name}")
-    print(f"branch-protection: ok ({len(union)} contexts)")
-    return 0
+    classic, note, rulesets = read_live()
+    where = []
+    if classic is None:
+        where.append(f"the classic setting (unreadable: {note})")
+    else:
+        where.append("the classic branch-protection setting")
+    for ruleset_id, _ in rulesets or []:
+        where.append(f"ruleset {ruleset_id}")
+    print(
+        "the required set lives in "
+        + " and ".join(where)
+        + "; this change reads it and does not write it (see ADR 0075): changing what "
+        "may merge is a decision, not a script side effect",
+        file=sys.stderr,
+    )
+    return 3
 
 
 def main(argv: list[str] | None = None) -> int:
