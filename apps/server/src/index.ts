@@ -12,6 +12,7 @@ import {
   ConstraintAnswerError,
   ConstraintError,
   GateError,
+  SchemaValidationError,
   TransitionError,
   calibrationFromOutcomes,
   createApplication,
@@ -1006,6 +1007,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (error instanceof GateError) {
       return reply.code(409).send({ error: { code: error.code, message: error.message } });
     }
+    // #494 R1: a client field that reached the canonical schema and failed it is
+    // the caller's mistake. Without this branch the store's refusal surfaced as
+    // 500 INTERNAL on a route whose spec documents 400.
+    if (error instanceof SchemaValidationError) {
+      return reply.code(400).send({
+        error: { code: "SCHEMA_INVALID", message: error.message },
+      });
+    }
     const classified = classifyError(error, handlerTimeout);
     if (classified !== null) {
       return reply.code(classified.status).send({
@@ -1106,7 +1115,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
       const decidedAt =
         body?.decided_at === undefined ? new Date().toISOString() : body.decided_at;
-      if (typeof decidedAt !== "string" || Number.isNaN(Date.parse(decidedAt))) {
+      if (typeof decidedAt !== "string" || !isIsoDateTime(decidedAt)) {
         return reply.code(400).send({
           error: {
             code: "INVALID_OUTCOME",
@@ -1214,6 +1223,35 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   );
 
   return app;
+}
+
+/**
+ * The shape `decided_at` promises, not merely "something `Date.parse` accepts"
+ * (#494 R1): `"2026-12-06 17:00"` parses, reached `putOutcome()`, failed the
+ * canonical schema and came back as 500. The regex pins the ISO 8601 form; the
+ * calendar round trip rejects `2026-02-30` and `:60`, which `Date.parse` rolls
+ * over silently, while an offset such as `+02:00` stays legal.
+ */
+const ISO_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isIsoDateTime(value: string): boolean {
+  const m = ISO_DATE_TIME.exec(value);
+  if (m === null || Number.isNaN(Date.parse(value))) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const when = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  return (
+    when.getUTCFullYear() === year &&
+    when.getUTCMonth() === month - 1 &&
+    when.getUTCDate() === day &&
+    when.getUTCHours() === hour &&
+    when.getUTCMinutes() === minute &&
+    when.getUTCSeconds() === second
+  );
 }
 
 /** The outcomes that happened; `nextQuestion` applies the same filter to evidence. */

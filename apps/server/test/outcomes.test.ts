@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildServer } from "../src/index.js";
 import { Store } from "@latent/store";
+import { assertValid } from "@latent/core";
 
 /**
  * #262 — `GET /v1/priors`, `GET /v1/calibration` and `POST`/`GET
@@ -74,11 +75,21 @@ test("an outcome is minted, defaulted and listed back oldest first", async () =>
   const secondBody = second.json() as { id: string; decided_at: string };
   assert.ok(!Number.isNaN(Date.parse(secondBody.decided_at)), "decided_at defaults to now");
 
+  // An explicit offset is ISO 8601 and the schema accepts it, so fixing the lax
+  // strings must not narrow the field to `Z`-only values.
+  const offset = await record(app, ideaId, {
+    decision: "tested",
+    decided_at: "2026-12-06T17:00:00+02:00",
+  });
+  assert.equal(offset.statusCode, 201);
+  const offsetBody = offset.json() as { id: string; decided_at: string };
+  assert.equal(offsetBody.decided_at, "2026-12-06T17:00:00+02:00");
+
   const listed = await app.inject({ method: "GET", url: `/v1/ideas/${ideaId}/outcome` });
   assert.equal(listed.statusCode, 200);
   assert.deepEqual(
     (listed.json() as { outcomes: Array<{ id: string }> }).outcomes.map((entry) => entry.id),
-    [outcome.id, secondBody.id],
+    [outcome.id, offsetBody.id, secondBody.id],
   );
 });
 
@@ -106,6 +117,11 @@ test("an invalid outcome is refused by name and not stored", async () => {
   for (const payload of [
     { decision: "maybe" },
     { decision: "tested", decided_at: "yesterday" },
+    // `Date.parse` accepts the first two; the last is a day that does not exist.
+    { decision: "tested", decided_at: "2026-12-06 17:00" },
+    { decision: "tested", decided_at: "Dec 6 2026 17:00" },
+    { decision: "tested", decided_at: "2026-13-01T00:00:00Z" },
+    { decision: "tested", decided_at: "2026-02-30T00:00:00Z" },
     { decision: "tested", notes: "" },
     { decision: "tested", realised_success: "yes" },
   ]) {
@@ -177,4 +193,25 @@ test("calibration reports its counts and refuses an impossible bin count", async
     assert.equal((refused.json() as { error: { code: string } }).error.code, "INVALID_BINS");
   }
   assert.equal((await app.inject({ method: "GET", url: "/v1/calibration?bins=5" })).statusCode, 200);
+});
+
+test("a store schema refusal is a 400, not a 500", async () => {
+  const { app } = await server();
+  // #494 R1: fix the class, not the instance. Any handler that lets a client
+  // field reach `assertValid` must surface the refusal as the caller's mistake;
+  // the probe throws the same error the store raises, with no route of its own.
+  app.get("/__schema_probe", async () => {
+    assertValid("outcome", {
+      id: "out_schemaprobe",
+      idea_id: "idea_schemaprobe",
+      decision: "tested",
+      decided_at: "2026-12-06 17:00",
+    });
+    return { ok: true };
+  });
+  const res = await app.inject({ method: "GET", url: "/__schema_probe" });
+  assert.equal(res.statusCode, 400);
+  const body = res.json() as { error: { code: string; message: string } };
+  assert.equal(body.error.code, "SCHEMA_INVALID");
+  assert.match(body.error.message, /decided_at/);
 });

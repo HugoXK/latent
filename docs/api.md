@@ -289,10 +289,11 @@ to the option's typed value.
 
 `POST /v1/ideas/{id}/outcome` takes `decision`, optional `realised_success` and `notes`,
 and an `Idempotency-Key` (the request shape is in `openapi/latent.openapi.json`). The id
-(`out_…`) and `decided_at` (server clock) are minted server-side. The table is append-only:
+(`out_…`) is minted server-side, and `decided_at` defaults to the server's clock when
+omitted; when sent it must be ISO 8601, or the route answers `400`. The table is append-only:
 a correction is a new outcome whose `supersedes` names an earlier one of the same idea, and
-`GET` returns the history oldest first. A row without `realised_success` is stored but never
-used as evidence, so it moves no prior.
+`GET` returns the history oldest first. A row without `realised_success` is
+stored but never used as evidence, so it moves no prior.
 
 `GET /v1/priors` pools realised outcomes into one prior per vertical question; `source` is
 `uniform` under the minimum sample count. `GET /v1/calibration` scores the confidence each
