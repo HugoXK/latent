@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { SCHEMA_VERSION, OwnerScopeError, Store } from "../src/index.js";
+import { OWNER_MIGRATION_VERSION, SCHEMA_VERSION, OwnerScopeError, Store } from "../src/index.js";
 import type { Fragment, Idea, Outcome } from "@latent/core";
 
 /**
@@ -88,7 +88,7 @@ test("a row that predates the migration is owned by local, not by nobody", () =>
           privacy: "private",
         }),
       );
-    legacy.exec(`PRAGMA user_version = ${String(SCHEMA_VERSION - 1)};`);
+    legacy.exec(`PRAGMA user_version = ${String(OWNER_MIGRATION_VERSION)};`);
   } finally {
     legacy.close();
   }

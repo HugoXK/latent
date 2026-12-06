@@ -1,3 +1,4 @@
+import { StoreCryptoError, generateDek, isSealed, loadKek, seal, unseal } from "./crypto.js";
 import { DatabaseSync } from "node:sqlite";
 import { copyFileSync, existsSync, rmSync } from "node:fs";
 import {
@@ -8,6 +9,9 @@ import {
   hashContent,
   newId,
 } from "@latent/core";
+
+export { KEK_BYTES, SEALED_PREFIX, StoreCryptoError, generateDek, isSealed, loadKek, seal, unseal } from "./crypto.js";
+export type { StoreCryptoCode } from "./crypto.js";
 import type {
   Brief,
   Claim,
@@ -227,8 +231,10 @@ export class SchemaVersionError extends Error {
 
 export class Store {
   readonly #db: DatabaseSync;
+  /** Non-null once this store has a key: every write seals, every read unseals. */
+  #cipher: { dek: Buffer; keyVersion: number } | null = null;
 
-  constructor(path = ":memory:") {
+  constructor(path = ":memory:", options: { kek?: Buffer | null } = {}) {
     this.#db = new DatabaseSync(path);
     let backup: string | null = null;
     if (path !== ":memory:") {
@@ -242,6 +248,97 @@ export class Store {
     this.#db.exec("PRAGMA foreign_keys = ON;");
     this.#db.exec("PRAGMA busy_timeout = 5000;");
     this.#migrate(path, backup);
+    this.#openEnvelope(options.kek === undefined ? loadKek(process.env) : options.kek);
+  }
+
+  /**
+   * `#168` AC1: a database with a keyring row (or any sealed row) will not open
+   * plaintext. A key on a plaintext database bootstraps the envelope; the old
+   * rows stay readable until they are rewritten, which is the migration path.
+   */
+  #openEnvelope(kek: Buffer | null): void {
+    if (kek !== null && kek.length !== 32) {
+      throw new StoreCryptoError(
+        "ENC_KEY_INVALID",
+        `this store key is ${String(kek.length)} bytes; AES-256 needs 32`,
+      );
+    }
+    const ring = this.#db
+      .prepare("SELECT key_version, wrapped_dek FROM keyring WHERE id = 1")
+      .get() as { key_version: number; wrapped_dek: string } | undefined;
+    if (ring !== undefined) {
+      if (kek === null) {
+        throw new StoreCryptoError(
+          "ENC_KEY_MISSING",
+          "this database is encrypted; set LATENT_STORE_KEK or LATENT_STORE_KEK_FILE to open it",
+        );
+      }
+      let dek: Buffer;
+      try {
+        dek = Buffer.from(unseal(kek, ring.wrapped_dek), "base64");
+      } catch {
+        throw new StoreCryptoError(
+          "DECRYPT_FAILED",
+          "the store key does not unwrap this database's data key",
+        );
+      }
+      this.#cipher = { dek, keyVersion: Number(ring.key_version) };
+      return;
+    }
+    if (kek === null) return;
+    const dek = generateDek();
+    this.#db
+      .prepare(
+        "INSERT INTO keyring (id, key_version, wrapped_dek, created_at) VALUES (1, 1, ?, ?)",
+      )
+      .run(seal(kek, dek.toString("base64")), new Date().toISOString());
+    this.#cipher = { dek, keyVersion: 1 };
+  }
+
+  /** The key version rows written from now on belong to; `null` when plaintext. */
+  keyVersion(): number | null {
+    return this.#cipher?.keyVersion ?? null;
+  }
+
+  /**
+   * `#168` AC4: re-wrap the same DEK under a new KEK and bump `key_version`.
+   * Data rows are untouched — that is the whole point of an envelope.
+   */
+  rotateKey(nextKek: Buffer): number {
+    if (nextKek.length !== 32) {
+      throw new StoreCryptoError(
+        "ENC_KEY_INVALID",
+        `the next store key is ${String(nextKek.length)} bytes; AES-256 needs 32`,
+      );
+    }
+    if (this.#cipher === null) {
+      throw new StoreCryptoError(
+        "ENC_KEY_MISSING",
+        "rotateKey needs an open key; set LATENT_STORE_KEK first",
+      );
+    }
+    const version = this.#cipher.keyVersion + 1;
+    this.#db
+      .prepare("UPDATE keyring SET key_version = ?, wrapped_dek = ? WHERE id = 1")
+      .run(version, seal(nextKek, this.#cipher.dek.toString("base64")));
+    this.#cipher = { dek: this.#cipher.dek, keyVersion: version };
+    return version;
+  }
+
+  #encode(value: unknown): string {
+    const json = JSON.stringify(value);
+    return this.#cipher === null ? json : seal(this.#cipher.dek, json);
+  }
+
+  #decode<T>(raw: string): T {
+    if (this.#cipher !== null && isSealed(raw)) {
+      return JSON.parse(unseal(this.#cipher.dek, raw)) as T;
+    }
+    return JSON.parse(raw) as T;
+  }
+
+  #parseRow<T>(row: Row | undefined): T | null {
+    return row === undefined ? null : this.#decode<T>(row.data);
   }
 
   /**
@@ -425,7 +522,7 @@ export class Store {
          ON CONFLICT(id) DO UPDATE SET data = excluded.data
          WHERE fragments.owner_id = excluded.owner_id`,
       )
-      .run(fragment.id, fragment.captured_at, JSON.stringify(fragment), owner);
+      .run(fragment.id, fragment.captured_at, this.#encode(fragment), owner);
     if (Number(write.changes) === 0) throw ownerMismatch("fragment", fragment.id, owner);
   }
 
@@ -436,7 +533,7 @@ export class Store {
         "SELECT data FROM fragments WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
       )
       .get(id, owner) as Row | undefined;
-    return parse<Fragment>(row);
+    return this.#parseRow<Fragment>(row);
   }
 
   /**
@@ -460,7 +557,7 @@ export class Store {
              ORDER BY captured_at DESC, id DESC LIMIT ?`,
           )
           .all(owner, limit) as Row[]);
-    return rows.map((r) => JSON.parse(r.data) as Fragment);
+    return rows.map((r) => this.#decode<Fragment>(r.data));
   }
 
   // --- ideas ---------------------------------------------------------------
@@ -485,7 +582,7 @@ export class Store {
             .prepare(
               `UPDATE idea_versions SET data = ? WHERE idea_id = ? AND version = ?`,
             )
-            .run(written, idea.id, idea.version);
+            .run(this.#encode(idea), idea.id, idea.version);
         } else if (JSON.stringify(existing) !== written) {
           // Anything behind the head is history: a later state may not overwrite
           // it, and a lower version may not come back as the head.
@@ -513,7 +610,7 @@ export class Store {
           .prepare(
             `INSERT INTO idea_versions (idea_id, version, data) VALUES (?, ?, ?)`,
           )
-          .run(idea.id, idea.version, written);
+          .run(idea.id, idea.version, this.#encode(idea));
       }
       const write = this.#db
         .prepare(
@@ -524,7 +621,7 @@ export class Store {
              data = excluded.data
            WHERE ideas.owner_id = excluded.owner_id`,
         )
-        .run(idea.id, idea.status, idea.version, written, owner);
+        .run(idea.id, idea.status, idea.version, this.#encode(idea), owner);
       if (Number(write.changes) === 0) throw ownerMismatch("idea", idea.id, owner);
     });
   }
@@ -537,7 +634,7 @@ export class Store {
           WHERE v.idea_id = ? AND v.version = ? AND i.owner_id = ?`,
       )
       .get(id, version, owner) as Row | undefined;
-    return parse<Idea>(row);
+    return this.#parseRow<Idea>(row);
   }
 
   listIdeaVersions(id: string, ownerId: string): Idea[] {
@@ -548,7 +645,7 @@ export class Store {
           WHERE v.idea_id = ? AND i.owner_id = ? ORDER BY v.version ASC`,
       )
       .all(id, owner) as Row[];
-    return rows.map((r) => JSON.parse(r.data) as Idea);
+    return rows.map((r) => this.#decode<Idea>(r.data));
   }
 
   // --- outcomes (append-only) ---------------------------------------------
@@ -799,7 +896,7 @@ export class Store {
     const row = this.#db
       .prepare("SELECT data FROM ideas WHERE id = ? AND owner_id = ?")
       .get(id, owner) as Row | undefined;
-    return parse<Idea>(row);
+    return this.#parseRow<Idea>(row);
   }
 
   /**
@@ -814,26 +911,38 @@ export class Store {
     cursor?: PageCursor,
     limit = 200,
   ): Idea[] {
-    const created =
-      "COALESCE(json_extract(data, '$.updated_at'), json_extract(data, '$.created_at'), '')";
     const clauses: string[] = ["owner_id = ?"];
     const params: (string | number)[] = [requireOwner(ownerId)];
     if (status !== undefined) {
       clauses.push("status = ?");
       params.push(status);
     }
-    if (cursor !== undefined) {
-      clauses.push(`(${created} < ? OR (${created} = ? AND id < ?))`);
-      params.push(cursor.created_at, cursor.created_at, cursor.id);
-    }
-    const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
-    params.push(limit);
     const rows = this.#db
-      .prepare(
-        `SELECT data FROM ideas${where} ORDER BY ${created} DESC, id DESC LIMIT ?`,
-      )
+      .prepare(`SELECT data FROM ideas WHERE ${clauses.join(" AND ")}`)
       .all(...params) as Row[];
-    return rows.map((r) => JSON.parse(r.data) as Idea);
+    // The page order used to be a SQL `json_extract` over `data`; that column is
+    // sealed now, so the order and the keyset cursor are applied after decode.
+    // The same (created_at DESC, id DESC) rule, just not readable by SQLite.
+    const created = (idea: Idea): string =>
+      typeof idea.updated_at === "string"
+        ? idea.updated_at
+        : typeof idea.created_at === "string"
+          ? idea.created_at
+          : "";
+    const ordered = rows
+      .map((r) => this.#decode<Idea>(r.data))
+      .sort((a, b) => {
+        const left = created(a);
+        const right = created(b);
+        return left === right ? (a.id < b.id ? 1 : -1) : left < right ? 1 : -1;
+      })
+      .filter(
+        (idea) =>
+          cursor === undefined ||
+          created(idea) < cursor.created_at ||
+          (created(idea) === cursor.created_at && idea.id < cursor.id),
+      );
+    return ordered.slice(0, limit);
   }
 
   // --- idempotency ---------------------------------------------------------
@@ -898,7 +1007,7 @@ export class Store {
        WHERE claims.owner_id = excluded.owner_id`,
     );
     for (const claim of claims) {
-      const write = stmt.run(claim.id, ideaId, claim.status, JSON.stringify(claim), owner);
+      const write = stmt.run(claim.id, ideaId, claim.status, this.#encode(claim), owner);
       if (Number(write.changes) === 0) throw ownerMismatch("claim", claim.id, owner);
     }
   }
@@ -908,7 +1017,7 @@ export class Store {
     const rows = this.#db
       .prepare("SELECT data FROM claims WHERE idea_id = ? AND owner_id = ? ORDER BY id")
       .all(ideaId, owner) as Row[];
-    return rows.map((r) => JSON.parse(r.data) as Claim);
+    return rows.map((r) => this.#decode<Claim>(r.data));
   }
 
   // --- gates ---------------------------------------------------------------
@@ -1279,7 +1388,7 @@ export class Store {
 
     const hits: MemorySearchHit[] = [
       ...fragmentRows
-        .map((row) => JSON.parse(row.data) as Fragment)
+        .map((row) => this.#decode<Fragment>(row.data))
         .filter((fragment) => fragment.content.toLowerCase().includes(term))
         .map((fragment) => ({
           type: "fragment" as const,
@@ -1287,7 +1396,7 @@ export class Store {
           label: fragment.content.slice(0, 80),
         })),
       ...ideaRows
-        .map((row) => JSON.parse(row.data) as Idea)
+        .map((row) => this.#decode<Idea>(row.data))
         .filter(
           (idea) =>
             idea.title.toLowerCase().includes(term) ||
@@ -1568,7 +1677,7 @@ export class Store {
       .prepare(
         "INSERT INTO events (id, at, type, subject, data, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
       )
-      .run(id, at, type, subject, JSON.stringify(data), owner);
+      .run(id, at, type, subject, this.#encode(data), owner);
     return id;
   }
 
@@ -1598,7 +1707,7 @@ export class Store {
       subject: string;
       data: string;
     }>;
-    return rows.map((r) => ({ ...r, data: JSON.parse(r.data) as unknown }));
+    return rows.map((r) => ({ ...r, data: this.#decode<unknown>(r.data) }));
   }
 
   counts(ownerId: string): {
@@ -2234,6 +2343,26 @@ const OWNER_SCHEMA = `
 `;
 MIGRATIONS[MIGRATIONS.length] = OWNER_SCHEMA;
 const OWNER_MIGRATION = MIGRATIONS.length - 1;
+/** The `user_version` of a file written just before owner scoping (#165). */
+export const OWNER_MIGRATION_VERSION = OWNER_MIGRATION;
+
+/**
+ * Envelope metadata (#168): one row holds the DEK wrapped by the current KEK and
+ * the key version a rotation bumps. The DEK never leaves this row unwrapped.
+ */
+const KEYRING_SCHEMA = `
+CREATE TABLE IF NOT EXISTS keyring (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  key_version INTEGER NOT NULL,
+  wrapped_dek TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`;
+MIGRATIONS[MIGRATIONS.length] = KEYRING_SCHEMA;
+const KEYRING_MIGRATION = MIGRATIONS.length - 1;
+
+/** Tables whose `data` column is sealed when the store has a key (#168 AC2). */
+const ENCRYPTED_TABLES = ["fragments", "ideas", "claims", "events"] as const;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only

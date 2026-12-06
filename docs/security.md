@@ -20,11 +20,11 @@ within 72 hours.
 
 | Class | Examples | Default handling |
 |---|---|---|
-| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; encryption at rest is `planned #168`, not implemented |
-| **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Stored in the local SQLite file; encryption at rest and runtime log redaction are `planned #168` / `#205` |
+| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; captured text is encrypted at rest under the store envelope (#168, ADR 0058) |
+| **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Claim rows are encrypted at rest under the same envelope (#168); runtime log redaction is `planned #205` |
 | **Internal** | Audit events, job metadata, timings, counters | Log redaction is `planned #205`; audit events expire on a 90-day window and `latent audit purge` deletes the events past it |
 | **Public** | Retrieved public sources, compiled briefs the user marks public | Retrieval is not wired into `apps/*` yet, so no source is fetched or snapshotted at runtime; briefs are stored in the local SQLite `briefs` table |
-| **Secret** | Model keys, tokens, session secrets | Never in git and never logged; encryption at rest is `planned #168` |
+| **Secret** | Model keys, tokens, session secrets | Never in git and never logged; the store KEK comes from the environment or a 0600 file and is stored in no table (#168) |
 
 ## Data flow
 
@@ -81,7 +81,7 @@ exist in this repository yet, whatever a README says.
 | T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
 | auth | **S** — Spoofing, and the cross-tenant abuse case | not implemented; `planned #164`. The server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1089`) and checks no identity |
-| encryption | **I** — Information disclosure | not implemented; `planned #168`. No encryption code exists under `packages/**` or `apps/**` |
+| encryption | **I** — Information disclosure | implemented for store payloads: AES-256-GCM under a per-database DEK wrapped by a KEK outside the database (`packages/store/src/crypto.ts`), `ENC_KEY_MISSING` without the key and `DECRYPT_FAILED` on tamper; ADR 0058 records the boundary. Model/provider keys are read from the environment and stored in no table |
 | promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`isHard`, `packages/core/src/gates.ts:22`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
 | frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`. A change needs an ADR and owner approval |
 
@@ -90,7 +90,7 @@ exist in this repository yet, whatever a README says.
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
 | local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1089`: the server binds `127.0.0.1` and serves one local store |
-| hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | partial: row-level owner scoping ships in #165 and the server resolves one deployment principal from `LATENT_OWNER_ID`; caller identity (#164) and encryption at rest (#168) are not implemented |
+| hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | partial: row-level owner scoping ships in #165, the server resolves one deployment principal from `LATENT_OWNER_ID`, and payload columns are encrypted at rest (#168); caller identity (#164) is not implemented |
 
 ## Abuse cases
 
@@ -112,18 +112,25 @@ optional and must not be required to use the product.
 
 ### Encryption at rest
 
-**Not implemented.** `grep -rniE 'encrypt|aes|keychain' packages apps --include='*.ts'`
-returns no runtime code; only the replay-fixture redaction below touches private
-data. Fragments and their derived rows sit unencrypted in the local SQLite file,
-protected by filesystem permissions alone; provider keys are read from the
-environment at start-up and are written to no table.
+**Implemented for store payloads** (#168, ADR 0058). A random 32-byte DEK
+encrypts `fragments.data`, `ideas.data`, `claims.data`, `events.data` and the
+`idea_versions` body with AES-256-GCM, one nonce per row; the DEK is wrapped by a
+KEK read from `LATENT_STORE_KEK` (base64) or a `0600` `LATENT_STORE_KEK_FILE`.
+A database that contains ciphertext refuses to open without the key
+(`ENC_KEY_MISSING`); a tampered row throws `DECRYPT_FAILED`; `rotateKey()`
+rewraps the DEK and bumps `key_version` without rewriting rows.
 
-- Encryption of sensitive fields and blobs: `planned #168`.
-- Master key in the OS keychain, or a `0600` file with an explicit warning:
-  `planned #168`.
-- Provider keys encrypted separately from content: `planned #168`.
+- The key is never stored in the database or the repository; losing it loses the
+  data, so back it up separately.
+- A plaintext row written before this change stays in the file until it is
+  rewritten. The scan that proves new rows are sealed is
+  `packages/store/test/encryption.test.ts`.
+- `brief_versions`, `spec_versions`, `snapshots` and the structured columns
+  remain plaintext by decision, not omission.
+- Provider keys are read from the environment at start-up and are written to no
+  table; encrypting them separately from content is still `planned #168`.
 
-A hosted deployment must not ship before this lands.
+A hosted deployment must not ship before caller identity (#164) lands.
 
 ### Redaction
 
