@@ -8,8 +8,10 @@ post a verdict in any of three places:
   - a commit comment on the head SHA (the current HugoXK-bot behaviour).
 
 The newest verdict at the head SHA is the one that counts. A new commit moves the
-head, so an older PASS no longer applies. A REQUEST_CHANGES is a blocking
-verdict even if a PASS was posted earlier.
+head, so an older PASS no longer applies. A REQUEST_CHANGES at the head SHA is a
+block that a later PASS alone does not retire: the PASS must name that review
+object (`Supersedes: <review-id>`) and a human must record its dismissal
+(`Dismiss: <review-id> at <head-sha>`), or the gate fails closed (#278).
 
 A pull request is never waived by path: every pull request needs a verdict
 at its head SHA. An
@@ -54,6 +56,16 @@ FENCE_RE = re.compile(r"^(?P<marker>`{3,}|~{3,})")
 LIST_ITEM_RE = re.compile(r"^(?P<marker>[-+*]|\d{1,9}[.)])(?P<space> +)(?P<content>\S)")
 WITHDRAW_RE = re.compile(
     r"\b(withdraw|withdrawn|retract|retracted|supersede|superseded|void)\b",
+    re.IGNORECASE,
+)
+# #278: a block at the head SHA is retired by two records, never by a later PASS:
+# the reviewer names the review object it supersedes, and a human records the
+# dismissal. Both grammars are whole lines so a quoted example is not a record.
+SUPERSEDE_LINE_RE = re.compile(
+    r"^Supersedes:\s*(?P<review_id>[0-9]{5,12})\s*$", re.IGNORECASE
+)
+DISMISS_LINE_RE = re.compile(
+    r"^Dismiss:\s*(?P<review_id>[0-9]{5,12})\s+at\s+(?P<sha>[0-9a-fA-F]{40})\s*$",
     re.IGNORECASE,
 )
 
@@ -116,14 +128,13 @@ def list_content_column(expanded: str, indent: int) -> int | None:
     return indent + len(match.group("marker")) + (spaces if spaces <= 4 else 1)
 
 
-def parse_verdict(body: str) -> str | None:
-    """Read a verdict only from a verdict line that starts a line.
+def prose_lines(body: str) -> Iterator[tuple[int, str]]:
+    """Yield (line index, stripped line) only for lines GitHub renders as prose.
 
-    A withdrawal comment often quotes the verdict it retracts inside a blockquote
-    or a fenced block; scanning the whole body turned "I withdraw my earlier
-    approval ... Verdict: PASS at abc1234 ..." into a PASS. Only an unquoted,
-    unfenced line beginning with the verdict marker counts, and a withdrawal
-    marker before that line makes the comment score nothing.
+    Every marker this gate reads goes through here, so `Verdict:`, `Supersedes:`
+    and `Dismiss:` stand or fall under one set of container rules: a line inside
+    a fence, inside a blockquote, or four spaces past its container is quoted
+    content, not a record (#140, #240, #248, #278).
     """
     lines = (body or "").splitlines()
     # A fence is opened and closed by the same marker run: three or more
@@ -139,8 +150,6 @@ def parse_verdict(body: str) -> str | None:
     # untouched: a fence that opens deeper inside a list item still never closes,
     # which keeps that case fail-closed.
     list_columns: list[int] = []
-    verdict: str | None = None
-    verdict_index = -1
     for index, raw in enumerate(lines):
         stripped = raw.strip()
         expanded = raw.expandtabs(4)
@@ -198,16 +207,57 @@ def parse_verdict(body: str) -> str | None:
             continue
         if raw.lstrip().startswith(">"):
             continue
+        yield index, stripped
+
+
+def parse_verdict(body: str) -> str | None:
+    """Read a verdict only from a verdict line that starts a line.
+
+    A withdrawal comment often quotes the verdict it retracts inside a blockquote
+    or a fenced block; scanning the whole body turned "I withdraw my earlier
+    approval ... Verdict: PASS at abc1234 ..." into a PASS. Only an unquoted,
+    unfenced line beginning with the verdict marker counts, and a withdrawal
+    marker before that line makes the comment score nothing.
+    """
+    lines = (body or "").splitlines()
+    verdict: str | None = None
+    verdict_index = -1
+    for index, stripped in prose_lines(body):
         match = VERDICT_LINE_RE.match(stripped)
-        if match and verdict is None:
+        if match:
             verdict = match.group(1).upper()
             verdict_index = index
+            break
     if verdict is None:
         return None
     for raw in lines[: verdict_index + 1]:
         if WITHDRAW_RE.search(raw):
             return None
     return verdict
+
+
+def parse_supersedes(body: str) -> list[int]:
+    """Every `Supersedes: <review-id>` record in the body, in body order."""
+    return [
+        int(match.group("review_id"))
+        for _, stripped in prose_lines(body)
+        if (match := SUPERSEDE_LINE_RE.match(stripped))
+    ]
+
+
+def parse_supersede(body: str) -> int | None:
+    """The first `Supersedes: <review-id>` record, or None."""
+    found = parse_supersedes(body)
+    return found[0] if found else None
+
+
+def parse_dismiss(body: str) -> tuple[int, str] | None:
+    """A human `Dismiss: <review-id> at <40-hex sha>` record, or None."""
+    for _, stripped in prose_lines(body):
+        match = DISMISS_LINE_RE.match(stripped)
+        if match:
+            return int(match.group("review_id")), match.group("sha").lower()
+    return None
 
 
 SPLIT_CEILING = 800
@@ -379,7 +429,51 @@ def pull_numbers(payload: dict[str, Any]) -> list[int]:
     return [int(pull["number"]) for pull in open_pulls]
 
 
-def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, str]:
+def policy_writers(policy: dict[str, Any] | None = None) -> list[str]:
+    """Logins allowed to record a human dismissal; the reviewer is never one."""
+    policy = policy if policy is not None else load_policy()
+    value = policy.get("writers")
+    if not isinstance(value, list):
+        return []
+    return [str(login) for login in value if str(login).strip()]
+
+
+def unresolved_blocks(
+    blocks: Sequence[dict[str, Any]],
+    pass_body: str,
+    dismissals: Sequence[tuple[int, str, str]],
+    writers: Sequence[str],
+    head: str,
+) -> list[int]:
+    """Blocks this PASS does not retire, in review order (#278 AC1, AC3, AC4).
+
+    Retirement takes two records. The PASS names the review object
+    (`Supersedes: <id>`), and a login in `writers`, other than the reviewer,
+    recorded `Dismiss: <id> at <head>` in an issue comment. The id has to be the
+    id of a `CHANGES_REQUESTED` review by the reviewer at this head, which is
+    what `blocks` holds by construction: a string is never a credential, and an
+    id that resolves to nothing, to someone else, or to an approval retires
+    nothing (AC3).
+    """
+    named = set(parse_supersedes(pass_body))
+    dismissed = {
+        review_id
+        for review_id, sha, login in dismissals
+        if sha == head.lower() and login in writers
+    }
+    unresolved: list[int] = []
+    for block in blocks:
+        review_id = int(block.get("id") or 0)
+        if review_id == 0 or review_id not in named or review_id not in dismissed:
+            unresolved.append(review_id)
+    return unresolved
+
+
+def newest_verdict(
+    pull: dict[str, Any],
+    reviewer: str,
+    writers: Sequence[str] | None = None,
+) -> tuple[bool | None, str]:
     number = int(pull["number"])
     head = str(pull["head"]["sha"])
     author = str(pull.get("user", {}).get("login", ""))
@@ -396,11 +490,21 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
             f"{reviewer} authored the head commit {head[:7]}; identities must be separate",
         )
 
+    # A dismissal needs a human login: the reviewer cannot retire its own block.
+    human_writers = [
+        login
+        for login in (writers if writers is not None else policy_writers())
+        if login and login != reviewer
+    ]
+
     verdicts: list[tuple[str, str, str]] = []
 
     reviews = api(f"/pulls/{number}/reviews?per_page=100")
     bodies: dict[str, str] = {}
     earlier_changes: list[str] = []
+    # A CHANGES_REQUESTED at this head SHA is a block that two records have to
+    # retire; one at an older commit moved with its head and is already void.
+    blocks: list[dict[str, Any]] = []
     refused_approvals: list[str] = []
     for review in reviews:
         if str(review.get("user", {}).get("login", "")) != reviewer:
@@ -427,6 +531,7 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
         elif str(review.get("commit_id", "")) != head:
             continue
         elif state == "CHANGES_REQUESTED":
+            blocks.append(review)
             verdicts.append((stamp, "REQUEST_CHANGES", "changes-requested review"))
         elif state == "COMMENTED":
             verdict = parse_verdict(str(review.get("body") or ""))
@@ -435,6 +540,19 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
                 bodies[stamp] = str(review.get("body") or "")
 
     comments = api(f"/issues/{number}/comments?per_page=100")
+    # A dismissal is a record from a person, so every comment is read for one,
+    # not only the reviewer's.
+    dismissals: list[tuple[int, str, str]] = []
+    for comment in comments:
+        record = parse_dismiss(str(comment.get("body") or ""))
+        if record is not None:
+            dismissals.append(
+                (
+                    record[0],
+                    record[1],
+                    str(comment.get("user", {}).get("login", "")),
+                )
+            )
     for comment in comments:
         if str(comment.get("user", {}).get("login", "")) != reviewer:
             continue
@@ -466,6 +584,18 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
     verdicts.sort(key=lambda item: item[0])
     stamp, verdict, source = verdicts[-1]
     if verdict == "PASS":
+        open_blocks = unresolved_blocks(
+            blocks, bodies.get(stamp, ""), dismissals, human_writers, head
+        )
+        if open_blocks:
+            named = ", ".join(f"review {review_id}" for review_id in open_blocks)
+            return (
+                False,
+                f"mixed state at {head[:7]}: CHANGES_REQUESTED {named} is not "
+                "retired; a later PASS alone does not retire a block, which takes "
+                "`Supersedes: <review-id>` in the PASS and a human "
+                "`Dismiss: <review-id> at <head-sha>`",
+            )
         problems = verdict_quality_problems(
             bodies.get(stamp, ""),
             changed_lines(number),
@@ -481,10 +611,10 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
 
 
 def evaluate(
-    pull: dict[str, Any], reviewer: str
+    pull: dict[str, Any], reviewer: str, writers: Sequence[str] | None = None
 ) -> tuple[bool, str]:
     head = str(pull["head"]["sha"])
-    verdict, detail = newest_verdict(pull, reviewer)
+    verdict, detail = newest_verdict(pull, reviewer, writers)
     if verdict is not None:
         return verdict, detail
     return False, detail
@@ -551,7 +681,7 @@ def main() -> None:
             if pull.get("draft") is True:
                 print(f"review-gate: #{number} is a draft; skipped")
                 continue
-            ok, detail = evaluate(pull, reviewer)
+            ok, detail = evaluate(pull, reviewer, policy.get("writers"))
             publish_check(pull, ok, detail)
         except RuntimeError as error:
             failures += 1

@@ -82,10 +82,15 @@ A reviewer who did not run the change says so. A new commit voids a previous PAS
 
 `main` is protected: direct pushes are refused, including the owner's. A pull
 request merges only when `ci-ok`, `pr-lint` and `review-gate` pass at the head SHA,
-and `HugoXK-bot` posted a PASS at that SHA. A PASS is an `APPROVED` review, a
-`Verdict: PASS` review body, a PR comment with the head SHA, or a commit comment on
-the head. The gate polls every 10 minutes for commit comments and can be triggered
-manually:
+and `HugoXK-bot` posted a PASS at that SHA. A PASS is an `APPROVED` review **whose
+body names the head it read**, a `Verdict: PASS` review body, a PR comment that
+contains the head SHA, or a commit comment on the head. The review object's
+`commit_id` is never evidence of what it covers: GitHub moves that field to the new
+head when the branch moves (#429). A `REQUEST_CHANGES` **review** at that head
+blocks until its review id is named by `Supersedes:` in the newest PASS and a human
+records `Dismiss: <review-id> at <sha>` at the same head; a later PASS alone does
+not retire it. The gate polls every 10 minutes for commit comments and can be
+triggered manually:
 
 ```sh
 gh workflow run review-gate.yml -f pr=<number>
