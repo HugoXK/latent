@@ -6,6 +6,10 @@ to the aggregator: replacing the `run:` block with `exit 0` left a green
 `codeql-required` gate has the same shape: its body must invoke
 `codeql_required.py` from the base branch (head copy only as bootstrap).
 
+The invocation check is structural, not a substring test: the call must be the
+step's last command, or rethrow with `|| exit $?`, so `|| true`, a `;` chain, a
+trailing `&` and a preceding `set +e` all fail it.
+
 The checkers are pure functions over the workflow text so a gutted copy can be
 built in the test; `CI_YML_PATH` is the workflow this PR ships
 (`gate-tests.sh:36`), never the base copy.
@@ -25,7 +29,13 @@ CI_YML = os.environ.get("CI_YML_PATH") or os.path.join(
 
 JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
 RUN_RE = re.compile(r"^\s+run:\s*\|")
-BARE_RE = re.compile(r"^(exit 0|true)$")
+ALWAYS_IF_RE = re.compile(
+    r"^\s*if:\s*(?:\$\{\{\s*)?always\(\)\s*(?:\}\})?\s*$"
+)
+BARE_COMMAND_RE = re.compile(r"^(?:exit\s+0|true)$")
+STATUS_RETHROW_RE = re.compile(r"^\|\|\s*exit\s+\$\?$")
+SET_PLUS_E_RE = re.compile(r"\bset\s+\+\w*e\w*\b|\bset\s+\+o\s+errexit\b")
+INVOCATION = 'python3 "$script"'
 
 
 def _read_workflow() -> str:
@@ -91,26 +101,148 @@ def _needs_set(block: list[str]) -> set[str] | None:
     return None
 
 
+def _strip_comment(line: str) -> str:
+    """Return `line` without a trailing shell comment.
+
+    `#` starts a comment only at the start of a word and outside quotes, so a
+    quoted `#` and the `${{ ... }}` form are left alone.
+    """
+    quote = None
+    for index, char in enumerate(line):
+        if quote is not None:
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+            continue
+        if char == "#" and (index == 0 or line[index - 1].isspace()):
+            return line[:index]
+    return line
+
+
+def _commands(run: list[str]) -> list[tuple[str, str | None]]:
+    """Split a run body into (command, terminator) pairs.
+
+    The shell ends one command and starts the next at `;`, `&&` and a lone `&`
+    (background); `||` stays inside its command because it decides that
+    command's status. Separators inside quotes do not split. The terminator of
+    the last command is None.
+    """
+    text = "\n".join(_strip_comment(line) for line in run)
+    commands: list[tuple[str, str | None]] = []
+    current: list[str] = []
+
+    def flush(terminator: str | None) -> None:
+        command = "".join(current).strip()
+        current.clear()
+        if command:
+            commands.append((command, terminator))
+
+    quote = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            current.append(char)
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            current.append(char)
+            index += 1
+            continue
+        if char == "\\" and index + 1 < len(text):
+            current.append(text[index : index + 2])
+            index += 2
+            continue
+        if char == ";":
+            flush(";")
+            index += 1
+            continue
+        if char == "&":
+            if text.startswith("&&", index):
+                flush("&&")
+                index += 2
+            else:
+                flush("&")
+                index += 1
+            continue
+        if char == "\n":
+            flush("\n")
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    flush(None)
+    return commands
+
+
 def _check_invocation(
     prefix: str,
     block: list[str],
     script_name: str,
     problems: list[str],
 ) -> None:
-    """Assert the job's run block invokes the gate script base-first."""
+    """Assert the run block invokes the gate script and keeps its status.
+
+    A substring test is not enough: `|| true`, a `;` chain, a background `&`
+    and a preceding `set +e` all reach the script and still report green. So
+    the call has to be the last command of the step, or rethrow with
+    `|| exit $?`, and nothing may turn `set -e` off.
+    """
     run = _run_lines(block)
-    body = "\n".join(run) if run is not None else ""
-    if 'python3 "$script"' not in body:
+    commands = _commands(run or [])
+    texts = [command for command, _ in commands]
+    calls = [
+        index
+        for index, text in enumerate(texts)
+        if text.split()[:1] == ["python3"] and INVOCATION in text
+    ]
+    if not calls:
         problems.append(f"{prefix}: run block does not invoke {script_name}")
         return
-    base = f'script="base/.github/scripts/{script_name}"'
-    head = f'script="head/.github/scripts/{script_name}"'
-    if base not in body or head not in body:
+
+    assignments = {
+        side: re.compile(
+            rf"script\s*=\s*[\"']?{side}/\.github/scripts/{re.escape(script_name)}"
+            r"(?:[\"']|\s|$)"
+        )
+        for side in ("base", "head")
+    }
+    if not all(
+        any(pattern.search(text) for text in texts)
+        for pattern in assignments.values()
+    ):
         problems.append(
             f"{prefix}: run block is missing the base-first/head-fallback assignments"
         )
-    if any(BARE_RE.match(line.strip()) for line in (run or [])):
+    if any(BARE_COMMAND_RE.match(text) for text in texts):
         problems.append(f"{prefix}: run block contains a bare exit 0/true line")
+    if any(SET_PLUS_E_RE.search(text) for text in texts):
+        problems.append(f"{prefix}: run block disables `set -e`")
+
+    for index in calls:
+        command, terminator = commands[index]
+        if index != len(commands) - 1:
+            problems.append(
+                f"{prefix}: run block runs another command after {script_name}"
+            )
+        if terminator == "&":
+            problems.append(
+                f"{prefix}: run block backgrounds {script_name} and never waits"
+            )
+        elif terminator in (";", "&&"):
+            problems.append(
+                f"{prefix}: run block does not end with {script_name}"
+            )
+        tail = command.split(INVOCATION, 1)[1].strip()
+        if tail and not STATUS_RETHROW_RE.match(tail):
+            problems.append(
+                f"{prefix}: run block discards {script_name}'s exit status (`{tail}`)"
+            )
 
 
 def check_ci_ok(text: str) -> tuple[bool, list[str]]:
@@ -121,7 +253,7 @@ def check_ci_ok(text: str) -> tuple[bool, list[str]]:
         return False, ["ci-ok: job is missing"]
     if not any(re.match(r"^\s*name:\s*ci-ok\s*$", line) for line in block):
         problems.append("ci-ok: name is not `ci-ok`")
-    if not any(re.match(r"^\s*if:\s*always\(\)\s*$", line) for line in block):
+    if not any(ALWAYS_IF_RE.match(line) for line in block):
         problems.append("ci-ok: if is not `always()`")
     if _needs_set(block) != set(ci_ok.REQUIRED_JOBS):
         problems.append("ci-ok: needs does not equal ci_ok.REQUIRED_JOBS")
@@ -256,6 +388,92 @@ class GuttedCodeqlRequiredTests(unittest.TestCase):
             problems,
             ["codeql-required: run block does not invoke codeql_required.py"],
         )
+
+
+STANDARD_CI_OK_BODY = [
+    '          script="base/.github/scripts/ci_ok.py"',
+    '          if [ ! -f "$script" ]; then',
+    '            echo "bootstrap: base has no $script; using the head copy"',
+    '            script="head/.github/scripts/ci_ok.py"',
+    "          fi",
+]
+
+
+def _ci_ok_with(final_lines: list[str]) -> str:
+    """Return the workflow with `ci-ok`'s body set to a known base-first
+    preamble followed by `final_lines`."""
+    return _replace_run(
+        _read_workflow(), "ci-ok", STANDARD_CI_OK_BODY + final_lines
+    )
+
+
+class DiscardedStatusTests(unittest.TestCase):
+    """A body that invokes the script and then throws its status away fails.
+
+    These are the five shell spellings that reach `python3 "$script"` and
+    discard its exit code without deleting any literal this file looked for.
+    """
+
+    CASES = {
+        "or-true": ['          python3 "$script" || true'],
+        "or-colon": ['          python3 "$script" || :'],
+        "semicolon-true": ['          python3 "$script"; true'],
+        "background": ['          python3 "$script" &'],
+        "set-plus-e": ['          set +e', '          python3 "$script"'],
+    }
+
+    def test_each_status_discarding_body_is_rejected(self) -> None:
+        for name, final in self.CASES.items():
+            with self.subTest(case=name):
+                ok, problems = check_ci_ok(_ci_ok_with(final))
+                self.assertFalse(ok, problems)
+
+    def test_an_explicit_status_rethrow_is_accepted(self) -> None:
+        ok, problems = check_ci_ok(
+            _ci_ok_with(['          python3 "$script" || exit $?'])
+        )
+        self.assertTrue(ok, problems)
+
+    def test_an_echoed_invocation_is_not_an_invocation(self) -> None:
+        text = _ci_ok_with(
+            ["""          echo 'python3 "$script"'"""]
+        )
+        ok, problems = check_ci_ok(text)
+        self.assertFalse(ok)
+        self.assertIn("ci-ok: run block does not invoke ci_ok.py", problems)
+
+    def test_a_body_that_runs_on_after_the_invocation_is_rejected(self) -> None:
+        ok, problems = check_ci_ok(
+            _ci_ok_with(['          python3 "$script"', "          echo done"])
+        )
+        self.assertFalse(ok)
+        self.assertIn(
+            "ci-ok: run block runs another command after ci_ok.py", problems
+        )
+
+
+class SpellingTests(unittest.TestCase):
+    """Equivalent spellings must be accepted, or the guard fails closed on
+    formatting rather than on behaviour."""
+
+    def test_the_expression_form_of_always_is_accepted(self) -> None:
+        text = _read_workflow().replace(
+            "  ci-ok:\n    name: ci-ok\n    if: always()",
+            "  ci-ok:\n    name: ci-ok\n    if: ${{ always() }}",
+            1,
+        )
+        ok, problems = check_ci_ok(text)
+        self.assertTrue(ok, problems)
+
+    def test_unquoted_script_assignments_are_accepted(self) -> None:
+        text = _ci_ok_with(['          python3 "$script"'])
+        for side in ("base", "head"):
+            quoted = f'script="{side}/.github/scripts/ci_ok.py"'
+            unquoted = f"script={side}/.github/scripts/ci_ok.py"
+            self.assertIn(quoted, text)
+            text = text.replace(quoted, unquoted, 1)
+        ok, problems = check_ci_ok(text)
+        self.assertTrue(ok, problems)
 
 
 if __name__ == "__main__":
