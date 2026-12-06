@@ -1,4 +1,5 @@
 import { createRenderers } from "./lib/render.js";
+import { outcomeActions } from "./lib/outcomes.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -393,17 +394,16 @@ function renderIdea() {
   $("#idea-title").textContent = idea.title || "Untitled idea";
   $("#idea-one-liner").textContent = idea.one_liner || "";
 
-  // #203 AC5: the status is visible on the card, and the button that is legal
-  // from that status is the only one offered.
-  const parked = idea.status === "parked";
-  const killed = idea.status === "killed";
+  // #203 AC5: the status is visible on the card, and the buttons that are legal
+  // from that status are the only ones offered (`lib/outcomes.js` holds the rule).
+  const actions = outcomeActions(idea.status);
   $("#idea-status").textContent = idea.status;
   const park = $("#park-idea");
   const kill = $("#kill-idea");
   const revive = $("#revive-idea");
-  park.hidden = parked || killed;
-  kill.hidden = parked || killed;
-  revive.hidden = !parked && !killed;
+  park.hidden = !actions.park;
+  kill.hidden = !actions.kill;
+  revive.hidden = !actions.revive;
   park.onclick = () => moveIdea("park", park);
   kill.onclick = () => moveIdea("kill", kill);
   revive.onclick = () => moveIdea("revive", revive);
