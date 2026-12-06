@@ -513,6 +513,98 @@ export function applyVerification(
   };
 }
 
+
+export const ENSEMBLE_VERSION = "verifier-ensemble-v1";
+
+export interface EnsembleSignal {
+  name: string;
+  verifier: ClaimVerifier;
+}
+
+export interface EnsembleClaimVerifierOptions {
+  signals: EnsembleSignal[];
+  now?: () => string;
+}
+
+/**
+ * #182: deterministic and model checks used to be alternatives, so a model
+ * outage fell back to the deterministic verdict and a disagreement was never
+ * visible. The ensemble runs every named signal and combines them explicitly:
+ * agreement is supported, any dissent is unsupported with `disagreement` and
+ * the dissenting names, and a throwing signal is unsupported with `error` —
+ * never a silent pass. A non-verified claim is returned before the signals run.
+ */
+export class EnsembleClaimVerifier implements ClaimVerifier {
+  readonly #signals: EnsembleSignal[];
+  readonly #now: () => string;
+
+  constructor(options: EnsembleClaimVerifierOptions) {
+    if (options.signals.length === 0) {
+      throw new Error("an ensemble needs at least one signal");
+    }
+    this.#signals = options.signals;
+    this.#now = options.now ?? (() => new Date().toISOString());
+  }
+
+  async verify(claim: Claim): Promise<ClaimVerification> {
+    const checkedAt = this.#now();
+    if (claim.status !== "verified") {
+      return {
+        claim_id: claim.id,
+        supported: true,
+        reason: "not a verified claim; no demotion",
+        verifier: ENSEMBLE_VERSION,
+        checked_at: checkedAt,
+        span_hash: null,
+      };
+    }
+    const verdicts: Array<{ name: string; supported?: boolean; error?: string }> = [];
+    for (const signal of this.#signals) {
+      try {
+        const result = await signal.verifier.verify(claim);
+        verdicts.push({ name: signal.name, supported: result.supported });
+      } catch (error) {
+        verdicts.push({
+          name: signal.name,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const errors = verdicts.filter((v) => v.error !== undefined);
+    if (errors.length > 0) {
+      const detail = errors.map((v) => `${v.name}: ${v.error}`).join("; ");
+      return {
+        claim_id: claim.id,
+        supported: false,
+        reason: `ensemble signal error: ${detail}`,
+        verifier: ENSEMBLE_VERSION,
+        checked_at: checkedAt,
+        span_hash: null,
+      };
+    }
+    const dissent = verdicts.filter((v) => v.supported === false);
+    if (dissent.length > 0) {
+      const detail = dissent.map((v) => `${v.name}=unsupported`).join(", ");
+      return {
+        claim_id: claim.id,
+        supported: false,
+        reason: `ensemble disagreement: ${detail}`,
+        verifier: ENSEMBLE_VERSION,
+        checked_at: checkedAt,
+        span_hash: null,
+      };
+    }
+    return {
+      claim_id: claim.id,
+      supported: true,
+      reason: `ensemble agreement: ${verdicts.map((v) => v.name).join(", ")}`,
+      verifier: ENSEMBLE_VERSION,
+      checked_at: checkedAt,
+      span_hash: null,
+    };
+  }
+}
+
 export interface VerifyClaimsResult {
   claims: Claim[];
   results: ClaimVerification[];
