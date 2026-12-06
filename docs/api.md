@@ -141,6 +141,9 @@ here; its budgets belong to the caller identity in `#164`.
 | Claim | `/v1/ideas/{id}` | Claims come back in the idea view; there is no separate claims route |
 | Gate | `/v1/ideas/{id}` | Produced by `POST /v1/ideas` and returned in the idea view; decide or waive at `POST /v1/ideas/{id}/gates/{gateId}/decide` |
 | Brief | `/v1/ideas/{id}/brief` | Compile `POST`, get `GET` |
+| Outcome | `/v1/ideas/{id}/outcome` | Record `POST` (append-only; a correction names `supersedes`), list `GET` |
+| Priors | `/v1/priors` | Read `GET`: pooled priors per vertical question, from realised outcomes |
+| Calibration | `/v1/calibration` | Read `GET`: Brier score, bins and Wilson intervals; `?bins=2..20` |
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
 
@@ -281,6 +284,27 @@ POST /v1/ideas/{id}/constraints/answer
 The response returns the updated state, the remaining blocking variables and the
 next question. A string value that matches an option value or label is normalised
 to the option's typed value.
+
+### Record an outcome
+
+```http
+POST /v1/ideas/{id}/outcome
+Idempotency-Key: 2b71...
+
+{ "decision": "tested", "realised_success": true, "notes": "Pilot showed a 6x dynamic range" }
+```
+
+The id is minted server-side (`out_…`) and `decided_at` defaults to the server's
+clock. The table is append-only: a correction is a new outcome whose `supersedes`
+names an earlier one of the same idea, and `GET /v1/ideas/{id}/outcome` returns the
+history oldest first. An outcome without `realised_success` is stored but never used
+as evidence, so it does not move a prior.
+
+`GET /v1/priors` pools realised outcomes across ideas into one prior per vertical
+question; `source` is `uniform` under the minimum sample count. `GET /v1/calibration`
+scores the confidence each answered variable published against what happened: a Brier
+score, `bins` buckets (`?bins=2..20`, default 5) with Wilson 95 % intervals, and the
+counts it excluded rather than guessed. Both read the store and change nothing.
 
 ### Where gates come from
 

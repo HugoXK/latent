@@ -3,7 +3,7 @@
   "info": {
     "title": "Latent local API",
     "version": "0.2.0",
-    "description": "The local, loopback-only API, describing the fifteen operations this server serves today. It has no authentication yet: token scopes, bearer auth and the 401/403 responses are a target tracked in #164. Five further operations from the priors stack (priors, calibration, outcome capture, outcome listing and constraint undo) are tracked in #262. The canonical object schemas live in data/schemas/ and are referenced below.",
+    "description": "The local, loopback-only API, describing the twenty operations this server serves today. It has no authentication yet: token scopes, bearer auth and the 401/403 responses are a target tracked in #164. The priors stack's priors, calibration, outcome capture and outcome listing landed with #262; `constraints/undo` still has no write path and stays tracked there. The canonical object schemas live in data/schemas/ and are referenced below.",
     "license": {
       "name": "Apache-2.0"
     }
@@ -258,6 +258,135 @@
           "corpus_truncated": {
             "type": "boolean",
             "description": "True when the index read only the newest 200 fragments, so `evidence_sufficiency: none` means \"not in those 200\", not \"not in the store\"."
+          }
+        }
+      },
+      "Outcome": {
+        "$ref": "../data/schemas/outcome.schema.json"
+      },
+      "QuestionPrior": {
+        "type": "object",
+        "required": [
+          "id",
+          "variable",
+          "sample_count",
+          "source",
+          "options"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "variable": {
+            "type": "string"
+          },
+          "sample_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source": {
+            "enum": [
+              "empirical",
+              "uniform"
+            ]
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "value",
+                "label",
+                "prior",
+                "samples"
+              ],
+              "properties": {
+                "value": {},
+                "label": {
+                  "type": "string"
+                },
+                "prior": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "samples": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      },
+      "CalibrationReport": {
+        "type": "object",
+        "required": [
+          "n",
+          "excluded_backdated",
+          "excluded_unlabelled",
+          "brier",
+          "bins"
+        ],
+        "properties": {
+          "n": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "excluded_backdated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "excluded_unlabelled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "brier": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "bins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "confidence",
+                "observed",
+                "n",
+                "ci",
+                "low_sample"
+              ],
+              "properties": {
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "observed": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "n": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "ci": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                },
+                "low_sample": {
+                  "type": "boolean"
+                }
+              }
+            }
           }
         }
       }
@@ -1147,6 +1276,188 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/priors": {
+      "get": {
+        "tags": [
+          "priors"
+        ],
+        "operationId": "listPriors",
+        "summary": "Pooled priors for every vertical question, from realised outcomes only",
+        "responses": {
+          "200": {
+            "description": "One prior per vertical question",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "priors"
+                  ],
+                  "properties": {
+                    "priors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/QuestionPrior"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/calibration": {
+      "get": {
+        "tags": [
+          "calibration"
+        ],
+        "operationId": "getCalibration",
+        "summary": "Confidence calibration over realised outcomes: Brier score, bins, Wilson intervals",
+        "parameters": [
+          {
+            "name": "bins",
+            "in": "query",
+            "required": false,
+            "description": "Number of confidence bins; defaults to 5",
+            "schema": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The calibration report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/v1/ideas/{id}/outcome": {
+      "get": {
+        "tags": [
+          "outcomes"
+        ],
+        "operationId": "listOutcomes",
+        "summary": "Read one idea's append-only outcome history, oldest first",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The outcomes recorded for the idea, in `decided_at` order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "outcomes"
+                  ],
+                  "properties": {
+                    "outcomes": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Outcome"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "outcomes"
+        ],
+        "operationId": "recordOutcome",
+        "summary": "Record an outcome; a correction is a new outcome that names the one it supersedes",
+        "description": "Append-only: there is no update or delete. The id is server-minted, so a client cannot collide with another idea's outcome. Send `Idempotency-Key` to make a retry replay the first response instead of appending a second outcome.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "decision"
+                ],
+                "properties": {
+                  "decision": {
+                    "enum": [
+                      "approved",
+                      "tested",
+                      "shipped",
+                      "abandoned"
+                    ]
+                  },
+                  "decided_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Defaults to the server's clock"
+                  },
+                  "realised_success": {
+                    "type": "boolean"
+                  },
+                  "supersedes": {
+                    "type": "string",
+                    "pattern": "^out_[a-z0-9]{8,}$"
+                  },
+                  "notes": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The recorded outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Outcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }
