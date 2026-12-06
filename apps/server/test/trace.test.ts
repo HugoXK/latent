@@ -35,7 +35,7 @@ test("one develop writes every event under the request's trace id", async () => 
     assert.equal(res.headers["x-request-id"], "req-trace-0001");
     const ideaId = (res.json() as { idea: { id: string } }).idea.id;
 
-    const events = store.listEvents(ideaId);
+    const events = store.listEvents("local", ideaId);
     assert.ok(events.length > 0, "develop must write ledger events");
     for (const event of events) {
       assert.equal(
@@ -66,7 +66,7 @@ test("a second request carries a different trace, and a bad header is replaced",
     const a = await develop(app, (first.json() as { id: string }).id, "req-aaaa-0001");
     const b = await develop(app, (second.json() as { id: string }).id, "req-bbbb-0002");
     const traceOf = (ideaId: string): unknown =>
-      (store.listEvents(ideaId)[0]?.data as { trace_id?: unknown } | undefined)?.trace_id;
+      (store.listEvents("local", ideaId)[0]?.data as { trace_id?: unknown } | undefined)?.trace_id;
     assert.equal(traceOf((a.json() as { idea: { id: string } }).idea.id), "req-aaaa-0001");
     assert.equal(traceOf((b.json() as { idea: { id: string } }).idea.id), "req-bbbb-0002");
 
@@ -97,7 +97,7 @@ test("capture and answer carry the trace id too, not only develop", async () => 
     assert.equal(captured.statusCode, 201);
     const fragmentId = (captured.json() as { id: string }).id;
     const captureEvent = store
-      .listEvents()
+      .listEvents("local")
       .find((event) => event.type === "fragment.captured" && event.subject === fragmentId);
     assert.ok(captureEvent, "capture must write a ledger event");
     assert.equal(
@@ -122,7 +122,7 @@ test("capture and answer carry the trace id too, not only develop", async () => 
     });
     assert.equal(answered.statusCode, 200);
     const answerEvent = store
-      .listEvents()
+      .listEvents("local")
       .find((event) => event.type === "constraint.answered" && event.subject === ideaId);
     assert.ok(answerEvent, "answer must write a ledger event");
     assert.equal(

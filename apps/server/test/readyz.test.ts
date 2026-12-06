@@ -16,9 +16,9 @@ test("counts are cached for a second instead of counted on every probe", async (
   const store = new Store(":memory:");
   let counted = 0;
   const counts = store.counts.bind(store);
-  store.counts = () => {
+  store.counts = (ownerId) => {
     counted += 1;
-    return counts();
+    return counts(ownerId);
   };
   const app = buildServer({ store });
 

@@ -25,14 +25,14 @@ function seeded(): Store {
     kind: "text",
     content: "a paper strip detects arsenic in drinking water",
     privacy: "private",
-  });
+  }, "local");
   store.putFragment({
     id: "frg_lead0001",
     captured_at: "2026-12-01T00:00:00.000Z",
     kind: "text",
     content: "a whole-cell sensor reports lead in soil",
     privacy: "private",
-  });
+  }, "local");
   return store;
 }
 
@@ -178,7 +178,7 @@ function fill(store: Store, count: number, arsenicIndex: number): void {
           ? "a paper strip detects arsenic in drinking water"
           : `an unrelated note about lab notebooks number ${i}`,
       privacy: "private",
-    });
+    }, "local");
   }
 }
 
@@ -247,14 +247,14 @@ test("an empty answer is not frozen: a fragment captured later is found", async 
       kind: "text",
       content: "a paper strip detects arsenic in drinking water",
       privacy: "private",
-    });
+    }, "local");
     store.putFragment({
       id: "frg_later002",
       captured_at: "2026-12-02T00:00:01.000Z",
       kind: "text",
       content: "a whole-cell sensor reports lead in soil",
       privacy: "private",
-    });
+    }, "local");
 
     const second = await app.inject({
       method: "POST",
@@ -331,7 +331,7 @@ test("a cached index is reused for a cut corpus, so the answer does not drift", 
       kind: "text",
       content: "a paper strip detects arsenic in drinking water",
       privacy: "private",
-    });
+    }, "local");
 
     const second = await app.inject({
       method: "POST",

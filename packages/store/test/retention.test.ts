@@ -34,14 +34,14 @@ test("opening a store deletes nothing, however old the rows are", () => {
   try {
     const first = new Store(path);
     try {
-      ancient = first.appendEvent("fragment.captured", "frg_ancient", {}, daysAgo(4000));
+      ancient = first.appendEvent("fragment.captured", "frg_ancient", "local", {}, daysAgo(4000));
     } finally {
       first.close();
     }
 
     const reopened = new Store(path);
     try {
-      const ids = reopened.listEvents().map((event) => event.id);
+      const ids = reopened.listEvents("local").map((event) => event.id);
       assert.ok(ids.includes(ancient), "a row older than the window was deleted on open");
       assert.equal(reopened.auditRetention().purge, "off");
     } finally {
@@ -56,16 +56,16 @@ test("opening a store deletes nothing, however old the rows are", () => {
 test("retained_types lists what a purge would skip, including types on neither list", () => {
   const store = new Store(":memory:");
   try {
-    const evidence = store.appendEvent("gate.decided", "gate_1", {}, daysAgo(400));
-    const unknown = store.appendEvent("budget.exceeded", "budget_1", {}, daysAgo(400));
-    const purgeable = store.appendEvent("fragment.captured", "frg_1", {}, daysAgo(400));
+    const evidence = store.appendEvent("gate.decided", "gate_1", "local", {}, daysAgo(400));
+    const unknown = store.appendEvent("budget.exceeded", "budget_1", "local", {}, daysAgo(400));
+    const purgeable = store.appendEvent("fragment.captured", "frg_1", "local", {}, daysAgo(400));
     const report = store.auditRetention();
     assert.deepEqual(report.evidence_types, [...EVIDENCE_EVENT_TYPES]);
     assert.deepEqual(report.retained_types, ["budget.exceeded", "gate.decided"]);
     assert.ok(!report.retained_types.includes("fragment.captured"));
     // Nothing was deleted while reporting.
     assert.deepEqual(
-      store.listEvents().map((event) => event.id).sort(),
+      store.listEvents("local").map((event) => event.id).sort(),
       [evidence, unknown, purgeable].sort(),
     );
   } finally {
@@ -78,11 +78,11 @@ test("listPurgeable selects only allowlisted types unless evidence is asked for"
   const store = new Store(":memory:");
   try {
     const cutoff = auditCutoff(90, NOW);
-    const oldFragment = store.appendEvent("fragment.captured", "frg_old", {}, daysAgo(400));
-    const oldIdea = store.appendEvent("idea.developed", "idea_old", {}, daysAgo(400));
-    const oldGate = store.appendEvent("gate.decided", "gate_old", {}, daysAgo(400));
-    const oldUnknown = store.appendEvent("budget.exceeded", "budget_old", {}, daysAgo(400));
-    const fresh = store.appendEvent("fragment.captured", "frg_fresh", {}, daysAgo(2));
+    const oldFragment = store.appendEvent("fragment.captured", "frg_old", "local", {}, daysAgo(400));
+    const oldIdea = store.appendEvent("idea.developed", "idea_old", "local", {}, daysAgo(400));
+    const oldGate = store.appendEvent("gate.decided", "gate_old", "local", {}, daysAgo(400));
+    const oldUnknown = store.appendEvent("budget.exceeded", "budget_old", "local", {}, daysAgo(400));
+    const fresh = store.appendEvent("fragment.captured", "frg_fresh", "local", {}, daysAgo(2));
 
     const byDefault = store.listPurgeable({ before: cutoff }).map((row) => row.id);
     assert.deepEqual(byDefault, [oldIdea, oldFragment].sort());
@@ -97,7 +97,7 @@ test("listPurgeable selects only allowlisted types unless evidence is asked for"
     assert.ok(!withEvidence.includes(oldUnknown));
     // A row inside the window is never selected, and nothing was deleted.
     assert.ok(!byDefault.includes(fresh));
-    assert.equal(store.listEvents().length, 5);
+    assert.equal(store.listEvents("local").length, 5);
   } finally {
     store.close();
   }
@@ -106,9 +106,9 @@ test("listPurgeable selects only allowlisted types unless evidence is asked for"
 test("an event exactly at the cutoff is not past the window", () => {
   const store = new Store(":memory:");
   try {
-    const edge = store.appendEvent("fragment.captured", "frg_edge", {}, "2026-09-03T00:00:00.000Z");
+    const edge = store.appendEvent("fragment.captured", "frg_edge", "local", {}, "2026-09-03T00:00:00.000Z");
     assert.deepEqual(store.listPurgeable({ before: auditCutoff(90, NOW) }), []);
-    const events = store.listEvents();
+    const events = store.listEvents("local");
     assert.equal(events.length, 1);
     assert.equal(events.at(0)?.id, edge);
   } finally {
@@ -119,8 +119,8 @@ test("an event exactly at the cutoff is not past the window", () => {
 test("the retention read path reports the proposed window and deletes nothing", () => {
   const store = new Store(":memory:");
   try {
-    const old = store.appendEvent("fragment.captured", "frg_old", {}, daysAgo(400));
-    const fresh = store.appendEvent("fragment.captured", "frg_new", {}, daysAgo(2));
+    const old = store.appendEvent("fragment.captured", "frg_old", "local", {}, daysAgo(400));
+    const fresh = store.appendEvent("fragment.captured", "frg_new", "local", {}, daysAgo(2));
     const report = store.auditRetention();
     assert.equal(report.window_days, AUDIT_RETENTION_DAYS_DEFAULT);
     assert.equal(report.window_days, 90);
@@ -129,7 +129,7 @@ test("the retention read path reports the proposed window and deletes nothing", 
     assert.deepEqual(report.purgeable_types, [...PURGEABLE_EVENT_TYPES]);
     assert.deepEqual(report.evidence_types, [...EVIDENCE_EVENT_TYPES]);
     assert.deepEqual(report.retained_types, []);
-    assert.deepEqual(store.listEvents().map((event) => event.id).sort(), [old, fresh].sort());
+    assert.deepEqual(store.listEvents("local").map((event) => event.id).sort(), [old, fresh].sort());
   } finally {
     store.close();
   }

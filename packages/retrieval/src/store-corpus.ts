@@ -9,9 +9,9 @@ import type { RetrievalDocument } from "./index.js";
  * caller passes the store it already has and the shape is checked here.
  */
 export interface StoreCorpusSource {
-  listFragments(limit?: number): Fragment[];
-  listIdeas(): Idea[];
-  listClaims(ideaId: string): Claim[];
+  listFragments(ownerId: string, limit?: number): Fragment[];
+  listIdeas(ownerId: string): Idea[];
+  listClaims(ideaId: string, ownerId: string): Claim[];
 }
 
 /**
@@ -35,7 +35,10 @@ function firstLine(text: string, limit = 80): string {
  * A document needs a `snapshot_hash` to survive ranking (#174); for text the
  * store holds directly, the hash of that text is the snapshot it names.
  */
-export function documentsFromStore(store: StoreCorpusSource): {
+export function documentsFromStore(
+  store: StoreCorpusSource,
+  ownerId: string,
+): {
   documents: RetrievalDocument[];
   truncated: boolean;
 } {
@@ -43,7 +46,7 @@ export function documentsFromStore(store: StoreCorpusSource): {
   // #356: read one past the cap so the cut is declared instead of inferred
   // later. `listFragments` orders by recency, so the rows past the cap are the
   // oldest ones and the signal is deterministic, not a race.
-  const rows = store.listFragments(STORE_CORPUS_LIMIT + 1);
+  const rows = store.listFragments(ownerId, STORE_CORPUS_LIMIT + 1);
   const truncated = rows.length > STORE_CORPUS_LIMIT;
   for (const fragment of rows.slice(0, STORE_CORPUS_LIMIT)) {
     documents.push({
@@ -55,8 +58,8 @@ export function documentsFromStore(store: StoreCorpusSource): {
       snapshot_hash: hashContent(fragment.content),
     });
   }
-  for (const idea of store.listIdeas()) {
-    for (const claim of store.listClaims(idea.id)) {
+  for (const idea of store.listIdeas(ownerId)) {
+    for (const claim of store.listClaims(idea.id, ownerId)) {
       documents.push({
         id: `claim:${claim.id}`,
         title: firstLine(claim.text),
@@ -77,11 +80,14 @@ export function documentsFromStore(store: StoreCorpusSource): {
  * whether the store held more fragments than the cap, so a caller can tell
  * "nothing matched in what we read" from "nothing matched anywhere" (#356).
  */
-export async function buildStoreIndex(store: StoreCorpusSource): Promise<{
+export async function buildStoreIndex(
+  store: StoreCorpusSource,
+  ownerId: string,
+): Promise<{
   index: LocalRetrievalIndex | null;
   truncated: boolean;
 }> {
-  const { documents, truncated } = documentsFromStore(store);
+  const { documents, truncated } = documentsFromStore(store, ownerId);
   if (documents.length === 0) return { index: null, truncated: false };
   return { index: await LocalRetrievalIndex.build(documents), truncated };
 }

@@ -123,11 +123,11 @@ test("five outcomes at the threshold turn the prior empirical", () => {
   const { store, app } = makeApp();
   const ids = ["a", "b", "c", "d", "e"].map(ideaId);
   ids.forEach((id, index) => {
-    store.putIdea(idea(id));
+    store.putIdea(idea(id), "local");
     const { state } = answered(id, 1);
-    store.putConstraintState(id, state);
+    store.putConstraintState(id, state, "local");
     store.putOutcome(
-      outcome(outId(String(index)), id, `2026-01-0${index + 1}T00:00:00Z`),
+      outcome(outId(String(index)), id, `2026-01-0${index + 1}T00:00:00Z`), "local",
     );
   });
 
@@ -152,11 +152,11 @@ test("below the threshold the prior stays uniform and reports its sample count",
   const { store, app } = makeApp();
   for (let index = 0; index < 4; index += 1) {
     const id = ideaId(String(index));
-    store.putIdea(idea(id));
+    store.putIdea(idea(id), "local");
     const { state } = answered(id, 1);
-    store.putConstraintState(id, state);
+    store.putConstraintState(id, state, "local");
     store.putOutcome(
-      outcome(outId(String(index)), id, `2026-01-0${index + 1}T00:00:00Z`),
+      outcome(outId(String(index)), id, `2026-01-0${index + 1}T00:00:00Z`), "local",
     );
   }
 
@@ -174,14 +174,14 @@ test("an idea without an outcome does not count as evidence", () => {
   const { store, app } = makeApp();
   for (let index = 0; index < 5; index += 1) {
     const id = ideaId(String(index));
-    store.putIdea(idea(id));
+    store.putIdea(idea(id), "local");
     const { state } = answered(id, 1);
-    store.putConstraintState(id, state);
+    store.putConstraintState(id, state, "local");
     // Only the first four have a realised outcome; the fifth answered but its
     // outcome has not happened yet.
     if (index < 4) {
       store.putOutcome(
-        outcome(outId(String(index)), id, `2026-01-0${index + 1}T00:00:00Z`),
+        outcome(outId(String(index)), id, `2026-01-0${index + 1}T00:00:00Z`), "local",
       );
     }
   }
@@ -198,25 +198,25 @@ test("one idea contributes one observation; a correction replaces the direction"
   const { store, app } = makeApp();
   for (let index = 0; index < 4; index += 1) {
     const id = ideaId(String(index));
-    store.putIdea(idea(id));
+    store.putIdea(idea(id), "local");
     const { state } = answered(id, 1);
-    store.putConstraintState(id, state);
+    store.putConstraintState(id, state, "local");
     store.putOutcome(
-      outcome(outId(String(index)), id, `2026-01-0${index + 1}T00:00:00Z`),
+      outcome(outId(String(index)), id, `2026-01-0${index + 1}T00:00:00Z`), "local",
     );
   }
-  store.putIdea(idea(ideaId("x")));
+  store.putIdea(idea(ideaId("x")), "local");
   const { state } = answered(ideaId("x"), 1);
-  store.putConstraintState(ideaId("x"), state);
-  store.putOutcome(outcome(outId("x1"), ideaId("x"), "2026-02-01T00:00:00Z", true));
-  store.putOutcome(outcome(outId("x2"), ideaId("x"), "2026-02-02T00:00:00Z", true));
+  store.putConstraintState(ideaId("x"), state, "local");
+  store.putOutcome(outcome(outId("x1"), ideaId("x"), "2026-02-01T00:00:00Z", true), "local");
+  store.putOutcome(outcome(outId("x2"), ideaId("x"), "2026-02-02T00:00:00Z", true), "local");
 
   let prior = app.nextQuestion(ideaId("x")).priors.find((p) => p.id === "q.lab.bsl");
   assert.ok(prior);
   assert.equal(prior.sample_count, 5);
   assert.equal(prior.source, "empirical");
 
-  store.putOutcome(outcome(outId("x3"), ideaId("x"), "2026-02-03T00:00:00Z", false));
+  store.putOutcome(outcome(outId("x3"), ideaId("x"), "2026-02-03T00:00:00Z", false), "local");
   prior = app.nextQuestion(ideaId("x")).priors.find((p) => p.id === "q.lab.bsl");
   assert.ok(prior);
   assert.equal(prior.sample_count, 5);
@@ -225,9 +225,9 @@ test("one idea contributes one observation; a correction replaces the direction"
 
 test("the view keeps its four shipped keys and adds one prior per question", () => {
   const { store, app } = makeApp();
-  store.putIdea(idea(ideaId("a")));
+  store.putIdea(idea(ideaId("a")), "local");
   const { state } = answered(ideaId("a"), 2);
-  store.putConstraintState(ideaId("a"), state);
+  store.putConstraintState(ideaId("a"), state, "local");
 
   const view = app.nextQuestion(ideaId("a"));
   assert.equal(view.idea_id, ideaId("a"));

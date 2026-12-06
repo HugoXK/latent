@@ -51,7 +51,7 @@ test("a 4xx is counted under its own status and no fragment content leaks", asyn
     kind: "text",
     content: "SECRET-FRAGMENT-BODY-9f2c",
     privacy: "private",
-  });
+  }, "local");
   const app = buildServer({ store });
   try {
     await app.inject({ method: "GET", url: "/v1/fragments/does-not-exist" });

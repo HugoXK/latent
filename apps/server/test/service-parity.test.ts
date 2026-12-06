@@ -38,7 +38,7 @@ test("reported counts are the store counts for both the web and the CLI view", a
     const ready = await app.inject({ method: "GET", url: "/readyz" });
     assert.equal(ready.statusCode, 200);
     const body = ready.json() as { counts: Record<string, number> };
-    assert.deepEqual(body.counts, store.counts());
+    assert.deepEqual(body.counts, store.counts("local"));
     assert.equal(body.counts.fragments, 1);
     assert.equal(body.counts.ideas, 1);
   } finally {

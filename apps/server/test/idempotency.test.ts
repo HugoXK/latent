@@ -139,9 +139,9 @@ test("two concurrent retries on one key develop the idea once", async () => {
   // twice and the loser's side effects were discarded".
   let puts = 0;
   const putIdea = store.putIdea.bind(store);
-  store.putIdea = (idea) => {
+  store.putIdea = (idea, ownerId) => {
     puts += 1;
-    putIdea(idea);
+    putIdea(idea, ownerId);
   };
   const send = () =>
     app.inject({
@@ -190,10 +190,10 @@ test("a failed capture releases the key so the retry is a 201, not a 409", async
   const store = new Store(":memory:");
   const putFragment = store.putFragment.bind(store);
   let attempts = 0;
-  store.putFragment = (fragment) => {
+  store.putFragment = (fragment, ownerId) => {
     attempts += 1;
     if (attempts === 1) throw new Error("transient write failure");
-    putFragment(fragment);
+    putFragment(fragment, ownerId);
   };
   const app = buildServer({ store });
   const payload = { content: "a capture that fails once" };
@@ -255,18 +255,18 @@ test("two Idempotency-Key headers are 400, not one joined key", async () => {
     const repeated = await send("/v1/fragments", { content: "two keys" }, ["first", "second"]);
     assert.equal(repeated.status, 400, repeated.body);
     assert.equal(errorCode(repeated.body), "INVALID_IDEMPOTENCY_KEY");
-    assert.equal(store.counts().fragments, 0, "the refused request writes nothing");
+    assert.equal(store.counts("local").fragments, 0, "the refused request writes nothing");
 
     const single = await send("/v1/fragments", { content: "one key" }, "only-one");
     assert.equal(single.status, 201, single.body);
-    assert.equal(store.counts().fragments, 1, "one header still captures");
+    assert.equal(store.counts("local").fragments, 1, "one header still captures");
 
     // The idea route reads the header through the same guard.
     const fragmentId = (JSON.parse(single.body) as { id: string }).id;
     const idea = await send("/v1/ideas", { fragment_id: fragmentId }, ["one", "two"]);
     assert.equal(idea.status, 400, idea.body);
     assert.equal(errorCode(idea.body), "INVALID_IDEMPOTENCY_KEY");
-    assert.equal(store.counts().ideas, 0);
+    assert.equal(store.counts("local").ideas, 0);
   } finally {
     await app.close();
   }

@@ -26,6 +26,7 @@ import {
   screenBiosafety,
   createApplication,
   reconstructionMetrics,
+  resolvePrincipal,
   type ReconstructionMetrics,
   compileSpec,
   createConstraintState,
@@ -378,6 +379,10 @@ function parseArgs(args: string[]): Parsed {
   return { positionals, flags, repeated };
 }
 
+// `#165`: the CLI is one process for one principal. Resolution happens once, at
+// start, so a bad `LATENT_OWNER_ID` fails before any command reads the store.
+const PRINCIPAL = resolvePrincipal(process.env);
+
 function openStore(): Store {
   const dbPath = process.env.LATENT_DB_PATH ?? "data/runtime/latent.sqlite";
   if (dbPath !== ":memory:") {
@@ -463,7 +468,7 @@ function renderLedgerMarkdown(claims: Claim[]): string {
 
 function requireIdea(store: Store, id: string | undefined): Idea {
   if (!id) throw new CliError("missing idea id");
-  const idea = store.getIdea(id);
+  const idea = store.getIdea(id, PRINCIPAL.ownerId);
   if (!idea) throw new CliError(`idea not found: ${id}`, "NOT_FOUND");
   return idea;
 }
@@ -768,7 +773,7 @@ async function main(): Promise<number> {
     events: store,
     budget: store,
   });
-  const app = createApplication({ store, reconstructor, vertical: igem });
+  const app = createApplication({ store, reconstructor, vertical: igem, principal: PRINCIPAL });
 
   try {
     switch (command) {
@@ -854,7 +859,7 @@ async function main(): Promise<number> {
               );
             }
           }
-          const fragment = store.getFragment(fragmentId);
+          const fragment = store.getFragment(fragmentId, PRINCIPAL.ownerId);
           if (!fragment) throw new CliError(`fragment not found: ${fragmentId}`, "NOT_FOUND");
           // The preview shows the exact bytes a send would carry, so it must pass
           // the same admission decision the send does, through the same core
@@ -1186,7 +1191,7 @@ async function main(): Promise<number> {
             );
           }
           const days = rawDays === undefined ? 7 : Number(rawDays);
-          const metrics = reconstructionMetrics(openStore().listEvents(), {
+          const metrics = reconstructionMetrics(openStore().listEvents(PRINCIPAL.ownerId), {
             windowDays: days,
             now: new Date(),
           });
@@ -1216,10 +1221,10 @@ async function main(): Promise<number> {
             { variables: Record<string, { confidence: number; updated_at?: string | null }>; updated_at?: string | null }
           >();
           const outcomes: Array<{ idea_id: string; realised_success?: boolean; decided_at?: string | null }> = [];
-          for (const idea of store.listIdeas()) {
-            const state = store.getConstraintState(idea.id);
+          for (const idea of store.listIdeas(PRINCIPAL.ownerId)) {
+            const state = store.getConstraintState(idea.id, PRINCIPAL.ownerId);
             if (state) states.set(idea.id, state);
-            for (const outcome of store.readOutcomes(idea.id)) {
+            for (const outcome of store.readOutcomes(idea.id, PRINCIPAL.ownerId)) {
               outcomes.push({
                 idea_id: outcome.idea_id,
                 realised_success: outcome.realised_success,
@@ -1592,13 +1597,13 @@ async function main(): Promise<number> {
 
       case "spec": {
         const idea = requireIdea(store, positionals[0]);
-        const claims = store.listClaims(idea.id);
-        const gates = store.listGates(idea.id);
+        const claims = store.listClaims(idea.id, PRINCIPAL.ownerId);
+        const gates = store.listGates(idea.id, PRINCIPAL.ownerId);
         const spec = compileSpec({ idea, claims, gates });
         // `#191` AC1: a compile is appended to `spec_versions`, so the document a
         // person was shown can be recovered after a recompile. The store refuses a
         // spec that does not validate against `spec.schema.json`.
-        store.appendSpecVersion(spec);
+        store.appendSpecVersion(spec, PRINCIPAL.ownerId);
         const format = typeof flags.format === "string" ? flags.format : undefined;
         if (format !== undefined && !["md", "json"].includes(format)) {
           throw new CliError(`--format must be one of md, json, got "${format}"`);
@@ -1622,7 +1627,7 @@ async function main(): Promise<number> {
           );
         }
         const idea = requireIdea(store, ideaId);
-        const claims = store.listClaims(idea.id);
+        const claims = store.listClaims(idea.id, PRINCIPAL.ownerId);
         const format = typeof flags.format === "string" ? flags.format : undefined;
         if (format !== undefined && !["jsonl", "md"].includes(format)) {
           throw new CliError(
@@ -1644,13 +1649,13 @@ async function main(): Promise<number> {
         const id = positionals[0];
         if (!id) throw new CliError("latent show <id>");
         if (id.startsWith("frg_")) {
-          const fragment = store.getFragment(id);
+          const fragment = store.getFragment(id, PRINCIPAL.ownerId);
           if (!fragment) throw new CliError(`fragment not found: ${id}`, "NOT_FOUND");
           emit(fragment);
           return 0;
         }
         if (id.startsWith("brf_")) {
-          const brief = store.getBrief(id);
+          const brief = store.getBrief(id, PRINCIPAL.ownerId);
           if (!brief) throw new CliError(`brief not found: ${id}`, "NOT_FOUND");
           emit(brief);
           return 0;
@@ -1658,27 +1663,25 @@ async function main(): Promise<number> {
         const idea = requireIdea(store, id);
         emit({
           idea,
-          claims: store.listClaims(idea.id),
-          gates: store.listGates(idea.id),
-          brief: store.getBriefByIdea(idea.id),
+          claims: store.listClaims(idea.id, PRINCIPAL.ownerId),
+          gates: store.listGates(idea.id, PRINCIPAL.ownerId),
+          brief: store.getBriefByIdea(idea.id, PRINCIPAL.ownerId),
         });
         return 0;
       }
 
       case "memory": {
         const sub = positionals[0];
-        // `--owner` is opt-in: without it memory search keeps the library's
-        // unscoped local mode, so a fresh fragment with no edge is still found.
+        // `--owner` still lets an operator read another owner's memory in a
+        // shared install; without it the scope is this process's principal,
+        // never an unowned row (#165).
         const ownerFlag =
           typeof flags.owner === "string" ? flags.owner : undefined;
-        const ownerId = ownerFlag ?? "local";
+        const ownerId = ownerFlag ?? PRINCIPAL.ownerId;
         if (sub === "search") {
           const query = positionals.slice(1).join(" ").trim();
           if (!query) throw new CliError("latent memory search <query>");
-          const hits = store.searchMemory(
-            query,
-            ownerFlag === undefined ? {} : { ownerId: ownerFlag },
-          );
+          const hits = store.searchMemory(query, ownerId);
           emit({ owner_id: ownerId, hits });
           return 0;
         }
@@ -1698,7 +1701,8 @@ async function main(): Promise<number> {
             store.connectionExplanation(
               { type: nodeTypeFromId(fromId), id: fromId },
               { type: nodeTypeFromId(toId), id: toId },
-              { ownerId, maxDepth: depth },
+              ownerId,
+              depth,
             ),
           );
           return 0;
@@ -1714,9 +1718,8 @@ async function main(): Promise<number> {
           }
           // Read the media hash before the row is soft-deleted, so the blob can
           // be removed with the fragment (#190 E2).
-          const before = store.getFragment(fragmentId);
-          const result = store.deleteFragment(fragmentId, {
-            ownerId,
+          const before = store.getFragment(fragmentId, PRINCIPAL.ownerId);
+          const result = store.deleteFragment(fragmentId, ownerId, {
             policy: flags.mark === true ? "mark" : "block",
           });
           if (!result.deleted) {
@@ -1854,7 +1857,7 @@ async function main(): Promise<number> {
         // #172: the same corpus and the same call site as the server route —
         // the store's fragments and claims, indexed in process for this one
         // command. Nothing is persisted; that is #171's card.
-        const { index, truncated } = await buildStoreIndex(store);
+        const { index, truncated } = await buildStoreIndex(store, PRINCIPAL.ownerId);
         const evidence = index
           ? await index.searchEvidence({
               text: query,
@@ -1914,7 +1917,7 @@ async function main(): Promise<number> {
           );
         }
         const generatedAt = now.toISOString();
-        const candidates = store.listIdeas().map((idea) => ({
+        const candidates = store.listIdeas(PRINCIPAL.ownerId).map((idea) => ({
           id: idea.id,
           title: idea.title,
           status: idea.status,
@@ -1922,7 +1925,7 @@ async function main(): Promise<number> {
           open_questions: idea.open_questions?.length ?? 0,
           // `Idea.claims` holds ids, not claim objects; the blocking count has
           // to come from the store, or an `unsupported` claim reads as zero.
-          unresolved_claims: store.listClaims(idea.id).filter(blocksBrief).length,
+          unresolved_claims: store.listClaims(idea.id, PRINCIPAL.ownerId).filter(blocksBrief).length,
         }));
         // `off` is the user's own switch, not a failure: the list is empty and
         // `generated_at` stays, so a caller can still tell when it ran.

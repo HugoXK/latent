@@ -136,13 +136,18 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "Every memory read, search and delete is scoped to one owner; omitting the owner must not cross tenants.",
     enforcement: {
+      // `requireOwner` is the one gate every scoped method passes through; the
+      // rejection drivers below prove each entry actually reaches it, because a
+      // single needle cannot see a method that stopped asking.
       guard: "packages/store/src/index.ts",
-      guardNeedle: "options.ownerId !== undefined",
+      guardNeedle: '(ownerId ?? "").trim()',
+      // The caller resolves exactly one principal per process and passes its
+      // owner on every call, instead of falling back to an unowned default.
       caller: "apps/cli/src/index.ts",
-      callerNeedle: "ownerFlag === undefined ? {}",
+      callerNeedle: "const PRINCIPAL = resolvePrincipal(process.env);",
     },
-    // #165 (W2-02) makes owner scoping mandatory on every read and write.
-    status: "pending:#165",
+    // #165 (W2-02) landed as `0057-store-owner-scoping.md`.
+    status: "enforced",
     entries: ["store", "server", "cli"],
   },
 ];

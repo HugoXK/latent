@@ -30,10 +30,12 @@ documents the seam G1 consumes, not a claim that identity transport exists.
 ## Decision
 
 1. Tenant content is a row-level column. `fragments`, `ideas`, `claims`, `gates`,
-   `briefs`, `constraint_states`, `events` and `snapshots` get
+   `briefs`, `constraint_states`, `events`, `snapshots` and `outcomes` get
    `owner_id TEXT NOT NULL DEFAULT 'local'` plus an index. Existing rows backfill
    to `'local'` because that is the only principal a pre-`#164` install had;
-   anything else would attribute a row to a tenant that never existed.
+   anything else would attribute a row to a tenant that never existed. `outcomes`
+   is in the tenant set even though it is a prior, not a primary: its `notes` are
+   free text and `listOutcomes()` answered with every owner's rows
 2. The owner is an argument, never a defaulted field of the store handle. A
    read, list, search or delete that does not receive one throws
    `OWNER_REQUIRED`; a row owned by someone else answers `null`/empty, not an
@@ -77,13 +79,18 @@ documents the seam G1 consumes, not a claim that identity transport exists.
   records. Cross-owner audit is a later, deliberate feature if it is ever wanted.
 - `searchMemory` scopes on the row's own `owner_id` instead of walking edges, so
   it answers for content whose edges were never written.
+- The three version-history tables (`idea_versions`, `brief_versions`,
+  `spec_versions`) gain no column of their own: they are reachable only through
+  their parent, and every read joins the parent on `owner_id`. A history row
+  whose parent is outside the caller's scope is invisible, not orphaned and
+  readable.
 - A backup of the database still contains every owner's rows. Encryption
   (`#168`) is the half that answers the copied-file case; scoping answers the
   "same file, another principal" case.
 
 ## Risk and rollback
 
-The risk is a migration that half-applies: eight `ALTER TABLE`s and eight indexes
+The risk is a migration that half-applies: nine `ALTER TABLE`s and nine indexes
 run in one transaction, and the store's existing backup-and-restore path
 (`#206`) puts the pre-open bytes back if any statement throws. Rollback is
 reverting the commit: the added columns are ignored by the previous build, so a

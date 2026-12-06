@@ -26,11 +26,11 @@ test("purge removes the outbox copy of every event it deletes, acked or not", ()
   try {
     const store = new Store(path);
     let fresh = "";
-    const oldAcked = store.appendEvent("fragment.captured", "frg_old_acked", { secret: "a" }, daysAgo(400));
+    const oldAcked = store.appendEvent("fragment.captured", "frg_old_acked", "local", { secret: "a" }, daysAgo(400));
     store.enqueueOutbox(oldAcked, "fragment.captured", "frg_old_acked", { secret: "a" }, daysAgo(400));
-    const oldPending = store.appendEvent("fragment.captured", "frg_old_pending", { secret: "b" }, daysAgo(400));
+    const oldPending = store.appendEvent("fragment.captured", "frg_old_pending", "local", { secret: "b" }, daysAgo(400));
     store.enqueueOutbox(oldPending, "fragment.captured", "frg_old_pending", { secret: "b" }, daysAgo(400));
-    fresh = store.appendEvent("fragment.captured", "frg_fresh", { secret: "c" }, daysAgo(2));
+    fresh = store.appendEvent("fragment.captured", "frg_fresh", "local", { secret: "c" }, daysAgo(2));
     store.enqueueOutbox(fresh, "fragment.captured", "frg_fresh", { secret: "c" }, daysAgo(2));
     assert.equal(store.ackOutbox([oldAcked]), 1, "one purged row is acked, the other is still pending");
 
@@ -40,7 +40,7 @@ test("purge removes the outbox copy of every event it deletes, acked or not", ()
 
     const report = store.purgeAuditEvents({ windowDays: 90 });
     assert.equal(report.deleted, 2);
-    const ids = store.listEvents().map((event) => event.id);
+    const ids = store.listEvents("local").map((event) => event.id);
     assert.ok(!ids.includes(oldAcked), "the acked old event was deleted");
     assert.ok(!ids.includes(oldPending), "the pending old event was deleted");
     assert.ok(ids.includes(fresh), "a row inside the window was not deleted");
@@ -100,11 +100,11 @@ test("a fresh event written with a UTC offset survives a 90-day purge", () => {
     // date-time text is smaller than the cutoff, the instant is not.
     const cutoff = Date.parse(auditCutoff(90));
     const at = inOffset(new Date(cutoff + 60 * 60 * 1000), -5);
-    const id = store.appendEvent("fragment.captured", "frg_offset", { secret: "o" }, at);
+    const id = store.appendEvent("fragment.captured", "frg_offset", "local", { secret: "o" }, at);
     const report = store.purgeAuditEvents({ windowDays: 90 });
     assert.equal(report.deleted, 0, `an event one hour inside the window was deleted: ${at}`);
     assert.ok(
-      store.listEvents("frg_offset").some((event) => event.id === id),
+      store.listEvents("local", "frg_offset").some((event) => event.id === id),
       "an offset timestamp inside the window must not be purged",
     );
     store.close();
@@ -125,10 +125,10 @@ test("an event at exactly the cutoff is not selected, and a second earlier is", 
     const sameInstant = store.appendEvent(
       "fragment.captured",
       "frg_same_instant",
-      {},
+      "local", {},
       "2026-09-02T19:00:00-05:00",
     );
-    const sameText = store.appendEvent("fragment.captured", "frg_same_text", {}, cutoff);
+    const sameText = store.appendEvent("fragment.captured", "frg_same_text", "local", {}, cutoff);
     // The same instant written with an explicit `+00:00` offset: textually it is
     // *smaller* than the `Z` cutoff ("+" sorts before "Z"), so a string compare
     // would select it while `julianday()` does not. The `Z` row above cannot
@@ -136,13 +136,13 @@ test("an event at exactly the cutoff is not selected, and a second earlier is", 
     const sameInstantOffset = store.appendEvent(
       "fragment.captured",
       "frg_same_instant_offset",
-      {},
+      "local", {},
       "2026-09-03T00:00:00+00:00",
     );
     const older = store.appendEvent(
       "fragment.captured",
       "frg_older",
-      {},
+      "local", {},
       "2026-09-02T23:59:59Z",
     );
     const selected = store
@@ -170,21 +170,21 @@ test("the purge keeps evidence-bearing types unless includeEvidence is set", () 
   try {
     const store = new Store(path);
     const old = daysAgo(400);
-    const gate = store.appendEvent("gate.decided", "idea_evd", {}, old);
-    const refused = store.appendEvent("biosafety.refused", "idea_evd", {}, old);
-    const normal = store.appendEvent("fragment.captured", "frg_evd", {}, old);
+    const gate = store.appendEvent("gate.decided", "idea_evd", "local", {}, old);
+    const refused = store.appendEvent("biosafety.refused", "idea_evd", "local", {}, old);
+    const normal = store.appendEvent("fragment.captured", "frg_evd", "local", {}, old);
 
     const plain = store.purgeAuditEvents({ windowDays: 90 });
     assert.equal(plain.would_delete, 1, "default purge selects only the non-evidence event");
     assert.equal(plain.deleted, 1);
-    const kept = store.listEvents().map((event) => event.id);
+    const kept = store.listEvents("local").map((event) => event.id);
     assert.ok(kept.includes(gate), "gate.decided is retained by default");
     assert.ok(kept.includes(refused), "biosafety.refused is retained by default");
     assert.ok(!kept.includes(normal), "the non-evidence event was purged");
 
     const withEvidence = store.purgeAuditEvents({ windowDays: 90, includeEvidence: true });
     assert.equal(withEvidence.deleted, 2, "includeEvidence deletes both evidence rows");
-    assert.deepEqual(store.listEvents(), []);
+    assert.deepEqual(store.listEvents("local"), []);
     store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -196,7 +196,7 @@ test("purge deletes a delivery row by event_id even when the row's id differs", 
   const path = join(dir, "purge.sqlite");
   try {
     const store = new Store(path);
-    const old = store.appendEvent("fragment.captured", "frg_detached", { n: 1 }, daysAgo(400));
+    const old = store.appendEvent("fragment.captured", "frg_detached", "local", { n: 1 }, daysAgo(400));
     store.close();
     // The schema declares `id` and `event_id` independently; `outbox.id =
     // event_id` is only `enqueueOutbox()`'s convention. A purge that matches the

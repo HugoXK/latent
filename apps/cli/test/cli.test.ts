@@ -421,32 +421,59 @@ test("a biosafety refusal carries a machine-readable code", () => {
   }
 });
 
-test("memory search defaults to unscoped and only scopes with --owner", () => {
-  const captured = run(["capture", "biosensor capture regression"]);
+test("memory search scopes to the deployment principal, and --owner reads another owner", () => {
+  const captured = runEnv({ LATENT_OWNER_ID: "local" }, [
+    "capture",
+    "biosensor capture regression",
+  ]);
   assert.equal(captured.status, 0, captured.stderr);
   const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
 
-  const unscoped = run(["memory", "search", "biosensor"]);
-  assert.equal(unscoped.status, 0, unscoped.stderr);
-  const unscopedHits = dataOf<{ hits: { type: string; id: string }[] }>(
-    unscoped.stdout,
+  // #165: no owner argument means the process principal, not "every owner".
+  const mine = runEnv({ LATENT_OWNER_ID: "local" }, ["memory", "search", "biosensor"]);
+  assert.equal(mine.status, 0, mine.stderr);
+  const mineHits = dataOf<{ hits: { type: string; id: string }[] }>(
+    mine.stdout,
     "memory search",
   ).hits;
   assert.ok(
-    unscopedHits.some((hit) => hit.id === fragmentId),
-    "a captured fragment with no edge yet must stay visible without --owner",
+    mineHits.some((hit) => hit.id === fragmentId),
+    "the owner's own fragment is visible, with or without an edge",
   );
 
-  const scoped = run(["memory", "search", "biosensor", "--owner", "local"]);
-  assert.equal(scoped.status, 0, scoped.stderr);
-  const scopedHits = dataOf<{ hits: { type: string; id: string }[] }>(
-    scoped.stdout,
+  // The same database read by another owner: the row is not in scope.
+  const other = runEnv({ LATENT_OWNER_ID: "someone-else" }, [
+    "memory",
+    "search",
+    "biosensor",
+  ]);
+  assert.equal(other.status, 0, other.stderr);
+  const otherHits = dataOf<{ hits: { type: string; id: string }[] }>(
+    other.stdout,
     "memory search",
   ).hits;
   assert.equal(
-    scopedHits.some((hit) => hit.id === fragmentId),
-    false,
-    "--owner scopes to that owner's graph, and this node has no edge",
+    otherHits.length,
+    0,
+    "another owner's search must not see a row it does not own",
+  );
+
+  // `--owner` still reads another owner explicitly, from a shared install.
+  const named = runEnv({ LATENT_OWNER_ID: "someone-else" }, [
+    "memory",
+    "search",
+    "biosensor",
+    "--owner",
+    "local",
+  ]);
+  assert.equal(named.status, 0, named.stderr);
+  const namedHits = dataOf<{ hits: { type: string; id: string }[] }>(
+    named.stdout,
+    "memory search",
+  ).hits;
+  assert.ok(
+    namedHits.some((hit) => hit.id === fragmentId),
+    "--owner names the scope explicitly",
   );
 });
 

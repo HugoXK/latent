@@ -34,7 +34,7 @@ import {
   isValid,
   verifyEvidence,
 } from "../../src/index.js";
-import type { Claim, Gate, Idea, Source } from "../../src/index.js";
+import type { Claim, Fragment, Gate, Idea, Source } from "../../src/index.js";
 import type { Entry } from "./invariants.js";
 import { fuzzCases, fuzzFailure } from "./fuzz.js";
 import type { FuzzCase } from "./fuzz.js";
@@ -133,6 +133,19 @@ function idea(overrides: Partial<Idea> = {}): Idea {
   };
 }
 
+/** A captured fragment: the smallest row an owner scopes (#165). */
+function fragment(overrides: Partial<Fragment> = {}): Fragment {
+  return {
+    id: "frg_invariant1",
+    captured_at: AT,
+    kind: "text",
+    content: "soil biosensor for heavy metals",
+    privacy: "private",
+    schema_version: "1.0.0",
+    ...overrides,
+  };
+}
+
 const ANSWERS: ReadonlyArray<[string, unknown]> = [
   ["lab.bsl", 1],
   ["lab.readers", "plate_reader"],
@@ -181,7 +194,7 @@ export async function seedDecidedIdea(store: Store): Promise<SeededIdea> {
 
 /** The same store with one extra claim written straight through the store. */
 export function appendClaim(store: Store, ideaId: string, extra: Claim): void {
-  store.putClaims(ideaId, [...store.listClaims(ideaId), extra]);
+  store.putClaims(ideaId, [...store.listClaims(ideaId, "local"), extra], "local");
 }
 
 /**
@@ -222,10 +235,14 @@ function cliEnv(dbPath: string): NodeJS.ProcessEnv {
   };
 }
 
-function runCliSync(args: string[], dbPath: string): CliResult {
+function runCliSync(
+  args: string[],
+  dbPath: string,
+  overrides: NodeJS.ProcessEnv = {},
+): CliResult {
   const result = spawnSync(process.execPath, ["--import", "tsx", CLI, ...args], {
     cwd: ROOT,
-    env: cliEnv(dbPath),
+    env: { ...cliEnv(dbPath), ...overrides },
     encoding: "utf8",
   });
   return {
@@ -315,7 +332,7 @@ export const REJECTIONS: Readonly<
         assert.equal(res.statusCode, 200, res.body);
         const decided = res.json() as Gate;
         assert.equal(decided.decided_by, "human", res.body);
-        const stored = store.listGates(seeded.ideaId)[0];
+        const stored = store.listGates(seeded.ideaId, "local")[0];
         assert.equal(stored?.decided_by, "human");
       } finally {
         await app.close();
@@ -360,7 +377,7 @@ export const REJECTIONS: Readonly<
         const reopened = new Store(place.dbPath);
         try {
           const decided = reopened
-            .listGates(seeded.ideaId)
+            .listGates(seeded.ideaId, "local")
             .find((item) => item.id === seeded.gateIds[0]);
           assert.equal(decided?.decided_by, "human");
         } finally {
@@ -437,10 +454,10 @@ export const REJECTIONS: Readonly<
         store.putClaims(
           seeded.ideaId,
           store
-            .listClaims(seeded.ideaId)
+            .listClaims(seeded.ideaId, "local")
             .map((item) =>
               item.id === "clm_invariant1" ? verifiedWithSpan() : item,
-            ),
+            ), "local",
         );
         const allowed = await app.inject({
           method: "POST",
@@ -571,20 +588,20 @@ export const REJECTIONS: Readonly<
       const store = new Store(":memory:");
       try {
         assert.throws(
-          () => store.putClaims("idea_invariant1", [claim({ confidence: 2 })]),
+          () => store.putClaims("idea_invariant1", [claim({ confidence: 2 })], "local"),
           (error: unknown) => error instanceof SchemaValidationError,
         );
-        assert.deepEqual(store.listClaims("idea_invariant1"), []);
+        assert.deepEqual(store.listClaims("idea_invariant1", "local"), []);
         assert.throws(
           () =>
             store.putGates("idea_invariant1", [
               gate({ decided_by: "robot" as Gate["decided_by"] }),
-            ]),
+            ], "local"),
           (error: unknown) => error instanceof SchemaValidationError,
         );
-        assert.deepEqual(store.listGates("idea_invariant1"), []);
-        store.putClaims("idea_invariant1", [claim()]);
-        assert.equal(store.listClaims("idea_invariant1").length, 1);
+        assert.deepEqual(store.listGates("idea_invariant1", "local"), []);
+        store.putClaims("idea_invariant1", [claim()], "local");
+        assert.equal(store.listClaims("idea_invariant1", "local").length, 1);
       } finally {
         store.close();
       }
@@ -623,7 +640,7 @@ export const REJECTIONS: Readonly<
         store.close();
         const before = new Store(place.dbPath);
         const statusBefore = before
-          .listGates(seeded.ideaId)
+          .listGates(seeded.ideaId, "local")
           .find((item) => item.id === seeded.gateIds[0])?.status;
         before.close();
         const refused = runCliSync(
@@ -634,13 +651,104 @@ export const REJECTIONS: Readonly<
         const after = new Store(place.dbPath);
         try {
           assert.equal(
-            after.listGates(seeded.ideaId).find((item) => item.id === seeded.gateIds[0])
+            after.listGates(seeded.ideaId, "local").find((item) => item.id === seeded.gateIds[0])
               ?.status,
             statusBefore,
           );
         } finally {
           after.close();
         }
+      } finally {
+        place.cleanup();
+      }
+    },
+  },
+
+  "owner-scope": {
+    store: async () => {
+      const store = new Store(":memory:");
+      try {
+        const captured = fragment();
+        store.putFragment(captured, "owner-a");
+
+        // The same id, read by another owner: null, not a cross-tenant row.
+        assert.equal(store.getFragment(captured.id, "owner-b"), null);
+        assert.deepEqual(store.listFragments("owner-b"), []);
+        // A write cannot take over a row that already belongs to someone else.
+        assert.throws(
+          () => store.putFragment(captured, "owner-b"),
+          /OWNER_MISMATCH/,
+        );
+        // Omitting the owner is refused rather than defaulted to `local`.
+        assert.throws(
+          // @ts-expect-error the signature requires an owner; so must the runtime.
+          () => store.getFragment(captured.id),
+          /OWNER_REQUIRED/,
+        );
+        // Control: the owner that wrote the row still reads it.
+        assert.equal(store.getFragment(captured.id, "owner-a")?.id, captured.id);
+      } finally {
+        store.close();
+      }
+    },
+
+    server: async () => {
+      const store = new Store(":memory:");
+      const local = buildServer({ store });
+      const other = buildServer({
+        store,
+        principal: Object.freeze({ id: "owner-b", kind: "human", ownerId: "owner-b" }),
+      });
+      try {
+        await seedDecidedIdea(store);
+        const fragmentId = store.listFragments("local")[0]?.id;
+        assert.ok(fragmentId);
+        // Control: the owner that wrote it reads it through the route.
+        const own = await local.inject({
+          method: "GET",
+          url: `/v1/fragments/${fragmentId}`,
+        });
+        assert.equal(own.statusCode, 200, own.body);
+        // Another owner's server answers "not found" and lists nothing.
+        const hidden = await other.inject({
+          method: "GET",
+          url: `/v1/fragments/${fragmentId}`,
+        });
+        assert.equal(hidden.statusCode, 404, hidden.body);
+        const list = await other.inject({ method: "GET", url: "/v1/fragments" });
+        assert.equal(list.statusCode, 200, list.body);
+        assert.deepEqual((list.json() as { items: unknown[] }).items, []);
+      } finally {
+        await other.close();
+        await local.close();
+        store.close();
+      }
+    },
+
+    cli: async () => {
+      const place = scratch();
+      const store = new Store(place.dbPath);
+      let fragmentId: string | undefined;
+      try {
+        await seedDecidedIdea(store);
+        fragmentId = store.listFragments("local")[0]?.id;
+      } finally {
+        store.close();
+      }
+      assert.ok(fragmentId);
+      try {
+        // `LATENT_OWNER_ID` is the deployment's principal: another owner's CLI
+        // run must not see the row, and the error names it as missing.
+        const hidden = runCliSync(["show", fragmentId], place.dbPath, {
+          LATENT_OWNER_ID: "owner-b",
+        });
+        assert.notEqual(hidden.status, 0, hidden.stdout);
+        assert.match(hidden.stderr, /fragment not found/);
+        // Control: the owner that wrote it still sees it.
+        const own = runCliSync(["show", fragmentId], place.dbPath, {
+          LATENT_OWNER_ID: "local",
+        });
+        assert.equal(own.status, 0, own.stderr);
       } finally {
         place.cleanup();
       }
@@ -663,13 +771,13 @@ export const FEATURE_TESTS: Readonly<Record<string, Rejection>> = {
       const seeded = await seedDecidedIdea(store);
       // A failed hard gate does not stop a direct write to `viable`.
       const failed = store
-        .listGates(seeded.ideaId)
+        .listGates(seeded.ideaId, "local")
         .map((item) => ({ ...item, status: "fail" as const }));
-      store.putGates(seeded.ideaId, failed);
-      const stored = store.getIdea(seeded.ideaId);
+      store.putGates(seeded.ideaId, failed, "local");
+      const stored = store.getIdea(seeded.ideaId, "local");
       assert.ok(stored);
-      store.putIdea({ ...stored, status: "viable", version: stored.version + 1 });
-      assert.equal(store.getIdea(seeded.ideaId)?.status, "viable");
+      store.putIdea({ ...stored, status: "viable", version: stored.version + 1 }, "local");
+      assert.equal(store.getIdea(seeded.ideaId, "local")?.status, "viable");
       // And the transition table itself accepts the edge without a gate.
       assert.equal(
         (await import("../../src/index.js")).canTransition("verifying", "viable"),
@@ -682,36 +790,6 @@ export const FEATURE_TESTS: Readonly<Record<string, Rejection>> = {
 
   // pending:#161 (W1-04) closed this: the row is enforced above, and its
   // rejection drivers live in REJECTIONS.contradiction.
-  // pending:#165 (W2-02) closes this: omitting the owner must not cross tenants.
-  "owner-scope": async () => {
-    const store = new Store(":memory:");
-    try {
-      const now = AT;
-      for (const owner of ["owner-a", "owner-b"]) {
-        const ideaSeeded = store.getIdea("idea_invariant1");
-        assert.equal(ideaSeeded, null);
-        store.putEdge({
-          id: `edg_${owner.replace("-", "")}0001`,
-          owner_id: owner,
-          from: { type: "idea", id: "idea_invariant1" },
-          to: { type: "claim", id: "clm_invariant1" },
-          relation: "supports",
-          weight: 1,
-          provenance: "invariant harness",
-          created_at: now,
-          deleted_at: null,
-        });
-      }
-      const unscoped = store.listEdges({});
-      assert.equal(
-        new Set(unscoped.map((edge) => edge.owner_id)).size,
-        2,
-        "today an unscoped read crosses owners",
-      );
-    } finally {
-      store.close();
-    }
-  },
 };
 
 // --- fuzz drivers ----------------------------------------------------------
@@ -760,13 +838,13 @@ async function fuzzStore(item: FuzzCase): Promise<void> {
       payload.sources = [source(), source()];
     }
     try {
-      store.putClaims("idea_invariant1", [payload]);
+      store.putClaims("idea_invariant1", [payload], "local");
     } catch (error) {
       if (!(error instanceof SchemaValidationError)) throw error;
-      assert.deepEqual(store.listClaims("idea_invariant1"), []);
+      assert.deepEqual(store.listClaims("idea_invariant1", "local"), []);
       return;
     }
-    const stored = store.listClaims("idea_invariant1");
+    const stored = store.listClaims("idea_invariant1", "local");
     assert.equal(stored.length, 1);
     assert.equal(isValid("claim", stored[0]), true);
   } finally {
@@ -794,7 +872,7 @@ async function fuzzServer(item: FuzzCase): Promise<void> {
       // INTERNAL rather than 400 today (recorded as a finding in the PR, not
       // fixed by a test-only card), so this driver checks storage, not codes.
       const stored = store
-        .listFragments(500)
+        .listFragments("local", 500)
         .find((fragment) => fragment.content === content);
       assert.equal(stored, undefined, "a refused fragment must not be stored");
     }
@@ -839,7 +917,7 @@ async function fuzzCli(
     const store = new Store(caseDb);
     try {
       const decided = store
-        .listGates(template.ideaId)
+        .listGates(template.ideaId, "local")
         .find((entry) => entry.id === template.gateId);
       assert.equal(decided?.decided_by, "human");
     } finally {

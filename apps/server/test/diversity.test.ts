@@ -62,7 +62,7 @@ test("near-copy variants answer 422 and store no idea (#195)", async () => {
     assert.ok(body.error.details.score < body.error.details.floor);
     assert.equal(body.error.details.floor, 0.25);
     // Nothing was written, so a retry with better variants is safe.
-    assert.equal(store.listIdeas().length, 0);
+    assert.equal(store.listIdeas("local").length, 0);
   } finally {
     await app.close();
     store.close();

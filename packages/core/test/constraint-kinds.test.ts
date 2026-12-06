@@ -85,7 +85,7 @@ function makeApp() {
     assumptions: [],
     claims: [],
     schema_version: "1.0.0",
-  });
+  }, "local");
   return { store, app };
 }
 
@@ -94,7 +94,7 @@ test("boolean: a yes/no answer is stored as a boolean, whatever it was typed as"
   for (const value of [true, 1, "yes", "Y", " true "]) {
     const view = app.answerConstraint(IDEA_ID, "team.wet", value);
     assert.equal(view.value, true, JSON.stringify(value));
-    assert.equal(store.getConstraintState(IDEA_ID)?.variables["team.wet"]?.value, true);
+    assert.equal(store.getConstraintState(IDEA_ID, "local")?.variables["team.wet"]?.value, true);
   }
   for (const value of [false, 0, "no", "N", "false"]) {
     const view = app.answerConstraint(IDEA_ID, "team.wet", value);
@@ -116,9 +116,9 @@ test("boolean: anything else is refused with the variable named, not coerced", (
     );
   }
   // A refused answer writes nothing: the state and the event log stay empty.
-  assert.equal(store.getConstraintState(IDEA_ID)?.variables["team.wet"], undefined);
+  assert.equal(store.getConstraintState(IDEA_ID, "local")?.variables["team.wet"], undefined);
   assert.equal(
-    store.listEvents(IDEA_ID).filter((event) => event.type === "constraint.answered").length,
+    store.listEvents("local", IDEA_ID).filter((event) => event.type === "constraint.answered").length,
     0,
   );
 });
@@ -146,7 +146,7 @@ test("number: out of range, non-finite and empty input are refused", () => {
     );
   }
   assert.equal(
-    store.listEvents(IDEA_ID).filter((event) => event.type === "constraint.answered").length,
+    store.listEvents("local", IDEA_ID).filter((event) => event.type === "constraint.answered").length,
     0,
   );
 });
@@ -168,9 +168,9 @@ test("number: a radix or exponent string is refused, not reinterpreted", () => {
     );
   }
   // A refused answer writes nothing, so none of the six reached the state.
-  assert.equal(store.getConstraintState(IDEA_ID)?.variables["budget.total"], undefined);
+  assert.equal(store.getConstraintState(IDEA_ID, "local")?.variables["budget.total"], undefined);
   assert.equal(
-    store.listEvents(IDEA_ID).filter((event) => event.type === "constraint.answered").length,
+    store.listEvents("local", IDEA_ID).filter((event) => event.type === "constraint.answered").length,
     0,
   );
   // Decimal literals, including a padded and a signed one, still answer.

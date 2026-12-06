@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { Store } from "../src/index.js";
-import type { Brief, Spec } from "@latent/core";
+import type { Brief, Idea, Spec } from "@latent/core";
 
 /**
  * #191 AC1: a compiled brief is not reversible — `putBrief` upserts one row per
@@ -24,12 +24,29 @@ const briefFixture = JSON.parse(
   ),
 ) as Brief;
 
+const ideaFixture = JSON.parse(
+  readFileSync(
+    fileURLToPath(new URL("../../../data/fixtures/idea/valid.json", import.meta.url)),
+    "utf8",
+  ),
+) as Idea;
+
 const specFixture = JSON.parse(
   readFileSync(
     fileURLToPath(new URL("../../../data/fixtures/spec/valid.json", import.meta.url)),
     "utf8",
   ),
 ) as Spec;
+
+/**
+ * `#165`: version history is scoped through its idea's owner, so a history row
+ * needs its head row to exist. Seeding the idea is what makes the store-level
+ * fixture a real idea's history rather than an unreadable orphan.
+ */
+function seedIdea(store: Store): Store {
+  store.putIdea(ideaFixture, "local");
+  return store;
+}
 
 function specVariant(oneLiner: string): Spec {
   return { ...specFixture, one_liner: oneLiner };
@@ -40,13 +57,13 @@ function variant(oneLiner: string): Brief {
 }
 
 test("compiling the same idea twice keeps both versions", () => {
-  const store = new Store(":memory:");
+  const store = seedIdea(new Store(":memory:"));
   try {
-    const first = store.appendBriefVersion(variant("first reading of the idea"));
-    const second = store.appendBriefVersion(variant("second reading of the idea"));
+    const first = store.appendBriefVersion(variant("first reading of the idea"), "local");
+    const second = store.appendBriefVersion(variant("second reading of the idea"), "local");
     assert.deepEqual([first, second], [1, 2]);
 
-    const versions = store.getBriefVersions(briefFixture.idea_id);
+    const versions = store.getBriefVersions(briefFixture.idea_id, "local");
     assert.equal(versions.length, 2, "a recompile must not replace the earlier brief");
     assert.deepEqual(
       versions.map((entry) => entry.version),
@@ -60,13 +77,13 @@ test("compiling the same idea twice keeps both versions", () => {
 });
 
 test("a version can be read back by number", () => {
-  const store = new Store(":memory:");
+  const store = seedIdea(new Store(":memory:"));
   try {
-    store.appendBriefVersion(variant("first"));
-    store.appendBriefVersion(variant("second"));
-    assert.equal(store.getBriefVersion(briefFixture.idea_id, 1)?.one_liner, "first");
-    assert.equal(store.getBriefVersion(briefFixture.idea_id, 2)?.one_liner, "second");
-    assert.equal(store.getBriefVersion(briefFixture.idea_id, 9), null);
+    store.appendBriefVersion(variant("first"), "local");
+    store.appendBriefVersion(variant("second"), "local");
+    assert.equal(store.getBriefVersion(briefFixture.idea_id, 1, "local")?.one_liner, "first");
+    assert.equal(store.getBriefVersion(briefFixture.idea_id, 2, "local")?.one_liner, "second");
+    assert.equal(store.getBriefVersion(briefFixture.idea_id, 9, "local"), null);
   } finally {
     store.close();
   }
@@ -76,8 +93,8 @@ test("the history refuses an UPDATE or DELETE even from SQL", () => {
   const dir = mkdtempSync(join(tmpdir(), "latent-brief-versions-"));
   const path = join(dir, "store.db");
   try {
-    const store = new Store(path);
-    store.appendBriefVersion(variant("first"));
+    const store = seedIdea(new Store(path));
+    store.appendBriefVersion(variant("first"), "local");
     store.close();
 
     const raw = new DatabaseSync(path);
@@ -100,9 +117,9 @@ test("an INSERT OR REPLACE cannot rewrite history", () => {
   const dir = mkdtempSync(join(tmpdir(), "latent-brief-replace-"));
   const path = join(dir, "store.db");
   try {
-    const store = new Store(path);
-    store.appendBriefVersion(variant("first"));
-    store.appendSpecVersion(specVariant("first spec"));
+    const store = seedIdea(new Store(path));
+    store.appendBriefVersion(variant("first"), "local");
+    store.appendSpecVersion(specVariant("first spec"), "local");
     store.close();
 
     const raw = new DatabaseSync(path);
@@ -136,39 +153,39 @@ test("an INSERT OR REPLACE cannot rewrite history", () => {
 });
 
 test("getBriefByIdea follows the latest appended version", () => {
-  const store = new Store(":memory:");
+  const store = seedIdea(new Store(":memory:"));
   try {
-    store.putBrief(variant("legacy row"));
+    store.putBrief(variant("legacy row"), "local");
     assert.equal(
-      store.getBriefByIdea(briefFixture.idea_id)?.one_liner,
+      store.getBriefByIdea(briefFixture.idea_id, "local")?.one_liner,
       "legacy row",
       "a pre-#191 row with no history is still readable",
     );
-    store.appendBriefVersion(variant("first"));
-    store.appendBriefVersion(variant("second"));
-    store.appendBriefVersion(variant("undo back to first"));
-    assert.equal(store.getBriefByIdea(briefFixture.idea_id)?.one_liner, "undo back to first");
+    store.appendBriefVersion(variant("first"), "local");
+    store.appendBriefVersion(variant("second"), "local");
+    store.appendBriefVersion(variant("undo back to first"), "local");
+    assert.equal(store.getBriefByIdea(briefFixture.idea_id, "local")?.one_liner, "undo back to first");
   } finally {
     store.close();
   }
 });
 
 test("a refused brief append leaves the history unchanged", () => {
-  const store = new Store(":memory:");
+  const store = seedIdea(new Store(":memory:"));
   try {
     assert.throws(
-      () => store.appendBriefVersion({ ...variant("invalid"), one_liner: "" }),
+      () => store.appendBriefVersion({ ...variant("invalid"), one_liner: "" }, "local"),
       /brief failed schema validation/,
     );
-    assert.deepEqual(store.getBriefVersions(briefFixture.idea_id), []);
+    assert.deepEqual(store.getBriefVersions(briefFixture.idea_id, "local"), []);
 
-    store.appendBriefVersion(variant("only version"));
+    store.appendBriefVersion(variant("only version"), "local");
     assert.throws(
-      () => store.appendBriefVersion({ ...variant("invalid"), one_liner: "" }),
+      () => store.appendBriefVersion({ ...variant("invalid"), one_liner: "" }, "local"),
       /brief failed schema validation/,
     );
     assert.deepEqual(
-      store.getBriefVersions(briefFixture.idea_id).map((entry) => entry.version),
+      store.getBriefVersions(briefFixture.idea_id, "local").map((entry) => entry.version),
       [1],
       "the refused append allocated no version",
     );
@@ -178,16 +195,16 @@ test("a refused brief append leaves the history unchanged", () => {
 });
 
 test("a spec compile keeps its versions too, and refuses one that does not validate", () => {
-  const store = new Store(":memory:");
+  const store = seedIdea(new Store(":memory:"));
   try {
     assert.deepEqual(
       [
-        store.appendSpecVersion(specVariant("first spec reading")),
-        store.appendSpecVersion(specVariant("second spec reading")),
+        store.appendSpecVersion(specVariant("first spec reading"), "local"),
+        store.appendSpecVersion(specVariant("second spec reading"), "local"),
       ],
       [1, 2],
     );
-    const versions = store.getSpecVersions(specFixture.idea_id);
+    const versions = store.getSpecVersions(specFixture.idea_id, "local");
     assert.deepEqual(
       versions.map((entry) => [entry.version, entry.spec.one_liner]),
       [
@@ -195,16 +212,16 @@ test("a spec compile keeps its versions too, and refuses one that does not valid
         [2, "second spec reading"],
       ],
     );
-    assert.equal(store.getSpecVersion(specFixture.idea_id, 2)?.one_liner, "second spec reading");
-    assert.equal(store.getSpecVersion(specFixture.idea_id, 9), null);
+    assert.equal(store.getSpecVersion(specFixture.idea_id, 2, "local")?.one_liner, "second spec reading");
+    assert.equal(store.getSpecVersion(specFixture.idea_id, 9, "local"), null);
 
     // A compile is only kept when it validates: the schema, not the caller, is the
     // gate, so a hand-built spec cannot enter the history.
     assert.throws(
-      () => store.appendSpecVersion({ ...specVariant("broken"), tests: [] }),
+      () => store.appendSpecVersion({ ...specVariant("broken"), tests: [] }, "local"),
       /spec failed schema validation/,
     );
-    assert.equal(store.getSpecVersions(specFixture.idea_id).length, 2);
+    assert.equal(store.getSpecVersions(specFixture.idea_id, "local").length, 2);
   } finally {
     store.close();
   }
@@ -217,7 +234,7 @@ const store = new Store(workerData.path);
 parentPort.postMessage("ready");
 Atomics.wait(new Int32Array(workerData.barrier), 0, 0);
 try {
-  parentPort.postMessage({ version: store.appendSpecVersion(workerData.spec) });
+  parentPort.postMessage({ version: store.appendSpecVersion(workerData.spec, "local") });
 } catch (error) {
   parentPort.postMessage({ error: String(error) });
 } finally {
@@ -231,7 +248,7 @@ test("concurrent spec appends allocate contiguous versions", async () => {
   const count = 8;
   const barrier = new SharedArrayBuffer(4);
   const gate = new Int32Array(barrier);
-  const seed = new Store(path);
+  const seed = seedIdea(new Store(path));
   seed.close();
   const workers = Array.from(
     { length: count },

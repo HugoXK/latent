@@ -14,8 +14,9 @@ import {
   GateError,
   TransitionError,
   createApplication,
+  resolvePrincipal,
 } from "@latent/core";
-import type { FragmentKind, IdeaStatus, PageCursor, Privacy } from "@latent/core";
+import type { FragmentKind, IdeaStatus, PageCursor, Principal, Privacy } from "@latent/core";
 import {
   BudgetExceededError,
   TemplateReconstructor,
@@ -36,6 +37,11 @@ import type { FastifyServerOptions } from "fastify";
 
 export interface ServerOptions {
   store: Store;
+  /**
+   * `#165`: the owner every request reads and writes as. Resolved from the
+   * environment when absent, so a test can pin it without touching `process.env`.
+   */
+  principal?: Principal;
   logger?: boolean;
   reconstructor?: Reconstructor;
   /** Injected so a test can read the registry it served from. */
@@ -342,6 +348,7 @@ function statusFrom(raw: unknown): IdeaStatus | undefined {
 }
 
 export function buildServer(options: ServerOptions): FastifyInstance {
+  const principal = options.principal ?? resolvePrincipal(process.env);
   // #205 AC4: resolved even when logging is off, so a typo in
   // LATENT_LOG_LEVEL fails at startup instead of at the first log line.
   const logLevel = resolveLogLevel(process.env.LATENT_LOG_LEVEL);
@@ -408,6 +415,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     store: traceAwareStore(store),
     reconstructor,
     vertical: igem,
+    principal,
   });
 
   // #172: the corpus this server answers from is the store's own fragments and
@@ -423,7 +431,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     truncated: boolean;
   }> => {
     if (retrievalIndex) return retrievalIndex;
-    const built = await buildStoreIndex(store);
+    const built = await buildStoreIndex(store, principal.ownerId);
     if (built.index === null) return { index: null, truncated: false };
     retrievalIndex = { index: built.index, truncated: built.truncated };
     return retrievalIndex;
@@ -736,7 +744,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/v1/fragments/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const fragment = store.getFragment(id);
+    const fragment = store.getFragment(id, principal.ownerId);
     if (!fragment) {
       return reply
         .code(404)

@@ -29,10 +29,10 @@ test("a select agent is refused before an idea is created", async () => {
     assert.equal(body.error.code, "BIOSAFETY_BLOCKED");
     assert.equal(body.error.details.category, "select_agent");
     assert.ok(!JSON.stringify(body).toLowerCase().includes("anthracis"));
-    assert.equal(store.listIdeas().length, 0);
+    assert.equal(store.listIdeas("local").length, 0);
 
     // The refusal is persisted content-free, with the fragment id as subject.
-    const events = store.listEvents(fragment.id);
+    const events = store.listEvents("local", fragment.id);
     const refused = events.find((event) => event.type === "biosafety.refused");
     assert.ok(refused);
     const data = JSON.stringify(refused.data).toLowerCase();
@@ -62,7 +62,7 @@ test("an unanswered BSL refuses BSL-2 pathogen work before an idea exists", asyn
       payload: { fragment_id: fragment.id, vertical: "igem" },
     });
     assert.equal(ideaRes.statusCode, 422);
-    assert.equal(store.listIdeas().length, 0);
+    assert.equal(store.listIdeas("local").length, 0);
 
     const declared = await app.inject({
       method: "POST",
@@ -70,7 +70,7 @@ test("an unanswered BSL refuses BSL-2 pathogen work before an idea exists", asyn
       payload: { fragment_id: fragment.id, vertical: "igem", bsl: 2 },
     });
     assert.equal(declared.statusCode, 201);
-    assert.equal(store.listIdeas().length, 1);
+    assert.equal(store.listIdeas("local").length, 1);
   } finally {
     await app.close();
     store.close();

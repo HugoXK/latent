@@ -94,7 +94,7 @@ test("API: fragment -> idea -> decide -> brief", async () => {
     // The HTTP surface is the second place a human decision enters; it must land
     // in the ledger the same way the CLI's does, one event per gate (#281).
     const decisions = store
-      .listEvents(body.idea.id)
+      .listEvents("local", body.idea.id)
       .filter((event) => event.type === "gate.decided");
     assert.equal(decisions.length, body.gates.length);
     assert.deepEqual(
@@ -199,7 +199,7 @@ test("API: a contradicted claim blocks the brief with its own code", async () =>
         verifier: "contradiction-v1",
         verified_at: "2026-12-01T00:00:00Z",
       },
-    ]);
+    ], "local");
 
     const briefRes = await app.inject({
       method: "POST",

@@ -52,7 +52,7 @@ test("a legacy row the schema refuses answers 422, never 500", async () => {
       "the refusal names the ledger rule, not a schema path",
     );
     assert.equal(
-      store.getBriefByIdea(seeded.ideaId),
+      store.getBriefByIdea(seeded.ideaId, "local"),
       null,
       "a refused brief writes nothing",
     );

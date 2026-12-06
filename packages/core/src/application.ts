@@ -40,6 +40,8 @@ import type {
   Privacy,
 } from "./types.js";
 import type { VerticalPack } from "./vertical.js";
+import { LOCAL_PRINCIPAL } from "./principal.js";
+import type { Principal } from "./principal.js";
 import { DeterministicClaimVerifier } from "./verifier.js";
 
 /**
@@ -48,28 +50,28 @@ import { DeterministicClaimVerifier } from "./verifier.js";
  * instance satisfies it structurally.
  */
 export interface ApplicationStore {
-  putFragment(fragment: Fragment): void;
-  getFragment(id: string): Fragment | null;
-  putIdea(idea: Idea): void;
-  getIdea(id: string): Idea | null;
-  putClaims(ideaId: string, claims: Claim[]): void;
-  listClaims(ideaId: string): Claim[];
-  putGates(ideaId: string, gates: Gate[]): void;
-  listGates(ideaId: string): Gate[];
-  putBrief(brief: Brief): void;
+  putFragment(fragment: Fragment, ownerId: string): void;
+  getFragment(id: string, ownerId: string): Fragment | null;
+  putIdea(idea: Idea, ownerId: string): void;
+  getIdea(id: string, ownerId: string): Idea | null;
+  putClaims(ideaId: string, claims: Claim[], ownerId: string): void;
+  listClaims(ideaId: string, ownerId: string): Claim[];
+  putGates(ideaId: string, gates: Gate[], ownerId: string): void;
+  listGates(ideaId: string, ownerId: string): Gate[];
+  putBrief(brief: Brief, ownerId: string): void;
   /** Write the current row and its history entry in one transaction (#191). */
-  putBriefWithVersion(brief: Brief): number;
-  getBriefByIdea(ideaId: string): Brief | null;
+  putBriefWithVersion(brief: Brief, ownerId: string): number;
+  getBriefByIdea(ideaId: string, ownerId: string): Brief | null;
   /** Append a compiled brief as the next version; returns the version number (#191). */
-  appendBriefVersion(brief: Brief): number;
-  getBriefVersions(ideaId: string): { version: number; at: string; brief: Brief }[];
-  getBriefVersion(ideaId: string, version: number): Brief | null;
-  putConstraintState(ideaId: string, state: ConstraintState): void;
-  getConstraintState(ideaId: string): ConstraintState | null;
+  appendBriefVersion(brief: Brief, ownerId: string): number;
+  getBriefVersions(ideaId: string, ownerId: string): { version: number; at: string; brief: Brief }[];
+  getBriefVersion(ideaId: string, version: number, ownerId: string): Brief | null;
+  putConstraintState(ideaId: string, state: ConstraintState, ownerId: string): void;
+  getConstraintState(ideaId: string, ownerId: string): ConstraintState | null;
   /** Every outcome, for the cross-idea prior; ordered by (idea_id, decided_at). */
-  listOutcomes(): Outcome[];
+  listOutcomes(ownerId: string): Outcome[];
   putEdge(edge: MemoryEdge): void;
-  appendEvent(type: string, subject: string, data?: unknown, at?: string): string;
+  appendEvent(type: string, subject: string, ownerId: string, data?: unknown, at?: string): string;
   /**
    * Run `fn` as one store transaction. Multi-step writes go inside it, and only
    * after the last `await`: a transaction held across an `await` holds the
@@ -84,9 +86,9 @@ export interface ApplicationStore {
     payload: unknown,
     at?: string,
   ): string;
-  listFragments(limit?: number, cursor?: PageCursor): Fragment[];
-  listIdeas(status?: IdeaStatus, cursor?: PageCursor, limit?: number): Idea[];
-  counts(): ApplicationCounts;
+  listFragments(ownerId: string, limit?: number, cursor?: PageCursor): Fragment[];
+  listIdeas(ownerId: string, status?: IdeaStatus, cursor?: PageCursor, limit?: number): Idea[];
+  counts(ownerId: string): ApplicationCounts;
 }
 
 export interface ListIdeasOptions {
@@ -139,6 +141,12 @@ export interface ApplicationOptions {
   store: ApplicationStore;
   reconstructor: Reconstructor;
   vertical: VerticalPack;
+  /**
+   * `#165`: every store call is scoped to this principal's owner. Optional so a
+   * single-process local install keeps one explicit default instead of an
+   * implicit one; the server passes what its request/option seam resolved.
+   */
+  principal?: Principal;
   /**
    * The long-lived runtime that carries incubation. Optional: a core without a
    * configured runtime refuses `startIncubation` instead of pretending the job
@@ -397,17 +405,18 @@ function parseGateStatus(status: string): GateStatus {
 
 export function createApplication(options: ApplicationOptions): Application {
   const { store, reconstructor, vertical } = options;
+  const principal = options.principal ?? LOCAL_PRINCIPAL;
   const now = (): string => options.clock?.() ?? new Date().toISOString();
 
   function requireIdea(ideaId: string): Idea {
-    const idea = store.getIdea(ideaId);
+    const idea = store.getIdea(ideaId, principal.ownerId);
     if (!idea) throw new ApplicationNotFoundError("idea", ideaId);
     return idea;
   }
 
   function constraintFor(idea: Idea, at: string): ConstraintState {
     return (
-      store.getConstraintState(idea.id) ??
+      store.getConstraintState(idea.id, principal.ownerId) ??
       createConstraintState(idea.vertical ?? vertical.id, vertical.questions, at)
     );
   }
@@ -439,11 +448,11 @@ export function createApplication(options: ApplicationOptions): Application {
       updated_at: at,
       version: idea.version + 1,
     };
-    store.putIdea(updated);
+    store.putIdea(updated, principal.ownerId);
     store.appendEvent(
       "assumption.decided",
       idea.id,
-      all
+      principal.ownerId, all
         ? { all: true, status, decided_by: "human" }
         : { assumption_id: target, status, decided_by: "human" },
       at,
@@ -494,18 +503,18 @@ export function createApplication(options: ApplicationOptions): Application {
           ? {}
           : { language: captureOptions.language }),
       };
-      store.putFragment(fragment);
+      store.putFragment(fragment, principal.ownerId);
       store.appendEvent(
         "fragment.captured",
         fragment.id,
-        { kind: fragment.kind },
+        principal.ownerId, { kind: fragment.kind },
         at,
       );
       return fragment;
     },
 
     async develop(fragmentId: string, developOptions: DevelopOptions = {}) {
-      const fragment = store.getFragment(fragmentId);
+      const fragment = store.getFragment(fragmentId, principal.ownerId);
       if (!fragment) throw new ApplicationNotFoundError("fragment", fragmentId);
       const at = now();
       let result;
@@ -522,7 +531,7 @@ export function createApplication(options: ApplicationOptions): Application {
           store.appendEvent(
             "biosafety.refused",
             fragment.id,
-            { category: error.verdict.category, bsl: error.verdict.bsl },
+            principal.ownerId, { category: error.verdict.category, bsl: error.verdict.bsl },
             at,
           );
         }
@@ -530,10 +539,10 @@ export function createApplication(options: ApplicationOptions): Application {
       }
       // Only the write block: the reconstructor above already awaited.
       store.transaction(() => {
-        store.putIdea(result.idea);
-        store.putClaims(result.idea.id, result.claims);
-        store.putGates(result.idea.id, result.gates);
-        store.putConstraintState(result.idea.id, result.constraint);
+        store.putIdea(result.idea, principal.ownerId);
+        store.putClaims(result.idea.id, result.claims, principal.ownerId);
+        store.putGates(result.idea.id, result.gates, principal.ownerId);
+        store.putConstraintState(result.idea.id, result.constraint, principal.ownerId);
         for (const edge of developEdges({
           idea: result.idea,
           fragmentId: fragment.id,
@@ -547,7 +556,7 @@ export function createApplication(options: ApplicationOptions): Application {
         const eventId = store.appendEvent(
           "idea.developed",
           result.idea.id,
-          data,
+          principal.ownerId, data,
           at,
         );
         store.enqueueOutbox?.(
@@ -564,7 +573,7 @@ export function createApplication(options: ApplicationOptions): Application {
           store.appendEvent(
             "reconstruction.shown",
             result.idea.id,
-            {
+            principal.ownerId, {
               idea_id: result.idea.id,
               variants: result.idea.hypotheses.map((h) => h.variant),
             },
@@ -599,11 +608,11 @@ export function createApplication(options: ApplicationOptions): Application {
         normalized,
         confidence,
       );
-      store.putConstraintState(idea.id, updated);
+      store.putConstraintState(idea.id, updated, principal.ownerId);
       store.appendEvent(
         "constraint.answered",
         idea.id,
-        { variable },
+        principal.ownerId, { variable },
         at,
       );
       return {
@@ -658,7 +667,7 @@ export function createApplication(options: ApplicationOptions): Application {
       decideOptions: DecideGateOptions = {},
     ): Gate {
       const idea = requireIdea(ideaId);
-      const gates = store.listGates(idea.id);
+      const gates = store.listGates(idea.id, principal.ownerId);
       const gate = gates.find((g) => g.id === gateId);
       if (!gate) throw new ApplicationNotFoundError("gate", gateId);
       const decided = applyGateDecision(
@@ -671,7 +680,7 @@ export function createApplication(options: ApplicationOptions): Application {
       store.transaction(() => {
         store.putGates(
           idea.id,
-          gates.map((g) => (g.id === gateId ? decided : g)),
+          gates.map((g) => (g.id === gateId ? decided : g)), principal.ownerId,
         );
         const at = now();
         const data = {
@@ -679,7 +688,7 @@ export function createApplication(options: ApplicationOptions): Application {
           status: decided.status,
           decided_by: "human",
         };
-        const eventId = store.appendEvent("gate.decided", idea.id, data, at);
+        const eventId = store.appendEvent("gate.decided", idea.id, principal.ownerId, data, at);
         store.enqueueOutbox?.(eventId, "gate.decided", idea.id, data, at);
       });
       return decided;
@@ -694,7 +703,7 @@ export function createApplication(options: ApplicationOptions): Application {
       const decidedStatus = parseGateStatus(status);
       const reason = decideOptions.reason ?? null;
       const gates = store
-        .listGates(idea.id)
+        .listGates(idea.id, principal.ownerId)
         .map((gate) =>
           applyGateDecision(gate, decidedStatus, "human", reason, now()),
         );
@@ -703,7 +712,7 @@ export function createApplication(options: ApplicationOptions): Application {
       // same delivery row. Leaving it out would keep the half-written hazard on
       // the public bulk path (#159 review).
       store.transaction(() => {
-        store.putGates(idea.id, gates);
+        store.putGates(idea.id, gates, principal.ownerId);
         const at = now();
         const data = {
           all: true,
@@ -711,7 +720,7 @@ export function createApplication(options: ApplicationOptions): Application {
           decided_by: "human",
           ...(reason === null ? {} : { reason }),
         };
-        const eventId = store.appendEvent("gate.decided", idea.id, data, at);
+        const eventId = store.appendEvent("gate.decided", idea.id, principal.ownerId, data, at);
         store.enqueueOutbox?.(eventId, "gate.decided", idea.id, data, at);
       });
       return gates;
@@ -735,7 +744,7 @@ export function createApplication(options: ApplicationOptions): Application {
         kind: "incubate",
         payload: { seed: { type: "idea", id: ideaId }, since: at },
       });
-      store.appendEvent("job.scheduled", ideaId, { job_id: jobId, ref }, at);
+      store.appendEvent("job.scheduled", ideaId, principal.ownerId, { job_id: jobId, ref }, at);
       return { job_id: jobId, ref };
     },
 
@@ -746,7 +755,7 @@ export function createApplication(options: ApplicationOptions): Application {
       // the deterministic verifier has just seen. It is offline and takes
       // milliseconds, and AGENTS.md rule 2 makes `verified` a property of the
       // evidence, not of a flag.
-      const report = await verifyEvidence(store.listClaims(idea.id), {
+      const report = await verifyEvidence(store.listClaims(idea.id, principal.ownerId), {
         verifier: new DeterministicClaimVerifier(),
         now: at,
       });
@@ -765,11 +774,11 @@ export function createApplication(options: ApplicationOptions): Application {
       // The verifier above already awaited; everything from here is sync and
       // one transaction, so a throw at any write leaves no half-compiled brief.
       return store.transaction(() => {
-        store.putClaims(idea.id, claims);
+        store.putClaims(idea.id, claims, principal.ownerId);
         const verifiedEvent = store.appendEvent(
           "claims.verified",
           idea.id,
-          { claims: claims.length },
+          principal.ownerId, { claims: claims.length },
           at,
         );
         store.enqueueOutbox?.(
@@ -779,9 +788,9 @@ export function createApplication(options: ApplicationOptions): Application {
           { claims: claims.length },
           at,
         );
-        const gates = store.listGates(idea.id);
+        const gates = store.listGates(idea.id, principal.ownerId);
 
-        const constraint = store.getConstraintState(idea.id);
+        const constraint = store.getConstraintState(idea.id, principal.ownerId);
         if (constraint) {
           const blocking = blockingQuestions(constraint, vertical.questions);
           if (blocking.length > 0) {
@@ -800,12 +809,12 @@ export function createApplication(options: ApplicationOptions): Application {
         // what makes a recompile reversible. One store method writes both inside
         // one transaction, so a crash cannot leave the current document without
         // its history entry.
-        const version = store.putBriefWithVersion(brief);
-        store.putIdea(saved);
+        const version = store.putBriefWithVersion(brief, principal.ownerId);
+        store.putIdea(saved, principal.ownerId);
         const eventId = store.appendEvent(
           "brief.compiled",
           idea.id,
-          { brief_id: brief.id, version },
+          principal.ownerId, { brief_id: brief.id, version },
           at,
         );
         store.enqueueOutbox?.(
@@ -875,13 +884,13 @@ export function createApplication(options: ApplicationOptions): Application {
         at,
       };
       if (decisionOptions.diffSize !== undefined) data.diff_size = decisionOptions.diffSize;
-      const eventId = store.appendEvent(type, idea.id, data, at);
+      const eventId = store.appendEvent(type, idea.id, principal.ownerId, data, at);
       return { event_id: eventId, type };
     },
 
     undoBrief(ideaId: string, to?: number): { from: number; to: number; version: number } {
       requireIdea(ideaId);
-      const versions = store.getBriefVersions(ideaId);
+      const versions = store.getBriefVersions(ideaId, principal.ownerId);
       if (versions.length === 0) {
         throw new ApplicationValidationError(
           "BRIEF_NOT_COMPILED",
@@ -902,7 +911,7 @@ export function createApplication(options: ApplicationOptions): Application {
           `version ${target} does not exist; the history has 1..${current.version}`,
         );
       }
-      const body = store.getBriefVersion(ideaId, target);
+      const body = store.getBriefVersion(ideaId, target, principal.ownerId);
       if (body === null) {
         throw new ApplicationValidationError(
           "BRIEF_VERSION_UNKNOWN",
@@ -912,8 +921,8 @@ export function createApplication(options: ApplicationOptions): Application {
       const at = now();
       let appended = 0;
       store.transaction(() => {
-        appended = store.appendBriefVersion(body);
-        store.appendEvent("brief.undone", ideaId, { from: current.version, to: target }, at);
+        appended = store.appendBriefVersion(body, principal.ownerId);
+        store.appendEvent("brief.undone", ideaId, principal.ownerId, { from: current.version, to: target }, at);
       });
       return { from: current.version, to: target, version: appended };
     },
@@ -923,9 +932,9 @@ export function createApplication(options: ApplicationOptions): Application {
       const constraint = constraintFor(idea, now());
       return {
         idea,
-        claims: store.listClaims(idea.id),
-        gates: store.listGates(idea.id),
-        brief: store.getBriefByIdea(idea.id),
+        claims: store.listClaims(idea.id, principal.ownerId),
+        gates: store.listGates(idea.id, principal.ownerId),
+        brief: store.getBriefByIdea(idea.id, principal.ownerId),
         constraint,
         blocking: blockingQuestions(constraint, vertical.questions).map(
           (q) => q.variable,
@@ -935,7 +944,7 @@ export function createApplication(options: ApplicationOptions): Application {
     },
 
     getBriefView(ideaId: string): Brief | null {
-      return store.getBriefByIdea(ideaId);
+      return store.getBriefByIdea(ideaId, principal.ownerId);
     },
 
     nextQuestion(ideaId: string): ConstraintView {
@@ -946,14 +955,14 @@ export function createApplication(options: ApplicationOptions): Application {
       );
       // An outcome without a realised result is not evidence: it has not
       // happened yet, so it must not shift a prior.
-      const outcomes = store.listOutcomes().filter(
+      const outcomes = store.listOutcomes(principal.ownerId).filter(
         (outcome): outcome is Outcome & { realised_success: boolean } =>
           typeof outcome.realised_success === "boolean",
       );
       const states = new Map<string, ConstraintState>();
       for (const outcome of outcomes) {
         if (states.has(outcome.idea_id)) continue;
-        const answered = store.getConstraintState(outcome.idea_id);
+        const answered = store.getConstraintState(outcome.idea_id, principal.ownerId);
         if (answered) states.set(outcome.idea_id, answered);
       }
       return {
@@ -971,7 +980,7 @@ export function createApplication(options: ApplicationOptions): Application {
     },
 
     listFragments(limit = 50, cursor?: PageCursor): Fragment[] {
-      return store.listFragments(limit, cursor);
+      return store.listFragments(principal.ownerId, limit, cursor);
     },
 
     // The order is the store's (`created_at DESC, id DESC`), not a sort over the
@@ -986,13 +995,13 @@ export function createApplication(options: ApplicationOptions): Application {
       // key, so a page is not re-sorted into a different order here.
       const key = (idea: Idea) => String(idea.updated_at ?? idea.created_at ?? "");
       return store
-        .listIdeas(status, cursor, limit)
+        .listIdeas(principal.ownerId, status, cursor, limit)
         .slice(0, limit)
         .sort((left, right) => key(right).localeCompare(key(left)) || right.id.localeCompare(left.id));
     },
 
     counts(): ApplicationCounts {
-      return store.counts();
+      return store.counts(principal.ownerId);
     },
   };
 }
