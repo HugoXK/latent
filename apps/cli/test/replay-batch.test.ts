@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,10 +72,10 @@ test("one command replays the shipped suite and writes the aggregate report", ()
   ]);
   assert.equal(result.status, 0, result.stderr);
   const firstLine = result.stdout.split("\n")[0];
-  assert.equal(firstLine, "cases: 4");
+  assert.equal(firstLine, "cases: 20");
 
   const report = JSON.parse(readFileSync(out, "utf8")) as Report;
-  assert.equal(report.totals.cases, 4);
+  assert.equal(report.totals.cases, 20);
   assert.equal(report.totals.cases, report.cases.length);
   assert.equal(
     report.totals.passed + report.totals.failed,
@@ -83,7 +83,10 @@ test("one command replays the shipped suite and writes the aggregate report", ()
   );
   assert.equal(typeof report.generated_at, "string");
   for (const item of report.cases) {
-    assert.match(item.case_id, /^replay_igem-illustrative-00[1-4]$/);
+    assert.match(
+      item.case_id,
+      /^replay_igem-(?:illustrative-00[1-4]|registry-0(?:0[1-9]|1[0-6]))$/,
+    );
     assert.equal(typeof item.passed, "boolean");
     assert.ok(Array.isArray(item.misses));
     assert.equal(
@@ -228,15 +231,10 @@ test("the Markdown section has exactly one line per JSON miss", () => {
 test("an empty directory is a refusal, not a zero-case pass", () => {
   const empty = join(dir, "empty-suite");
   cpSync(fixtures, empty, { recursive: true });
-  for (const name of ["igem-illustrative-001.json"]) {
-    rmSync(join(empty, name), { force: true });
-  }
-  // Remove the remaining .json files to leave a genuinely empty suite.
-  for (const name of [
-    "replay_igem-illustrative-002.json",
-    "replay_igem-illustrative-003.json",
-    "replay_igem-illustrative-004.json",
-  ]) {
+  // Every case, not a named handful: the suite grows, and a test that empties
+  // only the four illustrative ones silently stops being about an empty suite
+  // the moment a fifth case is added (#192).
+  for (const name of readdirSync(empty).filter((name) => name.endsWith(".json"))) {
     rmSync(join(empty, name), { force: true });
   }
   const result = run(["eval", "replay", "--cases", empty]);
