@@ -103,6 +103,48 @@ test("a contradictory span is refused as evidence, not promoted", async () => {
   }
 });
 
+test("a veto span that lands after a support span records the contradiction over HTTP", async () => {
+  // The same mixed-span case as the core test, through the route: support first
+  // -> verified, then a span that vetoes -> the verifier reports
+  // `CONTRADICTED_BY_SPAN: ...` and the route must answer 200 with
+  // `contradicted` and the vetoing source in `contradictions`, not a silent
+  // `unsupported`.
+  const { app, idea, claim } = await fixture();
+  try {
+    const supported = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${idea.idea.id}/claims/${claim.id}/sources`,
+      payload: { kind: "web", url: "https://example.org/support", span: claim.text },
+    });
+    assert.equal(supported.statusCode, 200, supported.body);
+    assert.equal(
+      (supported.json() as { claim: { status: string } }).claim.status,
+      "verified",
+    );
+
+    const vetoed = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${idea.idea.id}/claims/${claim.id}/sources`,
+      payload: {
+        kind: "paper",
+        url: "https://example.org/veto",
+        span: "the readout, host and sample matrix are confirmed",
+      },
+    });
+    assert.equal(vetoed.statusCode, 200, vetoed.body);
+    const body = vetoed.json() as {
+      claim: { status: string; contradictions?: Array<{ url: string }> };
+      promotion: { status: string; outcome: string };
+    };
+    assert.equal(body.promotion.outcome, "contradicted");
+    assert.equal(body.claim.status, "contradicted");
+    assert.equal(body.claim.contradictions?.length, 1);
+    assert.equal(body.claim.contradictions?.[0]?.url, "https://example.org/veto");
+  } finally {
+    await app.close();
+  }
+});
+
 test("re-judging a held span that vetoes is a 200 with that source listed", async () => {
   const { store, app, idea, claim } = await fixture();
   try {

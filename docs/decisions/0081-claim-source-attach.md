@@ -3,12 +3,13 @@
 - **Status:** Proposed
 - **Date:** 2026-12-07
 - **Issue:** [#516](https://github.com/HugoXK/latent/issues/516)
-- **Risk:** T2
+- **Risk:** T3
 - **Decision owner:** Latent Product, implemented by the agent on `feat/claim-source-attach`
-- **Frozen path:** none. The change does not edit `packages/core/src/verifier.ts`, the
-  gate engine or the promotion rule; it adds a caller of the existing verifier
-  contract. `verified` keeps its meaning: a source span supports the claim and a
-  verifier passed (AGENTS.md rule 2).
+- **Frozen path:** the promotion rule (`judge`/`applyPromotion` in
+  `packages/core/src/claim-sources.ts` write `verified`/`contradicted`), which
+  `docs/code-standards.md` puts at T3: green CI + a PASS + owner approval. It does
+  not edit `packages/core/src/verifier.ts` or the gate engine; `verified` keeps its
+  meaning (AGENTS.md rule 2) and this ADR records the owner approval once granted.
 
 ## Context
 
