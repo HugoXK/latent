@@ -1,4 +1,4 @@
-# 0073 — One store, many vertical packs
+# 0077 — One store, many vertical packs
 
 - Status: proposed
 - Date: 2026-12-07
