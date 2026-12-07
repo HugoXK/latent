@@ -77,9 +77,14 @@ function sha256(value: string): string {
  * A veto is a span that actively disagrees with the claim. A span that merely
  * fails to support it is neutral, and must never turn a claim into
  * `contradicted` (#22's rule, reused here).
+ *
+ * `CONTRADICTED_BY_SPAN:` is the verifier's wrapper when one held span supports
+ * and another vetoes (`verifier.ts`). Strip it here: the span still vetoes, so
+ * the promotion rule must not fall through to the neutral branch.
  */
 function isVeto(reason: string): boolean {
   return (
+    reason.startsWith("CONTRADICTED_BY_SPAN") ||
     reason.startsWith("POLARITY_MISMATCH") ||
     reason.startsWith("CHASSIS_MISMATCH") ||
     reason.startsWith("NUMERIC_MISMATCH") ||

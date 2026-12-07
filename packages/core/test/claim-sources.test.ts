@@ -171,6 +171,51 @@ test("re-judging a held span that vetoes lists the source that supplied it", asy
   assert.doesNotThrow(() => assertValid("claim", result.claim));
 });
 
+test("a supporting span does not hide a vetoing span", async () => {
+  const supporting = {
+    kind: "paper",
+    url: "https://example.org/support",
+    span: "the limit of detection was 10 ng/mL",
+    accessed_at: NOW,
+  };
+  const first = await attachClaimSource(claim(), supporting, {
+    verifier: verifier(),
+  });
+  assert.equal(first.claim.status, "verified");
+
+  const vetoing = {
+    kind: "paper",
+    url: "https://example.org/veto",
+    span: "the limit of detection is not 10 ng/mL",
+    accessed_at: NOW,
+  };
+  const result = await attachClaimSource(first.claim, vetoing, {
+    verifier: verifier(),
+  });
+
+  // The verifier prefixes the veto when another span supports; the promotion
+  // rule must still read that as a contradiction (the point of this test).
+  assert.equal(
+    result.verification.reason.startsWith("CONTRADICTED_BY_SPAN:"),
+    true,
+  );
+  assert.equal(result.promotion.outcome, "contradicted");
+  assert.equal(result.claim.status, "contradicted");
+  assert.ok((result.claim.contradictions?.length ?? 0) >= 1);
+  assert.equal(
+    result.claim.contradictions?.some((item) => item.url === vetoing.url),
+    true,
+  );
+  // The supporting span stays a source; only the vetoing span is the
+  // contradiction the schema needs.
+  assert.equal(result.claim.sources.length, 2);
+  assert.equal(
+    result.claim.sources.some((item) => item.url === supporting.url),
+    true,
+  );
+  assert.doesNotThrow(() => assertValid("claim", result.claim));
+});
+
 test("an invalid kind is refused by name", async () => {
   await assert.rejects(
     attachClaimSource(claim(), {
