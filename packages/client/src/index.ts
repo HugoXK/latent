@@ -246,6 +246,36 @@ export interface LatentClientOptions {
   fetchImpl?: FetchLike;
 }
 
+export interface ClaimSourceInput {
+  kind: string;
+  url: string;
+  title?: string | null;
+  span?: string | null;
+  content?: string;
+  snapshot_hash?: string | null;
+  accessed_at?: string | null;
+}
+
+export interface ClaimPromotion {
+  status: string;
+  outcome: "verified" | "contradicted" | "unsupported" | "unchanged";
+  reason: string;
+}
+
+export interface ClaimSourceResult {
+  claim: Claim;
+  source: Record<string, unknown>;
+  verification: Record<string, unknown>;
+  promotion: ClaimPromotion;
+  snapshot_basis: "explicit" | "content" | "span" | "none";
+}
+
+export interface ClaimVerifyResult {
+  claim: Claim;
+  verification: Record<string, unknown>;
+  promotion: ClaimPromotion;
+}
+
 export interface ClientOperation {
   operationId: string;
   method: "get" | "post";
@@ -275,6 +305,8 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "answerConstraint", method: "post", path: "/v1/ideas/{id}/constraints/answer" },
   { operationId: "decideAssumption", method: "post", path: "/v1/ideas/{id}/assumptions/{assumptionId}/decide" },
   { operationId: "decideGate", method: "post", path: "/v1/ideas/{id}/gates/{gateId}/decide" },
+  { operationId: "attachClaimSource", method: "post", path: "/v1/ideas/{id}/claims/{claimId}/sources" },
+  { operationId: "verifyClaimSources", method: "post", path: "/v1/ideas/{id}/claims/{claimId}/verify" },
   { operationId: "compileBrief", method: "post", path: "/v1/ideas/{id}/brief" },
   { operationId: "getBrief", method: "get", path: "/v1/ideas/{id}/brief" },
   // #203: the outcome verbs, human-only; the parity test keeps these aligned
@@ -486,6 +518,25 @@ export class LatentClient {
       "POST",
       `/v1/ideas/${encodeURIComponent(id)}/gates/${encodeURIComponent(gateId)}/decide`,
       input,
+    );
+  }
+
+  attachClaimSource(
+    id: string,
+    claimId: string,
+    input: ClaimSourceInput,
+  ): Promise<ClaimSourceResult> {
+    return this.#request<ClaimSourceResult>(
+      "POST",
+      `/v1/ideas/${encodeURIComponent(id)}/claims/${encodeURIComponent(claimId)}/sources`,
+      input,
+    );
+  }
+
+  verifyClaim(id: string, claimId: string): Promise<ClaimVerifyResult> {
+    return this.#request<ClaimVerifyResult>(
+      "POST",
+      `/v1/ideas/${encodeURIComponent(id)}/claims/${encodeURIComponent(claimId)}/verify`,
     );
   }
 

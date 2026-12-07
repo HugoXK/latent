@@ -27,6 +27,7 @@ const PRINCIPAL_KINDS: readonly PrincipalKind[] = ["human", "agent", "service"];
 export const PRINCIPAL_RESOURCES = [
   "fragments",
   "ideas",
+  "claims",
   "gates",
   "briefs",
   "audit",
