@@ -120,14 +120,17 @@ viable ──outcome──► learned
 
 `packages/core/src/application.ts` is the one place a use case is sequenced. It
 takes a store (a structural port, satisfied by `@latent/store`), a reconstructor,
-a vertical pack and an optional clock, and exposes `capture`, `develop`,
-`answerConstraint`, `decideAssumption(s)`, `decideGate(s)`, `compileBrief`,
-`getIdeaView`, `getBriefView`, `nextQuestion`, `listFragments`, `listIdeas` and
-`counts`.
+a default vertical pack plus an optional registry of other packs, and an optional
+clock, and exposes `capture`, `develop`, `answerConstraint`, `decideAssumption(s)`,
+`decideGate(s)`, `compileBrief`, `getIdeaView`, `getBriefView`, `nextQuestion`,
+`listFragments`, `listIdeas` and `counts`.
 
 It orchestrates; it does not rule. Ordering (a blocking question before a brief),
 the `decided_by: "human"` stamp and the event append live here, while the ledger,
 the verifiers, the gate engine and the promotion rule stay in their own modules.
+An idea stores the pack id it was developed against; every later read resolves
+that pack from the registry, so one store can hold iGEM, research, startup and
+grant ideas without reinterpreting one under another pack's interviewer or gates.
 A lookup miss is `ApplicationNotFoundError` (exit 2 / `404`), a bad argument is
 `ApplicationValidationError` (exit 1 / `400` with a stable `code`); the CLI and
 the API map those two kinds and nothing else. See ADR 0032.
@@ -218,7 +221,7 @@ the same family and refuses with `MODEL_BUDGET_EXCEEDED`.
 
 Before `reconstruct()` runs, `develop()` passes the fragment text and string
 constraint values through the biosafety classifier on the shared path. Every
-vertical goes through it — there is no pack flag — and a refusal raises a typed
+vertical goes through it — there is no opt-out flag — and a refusal raises a typed
 `BiosafetyError` (`BIOSAFETY_BLOCKED`) before the reconstructor is called, so a
 model never sees the direction. The refusal is recorded as a content-free
 `biosafety.refused` event and surfaced as CLI exit `3` / API `422`; no model or
@@ -546,7 +549,10 @@ A production process runs compiled output, not `tsx` on source. One command,
   `SOURCE_DATE_EPOCH` — are byte-identical.
 - `Dockerfile` is multi-stage: `build` runs the same `pnpm install --frozen-lockfile`
   and `pnpm build`; `runtime` starts from `node:22-slim`, copies the compiled
-  tree and runs as `USER node`.
+  tree, runs as `USER node`, keeps SQLite on a `/data` volume and starts
+  `apps/server/dist/index.js`. A non-loopback bind exits unless
+  `LATENT_AUTH_TOKEN` and `LATENT_ALLOWED_HOSTS` are set. `deploy/` carries the
+  compose file and the Caddy TLS proxy.
 
 ## Open questions
 

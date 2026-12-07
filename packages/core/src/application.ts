@@ -12,6 +12,7 @@ import {
   findQuestion,
   isDecimalLiteral,
   nextQuestion as selectNextQuestion,
+  questionApplies,
   questionKind,
 } from "./constraints.js";
 import type { ConstraintState, QuestionDefinition } from "./constraints.js";
@@ -30,6 +31,7 @@ import type { PrincipalRef } from "./suggestions.js";
 import { TransitionError, transition } from "./state.js";
 import type {
   Brief,
+  BriefExtraSection,
   Claim,
   Fragment,
   FragmentKind,
@@ -185,13 +187,22 @@ export interface IdeaOutcomeOptions {
 export interface ApplicationOptions {
   store: ApplicationStore;
   reconstructor: Reconstructor;
+  /** The default pack when a caller or an idea names no other one. */
   vertical: VerticalPack;
+  /**
   /**
    * `#165`: every store call is scoped to this principal's owner. Optional so a
    * single-process local install keeps one explicit default instead of an
    * implicit one; the server passes what its request/option seam resolved.
    */
   principal?: Principal;
+  /**
+   * Every selectable pack, keyed by `id`. `vertical` is always included, so a
+   * single-pack deployment keeps working without naming the list twice. An
+   * idea resolves its pack from its stored `vertical`, which is what lets one
+   * store hold iGEM, research, startup and grant ideas side by side.
+   */
+  verticals?: VerticalPack[];
   /**
    * The long-lived runtime that carries incubation. Optional: a core without a
    * configured runtime refuses `startIncubation` instead of pretending the job
@@ -222,6 +233,11 @@ export interface CaptureOptions {
 
 export interface DevelopOptions {
   teamBsl?: number;
+  /**
+   * The pack this idea is developed against. Omitted means the application's
+   * default pack. An unknown id is refused before anything is written.
+   */
+  vertical?: string;
 }
 
 export type GateDecisionInput = "pass" | "fail" | "unknown" | "waive";
@@ -452,6 +468,13 @@ function normalizeAnswer(
   return normalizeSingle(question, value);
 }
 
+function formatAnswer(value: unknown): string {
+  if (Array.isArray(value)) return value.map(formatAnswer).join(", ");
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (value === null || value === undefined) return "—";
+  return String(value);
+}
+
 function parseGateStatus(status: string): GateStatus {
   if (status === "waive") return "waived";
   if (
@@ -473,6 +496,28 @@ export function createApplication(options: ApplicationOptions): Application {
   const principal = options.principal ?? LOCAL_PRINCIPAL;
   const ownerId = principal.ownerId;
   const now = (): string => options.clock?.() ?? new Date().toISOString();
+
+  // A registry is built once from the declared packs. The default pack is
+  // always present, so `packFor` cannot return `undefined` for a stored idea
+  // that predates the registry or names the default.
+  const packs = new Map<string, VerticalPack>();
+  packs.set(vertical.id, vertical);
+  for (const pack of options.verticals ?? []) packs.set(pack.id, pack);
+
+  function requirePack(id: string): VerticalPack {
+    const pack = packs.get(id);
+    if (!pack) {
+      throw new ApplicationValidationError(
+        "UNKNOWN_VERTICAL",
+        `unknown vertical: ${id}; known: ${[...packs.keys()].join(", ")}`,
+      );
+    }
+    return pack;
+  }
+
+  function packFor(idea: Idea): VerticalPack {
+    return packs.get(idea.vertical ?? vertical.id) ?? vertical;
+  }
 
   function requireHumanPrincipal(principal: PrincipalRef | undefined): PrincipalRef {
     if (!principal || principal.kind !== "human") {
@@ -550,9 +595,10 @@ export function createApplication(options: ApplicationOptions): Application {
   }
 
   function constraintFor(idea: Idea, at: string): ConstraintState {
+    const pack = packFor(idea);
     return (
       store.getConstraintState(idea.id, principal.ownerId) ??
-      createConstraintState(idea.vertical ?? vertical.id, vertical.questions, at)
+      createConstraintState(idea.vertical ?? pack.id, pack.questions, at)
     );
   }
 
@@ -651,12 +697,16 @@ export function createApplication(options: ApplicationOptions): Application {
     async develop(fragmentId: string, developOptions: DevelopOptions = {}) {
       const fragment = store.getFragment(fragmentId, principal.ownerId);
       if (!fragment) throw new ApplicationNotFoundError("fragment", fragmentId);
+      const pack =
+        developOptions.vertical === undefined
+          ? vertical
+          : requirePack(developOptions.vertical);
       const at = now();
       let result;
       try {
         result = await developIdea({
           fragment,
-          vertical,
+          vertical: pack,
           reconstructor,
           team_bsl: developOptions.teamBsl,
           now: at,
@@ -734,11 +784,18 @@ export function createApplication(options: ApplicationOptions): Application {
       }
       const at = now();
       const state = constraintFor(idea, at);
-      const question = findQuestion(vertical.questions, variable);
+      const pack = packFor(idea);
+      const question = findQuestion(pack.questions, variable);
+      if (!question) {
+        throw new ApplicationValidationError(
+          "UNKNOWN_VARIABLE",
+          `${variable} is not a question in the ${pack.id} pack`,
+        );
+      }
       const normalized = normalizeAnswer(question, value);
       const updated = applyConstraintAnswer(
         state,
-        vertical.questions,
+        pack.questions,
         variable,
         normalized,
         confidence,
@@ -755,10 +812,10 @@ export function createApplication(options: ApplicationOptions): Application {
         variable,
         value: normalized,
         state: updated,
-        blocking: blockingQuestions(updated, vertical.questions).map(
+        blocking: blockingQuestions(updated, pack.questions).map(
           (q) => q.variable,
         ),
-        question: selectNextQuestion(updated, vertical.questions),
+        question: selectNextQuestion(updated, pack.questions),
       };
     },
 
@@ -1001,9 +1058,14 @@ export function createApplication(options: ApplicationOptions): Application {
         );
         const gates = store.listGates(idea.id, principal.ownerId);
 
-        const constraint = store.getConstraintState(idea.id, principal.ownerId);
-        if (constraint) {
-          const blocking = blockingQuestions(constraint, vertical.questions);
+        const pack = packFor(idea);
+        const storedConstraint = store.getConstraintState(idea.id, principal.ownerId);
+        const constraint = storedConstraint ?? constraintFor(idea, at);
+        // A row stored before the interview existed has no constraint state.
+        // Refusing it for questions nobody was asked would make old data
+        // uncompilable; the brief says the interview is missing instead.
+        if (storedConstraint) {
+          const blocking = blockingQuestions(storedConstraint, pack.questions);
           if (blocking.length > 0) {
             throw new ConstraintError(blocking.map((q) => q.variable));
           }
@@ -1014,7 +1076,77 @@ export function createApplication(options: ApplicationOptions): Application {
         if (next.status === "verifying") next = transition(next, "viable", at);
         if (next.status === "viable") next = transition(next, "briefed", at);
 
-        const brief = compileBriefDocument({ idea: next, claims, gates, now: at });
+        // The interview answers are part of the record. A brief that omits them
+        // makes the reader ask a question the person already answered, and the
+        // reader cannot tell an unanswered gap from an answered one (#512).
+        const answeredVariables = new Set(
+          storedConstraint ? Object.keys(constraint.variables) : [],
+        );
+        const interviewMissing = storedConstraint === null;
+        const answered = pack.questions.filter((question) =>
+          answeredVariables.has(question.variable),
+        );
+        const unanswered = storedConstraint
+          ? pack.questions
+              .filter(
+                (question) =>
+                  !answeredVariables.has(question.variable) &&
+                  questionApplies(question, storedConstraint),
+              )
+              // A blocking prompt is more useful as a next step than a
+              // non-blocking one, so the compiler's three-step slice sees the
+              // questions that can actually unblock the brief first.
+              .sort(
+                (left, right) =>
+                  Number(right.blocking === true) - Number(left.blocking === true),
+              )
+              .map((question) => question.prompt)
+          : [];
+        const sections: BriefExtraSection[] = [];
+        if (interviewMissing) {
+          sections.push({
+            title: "Interview",
+            text: "No constraint state is stored for this idea. Its questions were never asked, so this brief is a reconstruction, not a confirmed plan.",
+          });
+        }
+        if (answered.length > 0) {
+          sections.push({
+            title: "Answers",
+            text: answered
+              .map((question) => {
+                const value = constraint.variables[question.variable]?.value;
+                return `- ${question.prompt} — ${formatAnswer(value)}`;
+              })
+              .join("\n"),
+          });
+        }
+        if (pack.rules) {
+          sections.push({
+            title: "Vertical rules",
+            text: `${pack.name} · ${pack.rules.version} · checked ${pack.rules.checked_at}`,
+          });
+        }
+        const answeredOpenQuestions = new Set(answeredVariables);
+        const openQuestions = (next.open_questions ?? []).filter(
+          (question) =>
+            question.variable === null ||
+            question.variable === undefined ||
+            !answeredOpenQuestions.has(question.variable),
+        );
+
+        const brief = compileBriefDocument({
+          idea: { ...next, open_questions: openQuestions },
+          claims,
+          gates,
+          unknowns: interviewMissing
+            ? ["The interview for this idea was never recorded."]
+            : unanswered,
+          nextSteps: interviewMissing
+            ? ["Run the interview and compile the brief again."]
+            : unanswered,
+          sections,
+          now: at,
+        });
         const saved: Idea = { ...next, brief_ref: brief.id };
         // #191: the current row is what every reader sees; the version row is
         // what makes a recompile reversible. One store method writes both inside
@@ -1140,6 +1272,7 @@ export function createApplication(options: ApplicationOptions): Application {
 
     getIdeaView(ideaId: string): IdeaView {
       const idea = requireIdea(ideaId);
+      const pack = packFor(idea);
       const constraint = constraintFor(idea, now());
       const claims = store.listClaims(idea.id, principal.ownerId);
       const gates = store.listGates(idea.id, principal.ownerId);
@@ -1149,16 +1282,16 @@ export function createApplication(options: ApplicationOptions): Application {
         gates,
         brief: store.getBriefByIdea(idea.id, principal.ownerId),
         constraint,
-        blocking: blockingQuestions(constraint, vertical.questions).map(
+        blocking: blockingQuestions(constraint, pack.questions).map(
           (q) => q.variable,
         ),
-        next_question: selectNextQuestion(constraint, vertical.questions),
+        next_question: selectNextQuestion(constraint, pack.questions),
         readiness: ideaReadiness({
           idea,
           claims,
           gates,
           constraint,
-          questions: vertical.questions,
+          questions: pack.questions,
         }),
       };
     },
@@ -1169,15 +1302,19 @@ export function createApplication(options: ApplicationOptions): Application {
 
     nextQuestion(ideaId: string): ConstraintView {
       const idea = requireIdea(ideaId);
+      const pack = packFor(idea);
       const state = constraintFor(idea, now());
-      const blocking = blockingQuestions(state, vertical.questions).map(
+      const blocking = blockingQuestions(state, pack.questions).map(
         (q) => q.variable,
       );
       // An outcome without a realised result is not evidence: it has not
-      // happened yet, so it must not shift a prior.
+      // happened yet, so it must not shift a prior. Outcomes from another
+      // vertical are excluded too: a grant deadline says nothing about an iGEM
+      // timeline, even when the variable names rhyme.
       const outcomes = store.listOutcomes(principal.ownerId).filter(
         (outcome): outcome is Outcome & { realised_success: boolean } =>
-          typeof outcome.realised_success === "boolean",
+          typeof outcome.realised_success === "boolean" &&
+          (store.getIdea(outcome.idea_id, principal.ownerId)?.vertical ?? vertical.id) === pack.id,
       );
       const states = new Map<string, ConstraintState>();
       for (const outcome of outcomes) {
@@ -1190,11 +1327,11 @@ export function createApplication(options: ApplicationOptions): Application {
         state,
         ready: blocking.length === 0,
         blocking,
-        question: selectNextQuestion(state, vertical.questions),
-        questions: vertical.questions,
+        question: selectNextQuestion(state, pack.questions),
+        questions: pack.questions,
         priors: questionPriors(
-          vertical.questions,
-          observationsFromOutcomes(outcomes, states, vertical.questions),
+          pack.questions,
+          observationsFromOutcomes(outcomes, states, pack.questions),
         ),
       };
     },

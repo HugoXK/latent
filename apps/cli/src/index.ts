@@ -73,6 +73,9 @@ import {
 import { Store, auditRetentionDays } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
+import { research } from "@latent/vertical-research";
+import { startup } from "@latent/vertical-startup";
+import { grant } from "@latent/vertical-grant";
 import {
   NoveltyGraph,
   collisionReport,
@@ -114,6 +117,7 @@ type CliCode =
   | "USAGE"
   | "UNKNOWN_FLAG"
   | "UNKNOWN_COMMAND"
+  | "UNKNOWN_VERTICAL"
   | "INVALID_JSON"
   | "INVALID_ANSWER"
   | "INVALID_REPLAY_CASE"
@@ -143,6 +147,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
   UNKNOWN_FLAG: 1,
   UNKNOWN_COMMAND: 1,
+  UNKNOWN_VERTICAL: 1,
   INVALID_JSON: 1,
   INVALID_ANSWER: 1,
   INVALID_REPLAY_CASE: 1,
@@ -179,7 +184,7 @@ const GLOBAL_FLAGS: readonly string[] = ["json", "help"];
  */
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
   capture: ["kind", "media", "language", "privacy", "source"],
-  develop: ["bsl", "preview", "exclude"],
+  develop: ["bsl", "preview", "exclude", "vertical"],
   confirm: ["all", "refute"],
   decide: ["all", "reason", "approval-id"],
   ask: [],
@@ -280,6 +285,7 @@ const VALUE_FLAGS = new Set([
   "language",
   "privacy",
   "source",
+  "vertical",
   "due",
   "note",
   "now",
@@ -676,6 +682,7 @@ Usage:
                                               [--media <sha256>] [--language <tag>]
                                               [--privacy private|team|public] [--source <src>]
   latent develop <fragment-id>                reconstruct into hypotheses + gates
+  latent develop <fragment-id> --vertical <id>  choose the pack (igem, research, startup, grant)
   latent develop <fragment-id> --preview      show the exact bytes a send would carry
   latent ask <idea-id>                        the next highest-information question
   latent interview <idea-id>                  ask unanswered questions until none remain (q pauses)
@@ -819,7 +826,13 @@ async function main(): Promise<number> {
     },
     budget: store,
   });
-  const app = createApplication({ store, reconstructor, vertical: igem, principal: PRINCIPAL });
+  const app = createApplication({
+    store,
+    reconstructor,
+    vertical: igem,
+    verticals: [igem, research, startup, grant],
+    principal: PRINCIPAL,
+  });
 
   try {
     switch (command) {
@@ -907,6 +920,16 @@ async function main(): Promise<number> {
       case "develop": {
         const fragmentId = positionals[0];
         if (!fragmentId) throw new CliError("latent develop <fragment-id>");
+        const packs = [igem, research, startup, grant];
+        const packId =
+          typeof flags.vertical === "string" ? flags.vertical : igem.id;
+        const pack = packs.find((candidate) => candidate.id === packId);
+        if (!pack) {
+          throw new CliError(
+            `unknown --vertical: ${packId}\nexpected one of ${packs.map((candidate) => candidate.id).join(", ")}`,
+            "UNKNOWN_VERTICAL",
+          );
+        }
         if (flags.preview === true) {
           const excludes = repeated.exclude ?? [];
           const known = new Set<string>(PROMPT_FIELDS);
@@ -926,7 +949,11 @@ async function main(): Promise<number> {
           // out of `--preview` (#318). `--bsl` means the same thing on both
           // paths, or the two can drift apart in opposite directions.
           const previewAt = new Date().toISOString();
-          const previewConstraints = createConstraintState(igem.id, igem.questions, previewAt);
+          const previewConstraints = createConstraintState(
+            pack.id,
+            pack.questions,
+            previewAt,
+          );
           screenBiosafety(fragment, previewConstraints, parseTeamBsl(flags));
           if (!(reconstructor instanceof ModelReconstructor)) {
             throw new CliError(
@@ -937,7 +964,7 @@ async function main(): Promise<number> {
             reconstructor.preview(
               {
                 fragment,
-                verticalId: igem.id,
+                verticalId: pack.id,
                 constraints: previewConstraints,
                 now: previewAt,
               },
@@ -953,11 +980,15 @@ async function main(): Promise<number> {
           throw new CliError(`--exclude only applies to --preview\n${PREVIEW_USAGE}`);
         }
         const teamBsl = parseTeamBsl(flags);
-        const result = await app.develop(fragmentId, { teamBsl });
+        const result = await app.develop(fragmentId, {
+          teamBsl,
+          vertical: pack.id,
+        });
         const first = app.nextQuestion(result.idea.id).question;
         emit({
           id: result.idea.id,
           status: result.idea.status,
+          vertical: result.idea.vertical,
           hypotheses: result.idea.hypotheses.map((h) => ({
             id: h.id,
             variant: h.variant,

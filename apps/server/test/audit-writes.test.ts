@@ -16,6 +16,12 @@ const WRITE = /\bapi\(\s*[`"]([^`"]+)[`"][\s\S]{0,300}?method:\s*"(POST|PUT|PATC
 // pattern, so a new write cannot inherit one by accident.
 const NEW_KEY_PATHS = ["/v1/ideas", "/v1/fragments"];
 
+// A POST that only computes a projection writes no row, so there is no trail to
+// invalidate. `/v1/verticals/igem/components` assesses a caller-supplied table
+// and stores nothing; listing it here keeps the scan honest instead of hiding
+// the call from it.
+const READ_ONLY_POST_PATHS = ["/v1/verticals/igem/components"];
+
 const HEADS = /^(?:async\s+)?(?:function\s+\w+|\$\([^\n]*?\)\.addEventListener)\(/gm;
 
 function handlerAt(index: number) {
@@ -43,6 +49,12 @@ test("A3: every console write reaches the audit cache's invalidation and repaint
   for (const path of NEW_KEY_PATHS) {
     assert.ok(writes.some((write) => write.path === path), `the ${path} exemption is stale`);
   }
+  for (const path of READ_ONLY_POST_PATHS) {
+    assert.ok(
+      writes.some((write) => write.path === path),
+      `the read-only ${path} exemption is stale`,
+    );
+  }
 
   // `refresh()` reads the idea again; it is an accepted answer only while it
   // invalidates, which the next test pins. The other answer has to invalidate
@@ -57,6 +69,7 @@ test("A3: every console write reaches the audit cache's invalidation and repaint
   };
   const unreached = writes
     .filter((write) => !NEW_KEY_PATHS.includes(write.path))
+    .filter((write) => !READ_ONLY_POST_PATHS.includes(write.path))
     .flatMap((write) => {
       const after = SOURCE.slice(write.at, handlerAt(write.at).end);
       if (repaints(after)) return [];
