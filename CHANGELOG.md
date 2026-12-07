@@ -307,7 +307,7 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
   A document is now evidence only when it covers a token of the query that more
   than half the corpus does not carry. When every query token is common there is no
   distinctive token, so the fallback uses all of them and such a document still
-  ranks; that limitation is stated in `docs/retrieval.md:66-69`. The score is
+  ranks; that limitation is stated in `docs/retrieval.md:66-69` (`distinctive`). The score is
   coverage scaled by similarity in `[0, 1]`. `searchEvidence()` splits the result into `hits` and
   `weak` and reports `no_match` / `evidence_sufficiency`; the floor is 0.15 by
   default, per index or per query, and `LATENT_RETRIEVAL_MIN_SCORE` sets it for a
@@ -503,11 +503,11 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
   (#280)* fails when the table and the pin set disagree in either direction.
 
   The twelve `implemented |` pins in the table were re-measured against this head
-  (`apps/cli/src/index.ts:518/573/685/987/994/810/856/752/1005`,
-  `apps/cli/test/cli.test.ts:647`, `apps/server/test/openapi.test.ts:150/118`);
+  (`apps/cli/src/index.ts` 518/573/685/987/994/810/856/752/1005,
+  `apps/cli/test/cli.test.ts` 647, `apps/server/test/openapi.test.ts` 150/118);
   against the base this head sits on, `main@d15c374`, all twelve pointed at an
   unrelated line — the nine CLI pins had drifted with the parent,
-  `apps/cli/test/cli.test.ts:496` named an unrelated assertion, and the two
+  `apps/cli/test/cli.test.ts` 496 named an unrelated assertion, and the two
   `apps/server/test/openapi.test.ts` pins (`:108`/`:124`) had been stale since
   `#280`.
 
@@ -619,10 +619,10 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
 
 - **#252** — Record that a merged gate-test fixture is immutable and not a census
 
-  `LESSONS.md:47-70` already carries the `#238`/`#252` constraint, added by `#293`
+  `LESSONS.md` already carries the `#238`/`#252` constraint, added by `#293`
   (`c8a2b6ee`): `test-integrity.sh:2-5` rejects any diff to a base `test_*.py` and
   `gate-tests.sh:15` runs that guard before the gate tests, so a value missing from
-  `WRITTEN_BY_SEEN` in `test_written_by_contract.py:52` cannot be added later. The
+  `WRITTEN_BY_SEEN` in `.github/scripts/test_written_by_contract.py:52` cannot be added later. The
   "test fails when a history value is missing" half has no offline source: at
   `afa5af9f` `main`'s 14 `Written-by:` trailer lines span five distinct values,
   including `Latent Dev 2 (HugoXK)` in `139ac87` (#261), and none of them is the
@@ -774,7 +774,7 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
   The `--json` coverage prose in `docs/api.md` said "a table row naming a command
   the suite does not run" without naming the row. It now names
   `latent brief <idea-id> --format json`, and says which test pins its blocked
-  exit-3 form (`apps/cli/test/cli.test.ts:402-410`) and which pins its success
+  exit-3 form (`apps/cli/test/cli.test.ts` 402-410) and which pins its success
   document (`:183-196`). `brief` verifies the evidence on every invocation, so
   there is no unverified success path. The biosafety test range moves from the
   mid-assertion `:251-295` to the whole test `:251-317`, in both `docs/api.md` and
@@ -789,8 +789,8 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
   row no longer calls the 90-day window a default — `#283` proposes it and nothing
   configures it yet. The snapshot sentence now says no app constructs a corpus. The
   R row's second anchor stops at the `appendEvent` definition and now names the two
-  real `gate.decided` write points (`apps/server/src/index.ts:382`,
-  `apps/cli/src/index.ts:386`).
+  real `gate.decided` write points (`apps/server/src/index.ts`,
+  `apps/cli/src/index.ts`).
 
 - **#292** — docs: point the `docs/security.md` anchors and the `--json` coverage prose at the code and tests that actually hold them
 

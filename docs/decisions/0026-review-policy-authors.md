@@ -12,7 +12,7 @@
 measured `git config user.email` of one seat worktree. In this team the same
 word names a different thing — the `Written-by:` whitelist of PB 7.3 — and a
 consumer for that reading already exists outside this repository: `fledge`
-`scripts/lib/pr-body.mjs:97` (`attributionList()`) lowercases the policy's
+`scripts/lib/pr-body.mjs` (`attributionList()`) lowercases the policy's
 `authors` array, and `:104-107` (`checkAttribution()`) fails a pull request whose
 `Written-by:` value is not in that list.
 
@@ -65,7 +65,7 @@ on latent's own history — the same failure class as the frozen release train i
 4. **No policy value changes, no consumer is ported, no existing gate test is
    edited.**
 
-`pr_lint.py:23` has a `SKIP_AUTHORS` constant that is the pull-request *login*
+`.github/scripts/pr_lint.py:27` has a `SKIP_AUTHORS` constant that is the pull-request *login*
 of the skip list — the same word, a third different thing. It is deliberately
 untouched: it never validated `Written-by:`.
 
@@ -73,7 +73,7 @@ untouched: it never validated `Written-by:`.
 
 - **Option A — carry both domains** (add `Latent Dev 1`… seat names beside the
   addresses and relax the domain assertion): not implementable against the
-  repository's own anti-weakening rule. `test_review_policy_authors.py:89-93`
+  repository's own anti-weakening rule. `.github/scripts/test_review_policy_authors.py:89-93` (`test_list_is_exactly_the_latent_seats`)
   asserts the list equals exactly the eight seat addresses, and
   `test-integrity.sh:20-25` fails a card whose pull request modifies any base
   `test_*.py`. Option A would need a second ADR that changes the anti-weakening
