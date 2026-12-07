@@ -1,4 +1,5 @@
 import { newId } from "./ids.js";
+import type { PrincipalKind } from "./principal.js";
 
 /**
  * Suggestions are the data structure behind "a model proposes, a human decides"
@@ -6,13 +7,15 @@ import { newId } from "./ids.js";
  * "suggestion" packages` returned nothing, so nothing stopped a model principal
  * from accepting its own proposal and nothing recorded who decided what.
  *
- * `Principal` is declared here because `#166` (the API's principal model) is not
- * merged yet; it is the same shape, and this local declaration collapses into
- * that one when it lands. See `docs/decisions/0061-suggestion-state-machine.md`.
+ * `PrincipalRef` is the narrow part of the API's `Principal` (`#164`) that the
+ * suggestion state machine needs: an id and a kind. A full `Principal` is
+ * assignable to it, so the local shape did collapse into the identity model when
+ * it landed, as `docs/decisions/0061-suggestion-state-machine.md` said it would.
+ * See `docs/decisions/0073-local-api-principal.md`.
  */
-export interface Principal {
+export interface PrincipalRef {
   id: string;
-  kind: "human" | "model";
+  kind: PrincipalKind;
 }
 
 export type SuggestionStatus = "proposed" | "accepted" | "rejected" | "withdrawn";
@@ -54,7 +57,7 @@ export interface SuggestionAuditEvent {
   suggestion_id: string;
   idea_id: string;
   principal_id: string;
-  principal_kind: Principal["kind"];
+  principal_kind: PrincipalRef["kind"];
   at: string;
   edit_diff?: SuggestionDiff;
 }
@@ -152,7 +155,7 @@ export class SuggestionBook {
   #emit(
     type: SuggestionEventType,
     suggestion: Suggestion,
-    principal: Principal,
+    principal: PrincipalRef,
     at: string,
     editDiff?: SuggestionDiff,
   ): void {
@@ -173,7 +176,7 @@ export class SuggestionBook {
     idea_id: string;
     kind: string;
     payload: Record<string, unknown>;
-    principal: Principal;
+    principal: PrincipalRef;
   }): Suggestion {
     const at = this.#at();
     const suggestion: Suggestion = {
@@ -204,7 +207,7 @@ export class SuggestionBook {
   decide(
     id: string,
     decision: SuggestionDecision,
-    principal: Principal,
+    principal: PrincipalRef,
   ): Suggestion {
     const suggestion = this.#require(id);
     if (HUMAN_DECISIONS.has(decision) && principal.kind !== "human") {
@@ -251,7 +254,7 @@ export class SuggestionBook {
   edit(
     id: string,
     payload: Record<string, unknown>,
-    principal: Principal,
+    principal: PrincipalRef,
   ): Suggestion {
     const suggestion = this.#require(id);
     if (SUGGESTION_TRANSITIONS[suggestion.status].length === 0 || suggestion.status !== "proposed") {

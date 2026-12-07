@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SuggestionBook, SuggestionError } from "../src/suggestions.js";
-import type { Principal, Suggestion, SuggestionAuditEvent } from "../src/suggestions.js";
+import type { PrincipalRef, Suggestion, SuggestionAuditEvent } from "../src/suggestions.js";
 
 /**
  * #201's red half: the suggestion state machine and the human check.
@@ -12,8 +12,8 @@ import type { Principal, Suggestion, SuggestionAuditEvent } from "../src/suggest
  * while the first test still passes.
  */
 
-const MODEL: Principal = { id: "model_reconstructor", kind: "model" };
-const HUMAN: Principal = { id: "user_owner", kind: "human" };
+const MODEL: PrincipalRef = { id: "model_reconstructor", kind: "agent" };
+const HUMAN: PrincipalRef = { id: "user_owner", kind: "human" };
 const NOW = "2026-12-05T03:10:00.000Z";
 
 function book(): { book: SuggestionBook; events: SuggestionAuditEvent[] } {
