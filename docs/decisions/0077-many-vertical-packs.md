@@ -29,14 +29,17 @@ was actually developed against.
 3. The default is `igem`. Four packs ship: `igem`, `research`, `startup`,
    `grant`. The three new packs reuse the same schema and validation as iGEM;
    their domain questions are uncalibrated and are labelled as such.
-4. The API exposes `GET /v1/verticals` (public, metadata only) and a read-only
+4. The API exposes `GET /v1/verticals` (authenticated: requires `ideas:read`;
+   metadata only) and a read-only
    `GET /v1/ideas/{id}/plan`. `POST /v1/ideas` names the pack; an unknown id is
    `400 UNKNOWN_VERTICAL` before a row is written.
 5. A non-loopback bind is a public exposure. The process exits at startup unless
-   `LATENT_AUTH_TOKEN` is at least 16 characters and `LATENT_ALLOWED_HOSTS` is
-   non-empty. The Host allowlist is enforced on every request; the bearer token
-   is required on every data route. Probes, the static shell and
-   `/v1/verticals` stay public.
+   an operator-configured token (`LATENT_AUTH_TOKEN`, at least 16 characters, or
+   `LATENT_AUTH_TOKEN_FILE`) and a non-empty `LATENT_ALLOWED_HOSTS` are present;
+   a token this process generated for itself does not count. The Host allowlist
+   is enforced on every request; the bearer token is required on every data
+   route. Probes and the static shell stay public, and `/v1/verticals` is not an
+   exception: it is a `/v1` route and needs `ideas:read`.
 
 ## Alternatives
 

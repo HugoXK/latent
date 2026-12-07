@@ -358,9 +358,8 @@ GET /v1/verticals
 }
 ```
 
-This route is public even when a token is configured, so the capture form can
-populate its scenario picker before login. It exposes pack metadata only, never
-an idea.
+This route needs a bearer token like every other `/v1` route, and its scope is
+`ideas:read`. It exposes pack metadata only, never an idea.
 
 ### Read the plan
 

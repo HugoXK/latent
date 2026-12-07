@@ -49,7 +49,7 @@ import { startup } from "@latent/vertical-startup";
 import { grant } from "@latent/vertical-grant";
 import type { Reconstructor, VerticalPack } from "@latent/core";
 import { classifyError } from "./errors.js";
-import { AuthError, resolveAuthFromEnv, installAuth } from "./auth.js";
+import { AuthError, configuredAuthToken, resolveAuthFromEnv, installAuth } from "./auth.js";
 import type { AuthOption } from "./auth.js";
 import { createMetrics } from "./metrics.js";
 import type { Metrics } from "./metrics.js";
@@ -1695,6 +1695,22 @@ if (isMain) {
   // token are what keep that from becoming an open endpoint.
   const host = process.env.LATENT_HOST ?? "127.0.0.1";
   const port = Number(process.env.LATENT_PORT ?? 4310);
+  // A non-loopback bind is also a Host boundary: name the public hosts so a
+  // DNS-rebinding request cannot borrow this process through a foreign Host.
+  // Run this against what the operator configured *before* resolving a token:
+  // `resolveAuthFromEnv` creates `data/runtime/auth-token` when none is set,
+  // and a token this process generated for itself must not satisfy the guard
+  // (#510). `LATENT_AUTH=off` is not a configured token either, so a public
+  // bind still refuses it.
+  const exposure = publicExposureProblem(
+    host,
+    configuredAuthToken(process.env) ?? "",
+    process.env.LATENT_ALLOWED_HOSTS ?? "",
+  );
+  if (exposure !== null) {
+    console.error(`latent refuses to start: ${exposure}`);
+    process.exit(1);
+  }
   const dbPath = process.env.LATENT_DB_PATH ?? "data/runtime/latent.sqlite";
   if (dbPath !== ":memory:") {
     mkdirSync(dirname(resolve(dbPath)), { recursive: true });
@@ -1707,17 +1723,6 @@ if (isMain) {
     resolved.mode === "off"
       ? "off"
       : { token: resolved.token, source: resolved.source };
-  // A non-loopback bind is also a Host boundary: name the public hosts so a
-  // DNS-rebinding request cannot borrow this process through a foreign Host.
-  const exposure = publicExposureProblem(
-    host,
-    resolved.mode === "off" ? "" : resolved.token,
-    process.env.LATENT_ALLOWED_HOSTS ?? "",
-  );
-  if (exposure !== null) {
-    console.error(`latent refuses to start: ${exposure}`);
-    process.exit(1);
-  }
   const app = buildServer({
     store,
     logger: true,

@@ -9,7 +9,7 @@ an invite-only workbench rather than a multi-user service.
 
 | Variable | Why |
 |---|---|
-| `LATENT_AUTH_TOKEN` | Bearer token for the console and every data route. At least 16 characters. The static shell, `/healthz`, `/readyz` and `/v1/verticals` stay public. |
+| `LATENT_AUTH_TOKEN` | Bearer token for the console and every data route. At least 16 characters. The static shell, `/healthz` and `/readyz` stay public; every `/v1` route, `/v1/verticals` included, needs the token. |
 | `LATENT_ALLOWED_HOSTS` | Comma-separated public hostnames. The server answers `421 HOST_NOT_ALLOWED` to anything else, which blocks DNS-rebinding and stray vhosts. |
 | `LATENT_HOST=0.0.0.0` | Bind inside the container. A non-loopback bind without the two values above is a startup error. |
 | `LATENT_DB_PATH=/data/latent.sqlite` | SQLite lives on the persistent volume. |

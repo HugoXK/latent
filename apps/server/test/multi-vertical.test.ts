@@ -19,7 +19,7 @@ test("every shipped pack passes the pack contract", () => {
   );
 });
 
-test("the vertical registry is public and complete", async () => {
+test("the vertical registry is complete", async () => {
   const store = new Store(":memory:");
   const app = buildServer({ auth: "off", store });
   try {
