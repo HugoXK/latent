@@ -28,9 +28,12 @@ A verdict is read from exactly one place: the first unquoted, unfenced prose lin
 that starts with `Verdict:` or `## Review —`, with the withdrawal rule unchanged.
 `parse_verdict` and `approval_sha` both consume that record set.
 
-1. **Channel 2 (`COMMENTED`)** additionally requires the body to name the head,
-   the same `references_head` test channel 3 already used. A pass with no sha, or
-   one naming an older tree, is not a verdict at this head.
+1. **Channel 2 (`COMMENTED`)** additionally requires the body to name the head.
+   `references_head` walks `prose_lines`, the same machinery `parse_verdict` and
+   `approval_sha` use, and accepts the head or its seven-character prefix only on
+   a prose line. A sha inside a fence, a blockquote or an indented block is quoted
+   content, so a bare `Verdict: PASS` above one names no head; a pass with no sha,
+   or one naming an older tree, is not a verdict at this head either.
 2. **`approval_sha`** reads the sha from the verdict line, never from a whole-body
    regex. A `Verdict: PASS at <head>` inside a fence or a blockquote therefore
    yields no sha, and channel 1 refuses the review.
@@ -38,11 +41,18 @@ that starts with `Verdict:` or `## Review —`, with the withdrawal rule unchang
    resolves to that sha, because the parser takes the first prose PASS line that
    carries one; the two-line form is already in use.
 
+## Numbering
+
+`main` stops at `0076`. `0077` is reserved by `#510`; `0078` and `0079` are also
+reserved ahead of this record, and this decision takes `0080`. The gap is
+intentional, not a collision.
+
 ## Consequences
 
-- Three new fixtures in `.github/scripts/test_review_gate_head_binding.py` fail on
-  the unfixed tip and pass after the change: no-sha `COMMENTED`, old-sha
-  `COMMENTED`/`APPROVED`, and fenced `APPROVED` at the head.
+- Every refused fixture in `.github/scripts/test_review_gate_head_binding.py`
+  fails on the unfixed tip and passes after the change: no-sha `COMMENTED`,
+  old-sha `COMMENTED`/`APPROVED`, a fenced or quoted head with a bare prose
+  `Verdict: PASS` on `COMMENTED`, and a fenced `APPROVED` pass at the head.
 - `docs/review.md` states the rule under "Channel 2 and `approval_sha`".
 - No change to the reviewer allowlist, `review-policy.json`, or the block
   retirement rule in ADR 0074.

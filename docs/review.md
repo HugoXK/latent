@@ -43,7 +43,10 @@ The gate reads four channels and takes the **newest verdict at the head SHA**:
 Channel 2 and the `APPROVED` body sha use one parser, not two. A verdict is read
 only from an unquoted, unfenced line that starts with `Verdict:` or
 `## Review —`; a line GitHub renders as code or a blockquote is quoted content and
-scores nothing. A withdrawal before the line makes the body score nothing.
+scores nothing. The head reference is read the same way: the head, or its
+seven-character prefix, must sit on a prose line, so a sha inside a fence or a
+blockquote does not bind a prose verdict. A withdrawal before the line makes the
+body score nothing.
 
 - **Channel 2 (`COMMENTED`)** must name the head, like a PR issue comment. A
   `Verdict: PASS` with no sha, or one naming an older tree, is not a PASS here.

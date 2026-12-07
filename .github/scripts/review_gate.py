@@ -406,8 +406,19 @@ def names_head(sha: str, head: str) -> bool:
 
 
 def references_head(body: str, head: str) -> bool:
-    lowered = (body or "").lower()
-    return head.lower() in lowered or head[:7].lower() in lowered
+    """The head, or the seven-character prefix that names it, on a prose line.
+
+    `prose_lines` decides which lines count, exactly as it does for a verdict:
+    a sha inside a fence, a blockquote or an indented block is quoted content,
+    not a head reference (#481). A bare `Verdict: PASS` above a quoted sha
+    therefore names no head on either PASS channel.
+    """
+    lowered = head.lower()
+    prefix = lowered[:7]
+    return any(
+        lowered in line.lower() or prefix in line.lower()
+        for _, line in prose_lines(body)
+    )
 
 
 def event() -> dict[str, Any]:

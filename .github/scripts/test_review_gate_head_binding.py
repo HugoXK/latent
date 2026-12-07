@@ -89,6 +89,18 @@ class HeadBindingTests(unittest.TestCase):
         self.assertFalse(ok, "a COMMENTED PASS must name the head, not an old tree")
         self.assertIn("no verdict", detail)
 
+    def test_a_commented_pass_with_the_head_only_in_a_fence_is_refused(self) -> None:
+        body = checkable(f"```\n{HEAD}\n```\nVerdict: PASS")
+        ok, detail = self.evaluate("COMMENTED", body)
+        self.assertFalse(ok, "a fenced sha does not name the head for a prose verdict")
+        self.assertIn("no verdict", detail)
+
+    def test_a_commented_pass_with_the_head_only_in_a_quote_is_refused(self) -> None:
+        body = checkable(f"> {HEAD}\nVerdict: PASS")
+        ok, detail = self.evaluate("COMMENTED", body)
+        self.assertFalse(ok, "a quoted sha does not name the head for a prose verdict")
+        self.assertIn("no verdict", detail)
+
     def test_an_approved_pass_naming_an_older_sha_is_refused(self) -> None:
         ok, detail = self.evaluate("APPROVED", checkable(f"Verdict: PASS at {STALE}"))
         self.assertFalse(ok, "the body sha decides for APPROVED too")
