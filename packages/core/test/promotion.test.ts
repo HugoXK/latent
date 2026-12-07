@@ -16,7 +16,7 @@ import {
   promote,
   transition,
 } from "../src/index.js";
-import type { Gate, Idea } from "../src/index.js";
+import type { Gate, Idea, Promotion } from "../src/index.js";
 import { Store } from "../../store/src/index.js";
 import { TemplateReconstructor } from "../../adapters/src/index.js";
 import { igem } from "../../vertical-igem/src/index.js";
@@ -156,6 +156,33 @@ test("transition can no longer produce a viable idea", () => {
       error.code === "PROMOTION_REQUIRED" &&
       /promote\(\)/.test(error.message),
   );
+});
+
+test("the store checks a promotion's shape, not its evidence", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-158-trust-"));
+  const path = join(dir, "latent.sqlite");
+  const store = new Store(path);
+  try {
+    // The trust boundary ADR 0084 states: `transition` accepts a caller-supplied
+    // `restore` record and `putIdea` validates only the shape. A `gates` record
+    // whose ids never ran therefore reaches the store, so the schema must not be
+    // read as evidence. Pinned here so a later reader sees the limit, and so any
+    // change that closes it has to update this test on purpose.
+    const forged: Promotion = {
+      actor: { kind: "human", id: "local" },
+      at: AT,
+      gate_ids: ["gate_never_ran"],
+      mode: "gates",
+    };
+    const promoted = transition(idea(), "viable", AT, { restore: forged });
+    assert.equal(promoted.status, "viable");
+    assert.deepEqual(promoted.promotion, forged);
+    store.putIdea(promoted, "local");
+    assert.equal(store.getIdea(promoted.id, "local")?.status, "viable");
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a viable row without promotion is refused at the schema boundary", () => {

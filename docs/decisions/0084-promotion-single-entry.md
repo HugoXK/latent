@@ -30,7 +30,9 @@ test deletes to watch the invariant fail.
 ## Decision
 
 **The structure is enforced by the schema, the semantics by `promote()`, and
-`transition()` cannot produce `viable` at all.**
+`transition()` refuses a move to `viable` that does not carry a restored record.**
+The record itself is trusted: this ADR claims a shape and a single creation path,
+not proof of the evidence inside it (see Consequences).
 
 1. `data/schemas/idea.schema.json` gains a `promotion` object
    (`{actor, at, gate_ids, mode: "gates"|"waiver", reason}`) with
@@ -38,18 +40,24 @@ test deletes to watch the invariant fail.
    `status ∈ {viable, briefed}` requires `promotion`; every other status forbids
    it (`else: {properties: {promotion: false}}`). `store.putIdea` already calls
    `assertValid`, so the store needed no second guard: the schema is the single
-   structural enforcement point.
+   structural enforcement point. That check is structural only — it validates the
+   record's shape and never resolves `gate_ids` against the gates the row's
+   history recorded, so a caller that supplies an invented `gates` record still
+   writes a `viable` row.
 2. `packages/core/src/state.ts` gains `promote(idea, gates, actor, options)`, the
-   only function that writes `status: "viable"`. It refuses a blocking gate with
+   only function that creates a promotion record from gates. It refuses a blocking gate with
    `NOT_PROMOTABLE` naming the gate ids, an empty gate set with `NOT_PROMOTABLE`
    (a `viable` row without gate ids is invalid by construction), a non-human
    waiver actor with `HUMAN_REQUIRED`, and a blank waiver reason with
    `REASON_REQUIRED`. On success it returns the idea at `version + 1` with the
    promotion record, and `gatesPromote` finally has its production caller.
 3. `transition(idea, "viable")` throws `PROMOTION_REQUIRED` before the `ALLOWED`
-   lookup, so the message names the rule rather than "illegal transition".
-   `promote()` is the one legal move into `viable`; `grep -rn "to === \"viable\"\|applyPromotion("`
-   shows the two sites that make this true.
+   lookup unless the caller passes `options.restore`, so the message names the
+   rule rather than "illegal transition". `restore` is a plain caller-supplied
+   object: the runtime can see that a record is present but not that it came from
+   the idea's history, so this refusal guards ordinary callers and is not proof of
+   provenance. `promote()` is the intended move into `viable`;
+   `grep -rn "to === \"viable\"\|applyPromotion("` shows the two sites involved.
 4. `application.ts` exposes `promote(ideaId, options)` and appends one
    `idea.promoted` event (`gate_ids`, `mode`, `actor_kind`, `version`).
    `compileBrief` promotes through the same function instead of transitioning, so
@@ -110,10 +118,14 @@ keeps reading new data correctly. The bump would be a false signal.
 
 ## Consequences
 
-- An embedder can no longer write `viable` directly: the write fails at the store
-  with `SchemaValidationError` at `#/allOf/0/then/required` when the promotion is
-  missing, and at `#/allOf/0/else/properties/promotion/false` when one is present
-  in a status that cannot carry it.
+- An embedder can no longer write `viable` **without a promotion record**: the
+  write fails at the store with `SchemaValidationError` at `#/allOf/0/then/required`
+  when the promotion is missing, and at `#/allOf/0/else/properties/promotion/false`
+  when one is present in a status that cannot carry it. The record's *contents*
+  stay a claim by whoever wrote them: `putIdea` does not check `gate_ids` against
+  the idea's recorded gates, and only `promote()` calls `gatesPromote`. A forged
+  `mode: "gates"` record with invented ids therefore still writes a `viable` row.
+  Closing that is a store-side check and a later card; this ADR does not claim it.
 - `compileBrief` on an idea with no gates now refuses (`NOT_PROMOTABLE`: no gate
   evidence) instead of compiling. Every caller that compiles a brief must have
   recorded gates — the iGEM pack produces them at `develop`, so the normal path is
@@ -124,7 +136,9 @@ keeps reading new data correctly. The bump would be a false signal.
   in the history, and `reviveIdea` reads it back with `listIdeaVersions` and hands
   it to `transition` as `restore`, so a revived idea returns to `viable` with the
   same promotion (same `gate_ids`, same `at`) instead of needing a second
-  promotion path. A revived row whose history is missing the record is refused as
+  promotion path. `restore` is caller-supplied: `transition` checks that a record
+  is present, not where it came from, so the revival guarantee is what
+  `reviveIdea` does with `listIdeaVersions`, not something the type enforces. A revived row whose history is missing the record is refused as
   `IDEA_INVALID_TRANSITION` rather than promoted again; this is the deliberate
   cost of not letting `revive` mint evidence. Any other transition out of
   `viable`/`briefed` (back to `verifying`) also drops the field: the idea has to
