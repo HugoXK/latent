@@ -881,6 +881,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       constraint: view.constraint,
       blocking: view.blocking,
       next_question: view.next_question,
+      readiness: view.readiness,
     };
   });
 

@@ -263,7 +263,9 @@ jobs:
             echo "release refused: KEY-EXPORT-NOT-A-KEY (gpg could not parse the asset as a public key)"
             exit 1
           fi
-          KEY_FPR="$(printf '%s\n' "$KEY_LISTING" | awk -F: '$1 == "fpr" && !seen { print $10; seen = 1 }')"
+          # One normalisation for both sides: gpg emits upper-case hex with no
+          # spaces today, but the comparison must not depend on that output form.
+          KEY_FPR="$(printf '%s\n' "$KEY_LISTING" | awk -F: '$1 == "fpr" && !seen { print $10; seen = 1 }' | tr -d ' ' | tr '[:lower:]' '[:upper:]')"
           KEY_UIDS="$(printf '%s\n' "$KEY_LISTING" | awk -F: '$1 == "uid" { n++ } END { print n + 0 }')"
           if [ -z "$KEY_FPR" ]; then
             echo "release refused: KEY-EXPORT-NOT-A-KEY (gpg found no public key packet in the asset)"

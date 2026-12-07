@@ -25,4 +25,11 @@ export interface AuditCache {
 
 export function createAuditCache(): AuditCache;
 
+export function briefStaleness(input: {
+  idea?: { version: number } | null;
+  brief?: { idea_version: number; compiled_at?: string | null } | null;
+  gates?: Array<{ decided_at?: string | null }>;
+  claims?: Array<{ verified_at?: string | null }>;
+}): { kind: string; detail: string } | null;
+
 export function createRenderers(doc?: any): Renderers;

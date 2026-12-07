@@ -457,6 +457,37 @@ export function createRenderers(doc = globalThis.document) {
  * This lives in the renderer module rather than in `app.js` so `node --test`
  * can prove the invalidation without a DOM.
  */
+/* --------------------------------------------------------------- staleness */
+
+/**
+ * #503: a compiled brief records the idea version and the decisions that
+ * existed when it was compiled. A later assumption decision bumps the idea
+ * version; a later gate decision or claim verification does not, so compare the
+ * timestamps too. Presentation only: the stored brief is never rewritten.
+ */
+export function briefStaleness({ idea, brief, gates = [], claims = [] }) {
+  if (!brief) return null;
+  if (idea && idea.version > brief.idea_version) {
+    return {
+      kind: "version",
+      detail: `The idea is now version ${idea.version}; the brief was compiled from version ${brief.idea_version}.`,
+    };
+  }
+  const compiled = Date.parse(brief.compiled_at ?? "");
+  if (Number.isNaN(compiled)) return null;
+  const later = (value) => {
+    const at = Date.parse(value ?? "");
+    return Number.isFinite(at) && at > compiled;
+  };
+  if (gates.some((gate) => later(gate.decided_at))) {
+    return { kind: "gate", detail: "A gate was decided after this brief was compiled." };
+  }
+  if (claims.some((claim) => later(claim.verified_at))) {
+    return { kind: "claim", detail: "A claim was re-verified after this brief was compiled." };
+  }
+  return null;
+}
+
 export function createAuditCache() {
   let entry = null;
   return {
