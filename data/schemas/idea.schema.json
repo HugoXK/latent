@@ -149,6 +149,24 @@
         "mode": { "enum": ["gates", "waiver"] },
         "reason": { "type": ["string", "null"] }
       },
+      "allOf": [
+        {
+          "if": {
+            "required": ["mode"],
+            "properties": { "mode": { "const": "waiver" } }
+          },
+          "then": {
+            "required": ["reason"],
+            "properties": {
+              "actor": {
+                "required": ["kind"],
+                "properties": { "kind": { "const": "human" } }
+              },
+              "reason": { "type": "string", "minLength": 1, "pattern": "\\S" }
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "actor": {

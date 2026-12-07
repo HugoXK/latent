@@ -2,7 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
 import {
   ApplicationNotFoundError,
   ApplicationValidationError,
@@ -23,6 +27,7 @@ import {
   assertAdmission,
   calibrationFromOutcomes,
   createApplication,
+  deciderOf,
   observationsFromOutcomes,
   questionPriors,
   resolvePrincipal,
@@ -1462,24 +1467,31 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         },
       });
     }
-    const kind = body?.actor?.kind;
-    if (kind !== undefined && kind !== "rule" && kind !== "model" && kind !== "human") {
+    // `#158`/ADR 0084: the actor is the *authenticated* caller, never a request
+    // field. The token principal installed by `installAuth` wins over the
+    // deployment principal. A body that claims a different kind is refused
+    // instead of silently recorded, so a `service`/`agent` token cannot label
+    // its own waiver "human" and take the idea to viable.
+    const caller =
+      (req as FastifyRequest & { principal?: Principal }).principal ?? principal;
+    const actorKind = deciderOf(caller.kind);
+    const claimed = body?.actor?.kind;
+    if (claimed !== undefined && claimed !== actorKind) {
       return reply.code(400).send({
         error: {
-          code: "INVALID_ACTOR_KIND",
-          message: "actor.kind must be rule, model or human",
+          code: "ACTOR_KIND_MISMATCH",
+          message: `actor.kind must match the authenticated principal (${actorKind}) or be omitted`,
         },
       });
     }
-    // `#158`: the route is the same entry point as the CLI, and the refusal
-    // names the rule (`NOT_PROMOTABLE`) instead of a generic conflict. The body
-    // never decides a gate; a waiver carries the operator's reason.
+    // The route is the same entry point as the CLI, and the refusal names the
+    // rule (`NOT_PROMOTABLE`) instead of a generic conflict. The body never
+    // decides a gate; a waiver carries the operator's reason under the
+    // principal's own kind and id.
     const idea = service.promote(id, {
       mode,
       reason: body?.reason ?? null,
-      ...(kind === undefined
-        ? {}
-        : { actor: { kind, ...(body?.actor?.id ? { id: body.actor.id } : {}) } }),
+      actor: { kind: actorKind, id: caller.id },
     });
     return reply.code(200).send(idea);
   });

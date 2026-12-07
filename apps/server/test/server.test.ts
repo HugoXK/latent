@@ -426,14 +426,19 @@ test("API: POST /promote is the only way to viable, and a blocking gate answers 
     assert.equal(refusal.error.code, "NOT_PROMOTABLE");
     assert.match(refusal.error.message, new RegExp(created.gates[0]?.id ?? "gate_"));
 
-    // A waiver that no person took is refused where the decision is made.
-    const modelled = await app.inject({
+    // The actor is the authenticated principal, not a request field. This
+    // server's principal is the local human, so a body that claims a model
+    // decided is a contradiction, refused before any state moves.
+    const spoofed = await app.inject({
       method: "POST",
       url: `/v1/ideas/${created.idea.id}/promote`,
       payload: { mode: "waiver", reason: "the model says so", actor: { kind: "model" } },
     });
-    assert.equal(modelled.statusCode, 422);
-    assert.equal((modelled.json() as { error: { code: string } }).error.code, "HUMAN_REQUIRED");
+    assert.equal(spoofed.statusCode, 400);
+    assert.equal(
+      (spoofed.json() as { error: { code: string } }).error.code,
+      "ACTOR_KIND_MISMATCH",
+    );
 
     for (const gate of created.gates) {
       const res = await app.inject({
@@ -471,6 +476,67 @@ test("API: POST /promote is the only way to viable, and a blocking gate answers 
       .listEvents("local", created.idea.id)
       .filter((event) => event.type === "idea.promoted");
     assert.equal(events.length, 1);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("API: a non-human deployment principal cannot waive or label itself human (#158)", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({
+    auth: "off",
+    store,
+    principal: { id: "model-router", kind: "agent", ownerId: "local" },
+  });
+  try {
+    const fragment = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/fragments",
+        payload: { content: "a soil biosensor for arsenic" },
+      })
+    ).json() as { id: string };
+
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/ideas",
+        payload: { fragment_id: fragment.id, vertical: "igem" },
+      })
+    ).json() as { idea: { id: string; assumptions: Array<{ id: string }> } };
+
+    for (const assumption of created.idea.assumptions) {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/ideas/${created.idea.id}/assumptions/${assumption.id}/decide`,
+        payload: { status: "confirmed" },
+      });
+      assert.equal(res.statusCode, 200);
+    }
+
+    // No actor field: the deployment principal decides, so a model waiver is
+    // refused by the promotion rule rather than recorded as a human decision.
+    const waiver = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "waiver", reason: "the model says so" },
+    });
+    assert.equal(waiver.statusCode, 422);
+    assert.equal((waiver.json() as { error: { code: string } }).error.code, "HUMAN_REQUIRED");
+
+    // Claiming to be human does not change the principal; it is refused as a
+    // mismatch instead of being ignored.
+    const forged = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "waiver", reason: "trust me", actor: { kind: "human" } },
+    });
+    assert.equal(forged.statusCode, 400);
+    assert.equal(
+      (forged.json() as { error: { code: string } }).error.code,
+      "ACTOR_KIND_MISMATCH",
+    );
   } finally {
     await app.close();
     store.close();

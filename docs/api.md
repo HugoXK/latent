@@ -456,9 +456,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1221`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1257`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1421`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1226`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1262`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1426`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -519,8 +519,23 @@ reason: a non-human actor answers `422 HUMAN_REQUIRED` and a blank reason answer
 `422 REASON_REQUIRED`. A waiver does not clear a blocking gate; that is what
 `POST /v1/ideas/{id}/gates/{gateId}/decide` with `waive` is for, which has required
 a human and a reason since before this route existed. `mode` must be `gates` or
-`waiver` (`400 INVALID_PROMOTION_MODE`), and `actor.kind` must be `rule`, `model`
-or `human` (`400 INVALID_ACTOR_KIND`).
+`waiver` (`400 INVALID_PROMOTION_MODE`).
+
+The actor is the **authenticated principal**, never a request field: the kind is
+the calling token's principal, or the deployment principal when auth is off, and
+the recorded `actor.id` is that principal's id. A body may restate `actor.kind`
+only when it matches (`400 ACTOR_KIND_MISMATCH` otherwise), so a `service` or
+`agent` token cannot label its own waiver `human` and take an idea to `viable`.
+`schema_version` stays `1.0.0`; the schema now also refuses a waiver row whose
+actor is not `human` or whose reason is blank, which closes the `putIdea` path
+around this route.
+
+This route requires `ideas:write`, the same scope as editing an idea's text,
+while deciding a gate requires `gates:write`. Promoting does not decide a gate:
+it records that the gates a person already decided are not blocking, so the
+scope follows the record it writes, not the evidence it reads. A caller that
+holds `ideas:write` cannot create gate evidence, and a waiver still needs a human
+principal and a reason.
 
 An illegal move is still a conflict, not a rule refusal: an idea whose high-risk
 assumptions are undecided answers `409 BLOCKING_ASSUMPTIONS`, the same answer

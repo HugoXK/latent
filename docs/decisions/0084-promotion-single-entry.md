@@ -58,11 +58,31 @@ test deletes to watch the invariant fail.
    is `fail` or `unknown` is still waived through `decideGate`, which has required
    a human and a reason since before this card. Allowing `mode: "waiver"` to
    bypass `gatesPromote` would have created the second path this card removes.
+6. The actor is the **authenticated principal**, not a request field.
+   `createApplication` defaults it to
+   `{kind: deciderOf(principal.kind), id: principal.id}` — `deciderOf` maps
+   `human | agent | service` onto the schema's `human | model | rule` — and
+   `POST /v1/ideas/{id}/promote` records the principal `installAuth` resolved
+   for the request, falling back to the deployment principal. A body that
+   restates `actor.kind` with another kind is refused with
+   `400 ACTOR_KIND_MISMATCH`; the body's `actor.id` is not read. Without this,
+   a `service`/`agent` token could send `actor: {kind: "human"}` (or omit the
+   field) and take an idea to `viable` on a waiver no person took.
+7. `$defs/promotion` gains its own conditional: `mode: "waiver"` requires
+   `actor.kind: "human"` and a non-blank `reason`. `promote()` already refused
+   both, but the schema is the structural enforcement point (`#157`) and an
+   embedder calling `store.putIdea` directly bypassed the use case. The
+   conditional is pinned by two invalid fixtures and one valid waiver fixture.
 
 Migration boundary: **read old, refuse new**, the same rule as `#163` and
 ADR 0037. A row stored before this change has no `promotion` and stays readable
 (`getIdea`/`listIdeas` do not validate); the next write of that row is refused.
-No backfill, no `schema_version` bump.
+A legacy `viable`/`briefed` row is readable but read-only: `compileBrief`
+refuses it with `422 PROMOTION_REQUIRED` instead of writing it back without the
+field, and `promote()` cannot re-promote it (`viable` has no edge back to
+`verifying`), so an operator has to migrate it out of band, for example by
+developing the same fragment into a new idea. No backfill, no `schema_version`
+bump.
 
 Why no `schema_version` bump: `schema_version` marks a *breaking* change to the
 row's shape. `promotion` is additive and conditionally required — every row this
@@ -113,10 +133,14 @@ keeps reading new data correctly. The bump would be a false signal.
   for a rule refusal and keeps `409` for an illegal move (e.g. `BLOCKING_ASSUMPTIONS`
   before verification starts). The CLI exits `3` with `NOT_PROMOTABLE` in the
   first stderr line.
-- `promotion.actor` on the HTTP and CLI paths records `{kind: "human"}` until #164's
-  principal model reaches these use cases — the same placeholder gate decisions
-  record today (#166 owns fixing it). This ADR does not claim the actor is
-  authenticated; it claims it is recorded, and the event carries the same value.
+- `promotion.actor` records the calling principal: the token principal on HTTP
+  (the deployment principal is the local default) and `LATENT_PRINCIPAL_KIND` on
+  the CLI, mapped through `deciderOf` to the schema's `rule | model | human`. A
+  deployment configured as `agent` or `service` therefore cannot take a waiver,
+  and a request that claims another kind answers `400 ACTOR_KIND_MISMATCH`
+  instead of being recorded. What remains #164/#166's is per-token identity on
+  the CLI and on the routes that still read a principal from the body
+  (suggestions, outcomes); the promotion record no longer does.
 - The readiness projection (`#503`) still lists `BLOCKING_GATE`; it does not yet
   name the empty-gate-set refusal. That projection is read-only and is not the
   enforcement point; the gap is recorded here so it is not mistaken for coverage.
@@ -136,8 +160,8 @@ stay readable by the reverted code because `additionalProperties` was already
 
 ## Reconsider when
 
-- #164's principal model lands: the placeholder actor becomes a real principal and
-  `promote()` should take it from the request rather than default it.
+- A deployment needs more than one principal at the CLI edge: today the CLI
+  resolves one principal from its environment, so `promote` records that one.
 - A production path needs `viable → parked` with the evidence retained: that
   requires deciding whether `promotion` survives the move, which changes the
   schema condition and belongs in a new ADR.

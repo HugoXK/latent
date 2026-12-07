@@ -38,7 +38,12 @@ import { ideaReadiness } from "./readiness.js";
 import type { IdeaReadiness } from "./readiness.js";
 import type { AgentRuntime, Reconstructor } from "./ports.js";
 import type { PrincipalRef } from "./suggestions.js";
-import { TransitionError, promote as applyPromotion, transition } from "./state.js";
+import {
+  PromotionError,
+  TransitionError,
+  promote as applyPromotion,
+  transition,
+} from "./state.js";
 import type {
   Brief,
   BriefExtraSection,
@@ -440,17 +445,6 @@ export interface Application {
   counts(): ApplicationCounts;
 }
 
-/**
- * `#158`: the actor a use case records when the caller did not name one. The
- * CLI operator is a person; the HTTP edge has no principal model yet (#164), so
- * it records the same placeholder the gate decisions already record and the ADR
- * names the gap. It is never used to *waive* a refusal: `promote()` checks
- * `mode` first, and a waiver still needs a human and a reason.
- */
-function actorOf(options: PromoteIdeaOptions): PromotionActor {
-  return options.actor ?? { kind: "human" };
-}
-
 function normalizeSingle(
   question: QuestionDefinition,
   value: unknown,
@@ -563,6 +557,19 @@ export function createApplication(options: ApplicationOptions): Application {
   const principal = options.principal ?? LOCAL_PRINCIPAL;
   const ownerId = principal.ownerId;
   const now = (): string => options.clock?.() ?? new Date().toISOString();
+
+  /**
+   * `#158`/ADR 0084: the actor a promotion records when the caller did not name
+   * one. It is the deployment principal, never a hardcoded "human": a CLI or
+   * server configured as `model`/`service` must not be able to record a human
+   * waiver. `deciderOf` maps the principal kind onto the schema's
+   * `rule | model | human` enum, the same mapping gate decisions already use.
+   */
+  const actorOf = (promotionOptions: PromoteIdeaOptions): PromotionActor =>
+    promotionOptions.actor ?? {
+      kind: deciderOf(principal.kind),
+      id: principal.id,
+    };
 
   // A registry is built once from the declared packs. The default pack is
   // always present, so `packFor` cannot return `undefined` for a stored idea
@@ -1212,6 +1219,22 @@ export function createApplication(options: ApplicationOptions): Application {
     ): Promise<Brief> {
       const idea = requireIdea(ideaId);
       const at = now();
+      // ADR 0084, migration boundary: a row written before `#158` is readable
+      // but carries no promotion record. Compiling it would write the row back,
+      // and the schema refuses a viable/briefed row without a promotion, so the
+      // refusal is named here instead of surfacing as a store schema error. An
+      // operator cannot re-promote it either (`viable` has no edge back to
+      // `verifying`); such a row is read-only until it is rewritten out of band.
+      if (
+        (idea.status === "viable" || idea.status === "briefed") &&
+        idea.promotion === undefined
+      ) {
+        throw new PromotionError(
+          "PROMOTION_REQUIRED",
+          `Idea ${idea.id} is ${idea.status} without a promotion record (it predates #158); ` +
+            "it cannot be compiled or re-promoted and has to be migrated out of band.",
+        );
+      }
       // Verification is not caller-switchable: a brief is only built from claims
       // the deterministic verifier has just seen. It is offline and takes
       // milliseconds, and AGENTS.md rule 2 makes `verified` a property of the

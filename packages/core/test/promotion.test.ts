@@ -186,6 +186,31 @@ test("a promoted row is a valid fixture, and a promotion outside viable is refus
   );
 });
 
+test("a waiver row is valid only with a human actor and a non-blank reason", () => {
+  assert.doesNotThrow(() => assertValid("idea", fixture("idea/valid-waiver-promoted.json")));
+
+  // Waiver semantics used to be unchecked: a row could say mode "waiver" while
+  // the actor was a model or the reason was null, and an embedder writing
+  // `putIdea` directly could produce exactly that. The schema now states the
+  // rule the use case already enforced.
+  for (const [positive, member, keyword] of [
+    ["idea/invalid-waiver-model.json", "actor", "const"],
+    ["idea/invalid-waiver-no-reason.json", "reason", "type"],
+  ] as const) {
+    assert.throws(
+      () => assertValid("idea", fixture(positive)),
+      (error: unknown) =>
+        error instanceof SchemaValidationError &&
+        error.errors.some(
+          (issue) =>
+            issue.schemaPath.includes(`/then/properties/${member}/`) &&
+            issue.keyword === keyword,
+        ),
+      positive,
+    );
+  }
+});
+
 test("legacy viable rows stay readable while a new bare viable is refused", () => {
   const dir = mkdtempSync(join(tmpdir(), "latent-158-"));
   const path = join(dir, "latent.sqlite");
@@ -224,6 +249,46 @@ test("legacy viable rows stay readable while a new bare viable is refused", () =
   }
 });
 
+test("compiling a legacy viable row refuses with PROMOTION_REQUIRED, not a schema error", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-158-legacy-"));
+  const path = join(dir, "latent.sqlite");
+  const store = new Store(path);
+  try {
+    const legacy = fixture("migration/158-legacy-viable.json") as Idea;
+    const raw = new DatabaseSync(path);
+    try {
+      raw
+        .prepare(
+          "INSERT INTO ideas (id, status, version, data, owner_id) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(legacy.id, legacy.status, legacy.version, JSON.stringify(legacy), "local");
+      raw
+        .prepare("INSERT INTO idea_versions (idea_id, version, data) VALUES (?, ?, ?)")
+        .run(legacy.id, legacy.version, JSON.stringify(legacy));
+    } finally {
+      raw.close();
+    }
+
+    const app = createApplication({
+      store,
+      reconstructor: new TemplateReconstructor(),
+      vertical: igem,
+    });
+    // The row is readable but cannot be compiled: `viable -> briefed` would
+    // write it back without the promotion the schema requires, and `promote()`
+    // cannot re-promote it (viable -> viable is not a transition). The refusal
+    // names the rule instead of surfacing as SCHEMA_INVALID.
+    await assert.rejects(
+      () => app.compileBrief(legacy.id),
+      (error: unknown) =>
+        error instanceof PromotionError && error.code === "PROMOTION_REQUIRED",
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the application promotes once and appends one idea.promoted event", async () => {
   const store = new Store(":memory:");
   try {
@@ -253,6 +318,46 @@ test("the application promotes once and appends one idea.promoted event", async 
     assert.equal(payload.actor_kind, "human");
     assert.deepEqual(payload.gate_ids, promoted.promotion?.gate_ids);
     assert.deepEqual(store.getIdea(developed.id, "local"), promoted);
+  } finally {
+    store.close();
+  }
+});
+
+test("the application records the deployment principal, so a model cannot waive", async () => {
+  const store = new Store(":memory:");
+  try {
+    const app = createApplication({
+      store,
+      reconstructor: new TemplateReconstructor(),
+      vertical: igem,
+      principal: { id: "model-router", kind: "agent", ownerId: "local" },
+    });
+    const fragment = app.capture("a soil biosensor for arsenic");
+    const { idea: developed } = await app.develop(fragment.id);
+    app.answerConstraint(developed.id, "lab.bsl", 1);
+    app.decideAssumptions(developed.id, { all: true });
+    // A person decided these gates (written straight to the store for this
+    // test); the model may promote on that evidence, and the row says so.
+    store.putGates(
+      developed.id,
+      store
+        .listGates(developed.id, "local")
+        .map((gate) => ({ ...gate, status: "pass" as const, decided_by: "human" as const })),
+      "local",
+    );
+    const promoted = app.promote(developed.id);
+    assert.equal(promoted.promotion?.mode, "gates");
+    assert.deepEqual(promoted.promotion?.actor, { kind: "model", id: "model-router" });
+
+    // The same deployment cannot record a human waiver.
+    const other = (await app.develop(app.capture("a second biosensor").id)).idea;
+    app.answerConstraint(other.id, "lab.bsl", 1);
+    app.decideAssumptions(other.id, { all: true });
+    assert.throws(
+      () => app.promote(other.id, { mode: "waiver", reason: "the model says so" }),
+      (error: unknown) =>
+        error instanceof PromotionError && error.code === "HUMAN_REQUIRED",
+    );
   } finally {
     store.close();
   }
