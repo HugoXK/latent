@@ -2045,9 +2045,10 @@ export class Store {
     const cutoff = auditCutoff(windowDays);
     const purgeable = purgeableTypes(false);
     // `retained_types` is what this store actually holds and a purge would never
-    // select — including event types nobody put on either list, which are retained
-    // because they are not purgeable. Reading the constants alone would omit them
-    // and describe a store that does not exist.
+    // select because the type is on neither list. Evidence types are a category
+    // of their own (#473), so they are named in `evidence_types` instead. Reading
+    // the constants alone would omit an adapter-invented type and describe a
+    // store that does not exist.
     const present = (
       this.#db.prepare("SELECT DISTINCT type FROM events ORDER BY type").all() as unknown as {
         type: string;
@@ -2059,7 +2060,7 @@ export class Store {
       purge: "off",
       cutoff,
       purgeable_types: purgeable,
-      retained_types: present.filter((type) => !purgeable.includes(type)),
+      retained_types: unclassifiedTypes(present, purgeable),
       evidence_types: [...EVIDENCE_EVENT_TYPES],
     };
   }
@@ -2146,7 +2147,7 @@ export class Store {
       would_delete: rows.length,
       deleted,
       purgeable_types: purgeable,
-      retained_types: present.filter((type) => !purgeable.includes(type)),
+      retained_types: unclassifiedTypes(present, purgeable),
     };
   }
 
@@ -2559,8 +2560,20 @@ export const PURGEABLE_EVENT_TYPES = [
  * Evidence-bearing event types. Deleting one of these removes the record that a
  * decision or a refusal rests on, so they are kept unless the caller passes
  * `includeEvidence` (`--include-evidence` on the CLI) and says so out loud.
+ *
+ * `reconstruction.*` are here because the accept/keep rate is computed from them:
+ * they are the numerator and the denominator, and the show/edit rows are the
+ * decision record that says which variant a person saw (#473).
  */
-export const EVIDENCE_EVENT_TYPES = ["gate.decided", "biosafety.refused"] as const;
+export const EVIDENCE_EVENT_TYPES = [
+  "gate.decided",
+  "biosafety.refused",
+  "reconstruction.shown",
+  "reconstruction.accepted",
+  "reconstruction.edited",
+  "reconstruction.kept",
+  "reconstruction.deleted",
+] as const;
 
 export class AuditRetentionError extends Error {}
 
@@ -2574,9 +2587,11 @@ export interface AuditRetentionReport {
   /** Event types a purge may select once they are past the cutoff. */
   purgeable_types: string[];
   /**
-   * Event types this store holds that a purge would never select: evidence types,
-   * and any type that is on neither list. Derived from `events`, not from the
-   * constants, so an adapter-invented type shows up instead of vanishing.
+   * Event types this store holds that a purge would never select because they
+   * are on neither list: not purgeable, not evidence. Evidence types have their
+   * own category (`evidence_types`); a type here is retained by omission. Derived
+   * from `events`, not from the constants, so an adapter-invented type shows up
+   * instead of vanishing.
    */
   retained_types: string[];
   /** The evidence allowlist itself, whether or not this store holds any of them. */
@@ -2640,6 +2655,13 @@ export function auditCutoff(windowDays: number, now: number = Date.now()): strin
     );
   }
   return new Date(now - windowDays * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function unclassifiedTypes(present: string[], purgeable: string[]): string[] {
+  const evidence: readonly string[] = EVIDENCE_EVENT_TYPES;
+  return present.filter(
+    (type) => !purgeable.includes(type) && !evidence.includes(type),
+  );
 }
 
 function purgeableTypes(includeEvidence: boolean): string[] {
