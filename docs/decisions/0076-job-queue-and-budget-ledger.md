@@ -1,4 +1,4 @@
-# 0073 — The queue claims one row in one statement, and a budget stops a job before it spends
+# 0076 — The queue claims one row in one statement, and a budget stops a job before it spends
 
 - Status: proposed (this record lands with the change it describes; `#197`'s
   commit 3, queue, budget, retry and dead letter)
