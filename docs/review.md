@@ -28,14 +28,32 @@ The gate reads four channels and takes the **newest verdict at the head SHA**:
    (7–40 hex, prefix of the head). The review object's `commit_id` is not used:
    GitHub moves it to the new head when the branch moves, so a review can appear
    to cover a tree its body never named (#429).
-2. **PR review body** — a `COMMENTED` review whose body contains
-   `Verdict: PASS` (or `## Review — PASS`).
+2. **PR review body** — a `COMMENTED` review whose body names the head SHA and
+   contains `Verdict: PASS` (or `## Review — PASS`), under the same parser as the
+   other channels (below).
 3. **PR issue comment** — a comment by `HugoXK-bot` that contains the head SHA and
    `Verdict: PASS`.
 4. **Commit comment** — a comment by `HugoXK-bot` on the head commit whose body
    contains `Verdict: PASS`. `HugoXK-bot` has used this channel too and it stays
    accepted; a commit comment does not trigger a workflow, which is why the gate
    also runs on a schedule.
+
+### Channel 2 and `approval_sha`
+
+Channel 2 and the `APPROVED` body sha use one parser, not two. A verdict is read
+only from an unquoted, unfenced line that starts with `Verdict:` or
+`## Review —`; a line GitHub renders as code or a blockquote is quoted content and
+scores nothing. A withdrawal before the line makes the body score nothing.
+
+- **Channel 2 (`COMMENTED`)** must name the head, like a PR issue comment. A
+  `Verdict: PASS` with no sha, or one naming an older tree, is not a PASS here.
+- **`approval_sha`** is not extracted by a whole-body regex. It reads the sha from
+  the first prose PASS line that carries one, so `Verdict: PASS at <head>` inside
+  a fence cannot reach channel 1.
+
+These rules are pinned by
+`.github/scripts/test_review_gate_head_binding.py`; each refused case passed the
+gate before the rule existed (`#481`).
 
 A `REQUEST_CHANGES` **review** at a head SHA blocks until it is retired by two
 records, both at that head: the newest PASS names that review object
