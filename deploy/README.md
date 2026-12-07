@@ -4,7 +4,7 @@ The public shape is **one Latent process, one SQLite file, one shared bearer
 token, behind a TLS-terminating proxy**. It is intentionally small: there is no
 account system or per-tenant isolation yet (#164, #454), so treat a deployment as
 an invite-only workbench rather than a multi-user service. The bind default and
-the token gate are recorded in [ADR 0081](../docs/decisions/0081-server-exposure.md).
+the token gate are recorded in [ADR 0083](../docs/decisions/0083-server-exposure.md).
 
 ## What is required
 

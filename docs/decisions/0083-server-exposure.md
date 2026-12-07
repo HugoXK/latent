@@ -1,4 +1,4 @@
-# 0081 — The shipped image may bind publicly, but only with an operator token
+# 0083 — The shipped image may bind publicly, but only with an operator token
 
 - Status: accepted
 - Date: 2026-12-07
