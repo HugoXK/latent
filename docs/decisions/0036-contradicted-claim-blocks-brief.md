@@ -26,7 +26,7 @@ At `47b92922` the blocking judgement honoured exactly one status:
   (`packages/core/src/spec.ts`) both filtered with `blocksBrief`, so a
   rebutted claim was not an issue; `packages/core/src/compiler.ts` downgraded it to a
   `BriefRisk` row and the brief compiled. The application service verified the
-  claims before compiling them (`verifyEvidence`, `packages/core/src/application.ts:756`) but the verifier only
+  claims before compiling them (`verifyEvidence`, `packages/core/src/application.ts:934`) but the verifier only
   produces `verified`/`unsupported`, and no contradiction provider runs there.
 - The laundering path was open in the other direction: `applyVerification`
   returns a claim unchanged unless it is `verified` (`packages/core/src/verifier.ts:512-521`),
@@ -59,8 +59,8 @@ is reported under its own code, `CONTRADICTED_CLAIMS: <ids>`.**
   code; the risk table no longer needs to carry it.
 - No new parameter, flag or `apps/` source change. The CLI and the server already
   call `application.compileBrief`; they inherit the judgement and report it
-  themselves: exit `3` with `brief blocked` (`apps/cli/src/index.ts:2116-2117`) + issues, and `422 BRIEF_VALIDATION_FAILED` with
-  `details: error.issues` (`apps/server/src/index.ts:1078-1080`).
+  themselves: exit `3` with `brief blocked` (`apps/cli/src/index.ts:2061`) + issues, and `422 BRIEF_VALIDATION_FAILED` with
+  `details: error.issues` (`apps/server/src/index.ts:1320`).
 
 ## Alternatives
 

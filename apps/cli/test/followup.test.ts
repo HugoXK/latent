@@ -9,8 +9,7 @@ import { fileURLToPath } from "node:url";
 /**
  * `#203` AC3's CLI half: `latent followup add` records a note with a due date and
  * `latent followup list` prints the ones that are due. The clock is passed with
- * `--now`, so the `now >= due_at` boundary is exact and the test does not sleep.
- * Nothing here creates a 30/90-day follow-up: that scheduling does not exist yet.
+ * `--now`, so the 30/90-day boundaries are exact and the test does not sleep.
  *
  * Red half at the unbroken tip: `followup` is not a known command, so the add
  * exits non-zero with "unknown command" and there is nothing to list.
