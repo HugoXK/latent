@@ -1,4 +1,4 @@
-# 0084 — The generated auth token is created inside the repository root, and only there
+# 0086 — The generated auth token is created inside the repository root, and only there
 
 - Status: proposed (owner approval requested on #549)
 - Date: 2026-12-07
