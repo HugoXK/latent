@@ -193,9 +193,8 @@ def main() -> None:
                 )
     if tier == "T3" and OWNER_APPROVAL_RE.search(body) is None:
         errors.append(
-                "a T3 pull request needs an owner approval line written by a human; "
-                "a bot may not write it (docs/decisions/0070-review-gate-t3-seats.md)"
-            )
+            "a T3 pull request needs an owner approval line written by the owner, not by a bot; a bot-written line is not a signature (docs/decisions/0070-review-gate-t3-seats.md)"
+        )
 
     if errors:
         print("pr-lint: FAIL")
