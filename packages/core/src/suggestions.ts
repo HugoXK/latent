@@ -66,7 +66,8 @@ export type SuggestionErrorCode =
   | "HUMAN_REQUIRED"
   | "SUGGESTION_INVALID_TRANSITION"
   | "SUGGESTION_NOT_FOUND"
-  | "SUGGESTION_NO_CHANGE";
+  | "SUGGESTION_NO_CHANGE"
+  | "NOT_PROPOSAL_AUTHOR";
 
 export class SuggestionError extends Error {
   readonly code: SuggestionErrorCode;
@@ -261,6 +262,19 @@ export class SuggestionBook {
       throw new SuggestionError(
         "SUGGESTION_INVALID_TRANSITION",
         `a ${suggestion.status} suggestion cannot be edited`,
+      );
+    }
+    // A model may edit only what it proposed: a human body rewritten by a model
+    // and then accepted reads like consent to text the human never wrote (#480).
+    // Humans keep editing model drafts — that is a normal pre-decision act — and
+    // a human may also edit another human's body: `Suggestion` stores no author
+    // kind, so refusing that row would refuse the draft case too. Ids are
+    // compared verbatim; `propose()` copies `principal.id` unchanged and there
+    // is no normalisation layer, so an id that differs in case is another id.
+    if (principal.kind !== "human" && suggestion.proposed_by !== principal.id) {
+      throw new SuggestionError(
+        "NOT_PROPOSAL_AUTHOR",
+        `${principal.kind} ${principal.id} may not edit a proposal written by ${suggestion.proposed_by}`,
       );
     }
     const diff: SuggestionDiff = {};
