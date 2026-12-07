@@ -141,6 +141,64 @@ test("an edit records a diff and an event", () => {
   ]);
 });
 
+test("a model cannot edit a proposal a human wrote", () => {
+  const { book: target, events } = book();
+  const suggestion = target.propose({
+    idea_id: "idea_arsenic",
+    kind: "hypothesis",
+    payload: { title: "human text" },
+    principal: HUMAN,
+  });
+  assert.throws(
+    () => target.edit(suggestion.id, { title: "model-rewritten text" }, MODEL),
+    (error: unknown) =>
+      error instanceof SuggestionError &&
+      error.code === "NOT_PROPOSAL_AUTHOR" &&
+      error.message.includes(MODEL.id) &&
+      error.message.includes(HUMAN.id),
+  );
+  assert.equal(target.get(suggestion.id)?.payload.title, "human text");
+  assert.deepEqual(events.map((event) => event.type), ["suggestion.proposed"]);
+});
+
+test("a model cannot edit another model's open proposal", () => {
+  const { book: target } = book();
+  const suggestion = propose(target);
+  const otherModel: PrincipalRef = { id: "model_second", kind: "agent" };
+  assert.equal(
+    codeOf(() => target.edit(suggestion.id, { title: "mine now" }, otherModel)),
+    "NOT_PROPOSAL_AUTHOR",
+  );
+});
+
+test("the author may edit their own open proposal", () => {
+  const { book: target } = book();
+  const byModel = propose(target, { title: "draft" });
+  assert.equal(
+    target.edit(byModel.id, { title: "draft v2" }, MODEL).payload.title,
+    "draft v2",
+  );
+  const byHuman = target.propose({
+    idea_id: "idea_arsenic",
+    kind: "hypothesis",
+    payload: { title: "my text" },
+    principal: HUMAN,
+  });
+  assert.equal(
+    target.edit(byHuman.id, { title: "my text v2" }, HUMAN).payload.title,
+    "my text v2",
+  );
+});
+
+test("a human may edit a model draft", () => {
+  const { book: target } = book();
+  const suggestion = propose(target, { title: "model draft" });
+  assert.equal(
+    target.edit(suggestion.id, { title: "human edit" }, HUMAN).payload.title,
+    "human edit",
+  );
+});
+
 test("an edit with no change is refused rather than written", () => {
   const { book: target, events } = book();
   const suggestion = propose(target, { title: "Same" });

@@ -64,6 +64,7 @@ export interface SuggestionAuditEvent {
 
 export type SuggestionErrorCode =
   | "HUMAN_REQUIRED"
+  | "NOT_PROPOSAL_AUTHOR"
   | "SUGGESTION_INVALID_TRANSITION"
   | "SUGGESTION_NOT_FOUND"
   | "SUGGESTION_NO_CHANGE";
@@ -76,9 +77,14 @@ export class SuggestionError extends Error {
     super(message);
     this.name = "SuggestionError";
     this.code = code;
-    // 403 for the human check, 404 for a missing row, 409 for a state conflict.
+    // 403 for the human check and the author check, 404 for a missing row, 409
+    // for a state conflict.
     this.status =
-      code === "HUMAN_REQUIRED" ? 403 : code === "SUGGESTION_NOT_FOUND" ? 404 : 409;
+      code === "HUMAN_REQUIRED" || code === "NOT_PROPOSAL_AUTHOR"
+        ? 403
+        : code === "SUGGESTION_NOT_FOUND"
+          ? 404
+          : 409;
   }
 }
 
@@ -248,6 +254,14 @@ export class SuggestionBook {
   /**
    * Edit a proposal's payload, recording exactly which fields changed.
    *
+   * Only the author or a human may rewrite the body. A model that edits another
+   * principal's proposal would write `suggestion.edited` under its own name and
+   * then ask a human to accept a text the human never saw; the answer is
+   * `NOT_PROPOSAL_AUTHOR`, checked before the state so it does not depend on the
+   * row's status. A human may edit any draft — the principal model has one human
+   * owner today (#165 has not landed), so "another human" is not a distinction
+   * the store can make yet.
+   *
    * Editing to the same content is refused rather than written: a no-op write
    * would add an `suggestion.edited` event that claims something happened.
    */
@@ -257,6 +271,12 @@ export class SuggestionBook {
     principal: PrincipalRef,
   ): Suggestion {
     const suggestion = this.#require(id);
+    if (principal.id !== suggestion.proposed_by && principal.kind !== "human") {
+      throw new SuggestionError(
+        "NOT_PROPOSAL_AUTHOR",
+        `${principal.kind} ${principal.id} may not edit the proposal of ${suggestion.proposed_by}`,
+      );
+    }
     if (SUGGESTION_TRANSITIONS[suggestion.status].length === 0 || suggestion.status !== "proposed") {
       throw new SuggestionError(
         "SUGGESTION_INVALID_TRANSITION",
