@@ -11,7 +11,7 @@ import type { PrincipalKind } from "./principal.js";
  * suggestion state machine needs: an id and a kind. A full `Principal` is
  * assignable to it, so the local shape did collapse into the identity model when
  * it landed, as `docs/decisions/0061-suggestion-state-machine.md` said it would.
- * See `docs/decisions/0073-local-api-principal.md`.
+ * See `docs/decisions/0076-local-api-principal.md`.
  */
 export interface PrincipalRef {
   id: string;

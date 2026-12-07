@@ -1,4 +1,4 @@
-# 0073 — The local API has one identity boundary: a bearer token to a principal
+# 0076 — The local API has one identity boundary: a bearer token to a principal
 
 - **Status:** Accepted
 - **Date:** 2026-12-07
@@ -11,10 +11,13 @@
 
 ## Numbering
 
-The card names `docs/decisions/0040-...` for this record. `0040` is already taken
-by `0040-audit-retention-purge.md`, and ADRs are append-only, so this is `0073`,
-the next free number at the time of writing. The card's number is a suggestion,
-not an identifier: the issue link is the stable reference.
+The card names `docs/decisions/0040-...` and the Lead's 2026-12-03 allocation
+table assigned `0047` to this card. Both numbers were claimed before this branch's
+head: `0040` by `0040-audit-retention-purge.md`, `0047` by
+`0047-collision-semantics.md`, and live `main` carries `0075` at
+`3bb6341`. ADRs are append-only and the number moves when `main` claims it, so
+this record takes `0076`, the next number after the current head. The issue link
+is the stable reference; the number is not.
 
 ## Context
 

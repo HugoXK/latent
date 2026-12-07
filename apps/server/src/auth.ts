@@ -200,7 +200,7 @@ export function installAuth(
   const now = config.now ?? Date.now;
   // A fixed window per caller. The map is swept past a page of addresses so a
   // scanner rotating through them cannot make it the leak; the count is
-  // in-memory and resets on restart, which ADR 0073 records rather than hides.
+  // in-memory and resets on restart, which ADR 0076 records rather than hides.
   const windows = new Map<string, { started: number; count: number }>();
 
   const retryAfter = (address: string): number | null => {
