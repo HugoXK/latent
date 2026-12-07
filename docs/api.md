@@ -380,9 +380,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:296`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:314`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:385`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:886`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:920`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:992`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -705,21 +705,21 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:722` |
-| `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts:1` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:573` |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:685` |
-| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/interview.ts:120` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:994` |
-| `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:1` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:987` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:810` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:856` |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:752` |
-| a biosafety refusal is machine-readable with `--json` | implemented | `apps/cli/src/index.ts:1005` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:647` |
-| the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts:150` |
-| `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:118` |
+| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:651` |
+| `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:655` |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:660` |
+| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:658` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:667` |
+| `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:669` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:670` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:679` |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:671` |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2141` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:978` |
+| the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
+| `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:116` |
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
 | an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
 | `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
