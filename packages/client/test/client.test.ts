@@ -129,6 +129,24 @@ test("the client operation manifest matches the OpenAPI spec", () => {
   }
 });
 
+test("getIdeaAudit reads the audit route", async () => {
+  const calls: Array<{ url: string; method?: string }> = [];
+  const client = new LatentClient({
+    token: "test-token",
+    baseUrl: "http://127.0.0.1:4310",
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), method: init?.method });
+      return jsonResponse({ idea_id: "idea_1", transitions: [], claims: [] });
+    },
+  });
+
+  const audit = await client.getIdeaAudit("idea_1");
+  assert.equal(audit.idea_id, "idea_1");
+  assert.deepEqual(calls, [
+    { url: "http://127.0.0.1:4310/v1/ideas/idea_1/audit", method: "GET" },
+  ]);
+});
+
 test("a base URL with many trailing slashes is normalized without backtracking", async () => {
   const urls: string[] = [];
   const client = new LatentClient({

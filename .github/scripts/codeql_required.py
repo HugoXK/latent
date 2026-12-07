@@ -30,6 +30,9 @@ CHECK_NAME = "CodeQL"
 APP_SLUG = "github-advanced-security"
 MAX_WAIT_SECONDS = 600.0
 POLL_SECONDS = 20.0
+# A transient lookup error (a 5xx from the checks API) is retried inside the
+# same `max_wait` budget; a retry never turns an error into a pass (#360).
+MAX_LOOKUP_ATTEMPTS = 3
 
 
 def sha_for_event(event: object) -> str | None:
@@ -92,11 +95,21 @@ def decide(
         return False, "pull request event has no head sha"
 
     deadline = clock() + max_wait
+    attempts = 0
     while True:
         try:
             check_runs = fetch(sha)
-        except Exception as exc:  # fail closed on any lookup error
-            return False, f"CodeQL check-run lookup failed for {sha}: {exc}"
+        except Exception as exc:  # fail closed, but retry inside the budget
+            attempts += 1
+            remaining = deadline - clock()
+            if attempts >= MAX_LOOKUP_ATTEMPTS or remaining <= 0:
+                return (
+                    False,
+                    f"CodeQL check-run lookup failed for {sha} "
+                    f"after {attempts} attempt(s): {exc}",
+                )
+            sleep(min(interval, remaining))
+            continue
 
         conclusion = analysis_for(check_runs)
         if conclusion is not None:

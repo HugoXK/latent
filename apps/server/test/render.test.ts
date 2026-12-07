@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 // The console's renderers are plain ESM so this test can call them with a fake
 // document. No jsdom, no bundler: the page imports the same module.
-import { createRenderers } from "../public/lib/render.js";
+import { createAuditCache, createRenderers } from "../public/lib/render.js";
 
 /* -------------------------------------------------------------- fake document */
 
@@ -348,4 +348,111 @@ test("N3: a single question posts the option it was clicked for", () => {
   });
   click(findByTag(box, "button")[0]);
   assert.deepEqual(calls, [["success.metric", "detection_limit"]]);
+});
+
+/* --------------------------------------------------------------------- audit */
+
+function renderAuditFixture(overrides: Record<string, unknown> = {}) {
+  const { doc } = makeDoc();
+  const ui = createRenderers(doc);
+  const box = doc.createElement("section");
+  ui.renderAudit(
+    {
+      idea_id: "idea_1",
+      transitions: [
+        {
+          id: "evt_1",
+          at: "2026-01-02T00:00:00Z",
+          type: "gate.decided",
+          data: { reason: "human pass" },
+        },
+      ],
+      claims: [
+        {
+          id: "clm_1",
+          status: "verified",
+          verifier: "deterministic-span-v1",
+          verified_at: "2026-01-03T10:00:00Z",
+          sources: [
+            {
+              kind: "paper",
+              url: "https://example.org/x",
+              span_sha256: "abc123",
+            },
+          ],
+        },
+      ],
+      ...overrides,
+    },
+    box,
+  );
+  return { box, ui };
+}
+
+test("A1: the audit view shows each transition's type and time and each derived span hash", () => {
+  const { box } = renderAuditFixture();
+  const shown = text(box);
+  assert.match(shown, /gate\.decided/);
+  assert.match(shown, /2026-01-02T00:00:00Z/);
+  assert.match(shown, /deterministic-span-v1/);
+  assert.match(shown, /2026-01-03T10:00:00Z/);
+  assert.match(shown, /abc123/);
+  // NIT: the payload carries the claim status and the tab must not hide it; the
+  // label and the value are adjacent spans, so this cannot pass on "verified at".
+  assert.match(shown, /statusverified/);
+});
+
+test("A1: a missing audit value renders an em dash, never undefined or null", () => {
+  const { box } = renderAuditFixture({
+    transitions: [{ type: null, at: null }],
+    claims: [
+      {
+        id: "clm_2",
+        verifier: null,
+        verified_at: null,
+        sources: [{ span_sha256: null }],
+      },
+    ],
+  });
+  const shown = text(box);
+  assert.match(shown, /—/);
+  assert.doesNotMatch(shown, /undefined|null/);
+});
+
+test("A2: an invalidated audit cache re-reads the trail instead of serving the cached one", async () => {
+  // #360 blocking 2: a decision recorded from the console appends a
+  // `gate.decided` event; `refresh()` must drop the cached trail so the tab
+  // re-reads it. The cache lives in the renderer module so this runs without a
+  // DOM.
+  const cache = createAuditCache();
+  let fetches = 0;
+  const load = async (ideaId: string) => {
+    fetches += 1;
+    return {
+      idea_id: ideaId,
+      transitions: Array.from({ length: fetches }, (_, i) => ({ type: `evt.${i + 1}`, at: "2026-01-02T00:00:00Z" })),
+      claims: [],
+    };
+  };
+
+  const first = await cache.read("idea_1", load);
+  assert.equal(fetches, 1);
+  assert.equal(first.transitions.length, 1);
+
+  // A silent refresh of the same idea, with no write, keeps the cached trail.
+  const again = await cache.read("idea_1", load);
+  assert.equal(fetches, 1);
+  assert.equal(again, first);
+
+  // After a write the cache is invalidated, so the next read sees the new row.
+  cache.invalidate();
+  const refreshed = await cache.read("idea_1", load);
+  assert.equal(fetches, 2);
+  assert.equal(refreshed.transitions.length, 2);
+  assert.equal(refreshed.transitions[1].type, "evt.2");
+
+  // A different idea is never served the previous idea's trail.
+  const other = await cache.read("idea_2", load);
+  assert.equal(fetches, 3);
+  assert.equal(other.idea_id, "idea_2");
 });
