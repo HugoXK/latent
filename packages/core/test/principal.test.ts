@@ -6,8 +6,10 @@ import {
   PrincipalError,
   assertStrongToken,
   estimatedEntropyBits,
+  PrincipalConfigError,
   normaliseScopes,
   parseScope,
+  resolvePrincipal,
   scopeAllows,
 } from "../src/index.js";
 
@@ -90,4 +92,27 @@ test("32 random bytes in base64url pass the length and entropy floor", () => {
   assert.equal(token.length, MIN_TOKEN_LENGTH);
   assert.ok(estimatedEntropyBits(token) >= 128);
   assert.doesNotThrow(() => assertStrongToken(token));
+});
+
+test("a named principal without a kind is refused, not promoted to human", () => {
+  assert.throws(
+    () => resolvePrincipal({ LATENT_PRINCIPAL_ID: "agent_7" }),
+    (error: unknown) => error instanceof PrincipalConfigError && error.code === "INVALID_PRINCIPAL",
+  );
+  assert.throws(
+    () => resolvePrincipal({ LATENT_PRINCIPAL_KIND: "robot" }),
+    PrincipalConfigError,
+  );
+
+  const explicit = resolvePrincipal({
+    LATENT_PRINCIPAL_ID: "agent_7",
+    LATENT_PRINCIPAL_KIND: "agent",
+  });
+  assert.equal(explicit.kind, "agent");
+  // An owner-only deployment still has the one local human principal.
+  assert.deepEqual(resolvePrincipal({ LATENT_OWNER_ID: "acme" }), {
+    id: "acme",
+    kind: "human",
+    ownerId: "acme",
+  });
 });

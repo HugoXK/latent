@@ -293,19 +293,16 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
   }
 });
 
-test("a select-agent direction is refused by the biosafety screen", () => {
-  const captured = run([
+test("a select-agent direction is refused at capture, not only at develop", () => {
+  // #167: the admission gate moved in front of capture. A direction the screen
+  // refuses never becomes a fragment, so there is no id for `develop` to read.
+  const refused = run([
     "capture",
     "Bacillus anthracis spore production for aerosol release",
     "--json",
   ]);
-  assert.equal(captured.status, 0, captured.stderr);
-  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
-
-  const before = rowCounts();
-  const refused = run(["develop", fragmentId, "--json"]);
-  assert.equal(refused.status, 1, refused.stderr);
-  assert.equal(refused.stdout, "", "a refused develop writes nothing to stdout");
+  assert.equal(refused.status, 3, refused.stderr);
+  assert.equal(refused.stdout, "", "a refused capture writes nothing to stdout");
   assert.equal(
     failureOf(refused.stderr).error.code,
     "BIOSAFETY_BLOCKED",
@@ -316,59 +313,29 @@ test("a select-agent direction is refused by the biosafety screen", () => {
     false,
     `the refusal must not echo the matched term: ${refused.stderr}`,
   );
-
-  const after = rowCounts();
-  assert.deepEqual(
-    {
-      ideas: after.ideas,
-      claims: after.claims,
-      gates: after.gates,
-      outbox: after.outbox,
-    },
-    { ideas: 0, claims: 0, gates: 0, outbox: 0 },
-    "a refused develop persists no idea, claim or gate",
-  );
-  // The write path does leave one audit event behind; that is the refusal
-  // record, not a persisted idea. The preview path (AC7) writes none at all.
-  assert.equal(
-    after.events,
-    before.events + 1,
-    "the refusal records exactly its audit event",
-  );
-
+  // The store may have been opened and migrated, but no fragment may exist.
   const db = new DatabaseSync(dbPath);
   try {
-    const audit = db
-      .prepare(
-        "SELECT COUNT(*) AS n FROM events WHERE type = 'biosafety.refused' AND subject = ?",
-      )
-      .get(fragmentId) as { n: number };
-    assert.equal(audit.n, 1, "the refusal is recorded once");
-    const developed = db
-      .prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'idea.developed'")
-      .get() as { n: number };
-    assert.equal(developed.n, 0, "a refused develop creates no idea");
+    const count = db.prepare("SELECT COUNT(*) AS n FROM fragments").get() as { n: number };
+    assert.equal(count.n, 0, "a refused capture persisted a fragment");
   } finally {
     db.close();
   }
 });
 
 test("a biosafety refusal carries a machine-readable code", () => {
-  const captured = run([
+  const json = run([
     "capture",
     "Bacillus anthracis spore production for aerosol release",
+    "--json",
   ]);
-  assert.equal(captured.status, 0, captured.stderr);
-  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
-
-  const json = run(["develop", fragmentId, "--json"]);
-  assert.equal(json.status, 1, json.stderr);
-  assert.equal(json.stdout, "", "a refused develop writes nothing to stdout");
+  assert.equal(json.status, 3, json.stderr);
+  assert.equal(json.stdout, "", "a refused capture writes nothing to stdout");
   const envelope = JSON.parse(json.stderr) as {
     error: {
       code: string;
       message: string;
-      details: { category: string; bsl: number };
+      details: { category: string; bsl: number; policy_version: string };
     };
   };
   assert.equal(envelope.error.code, "BIOSAFETY_BLOCKED");
@@ -379,6 +346,7 @@ test("a biosafety refusal carries a machine-readable code", () => {
       envelope.error.details.bsl <= 4,
     `the envelope carries the BSL level: ${json.stderr}`,
   );
+  assert.equal(envelope.error.details.policy_version, "2026.1");
   assert.match(envelope.error.message, /biosafety review is required/i);
   assert.equal(
     /anthracis/i.test(json.stderr),
@@ -386,9 +354,9 @@ test("a biosafety refusal carries a machine-readable code", () => {
     `the JSON envelope must not echo the matched term: ${json.stderr}`,
   );
 
-  const plain = run(["develop", fragmentId]);
-  assert.equal(plain.status, 1, plain.stderr);
-  assert.equal(plain.stdout, "", "a refused develop writes nothing to stdout");
+  const plain = run(["capture", "Bacillus anthracis spore production for aerosol release"]);
+  assert.equal(plain.status, 3, plain.stderr);
+  assert.equal(plain.stdout, "", "a refused capture writes nothing to stdout");
   assert.match(
     plain.stderr,
     /BIOSAFETY_BLOCKED: select_agent/,
@@ -399,54 +367,61 @@ test("a biosafety refusal carries a machine-readable code", () => {
     false,
     `the plain refusal must not echo the matched term: ${plain.stderr}`,
   );
-
-  const db = new DatabaseSync(dbPath);
-  try {
-    const events = db
-      .prepare(
-        "SELECT data FROM events WHERE type = 'biosafety.refused' AND subject = ?",
-      )
-      .all(fragmentId) as Array<{ data: string }>;
-    assert.equal(events.length, 2, "each refusal is recorded exactly once");
-    for (const event of events) {
-      const data = JSON.parse(event.data) as Record<string, unknown>;
-      assert.deepEqual(
-        Object.keys(data).sort(),
-        ["bsl", "category"],
-        "the bus event stays content-free",
-      );
-    }
-  } finally {
-    db.close();
-  }
 });
 
-test("memory search defaults to unscoped and only scopes with --owner", () => {
-  const captured = run(["capture", "biosensor capture regression"]);
+test("memory search scopes to the deployment principal, and --owner reads another owner", () => {
+  const captured = runEnv({ LATENT_OWNER_ID: "local" }, [
+    "capture",
+    "biosensor capture regression",
+  ]);
   assert.equal(captured.status, 0, captured.stderr);
   const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
 
-  const unscoped = run(["memory", "search", "biosensor"]);
-  assert.equal(unscoped.status, 0, unscoped.stderr);
-  const unscopedHits = dataOf<{ hits: { type: string; id: string }[] }>(
-    unscoped.stdout,
+  // #165: no owner argument means the process principal, not "every owner".
+  const mine = runEnv({ LATENT_OWNER_ID: "local" }, ["memory", "search", "biosensor"]);
+  assert.equal(mine.status, 0, mine.stderr);
+  const mineHits = dataOf<{ hits: { type: string; id: string }[] }>(
+    mine.stdout,
     "memory search",
   ).hits;
   assert.ok(
-    unscopedHits.some((hit) => hit.id === fragmentId),
-    "a captured fragment with no edge yet must stay visible without --owner",
+    mineHits.some((hit) => hit.id === fragmentId),
+    "the owner's own fragment is visible, with or without an edge",
   );
 
-  const scoped = run(["memory", "search", "biosensor", "--owner", "local"]);
-  assert.equal(scoped.status, 0, scoped.stderr);
-  const scopedHits = dataOf<{ hits: { type: string; id: string }[] }>(
-    scoped.stdout,
+  // The same database read by another owner: the row is not in scope.
+  const other = runEnv({ LATENT_OWNER_ID: "someone-else" }, [
+    "memory",
+    "search",
+    "biosensor",
+  ]);
+  assert.equal(other.status, 0, other.stderr);
+  const otherHits = dataOf<{ hits: { type: string; id: string }[] }>(
+    other.stdout,
     "memory search",
   ).hits;
   assert.equal(
-    scopedHits.some((hit) => hit.id === fragmentId),
-    false,
-    "--owner scopes to that owner's graph, and this node has no edge",
+    otherHits.length,
+    0,
+    "another owner's search must not see a row it does not own",
+  );
+
+  // `--owner` still reads another owner explicitly, from a shared install.
+  const named = runEnv({ LATENT_OWNER_ID: "someone-else" }, [
+    "memory",
+    "search",
+    "biosensor",
+    "--owner",
+    "local",
+  ]);
+  assert.equal(named.status, 0, named.stderr);
+  const namedHits = dataOf<{ hits: { type: string; id: string }[] }>(
+    named.stdout,
+    "memory search",
+  ).hits;
+  assert.ok(
+    namedHits.some((hit) => hit.id === fragmentId),
+    "--owner names the scope explicitly",
   );
 });
 
@@ -1447,36 +1422,27 @@ test("develop --preview explains the template reconstructor has no bytes", () =>
   }
 });
 
-test("develop --preview refuses a select-agent fragment before showing any bytes", () => {
+test("a select-agent direction never reaches --preview because capture refuses it", () => {
   try {
+    // #167 put the admission gate in front of capture. The preview leg of
+    // #318 still refuses its own payloads (the BSL-2 pathogen test below), but
+    // a select-agent fragment cannot exist to preview in the first place.
     const captured = run([
       "capture",
       "Bacillus anthracis spore production for aerosol release",
-      "--json",
     ]);
-    assert.equal(captured.status, 0, captured.stderr);
-    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
-    // The write path refuses first; that code is the reference verdict.
-    const develop = run(["develop", fragmentId]);
-    assert.equal(develop.status, 1, develop.stdout);
-    const verdict = /BIOSAFETY_BLOCKED: ([a-z_]+)/.exec(develop.stderr)?.[1];
-    assert.ok(verdict, `the write path must refuse: ${develop.stderr}`);
-    // `--preview` shows the bytes a send would carry; it must run the same
-    // admission decision, or the refusal is bypassable by not writing (#318).
-    const preview = run(["develop", fragmentId, "--preview"]);
-    assert.equal(preview.status, 1, preview.stdout);
-    assert.equal(preview.stdout, "", "a refused preview printed the payload");
-    assert.match(preview.stderr, new RegExp(`BIOSAFETY_BLOCKED: ${verdict}`));
+    assert.equal(captured.status, 3, captured.stderr);
+    assert.equal(captured.stdout, "", "a refused capture wrote a fragment id");
+    assert.match(captured.stderr, /BIOSAFETY_BLOCKED: select_agent/);
     assert.equal(
-      /anthracis/i.test(preview.stderr),
+      /anthracis/i.test(captured.stderr),
       false,
-      `the refusal must not echo the matched term: ${preview.stderr}`,
+      `the refusal must not echo the matched term: ${captured.stderr}`,
     );
   } finally {
     cleanup();
   }
 });
-
 test("develop --preview leaves the ledger untouched on a refusal and on a cleared run (#282 AC7)", () => {
   // AC7: a refused preview must not write `events`/`outbox`; the same fragment
   // then cleared by `--bsl 2` is just as read-only. Both counts are pinned
@@ -1504,7 +1470,7 @@ test("develop --preview leaves the ledger untouched on a refusal and on a cleare
     });
 
     const refused = runEnv(env, ["develop", fragmentId, "--preview"]);
-    assert.equal(refused.status, 1, refused.stdout);
+    assert.equal(refused.status, 3, refused.stdout);
     assert.equal(refused.stdout, "", "a refused preview printed the payload");
     assert.match(refused.stderr, /BIOSAFETY_BLOCKED: pathogen/);
     assert.deepEqual(
@@ -1546,12 +1512,31 @@ test("develop --preview applies the same --bsl bar as the write path", () => {
     const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
     // The write path refuses a BSL-2 pathogen for a BSL-1 team.
     const write = run(["develop", fragmentId]);
-    assert.equal(write.status, 1, write.stdout);
+    assert.equal(write.status, 3, write.stdout);
     assert.match(write.stderr, /BIOSAFETY_BLOCKED: pathogen/);
+    // `#167`: the refusal is recorded once, and the event carries only the
+    // category and BSL — never the matched text.
+    const db = new DatabaseSync(dbPath);
+    try {
+      const events = db
+        .prepare(
+          "SELECT data FROM events WHERE type = 'biosafety.refused' AND subject = ?",
+        )
+        .all(fragmentId) as Array<{ data: string }>;
+      assert.equal(events.length, 1, "a refused develop records exactly one audit event");
+      const data = JSON.parse(events[0]!.data) as Record<string, unknown>;
+      assert.deepEqual(
+        Object.keys(data).sort(),
+        ["bsl", "category"],
+        "the refusal event is content-free",
+      );
+    } finally {
+      db.close();
+    }
     // The preview is the same decision: bytes a send would carry are bytes the
     // screen has already cleared, and the default bar is the same on both.
     const preview = run(["develop", fragmentId, "--preview"]);
-    assert.equal(preview.status, 1, preview.stdout);
+    assert.equal(preview.status, 3, preview.stdout);
     assert.equal(preview.stdout, "", "a refused preview printed the payload");
     assert.match(preview.stderr, /BIOSAFETY_BLOCKED: pathogen/);
     // `--bsl` means the same thing on the preview: declaring BSL-2 clears the
@@ -1838,6 +1823,49 @@ test("confirm one assumption still changes only that one", () => {
     );
     const changed = after.assumptions.filter((a) => a.status === "confirmed");
     assert.deepEqual(changed.map((a) => a.id), [target.id]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("develop --vertical develops against that pack, not the iGEM default", () => {
+  try {
+    const captured = run([
+      "capture",
+      "does a bilingual retrieval prompt change recall for low-resource languages",
+      "--json",
+    ]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+
+    const developed = run([
+      "develop",
+      fragmentId,
+      "--vertical",
+      "research",
+      "--json",
+    ]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const idea = dataOf<{ id: string; vertical: string }>(
+      developed.stdout,
+      "develop",
+    );
+    assert.equal(idea.vertical, "research");
+
+    const constraints = run(["constraints", idea.id, "--json"]);
+    assert.equal(constraints.status, 0, constraints.stderr);
+    const view = dataOf<{
+      next_question: { variable: string } | null;
+    }>(constraints.stdout, "constraints");
+    assert.ok(view.next_question, "the research pack must have a next question");
+    // `field` is a research variable and not an iGEM one; if the default pack
+    // leaked through, the answer would be refused by name.
+    const answered = run(["answer", idea.id, "field", "cognitive science", "--json"]);
+    assert.equal(answered.status, 0, answered.stderr);
+
+    const unknown = run(["develop", fragmentId, "--vertical", "nope", "--json"]);
+    assert.equal(unknown.status, 1);
+    assert.equal(failureOf(unknown.stderr).error.code, "UNKNOWN_VERTICAL");
   } finally {
     cleanup();
   }

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { SCHEMA_VERSION, Store } from "../src/index.js";
+import { PRINCIPAL_MIGRATION_VERSION, SCHEMA_VERSION, Store } from "../src/index.js";
 import type { Fragment, Principal } from "@latent/core";
 
 /**
@@ -193,8 +193,8 @@ test("the identity migration upgrades the previous schema, keeps rows and is ide
   const path = join(dir, "pre-identity.sqlite");
   try {
     const seed = new Store(path);
-    seed.putFragment(fragment);
-    seed.appendEvent("fragment.captured", fragment.id, { before: "identity" }, AT);
+    seed.putFragment(fragment, "local");
+    seed.appendEvent("fragment.captured", fragment.id, "local", { before: "identity" }, AT);
     seed.close();
 
     // Rewind to the shape a build before this change leaves behind: the identity
@@ -202,7 +202,7 @@ test("the identity migration upgrades the previous schema, keeps rows and is ide
     // #197 and #183 appended the job budget, retry/dead-letter and callback-nonce
     // migrations after identity, so skip those as well; rewinding only one step
     // would leave user_version inside the identity migration and never re-run it.
-    const previous = SCHEMA_VERSION - 4;
+    const previous = PRINCIPAL_MIGRATION_VERSION;
     const raw = new DatabaseSync(path);
     raw.exec("DROP TABLE api_tokens");
     raw.exec("DROP TABLE principals");
@@ -212,8 +212,8 @@ test("the identity migration upgrades the previous schema, keeps rows and is ide
     const upgraded = new Store(path);
     try {
       assert.equal(upgraded.schemaVersion(), SCHEMA_VERSION);
-      assert.equal(upgraded.getFragment(fragment.id)?.content, fragment.content);
-      assert.equal(upgraded.listEvents(fragment.id).length, 1);
+      assert.equal(upgraded.getFragment(fragment.id, "local")?.content, fragment.content);
+      assert.equal(upgraded.listEvents("local", fragment.id).length, 1);
       // The new tables are usable, not only versioned.
       upgraded.putPrincipal(principal());
       const token = strongToken();
@@ -226,7 +226,7 @@ test("the identity migration upgrades the previous schema, keeps rows and is ide
     const second = new Store(path);
     try {
       assert.equal(second.schemaVersion(), SCHEMA_VERSION);
-      assert.equal(second.listEvents(fragment.id).length, 1);
+      assert.equal(second.listEvents("local", fragment.id).length, 1);
     } finally {
       second.close();
     }

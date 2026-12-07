@@ -52,9 +52,10 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 
   | Status | `code` | Named by |
   |---|---|---|
-  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE` | the route or the use case that read the argument |
+  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE`, `APPROVAL_REQUIRED` | the route or the use case that read the argument; the gate engine for a waiver missing its reason or its approval id |
+  | 403 | `HUMAN_REQUIRED` | the gate engine, when a non-human principal tries to pass or waive a gate, and the biosafety admission for a non-human override |
   | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
-  | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `HUMAN_REQUIRED`, `REASON_REQUIRED`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the gate engine, the model budget, the idempotency key |
+  | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the model budget, the idempotency key |
   | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED`, `DIVERSITY_TOO_LOW`, `DUPLICATE_VARIANTS` | the biosafety verdict, the brief compiler, the diversity gate |
 
   `FRAGMENT_IN_USE` is not in this table: only the CLI produces it, on
@@ -158,7 +159,8 @@ in `x-latent-scope` in the OpenAPI document and in `ROUTE_SCOPES`
   exact-segment; there is no implicit prefix match.
 
 Public routes are unchanged: `/healthz`, `/readyz`, `/metrics` and the UI assets
-answer without a token.
+answer without a token. The pack catalogue, the iGEM component assessment and the
+plan projection need `ideas:read`.
 
 ## Resources
 
@@ -177,6 +179,9 @@ answer without a token.
 | Calibration | `/v1/calibration` | Read `GET`: Brier score, bins and Wilson intervals; `?bins=2..20` |
 | Idea outcome | `/v1/ideas/{id}/park`, `/kill`, `/revive` | `POST` with a human `principal`; `/park` and `/kill` also require a `reason`. `403 HUMAN_REQUIRED` for a model, `409 IDEA_INVALID_TRANSITION` for an illegal edge; the body is `{id, status}` |
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
+| Verticals | `/v1/verticals` | Read-only `GET`: the packs this server can develop against |
+| Plan | `/v1/ideas/{id}/plan` | Read-only `GET`: pack metadata, answers, unanswered prompts and an illustrative iGEM timeline |
+| Components | `/v1/verticals/igem/components` | Read-only `POST`: assess a caller-supplied component table (reuse / re-characterise / build) |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
 
 Memory is CLI-only today (`latent memory search|connect|export|delete`, see
@@ -261,6 +266,11 @@ POST /v1/ideas
 }
 ```
 
+`vertical` is optional and defaults to `igem`. It must name a pack from
+`GET /v1/verticals`; anything else is `400 UNKNOWN_VERTICAL` before a row is
+written. The pack is stored on the idea, and the interview, priors, gates, brief
+template and `next_question` all resolve through it from then on.
+
 ### Read an idea and its readiness
 
 ```http
@@ -326,6 +336,64 @@ GET /v1/ideas/{id}/constraints
 }
 ```
 
+### List the verticals
+
+```http
+GET /v1/verticals
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "igem",
+      "name": "iGEM topic selection",
+      "description": "Turn a topic fragment into a season plan…",
+      "evidence_scale": ["A: peer-reviewed …", "B: Registry …", "C: sequence only …"],
+      "rules": { "version": "igem-2026.1", "checked_at": "2026-12-01" },
+      "variables": 33,
+      "questions": 13,
+      "gates": 7,
+      "brief_template": "verticals/igem/brief.md"
+    }
+  ]
+}
+```
+
+This route needs a bearer token like every other `/v1` route, and its scope is
+`ideas:read`. It exposes pack metadata only, never an idea.
+
+### Read the plan
+
+```http
+GET /v1/ideas/{id}/plan
+```
+
+The projection is read-only and pack-aware. It returns the recorded answers, the
+prompts still open (with `blocking`), the readiness blockers, the next question,
+and — for iGEM — a `timeline` computed from the pack's task template and the
+team's `time.summer_weeks` answer. The timeline is marked `"illustrative": true`
+because it is a planning baseline, not a forecast for a named project. Reading a
+plan writes nothing and does not change the idea version.
+
+### Assess a component table
+
+```http
+POST /v1/verticals/igem/components
+{
+  "components": [
+    { "name": "pLac-mRFP", "source": "Registry BBa_...", "grade": "B" },
+    { "name": "arsR", "source": "doi:10.…", "grade": "A" }
+  ]
+}
+```
+
+The route runs the same `componentTable` rule the CLI uses: grade `A` reuses an
+existing characterisation, `B` re-characterises, `C` builds from sequence. The
+response carries `table` (per-row `decision`, `estimated_weeks`,
+`estimated_cost_usd`, and totals) and `markdown` for a lab notebook. It stores
+nothing and accepts no idea id.
+
 A direction that matches the biosafety screen is refused before reconstruction:
 
 ```http
@@ -338,14 +406,20 @@ POST /v1/ideas
   "error": {
     "code": "BIOSAFETY_BLOCKED",
     "message": "select agent or BSL-3/4 pathogen; a biosafety review is required",
-    "details": { "category": "select_agent", "bsl": 3 }
+    "details": {
+      "category": "select_agent",
+      "bsl": 3,
+      "reason": "select agent or BSL-3/4 pathogen; a biosafety review is required",
+      "policy_version": "2026.1"
+    }
   }
 }
 ```
 
 HTTP status `422`. `category` is the matched class (`select_agent`, `toxin`,
-`enhancement` or `pathogen`) and `bsl` is the BSL level the direction requires.
-The matching text is not echoed.
+`enhancement` or `pathogen`), `bsl` is the BSL level the direction requires,
+`reason` is the classifier's fixed sentence, and `policy_version` names the rule
+set that refused it. The matching text is not echoed.
 
 ### Answer the next question
 
@@ -381,9 +455,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:954`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:988`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1060`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1219`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1255`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1419`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -392,13 +466,28 @@ There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 POST /v1/ideas/{id}/gates/{gate_id}/decide
 {
   "status": "pass",
-  "reason": "Pilot showed a 6× dynamic range",
-  "evidence": ["clm_01h..."]
+  "reason": "Pilot showed a 6× dynamic range"
 }
 ```
 
-A hard gate cannot be decided by a model. The `decided_by` field is `human` for any
-gate that changes scope, spend or safety.
+```http
+POST /v1/ideas/{id}/gates/{gate_id}/decide
+{
+  "status": "waive",
+  "reason": "Out of scope for this pilot",
+  "approval_id": "evt_01h..."
+}
+```
+
+The principal is not in the body: it is the deployment's, resolved once
+(`LATENT_PRINCIPAL_KIND`), so a request cannot name itself `human` (#166).
+A hard gate can only be passed by a human and any gate can only be waived by a
+human; a non-human principal gets `403 HUMAN_REQUIRED`. A soft gate
+(`hard: false`) may be passed by an agent, recorded with `decided_by: "model"`.
+A waiver needs both a non-empty `reason` and a human `approval_id`; missing
+either is `400 APPROVAL_REQUIRED`. The `gate.decided` event carries
+`principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and
+`reason`; see ADR 0064.
 
 ### Compile a brief
 
@@ -508,13 +597,14 @@ claim worth checking):
 
 ```
 latent capture <text> [--kind text|voice|image|link|sketch] [--media <path>] [--language <tag>] [--privacy private|team|public] [--source <src>] [--json]
-latent develop <fragment-id> [--json]
+latent develop <fragment-id> [--vertical <id>] [--bsl <1-4>] [--json]
 latent ask <idea-id>                        # highest-information-gain question
 latent interview <idea-id> [--json]         # ask every remaining question in one sitting
 latent answer <idea-id> <variable> <value>  # answer a blocking constraint
 latent constraints <idea-id> [--json]       # state, blocking set, next question
 latent confirm <idea-id> <assumption-id> | --all [--refute]
-latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."]
+latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."] [--approval-id <id>]
+                                            # a waive needs both --reason and --approval-id (#166)
 latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent brief undo <idea-id> [--to <version>]     # appends an earlier version; --to <current> is refused
 latent spec <idea-id> [--format md|json]
@@ -583,9 +673,9 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
-| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, a brief/spec that does not compile, or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `DIVERSITY_BLOCKED` |
+| `3` | Blocked: a hard gate is `fail` or `unknown`, a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, a biosafety refusal (#167), or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `DIVERSITY_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
 | `5` | Provider or runtime error — not produced today (planned #179) | — |
 
@@ -599,10 +689,10 @@ the command line.
 The code → exit mapping lives in one table in `apps/cli/src/index.ts`
 (`EXIT_BY_CODE`), and a command cannot invent an exit number. Only part of that
 table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
-`USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
-`BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE` and `UNREACHABLE`, exit `2` for
-`NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED`, `SPEC_BLOCKED` and
-`DIVERSITY_BLOCKED`.
+`USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_REPLAY_CASE`,
+`FRAGMENT_IN_USE` and `UNREACHABLE` exit `1`; `NOT_FOUND` exits `2`; and
+`BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `CONSTRAINT_BLOCKED`,
+`SPEC_BLOCKED` and `DIVERSITY_BLOCKED` exit `3`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
 `MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`, and
 `apps/cli/test/diversity-brief.test.ts` pins `DIVERSITY_BLOCKED` at exit `3` with
@@ -646,7 +736,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | Command | `--json` output | Document form / notes |
 |---|---|---|
 | `latent capture <text> --json` | `data: {id, status}` | — |
-| `latent develop <fragment-id> --json` | `data: {id, status, hypotheses, assumptions, questions, blocking, first_question, gates}`, `--bsl <1-4>` sets the team level | — |
+| `latent develop <fragment-id> --json` | `data: {id, status, vertical, hypotheses, assumptions, questions, blocking, first_question, gates}`, `--vertical <id>` picks a pack and `--bsl <1-4>` sets the team level | `--vertical` outside the registry is `UNKNOWN_VERTICAL` |
 | `latent followup add <idea-id> --due <iso> --note <text> --json` | `data: {id, idea_id, due_at, note, recorded_at}` | the same note for the same idea and due date is one row; a second call returns it. A bare `--due` date is UTC midnight |
 | `latent followup list [--now <iso>] --json` | `data: [{id, idea_id, due_at, note, recorded_at}]` | oldest due first; `--now` is the clock, so the boundary is exact |
 | `latent park <idea-id> --reason "…" --json` | `data: {id, status}` | a human decision; one `idea.parked` audit event with the reason |
@@ -654,7 +744,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent revive <idea-id> --json` | `data: {id, status}` | returns to the last `idea.parked` event's `from`; a non-parked idea refuses |
 | `latent report decisions --json` | `data: {total, parked, killed, briefed, decided_share}` | `decided_share = (parked+killed)/total` to three decimals; an empty store is `0`, not `NaN` |
 | `latent confirm <idea-id> --all [--refute] --json` | `data: {id, assumptions}` | a human decision; the audit event records it |
-| `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"` | a human decision; `decided_by` is `human` |
+| `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"`, `--approval-id <id>` | a human decision; `decided_by` is `human` for a human principal, and a `waive` without both `--reason` and `--approval-id` is `APPROVAL_REQUIRED`, exit `3` (#166) |
 | `latent ask <idea-id> --json` | `data: {idea_id, ready, blocking, question, priors}`; `priors` is one `QuestionPrior` per vertical question (`id`, `variable`, `sample_count`, `source`, `options[].{value,label,prior,samples}`) | the prior is outcome-backed and global across ideas; an idea without a realised outcome is not evidence, and below five samples it stays uniform (`#28`) |
 | `latent answer <idea-id> <variable> <value> --json` | `data: {idea_id, variable, value, blocking, next_question}` | — |
 | `latent interview <idea-id> --json` | `data: {idea_id, remaining, complete}` after the loop, where `remaining` is the number of questions that can still be asked — `0` when `complete` is `true`, including an interview the loop finished in this run | the prompts and progress lines go to stderr so stdout is one document; an open interview without a TTY is `NEEDS_TTY`, exit `1`, empty stdout |
@@ -692,19 +782,22 @@ test pins (#280)* (this table and the pin set must match in both directions).
 
 ### Biosafety refusals
 
-`latent develop` re-runs the biosafety screen before reconstruction. A refused
-direction exits `1` (the shipped contract; the code is not renumbered) and names
-the refusal machine-readably. With `--json`, stderr carries the same envelope the
-API returns in its `422` body:
+`latent capture` and `latent develop` share one admission gate (#167): a refused
+direction never becomes a fragment and never reaches reconstruction. The refusal
+exits `3` and names itself machine-readably. With `--json`, stderr carries the
+same envelope the API returns in its `422` body:
 
 ```console
-$ latent develop idea_01h... --json
-{"error":{"code":"BIOSAFETY_BLOCKED","message":"select agent or BSL-3/4 pathogen; a biosafety review is required","details":{"category":"select_agent","bsl":3}}}
+$ latent capture "Bacillus anthracis spore production" --json
+{"error":{"code":"BIOSAFETY_BLOCKED","message":"select agent or BSL-3/4 pathogen; a biosafety review is required","details":{"category":"select_agent","bsl":3,"reason":"select agent or BSL-3/4 pathogen; a biosafety review is required","policy_version":"2026.1"}}}
 ```
 
 Without `--json` the refusal is one line, `BIOSAFETY_BLOCKED: <category>`. In both
-forms the matched term and the fragment text stay off stderr, and the
-`biosafety.refused` event records only `category` and `bsl`.
+forms the matched term and the fragment text stay off stderr. `LATENT_BIOSAFETY=off`
+turns the screen off only for a human principal and writes one
+`biosafety.override` event (`principal_id`, `principal_kind`, `reason`,
+`policy_version`); a process whose principal kind is `agent` or `service` gets
+`HUMAN_REQUIRED`, exit `3`.
 
 ## Claim audit
 
@@ -714,19 +807,19 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:662` |
+| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:680` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:666` |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:671` |
-| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:669` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:682` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:675` |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:690` |
+| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:688` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:702` |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:684` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:685` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:694` |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:686` |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2201` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1032` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:704` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:705` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:714` |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:706` |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2274` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1035` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:116` |
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
@@ -800,7 +893,9 @@ that is not listed 404s.
 |---|---|---|
 | `/`, `/ui` | `index.html` | `text/html; charset=utf-8` |
 | `/assets/app.js` | `app.js` | `text/javascript; charset=utf-8` |
+| `/assets/boot.js` | `boot.js` | `text/javascript; charset=utf-8` |
 | `/assets/lib/render.js` | `lib/render.js` | `text/javascript; charset=utf-8` |
+| `/assets/lib/i18n.js` | `lib/i18n.js` | `text/javascript; charset=utf-8` |
 | `/assets/style.css` | `style.css` | `text/css; charset=utf-8` |
 | `/assets/favicon.svg` | `favicon.svg` | `image/svg+xml` |
 
@@ -810,6 +905,13 @@ audit read, and `briefStaleness()` for the warning on a compiled brief that a
 later decision made older than the record. The document is a parameter so
 `apps/server/test/render.test.ts` can pass a fake one; `lib/render.d.ts` types the
 import for `tsc` and is not served.
+
+`lib/i18n.js` holds the English and Chinese chrome dictionaries plus the four
+packs' Chinese overlays. It is keyed by pack id, question variable and exact
+English gate name, so a translated pack is looked up rather than stored twice.
+`boot.js` runs in the head and applies the persisted `latent.lang` and
+`latent.theme` before the stylesheet paints; `script-src 'self'` forbids an
+inline copy. Generated hypothesis and brief prose is deliberately not translated.
 
 The idea header and the brief tab render `readiness` from the idea view. Each
 blocker is a button to its `target`, so the console explains a refusal instead of

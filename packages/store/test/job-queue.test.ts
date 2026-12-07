@@ -102,7 +102,7 @@ test("a budget overrun fails the job and writes job.budget_exhausted", () => {
     // The notification is the event, and it is written in the same
     // transaction as the failure: a failed job nobody can see is the bug
     // this card exists to prevent.
-    const types = store.listEvents(`job:${job.id}`).map((event) => event.type);
+    const types = store.listEvents("local", `job:${job.id}`).map((event) => event.type);
     assert.ok(types.includes("job.budget_exhausted"), `events: ${types.join(",")}`);
 
     // Spending after the failure is refused for the reason that matters: the

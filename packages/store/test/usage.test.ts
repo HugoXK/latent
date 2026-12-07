@@ -86,7 +86,7 @@ test("a version 2 database migrates to 5 with the usage table and its outcome", 
   const path = join(dir, "v2.sqlite");
   try {
     const v2 = new Store(path);
-    v2.putFragment(fragment);
+    v2.putFragment(fragment, "local");
     v2.close();
 
     // Rewind to the shape a v2 build left behind: the usage table does not
@@ -101,7 +101,7 @@ test("a version 2 database migrates to 5 with the usage table and its outcome", 
     const upgraded = new Store(path);
     try {
       assert.equal(upgraded.schemaVersion(), SCHEMA_VERSION);
-      assert.equal(upgraded.getFragment(fragment.id)?.content, fragment.content);
+      assert.equal(upgraded.getFragment(fragment.id, "local")?.content, fragment.content);
       upgraded.record({
         job_id: "job_a",
         model: "test-model",

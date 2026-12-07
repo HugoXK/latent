@@ -20,11 +20,11 @@ within 72 hours.
 
 | Class | Examples | Default handling |
 |---|---|---|
-| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; encryption at rest is `planned #168`, not implemented |
-| **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Stored in the local SQLite file; encryption at rest and runtime log redaction are `planned #168` / `#205` |
+| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; captured text is encrypted at rest under the store envelope (#168, ADR 0062) |
+| **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Claim rows are encrypted at rest under the same envelope (#168); runtime log redaction is `planned #205` |
 | **Internal** | Audit events, job metadata, timings, counters | Log redaction is `planned #205`; audit events expire on a 90-day window and `latent audit purge` deletes the events past it |
 | **Public** | Retrieved public sources, compiled briefs the user marks public | Retrieval is not wired into `apps/*` yet, so no source is fetched or snapshotted at runtime; briefs are stored in the local SQLite `briefs` table |
-| **Secret** | Model keys, tokens, session secrets | Never in git and never logged; encryption at rest is `planned #168` |
+| **Secret** | Model keys, tokens, session secrets | Never in git and never logged; the store KEK comes from the environment or a 0600 file and is stored in no table (#168) |
 
 ## Data flow
 
@@ -35,8 +35,8 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
-| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local, the server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1868`), and a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:237`) |
-| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:284` and `packages/adapters/src/index.ts:309`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
+| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback by default (`127.0.0.1`, `apps/server/src/index.ts:1653`); the image sets `LATENT_HOST=0.0.0.0` (`Dockerfile:19`), and `publicExposureProblem` then refuses to start without a token and `LATENT_ALLOWED_HOSTS` (`apps/server/src/index.ts:1865`), with a foreign `Host` answered `421` `HOST_NOT_ALLOWED` (`apps/server/src/index.ts:683`); a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:254`) |
+| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:467` and `packages/adapters/src/index.ts:491`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:200`) |
 | `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered (`status: "unsupported"`, `packages/core/src/verifier.ts:527`) |
@@ -50,7 +50,7 @@ above; the diagram is [architecture.md](architecture.md).
 | Fabricated citation | A plausible but unsupported source | Span-level citation verifier; existence check; demote to `unsupported` |
 | Numeric deception | A wrong unit or order of magnitude | Unit normalisation and sanity bounds |
 | Silent spend | Incubator or research jobs | Per-job budget, quota, hard stop, human approval for overage |
-| Gate bypass | A model waives a hard gate | Frozen gate engine; human-only waiver; audit event |
+| Gate bypass | A model waives a hard gate | Frozen gate engine; a non-human principal is refused, a waiver needs a reason and a human approval id, and every decision writes an audit event (#166) |
 | Cross-tenant leak | Shared hosted store | Row-level isolation; per-tenant keys; no shared caches of private content |
 | Secret leak | Logs, errors, telemetry | Redaction; no request bodies; no fragment content in logs by default |
 | Supply chain | A malicious dependency or model | Lockfile, dependency audit, pinned actions, SBOM |
@@ -65,12 +65,12 @@ with a `path:line`, otherwise it names the issue that will land it.
 
 | Class | Boundary / asset | Observable consequence | Control and status |
 | --- | --- | --- | --- |
-| **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:237`), except the signed job callback (`/v1/jobs/callback`, `apps/server/src/index.ts:1629`), which proves itself with an HMAC over the raw body and spends its nonce in `callback_nonces`; the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:2424`) |
-| **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:22` `isHard` |
-| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` (the field, `packages/core/src/gates.ts:46`; the `GateDecider` enum, `packages/core/src/types.ts:97`) and writes an audit event (`appendEvent("gate.decided"`, `packages/core/src/application.ts:867`). Suggestion and outcome decisions record the same `principal_kind`/`principal_id`, stated by the caller and unverified until `#166` — the **S** row covers the spoofing, and this row does not claim identity |
+| **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:230`), except the signed job callback (`/v1/jobs/callback`, `apps/server/src/index.ts:1551`), which proves itself with an HMAC over the raw body and spends its nonce in `callback_nonces`; the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:2718`). The store also scopes every row to one owner (#165), and the deployment principal is resolved from `LATENT_OWNER_ID` |
+| **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:47` `isHard`; the engine refuses a pass or waiver by a non-human principal (`needsHuman`, `packages/core/src/gates.ts:50`) |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role and the principal: `decided_by` keeps the schema's `rule`/`model`/`human` (`packages/core/src/types.ts:97`), the engine maps the principal kind to it (`deciderOf`, `packages/core/src/gates.ts:75`), and the `gate.decided` event records `principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and `reason` (`packages/core/src/application.ts:862`, ADR 0064) Suggestion and outcome decisions record the same `principal_kind`/`principal_id`, stated by the caller, and `#166` is what verifies identity. |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
-| **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` `isHard` |
+| **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented: the deployment principal's `kind` decides, never a request field (`needsHuman`, `packages/core/src/gates.ts:50`), and a waiver additionally needs a reason and a human `approval_id` (`APPROVAL_REQUIRED`, `packages/core/src/gates.ts:66`) |
 
 Suggestion decisions record the same `principal_kind`/`principal_id`. The API now
 authenticates the caller, but a suggestion route still reads those two fields
@@ -85,26 +85,26 @@ exist in this repository yet, whatever a README says.
 
 | T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
-| auth | **S** — Spoofing, and the cross-tenant abuse case | implemented for the local API: a bearer token resolves to a principal, the route's scope is enforced, failed attempts are rate-limited, and an unconfigured server refuses to start (`installAuth`, `apps/server/src/auth.ts:237`); the callback route is deliberately outside that gate and carries an HMAC instead (`verifyJobCallback`, `packages/adapters/src/index.ts`) |
-| encryption | **I** — Information disclosure | not implemented; `planned #168`. No encryption code exists under `packages/**` or `apps/**` |
-| promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`isHard`, `packages/core/src/gates.ts:22`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
-| frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`. A change needs an ADR and owner approval |
+| auth | **S** — Spoofing, and the cross-tenant abuse case | implemented for the local API: a bearer token resolves to a principal, the route's scope is enforced, failed attempts are rate-limited, and an unconfigured server refuses to start (`installAuth`, `apps/server/src/auth.ts:261`); the callback route is deliberately outside that gate and carries an HMAC instead (`verifyJobCallback`, `packages/adapters/src/index.ts`) |
+| encryption | **I** — Information disclosure | implemented for store payloads: AES-256-GCM under a per-database DEK wrapped by a KEK outside the database (`packages/store/src/crypto.ts`), `ENC_KEY_MISSING` without the key and `DECRYPT_FAILED` on tamper; ADR 0062 records the boundary. Model/provider keys are read from the environment and stored in no table |
+| promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`needsHuman`, `packages/core/src/gates.ts:50`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
+| frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`, and the gate-engine change here is ADR 0064. A change needs an ADR and owner approval |
 
 ## Deployment boundary
 
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
-| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1868`: the server binds `127.0.0.1` and serves one local store, and every `/v1` call needs the local token |
-| hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | authentication exists for the local caller (`#164`); tenant isolation and encryption are not implemented (`#165`, `#168`), and nothing in `apps/server` reads a tenant |
+| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1865`: the server binds `127.0.0.1` and serves one local store, and every `/v1` call needs the local token |
+| hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | partial: authentication exists for the local caller (`#164`), row-level owner scoping ships in #165, and payload columns are encrypted at rest (#168); the server resolves one deployment principal from `LATENT_OWNER_ID`, so per-caller tenancy is a later step |
 
 ## Abuse cases
 
 | Abuse case | Detection point | Refusal |
 | --- | --- | --- |
 | prompt injection through retrieved content | the retrieval path is not wired yet: `packages/retrieval` is a library with no consumer under `apps/*`, so no retrieved text reaches a prompt today; the adapter JSON-encodes any text it is given and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
-| cross-tenant read | there is no tenant column, so there is nothing to scope today | the loopback bind and the bearer token are the boundaries; caller identity landed in `#164` and isolation is `planned #165` |
+| cross-tenant read | `owner_id` columns and owner arguments now exist (#165), and every `/v1` call needs a bearer token (#164); the server still resolves one deployment principal from `LATENT_OWNER_ID`, so one process acts as one owner | every store read, list, search and delete takes an owner and refuses a missing one; per-caller tenancy is the remaining boundary |
 | fake citation | span-level citation verifier (`assessSpan`, `packages/core/src/verifier.ts:200`) | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
-| dual-use science direction | biosafety classifier on the shared reconstruction path: `checkBiosafety(` `packages/core/src/biosafety.ts:258`, called from `packages/core/src/develop.ts:55` | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `1`), with a content-free `biosafety.refused` event |
+| dual-use science direction | one admission gate in front of every science entry point: `assertAdmission(` `packages/core/src/biosafety.ts:340`, called by capture, ideas, brief, constraint answers and the reconstruction path | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `3`), details `{category, bsl, reason, policy_version}` and no matched text; a content-free `biosafety.refused` event on the reconstruction path |
 | callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`Authorization`, `packages/adapters/src/http-runtime.ts:222`; `idempotencyHeader`, `packages/adapters/src/http-runtime.ts:269`) | there is no inbound callback route yet: a signed callback with a nonce and key rotation is `planned #183`, so a replayed callback has no endpoint to reach |
 
 ## Controls
@@ -117,18 +117,25 @@ optional and must not be required to use the product.
 
 ### Encryption at rest
 
-**Not implemented.** `grep -rniE 'encrypt|aes|keychain' packages apps --include='*.ts'`
-returns no runtime code; only the replay-fixture redaction below touches private
-data. Fragments and their derived rows sit unencrypted in the local SQLite file,
-protected by filesystem permissions alone; provider keys are read from the
-environment at start-up and are written to no table.
+**Implemented for store payloads** (#168, ADR 0062). A random 32-byte DEK
+encrypts `fragments.data`, `ideas.data`, `claims.data`, `events.data` and the
+`idea_versions` body with AES-256-GCM, one nonce per row; the DEK is wrapped by a
+KEK read from `LATENT_STORE_KEK` (base64) or a `0600` `LATENT_STORE_KEK_FILE`.
+A database that contains ciphertext refuses to open without the key
+(`ENC_KEY_MISSING`); a tampered row throws `DECRYPT_FAILED`; `rotateKey()`
+rewraps the DEK and bumps `key_version` without rewriting rows.
 
-- Encryption of sensitive fields and blobs: `planned #168`.
-- Master key in the OS keychain, or a `0600` file with an explicit warning:
-  `planned #168`.
-- Provider keys encrypted separately from content: `planned #168`.
+- The key is never stored in the database or the repository; losing it loses the
+  data, so back it up separately.
+- A plaintext row written before this change stays in the file until it is
+  rewritten. The scan that proves new rows are sealed is
+  `packages/store/test/encryption.test.ts`.
+- `brief_versions`, `spec_versions`, `snapshots` and the structured columns
+  remain plaintext by decision, not omission.
+- Provider keys are read from the environment at start-up and are written to no
+  table; encrypting them separately from content is still `planned #168`.
 
-A hosted deployment must not ship before this lands.
+A hosted deployment must not ship before caller identity (#164) lands.
 
 ### Redaction
 
@@ -186,22 +193,31 @@ today.
 
 ### Biosafety
 
-The biosafety and dual-use classifier runs on the shared reconstruction path,
-before `reconstruct()`, for every vertical. There is no per-pack opt-in or
-opt-out: a pack cannot switch the screen off, and a model cannot override it. The
-screen reads the fragment text and any string constraint values; a match for a
-select agent, toxin, pathogen enhancement or deliberate harm is refused, not
-softened, with a typed `BiosafetyError` whose code is `BIOSAFETY_BLOCKED`.
+The biosafety and dual-use classifier is an **admission policy** (#167), not one
+check on one path. `assertAdmission` runs in front of every route and command
+that accepts scientific text: `POST /v1/fragments`, `POST /v1/ideas`,
+`POST /v1/ideas/:id/brief`, `POST /v1/ideas/:id/constraints/answer`, and
+`latent capture`; the reconstruction path keeps its own screen for a fragment
+seeded outside the API. There is no per-pack switch: a vertical cannot opt out,
+and no request body can disable the classifier.
 
-- **CLI**: the command exits `1` and prints the refusal reason.
-- **API**: `422` with `BIOSAFETY_BLOCKED` and `details: {category, bsl}`
-  (see [api.md](api.md)).
-- **Audit**: a content-free `biosafety.refused` event records `{category, bsl}`.
-  The matched term and the fragment text are never written to the event.
-- **Human review, not a waiver**: a refusal stops the reconstruction; a person can
-  change the direction, but no path turns the screen off. BSL-aware gates remain a
-  vertical rule — for iGEM, a team without BSL-2 clearance cannot be routed to a
-  BSL-2 host.
+- **CLI**: exit `3`, one readable line naming the category; no matched term.
+- **API**: `422` with `BIOSAFETY_BLOCKED` and
+  `details: {category, bsl, reason, policy_version}` (see [api.md](api.md)).
+- **Policy version**: every verdict carries `policy_version` (`2026.1` today). A
+  change to the term lists bumps it, so an old refusal cannot silently pass as a
+  new decision.
+- **Override**: `LATENT_BIOSAFETY=off` is a local-mode opt-out for a **human**
+  principal only. It writes one `biosafety.override` event with the principal id,
+  kind, reason and policy version; an `agent` or `service` principal that carries
+  the variable gets `403 HUMAN_REQUIRED` and no write.
+- **Audit**: the reconstruction path writes a content-free `biosafety.refused`
+  event (`{category, bsl}`); the matched term and the fragment text are never in
+  an event or a response.
+- **Human review, not a waiver**: a refusal stops the work; a person can change
+  the direction, and the override is that person's recorded decision. BSL-aware
+  gates remain a vertical rule — for iGEM, a team without BSL-2 clearance cannot
+  be routed to a BSL-2 host.
 
 See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
 

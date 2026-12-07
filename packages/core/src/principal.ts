@@ -50,8 +50,13 @@ export interface Principal {
   readonly id: string;
   readonly kind: PrincipalKind;
   readonly ownerId: string;
-  readonly scopes: readonly Scope[];
-  readonly createdAt: string;
+  /**
+   * The scopes a bearer token grants. Absent on a deployment principal resolved
+   * from the environment (`resolvePrincipal`), which is not a token row.
+   */
+  readonly scopes?: readonly Scope[];
+  /** When the token principal's row was created; absent on a deployment principal. */
+  readonly createdAt?: string;
 }
 
 export type PrincipalErrorCode =
@@ -193,4 +198,53 @@ export function assertStrongToken(token: string): void {
         `(got ${String(token.length)} characters, ${String(Math.floor(bits))} bits)`,
     );
   }
+}
+
+
+/** The one principal a local install has until a token names another. */
+export const LOCAL_PRINCIPAL: Principal = Object.freeze({
+  id: "local",
+  kind: "human",
+  ownerId: "local",
+});
+
+export class PrincipalConfigError extends Error {
+  readonly code = "INVALID_PRINCIPAL";
+  constructor(message: string) {
+    super(message);
+    this.name = "PrincipalConfigError";
+  }
+}
+
+/**
+ * Read the deployment's principal from its environment.
+ *
+ * `LATENT_OWNER_ID` names the tenant; `LATENT_PRINCIPAL_ID` names the caller;
+ * `LATENT_PRINCIPAL_KIND` says what it is. A configuration that would silently
+ * promote an agent to a human is refused rather than defaulted: an unknown kind
+ * is an error, and a named caller without a kind is refused instead of being
+ * treated as the local human. `human` from a token-bearing deployment is
+ * `#164`'s decision, not this function's.
+ */
+export function resolvePrincipal(env: NodeJS.ProcessEnv): Principal {
+  const ownerId = (env["LATENT_OWNER_ID"] ?? "").trim();
+  const id = (env["LATENT_PRINCIPAL_ID"] ?? "").trim();
+  const rawKind = (env["LATENT_PRINCIPAL_KIND"] ?? "").trim().toLowerCase();
+  if (rawKind !== "" && !(PRINCIPAL_KINDS as readonly string[]).includes(rawKind)) {
+    throw new PrincipalConfigError(
+      `LATENT_PRINCIPAL_KIND must be one of ${PRINCIPAL_KINDS.join(", ")}, not ${JSON.stringify(rawKind)}`,
+    );
+  }
+  if (rawKind === "" && id !== "") {
+    throw new PrincipalConfigError(
+      "LATENT_PRINCIPAL_KIND is required when LATENT_PRINCIPAL_ID names a caller; " +
+        "refusing to default a named caller to human",
+    );
+  }
+  const owner = ownerId === "" ? LOCAL_PRINCIPAL.ownerId : ownerId;
+  return Object.freeze({
+    id: id === "" ? owner : id,
+    kind: (rawKind === "" ? LOCAL_PRINCIPAL.kind : rawKind) as PrincipalKind,
+    ownerId: owner,
+  });
 }

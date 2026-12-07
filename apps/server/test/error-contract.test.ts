@@ -150,16 +150,12 @@ test("the refusal table names the status each code really answers", async () => 
       url: "/v1/ideas/idea_missing/gates/gate_missing/decide",
       payload: { status: "maybe" },
     });
-    const captured = await server.inject({
+    // #167: the capture route itself is an admission point, so the refusal is
+    // observed there; the contract this test checks is the status/code pair.
+    const biosafety = await server.inject({
       method: "POST",
       url: "/v1/fragments",
       payload: { content: "engineer Bacillus anthracis to increase transmissibility" },
-    });
-    const fragment = captured.json() as { id: string };
-    const biosafety = await server.inject({
-      method: "POST",
-      url: "/v1/ideas",
-      payload: { fragment_id: fragment.id, vertical: "igem" },
     });
 
     const observed: [number, string][] = [

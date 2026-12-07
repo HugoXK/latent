@@ -77,14 +77,14 @@ function audit(
   subject: string,
 ): Array<{ at: string; type: string; data: unknown }> {
   return store
-    .listEvents(subject)
+    .listEvents("local", subject)
     .filter((event) => event.type === "job.scheduled")
     .map((event) => ({ at: event.at, type: event.type, data: event.data }));
 }
 
 test("startIncubation schedules one job-scoped run and records exactly one event", async () => {
   const store = new Store();
-  store.putIdea(idea);
+  store.putIdea(idea, "local");
   const runtime = fakeRuntime();
   const app = createApplication({
     store,
@@ -131,7 +131,7 @@ test("startIncubation schedules one job-scoped run and records exactly one event
 
 test("a refused schedule writes no job.scheduled event and rejects with the runtime error", async () => {
   const store = new Store();
-  store.putIdea(idea);
+  store.putIdea(idea, "local");
   const runtime = fakeRuntime("unused", new Error("RUNTIME_UNAVAILABLE"));
   const app = createApplication({
     store,
@@ -152,7 +152,7 @@ test("a refused schedule writes no job.scheduled event and rejects with the runt
 
 test("a missing runtime fails closed instead of queueing locally", async () => {
   const store = new Store();
-  store.putIdea(idea);
+  store.putIdea(idea, "local");
   const app = createApplication({
     store,
     reconstructor,

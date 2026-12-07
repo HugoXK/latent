@@ -6,7 +6,11 @@ import {
   decideGate,
   gatesPromote,
 } from "../src/index.js";
-import type { Gate } from "../src/index.js";
+import type { Gate, Principal } from "../src/index.js";
+
+const MODEL: Principal = { id: "model_1", kind: "agent", ownerId: "local" };
+const HUMAN: Principal = { id: "human_1", kind: "human", ownerId: "local" };
+const APPROVAL = "evt_approval0001";
 
 function gate(overrides: Partial<Gate> = {}): Gate {
   return {
@@ -22,29 +26,43 @@ function gate(overrides: Partial<Gate> = {}): Gate {
   };
 }
 
+function decision(principal: Principal, approvalId: string | null = null) {
+  return { principal, approval_id: approvalId };
+}
+
 test("a model cannot pass a hard gate", () => {
   assert.throws(
-    () => decideGate(gate(), "pass", "model"),
+    () => decideGate(gate(), "pass", decision(MODEL)),
     (e: unknown) => e instanceof GateError && e.code === "HUMAN_REQUIRED",
   );
 });
 
 test("a human can pass a hard gate", () => {
-  const next = decideGate(gate(), "pass", "human", "pilot data");
+  const next = decideGate(gate(), "pass", decision(HUMAN), "pilot data");
   assert.equal(next.status, "pass");
   assert.equal(next.decided_by, "human");
 });
 
-test("a waiver needs a human and a reason", () => {
+test("a waiver needs a human, a reason and an approval record", () => {
   assert.throws(
-    () => decideGate(gate({ hard: false }), "waived", "model", "x"),
+    () => decideGate(gate({ hard: false }), "waived", decision(MODEL), "x"),
     (e: unknown) => e instanceof GateError && e.code === "HUMAN_REQUIRED",
   );
   assert.throws(
-    () => decideGate(gate({ hard: false }), "waived", "human", null),
-    (e: unknown) => e instanceof GateError && e.code === "REASON_REQUIRED",
+    () => decideGate(gate({ hard: false }), "waived", decision(HUMAN), null),
+    (e: unknown) => e instanceof GateError && e.code === "APPROVAL_REQUIRED",
   );
-  const next = decideGate(gate({ hard: false }), "waived", "human", "accepted risk");
+  assert.throws(
+    () =>
+      decideGate(gate({ hard: false }), "waived", decision(HUMAN, APPROVAL), null),
+    (e: unknown) => e instanceof GateError && e.code === "APPROVAL_REQUIRED",
+  );
+  const next = decideGate(
+    gate({ hard: false }),
+    "waived",
+    decision(HUMAN, APPROVAL),
+    "accepted risk",
+  );
   assert.equal(next.status, "waived");
 });
 

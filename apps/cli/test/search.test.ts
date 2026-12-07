@@ -149,7 +149,7 @@ function fill(count: number, arsenicIndex: number): void {
             ? "a paper strip detects arsenic in drinking water"
             : `an unrelated note about lab notebooks number ${i}`,
         privacy: "private",
-      });
+      }, "local");
     }
   } finally {
     store.close();

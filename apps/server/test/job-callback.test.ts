@@ -83,7 +83,9 @@ test("a signed callback finishes the job exactly once", async () => {
     });
     assert.equal(replay.statusCode, 409, replay.body);
     assert.equal(store.getJob(job.id)?.status, "done");
-    const completed = store.listEvents(`job:${job.id}`).filter((e) => e.type === "job.completed");
+    const completed = store
+      .listEvents("local", `job:${job.id}`)
+      .filter((e) => e.type === "job.completed");
     assert.equal(completed.length, 1);
   } finally {
     await app.close();

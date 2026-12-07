@@ -102,13 +102,14 @@ function memoryStore(): ApplicationStore & {
     getConstraintState: (id) => constraints.get(id) ?? null,
     listOutcomes: () => [],
     putEdge: (edge: MemoryEdge) => void edge,
-    appendEvent(type, subject, _data, at) {
+    appendEvent(type, subject, _ownerId, _data, at) {
       events.push(`${type}:${subject}`);
       stamps.push({ type, subject, at });
       return `evt_${events.length}`;
     },
-    listFragments: (limit = 200) => [...fragments.values()].slice(0, limit),
-    listIdeas: (status?: IdeaStatus) =>
+    listFragments: (_ownerId: string, limit = 200) =>
+      [...fragments.values()].slice(0, limit),
+    listIdeas: (_ownerId: string, status?: IdeaStatus) =>
       [...ideas.values()].filter((i) => (status ? i.status === status : true)),
     counts(): ApplicationCounts {
       return {
@@ -182,7 +183,7 @@ test("capture records the kind it is given instead of a constant (#190)", () => 
   assert.equal(fragment.kind, "image");
   assert.equal(fragment.media, media);
   assert.equal(fragment.language, "en");
-  assert.equal(store.getFragment(fragment.id)?.kind, "image");
+  assert.equal(store.getFragment(fragment.id, "local")?.kind, "image");
 });
 
 test("capture refuses an unknown kind instead of downgrading it (#190)", () => {
@@ -229,10 +230,10 @@ test("develop persists the idea, its claims, gates and constraint state", async 
   const fragment = app.capture("a soil biosensor for arsenic");
   const result = await app.develop(fragment.id);
   assert.equal(result.idea.status, "developed");
-  assert.equal(store.getIdea(result.idea.id)?.id, result.idea.id);
-  assert.equal(store.listClaims(result.idea.id).length, result.claims.length);
-  assert.equal(store.listGates(result.idea.id).length, result.gates.length);
-  assert.ok(store.getConstraintState(result.idea.id));
+  assert.equal(store.getIdea(result.idea.id, "local")?.id, result.idea.id);
+  assert.equal(store.listClaims(result.idea.id, "local").length, result.claims.length);
+  assert.equal(store.listGates(result.idea.id, "local").length, result.gates.length);
+  assert.ok(store.getConstraintState(result.idea.id, "local"));
 });
 
 test("a missing fragment is a not-found error at the service boundary", async () => {
@@ -314,17 +315,24 @@ test("decideGates with --all decides every gate and forwards the reason", async 
   const { app } = service();
   const fragment = app.capture("a soil biosensor for arsenic");
   const { idea } = await app.develop(fragment.id);
-  const decided = app.decideGates(idea.id, "waive", { reason: "out of scope" });
+  const decided = app.decideGates(idea.id, "waive", {
+    reason: "out of scope",
+    approval_id: "evt_approval0001",
+  });
   assert.ok(decided.length > 0);
   assert.ok(decided.every((g) => g.status === "waived"));
   assert.ok(decided.every((g) => g.reason === "out of scope"));
 });
 
-test("decideGates --all waive without a reason is refused, as one gate is", async () => {
+test("decideGates --all waive without evidence is refused, as one gate is", async () => {
   const { app } = service();
   const fragment = app.capture("a soil biosensor for arsenic");
   const { idea } = await app.develop(fragment.id);
-  assert.throws(() => app.decideGates(idea.id, "waive"), /needs a reason/);
+  assert.throws(() => app.decideGates(idea.id, "waive"), /needs a non-empty reason/);
+  assert.throws(
+    () => app.decideGates(idea.id, "waive", { reason: "out of scope" }),
+    /needs a non-empty reason/,
+  );
 });
 
 test("the brief cannot compile while a blocking question is open", async () => {
@@ -395,8 +403,8 @@ test("listFragments caps at the limit and listIdeas filters by status", async ()
 test("listIdeas puts the most recently updated idea first", async () => {
   const { store, app } = service();
   const { idea } = await app.develop(app.capture("arsenic in soil").id);
-  store.putIdea({ ...idea, id: "idea_old", updated_at: "2026-01-01T00:00:00.000Z" });
-  store.putIdea({ ...idea, id: "idea_new", updated_at: "2026-02-01T00:00:00.000Z" });
+  store.putIdea({ ...idea, id: "idea_old", updated_at: "2026-01-01T00:00:00.000Z" }, "local");
+  store.putIdea({ ...idea, id: "idea_new", updated_at: "2026-02-01T00:00:00.000Z" }, "local");
   const ids = app.listIdeas().map((i) => i.id);
   assert.ok(ids.indexOf("idea_new") < ids.indexOf("idea_old"));
 });
@@ -406,14 +414,14 @@ test("compileBrief verifies the evidence, whether or not the caller asks", async
   const { idea } = await app.develop(app.capture("arsenic in soil").id);
   app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
   app.decideGates(idea.id, "pass");
-  const recorded = store.listClaims(idea.id);
+  const recorded = store.listClaims(idea.id, "local");
   const brief = await app.compileBrief(idea.id);
   assert.equal(brief.idea_id, idea.id);
   assert.equal(
     store.events.some((e) => e === `claims.verified:${idea.id}`),
     true,
   );
-  const verified = store.listClaims(idea.id);
+  const verified = store.listClaims(idea.id, "local");
   assert.equal(verified.length, recorded.length);
   for (const claim of verified) {
     assert.ok(
@@ -425,7 +433,7 @@ test("compileBrief verifies the evidence, whether or not the caller asks", async
   }
   const again = await app.compileBrief(idea.id);
   assert.deepEqual(
-    store.listClaims(idea.id).map((c) => c.status),
+    store.listClaims(idea.id, "local").map((c) => c.status),
     verified.map((c) => c.status),
   );
   assert.equal(again.idea_id, idea.id);
@@ -439,7 +447,7 @@ test("undoBrief refuses --to the current version with a named code", async () =>
   await app.compileBrief(idea.id);
   await app.compileBrief(idea.id);
   assert.deepEqual(
-    store.getBriefVersions(idea.id).map((entry) => entry.version),
+    store.getBriefVersions(idea.id, "local").map((entry) => entry.version),
     [1, 2],
   );
 
@@ -462,7 +470,7 @@ test("undoBrief refuses --to the current version with a named code", async () =>
   const undone = app.undoBrief(idea.id, 1);
   assert.deepEqual(undone, { from: 2, to: 1, version: 3 });
   assert.deepEqual(
-    store.getBriefVersions(idea.id).map((entry) => entry.version),
+    store.getBriefVersions(idea.id, "local").map((entry) => entry.version),
     [1, 2, 3],
   );
 });
@@ -494,7 +502,7 @@ test("compileBrief refuses a fabricated span instead of trusting the ledger stat
     verified_at: at,
     verifier: "made-up-v1",
   };
-  store.putClaims(idea.id, [fabricated]);
+  store.putClaims(idea.id, [fabricated], "local");
   await assert.rejects(
     () => app.compileBrief(idea.id),
     (error: unknown) =>
@@ -505,7 +513,7 @@ test("compileBrief refuses a fabricated span instead of trusting the ledger stat
           issue.includes(fabricated.id),
       ),
   );
-  assert.equal(store.listClaims(idea.id)[0]?.status, "unsupported");
+  assert.equal(store.listClaims(idea.id, "local")[0]?.status, "unsupported");
   assert.equal(app.getBriefView(idea.id), null);
 });
 
@@ -570,7 +578,7 @@ test("compileBrief refuses a contradicted claim", async () => {
     verifier: "contradiction-v1",
     verified_at: at,
   };
-  store.putClaims(idea.id, [target]);
+  store.putClaims(idea.id, [target], "local");
   await assert.rejects(
     () => app.compileBrief(idea.id),
     (error: unknown) =>

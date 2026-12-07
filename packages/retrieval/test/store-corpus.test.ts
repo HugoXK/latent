@@ -32,12 +32,19 @@ function fakeStore(count: number): {
   const calls: number[] = [];
   return {
     source: {
-      listFragments(limit = STORE_CORPUS_LIMIT) {
+      listFragments(ownerId: string, limit = STORE_CORPUS_LIMIT) {
+        assert.equal(ownerId, "local");
         calls.push(limit);
         return fragments.slice(0, limit);
       },
-      listIdeas: () => [],
-      listClaims: () => [],
+      listIdeas: (ownerId: string) => {
+        assert.equal(ownerId, "local");
+        return [];
+      },
+      listClaims: (_ideaId: string, ownerId: string) => {
+        assert.equal(ownerId, "local");
+        return [];
+      },
     },
     asked: () => calls,
   };
@@ -45,7 +52,7 @@ function fakeStore(count: number): {
 
 test("a store of exactly the cap is complete and reads no extra row", () => {
   const { source, asked } = fakeStore(STORE_CORPUS_LIMIT);
-  const { documents, truncated } = documentsFromStore(source);
+  const { documents, truncated } = documentsFromStore(source, "local");
   assert.equal(documents.length, STORE_CORPUS_LIMIT);
   assert.equal(truncated, false);
   assert.deepEqual(asked(), [STORE_CORPUS_LIMIT + 1]);
@@ -53,7 +60,7 @@ test("a store of exactly the cap is complete and reads no extra row", () => {
 
 test("a store one past the cap reports truncated and drops the oldest", () => {
   const { source } = fakeStore(STORE_CORPUS_LIMIT + 1);
-  const { documents, truncated } = documentsFromStore(source);
+  const { documents, truncated } = documentsFromStore(source, "local");
   assert.equal(truncated, true);
   assert.equal(documents.length, STORE_CORPUS_LIMIT);
   const ids = new Set(documents.map((d) => d.id));
@@ -69,17 +76,17 @@ test("a store one past the cap reports truncated and drops the oldest", () => {
 
 test("buildStoreIndex carries the flag with the index", async () => {
   const { source } = fakeStore(STORE_CORPUS_LIMIT + 1);
-  const built = await buildStoreIndex(source);
+  const built = await buildStoreIndex(source, "local");
   assert.notEqual(built.index, null);
   assert.equal(built.truncated, true);
 
-  const complete = await buildStoreIndex(fakeStore(3).source);
+  const complete = await buildStoreIndex(fakeStore(3).source, "local");
   assert.notEqual(complete.index, null);
   assert.equal(complete.truncated, false);
 });
 
 test("an empty store builds no index and is not truncated", async () => {
-  const built = await buildStoreIndex(fakeStore(0).source);
+  const built = await buildStoreIndex(fakeStore(0).source, "local");
   assert.equal(built.index, null);
   assert.equal(built.truncated, false);
 });

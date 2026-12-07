@@ -62,7 +62,7 @@ test("near-copy variants answer 422 and store no idea (#195)", async () => {
     assert.ok(body.error.details.score < body.error.details.floor);
     assert.equal(body.error.details.floor, 0.25);
     // Nothing was written, so a retry with better variants is safe.
-    assert.equal(store.listIdeas().length, 0);
+    assert.equal(store.listIdeas("local").length, 0);
   } finally {
     await app.close();
     store.close();
@@ -109,7 +109,7 @@ test("compiling the brief of a row stored before the gate answers 422 (#444 F2)"
   const store = new Store(":memory:");
   const app = buildServer({ auth: "off", store, reconstructor: nearCopies });
   try {
-    store.putIdea(legacyIdea);
+    store.putIdea(legacyIdea, "local");
     const res = await app.inject({
       method: "POST",
       url: `/v1/ideas/${legacyIdea.id}/brief`,
@@ -128,7 +128,7 @@ test("compiling the brief of a row stored before the gate answers 422 (#444 F2)"
     });
     assert.equal(readBack.statusCode, 200);
     assert.equal((readBack.json() as { idea: { status: string } }).idea.status, "viable");
-    assert.deepEqual(store.getIdea(legacyIdea.id)?.hypotheses, legacyIdea.hypotheses);
+    assert.deepEqual(store.getIdea(legacyIdea.id, "local")?.hypotheses, legacyIdea.hypotheses);
   } finally {
     await app.close();
     store.close();

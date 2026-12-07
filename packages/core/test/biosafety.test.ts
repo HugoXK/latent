@@ -71,6 +71,7 @@ test("a custom classifier can test the BSL mismatch path", () => {
         bsl: 3,
         reason: "test",
         matched: [],
+        policy_version: "2026.1",
       };
     },
   };

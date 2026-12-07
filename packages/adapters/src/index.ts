@@ -27,18 +27,229 @@ export * from "./transcribe.js";
  * (capture → develop → gate → brief) can be tested and demonstrated without a
  * provider. A real model adapter replaces it behind the same port.
  */
+/**
+ * The generic assumptions a pack must answer before its template can be
+ * trusted. They are deliberately domain-shaped: an iGEM fragment should not
+ * inherit a grant reviewer's budget worry, and a startup fragment should not be
+ * asked about a BSL cabinet. The reconstructor knows the pack id, so the
+ * offline path stays honest across the registry instead of replaying iGEM.
+ */
+interface TemplateReading {
+  conservative: string;
+  ambitious: string;
+  crossDomain: string;
+  assumptions: Array<{ statement: string; risk: "low" | "medium" | "high" }>;
+  claim: string;
+  questions: Array<{
+    question: string;
+    expected_information_gain: number;
+    variable: string;
+  }>;
+}
+
+function templateReading(
+  verticalId: string,
+  text: string,
+  answers: Record<string, unknown>,
+): TemplateReading {
+  const metric = answers["success.metric"];
+  const metricText =
+    typeof metric === "string" ? ` The success metric is ${metric}.` : "";
+
+  if (verticalId === "research") {
+    const dataKnown = typeof answers["data.available"] === "string";
+    const priorKnown =
+      typeof answers["prior.studies"] === "number" &&
+      answers["prior.studies"] > 0;
+    return {
+      conservative: `Conservative reading: ${text} — replicate the closest prior study in a new sample and report whether the effect holds.${metricText}`,
+      ambitious: `Ambitious reading: ${text} — test a mechanism-level explanation with a sharper manipulation and a pre-registered analysis.`,
+      crossDomain: `Cross-domain reading: ${text} — borrow an identification strategy from causal inference and apply it to this observation.`,
+      assumptions: [
+        {
+          statement:
+            "The observation can be operationalised as a measurable outcome with a comparison group.",
+          risk: "high",
+        },
+        {
+          statement:
+            "A dataset or cohort exists that can answer the question within the stated time.",
+          risk: dataKnown ? "medium" : "high",
+        },
+        {
+          statement:
+            "The closest prior studies support the gap rather than already closing it.",
+          risk: priorKnown ? "medium" : "high",
+        },
+      ],
+      claim: "The outcome, comparison group and data path are not yet confirmed.",
+      questions: [
+        {
+          question: "What is the one measurable outcome that could falsify the claim?",
+          expected_information_gain: 0.72,
+          variable: "outcome.metric",
+        },
+        {
+          question: "Does an existing dataset or cohort already contain the needed units?",
+          expected_information_gain: 0.61,
+          variable: "data.available",
+        },
+        {
+          question: "Which field and subfield is this question in?",
+          expected_information_gain: 0.55,
+          variable: "field",
+        },
+      ],
+    };
+  }
+
+  if (verticalId === "startup") {
+    const paying = answers["willingness.pay"];
+    const runway = answers["runway.weeks"];
+    return {
+      conservative: `Conservative reading: ${text} — sell the same job to the same buyer with a narrower wedge and prove willingness to pay.${metricText}`,
+      ambitious: `Ambitious reading: ${text} — change the buyer and the channel so the product owns a workflow rather than a feature.`,
+      crossDomain: `Cross-domain reading: ${text} — borrow a distribution or pricing model from an adjacent market and test it with the same customer.`,
+      assumptions: [
+        {
+          statement: "A specific buyer already pays for a worse workaround.",
+          risk: typeof paying === "string" ? "medium" : "high",
+        },
+        {
+          statement: "The wedge can reach a paying pilot inside the runway.",
+          risk:
+            typeof runway === "number" && runway >= 12 ? "medium" : "high",
+        },
+        {
+          statement: "Unit economics survive the first acquisition channel.",
+          risk: "high",
+        },
+      ],
+      claim: "The buyer, the pain and the willingness to pay are not yet confirmed.",
+      questions: [
+        {
+          question: "Who is the buyer, and what do they spend on the workaround today?",
+          expected_information_gain: 0.72,
+          variable: "customer",
+        },
+        {
+          question: "What price would the first pilot pay, and what does it cost to serve?",
+          expected_information_gain: 0.64,
+          variable: "unit.price",
+        },
+        {
+          question: "How many weeks of runway remain to reach a paying pilot?",
+          expected_information_gain: 0.55,
+          variable: "runway.weeks",
+        },
+      ],
+    };
+  }
+
+  if (verticalId === "grant") {
+    const deadline = answers["call.deadline"];
+    const budget = answers["budget.total"];
+    return {
+      conservative: `Conservative reading: ${text} — frame the aim as a feasible extension of the team's published work for this scheme.${metricText}`,
+      ambitious: `Ambitious reading: ${text} — propose a new aim the funder's call explicitly prioritises, with a partner covering the gap.`,
+      crossDomain: `Cross-domain reading: ${text} — reframe the impact for the funder's evaluation criteria and borrow the budget shape of a funded neighbouring proposal.`,
+      assumptions: [
+        {
+          statement: "The call's aims and eligibility still match the project at submission.",
+          risk: typeof deadline === "string" ? "medium" : "high",
+        },
+        {
+          statement: "The team and partners can deliver the workplan inside the budget.",
+          risk: typeof budget === "number" ? "medium" : "high",
+        },
+        {
+          statement: "The prior evidence is strong enough for reviewers to call the aim credible.",
+          risk: "high",
+        },
+      ],
+      claim: "The call fit, the aim and the budget are not yet confirmed.",
+      questions: [
+        {
+          question: "Which funder and scheme is this aim being written for?",
+          expected_information_gain: 0.72,
+          variable: "funder",
+        },
+        {
+          question: "What is the one aim the reviewers must remember after reading?",
+          expected_information_gain: 0.61,
+          variable: "aim",
+        },
+        {
+          question: "What total budget does the scheme allow, and what is already justified?",
+          expected_information_gain: 0.55,
+          variable: "budget.total",
+        },
+      ],
+    };
+  }
+
+  const bsl = answers["lab.bsl"];
+  const bslKnown = bsl === 1 || bsl === 2;
+  const weeks = answers["time.summer_weeks"];
+  const dbtlRisk = typeof weeks === "number" && weeks >= 6 ? "medium" : "high";
+  return {
+    conservative: `Conservative reading: ${text} — keep the mechanism and choose the cheapest readout that has been characterised before.${metricText}`,
+    ambitious: `Ambitious reading: ${text} — change the host and the readout so the novelty lives in the interface, not the mechanism.`,
+    crossDomain: `Cross-domain reading: ${text} — borrow a measurement approach from another field and adapt it to this host.`,
+    assumptions: [
+      {
+        statement: "The readout can be made quantitative with a dose response.",
+        risk: "high",
+      },
+      {
+        statement:
+          "The host and lab operations are within the team's BSL clearance.",
+        risk: bslKnown ? "low" : "high",
+      },
+      {
+        statement: "One DBTL loop can close within the season.",
+        risk: dbtlRisk,
+      },
+    ],
+    claim: "The readout, host and sample matrix are not yet confirmed.",
+    questions: [
+      {
+        question: "What is the one measurable number that decides success?",
+        expected_information_gain: 0.72,
+        variable: "success.metric",
+      },
+      {
+        question:
+          "Does the team have the host, the equipment and the BSL level this needs?",
+        expected_information_gain: 0.61,
+        variable: "lab.bsl",
+      },
+      {
+        question:
+          "Who has the problem today, and what do they pay for the workaround?",
+        expected_information_gain: 0.55,
+        variable: "problem.who",
+      },
+    ],
+  };
+}
+
 export class TemplateReconstructor implements Reconstructor {
   async reconstruct(input: ReconstructInput): Promise<ReconstructOutput> {
     const text = input.fragment.content.trim();
     const short = text.length > 80 ? `${text.slice(0, 77)}...` : text;
-
-    const bsl = input.constraints?.variables["lab.bsl"]?.value;
-    const bslKnown = bsl === 1 || bsl === 2;
-    const weeks = input.constraints?.variables["time.summer_weeks"]?.value;
-    const dbtlRisk = typeof weeks === "number" && weeks >= 6 ? "medium" : "high";
-    const metric = input.constraints?.variables["success.metric"]?.value;
-    const metricText =
-      typeof metric === "string" ? ` The success metric is ${metric}.` : "";
+    const answers = Object.fromEntries(
+      Object.entries(input.constraints?.variables ?? {}).map(([key, value]) => [
+        key,
+        value.value,
+      ]),
+    );
+    const reading = templateReading(input.verticalId, text, answers);
+    const igemBsl = answers["lab.bsl"];
+    const conservativeConfidence =
+      input.verticalId === "igem" && (igemBsl === 1 || igemBsl === 2)
+        ? 0.48
+        : 0.42;
 
     return {
       title: short.length > 0 ? short : "(untitled fragment)",
@@ -46,62 +257,33 @@ export class TemplateReconstructor implements Reconstructor {
       hypotheses: [
         {
           variant: "conservative",
-          statement: `Conservative reading: ${text} — keep the mechanism and choose the cheapest readout that has been characterised before.${metricText}`,
-          confidence: bslKnown ? 0.48 : 0.42,
+          statement: reading.conservative,
+          confidence: conservativeConfidence,
           confidence_basis: "C",
         },
         {
           variant: "ambitious",
-          statement: `Ambitious reading: ${text} — change the host and the readout so the novelty lives in the interface, not the mechanism.`,
+          statement: reading.ambitious,
           confidence: 0.28,
           confidence_basis: "C",
         },
         {
           variant: "cross_domain",
-          statement: `Cross-domain reading: ${text} — borrow a measurement approach from another field and adapt it to this host.`,
+          statement: reading.crossDomain,
           confidence: 0.22,
           confidence_basis: "C",
         },
       ],
-      assumptions: [
-        {
-          statement: "The readout can be made quantitative with a dose response.",
-          risk: "high",
-        },
-        {
-          statement: "The host and lab operations are within the team's BSL clearance.",
-          risk: bslKnown ? "low" : "high",
-        },
-        {
-          statement: "One DBTL loop can close within the season.",
-          risk: dbtlRisk,
-        },
-      ],
+      assumptions: reading.assumptions,
       claims: [
         {
-          text: "The readout, host and sample matrix are not yet confirmed.",
+          text: reading.claim,
           status: "unknown",
           confidence: 0.2,
           confidence_basis: "C",
         },
       ],
-      open_questions: [
-        {
-          question: "What is the one measurable number that decides success?",
-          expected_information_gain: 0.72,
-          variable: "success.metric",
-        },
-        {
-          question: "Does the team have the host, the equipment and the BSL level this needs?",
-          expected_information_gain: 0.61,
-          variable: "lab.bsl",
-        },
-        {
-          question: "Who has the problem today, and what do they pay for the workaround?",
-          expected_information_gain: 0.55,
-          variable: "problem.who",
-        },
-      ],
+      open_questions: reading.questions,
     };
   }
 }

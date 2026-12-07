@@ -65,8 +65,8 @@ function tempDb(): { dir: string; path: string } {
 
 test("a second write with the same outcome id is refused and leaves the first row byte-identical", () => {
   const store = new Store();
-  store.putIdea(ideaV1);
-  store.putOutcome(outcome);
+  store.putIdea(ideaV1, "local");
+  store.putOutcome(outcome, "local");
 
   assert.throws(
     () =>
@@ -74,14 +74,14 @@ test("a second write with the same outcome id is refused and leaves the first ro
         ...outcome,
         decision: "abandoned",
         decided_at: "2026-02-02T00:00:00Z",
-      }),
+      }, "local"),
     (error: unknown) => {
       assert.equal((error as { code?: string }).code, "STORE_OUTCOME_DUPLICATE");
       return true;
     },
   );
 
-  const rows = store.readOutcomes(outcome.idea_id);
+  const rows = store.readOutcomes(outcome.idea_id, "local");
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0], outcome, "the stored outcome is not rewritten");
   store.close();
@@ -89,8 +89,8 @@ test("a second write with the same outcome id is refused and leaves the first ro
 
 test("a correction is a new row that supersedes the old one, and both stay readable in decided_at order", () => {
   const store = new Store();
-  store.putIdea(ideaV1);
-  store.putOutcome(outcome);
+  store.putIdea(ideaV1, "local");
+  store.putOutcome(outcome, "local");
   const correction: Outcome = {
     ...outcome,
     id: "out_test0002",
@@ -98,9 +98,9 @@ test("a correction is a new row that supersedes the old one, and both stay reada
     decided_at: "2026-03-01T00:00:00Z",
     supersedes: outcome.id,
   };
-  store.putOutcome(correction);
+  store.putOutcome(correction, "local");
 
-  const rows = store.readOutcomes(outcome.idea_id);
+  const rows = store.readOutcomes(outcome.idea_id, "local");
   assert.deepEqual(
     rows.map((row) => row.id),
     [outcome.id, correction.id],
@@ -108,16 +108,16 @@ test("a correction is a new row that supersedes the old one, and both stay reada
   );
   assert.deepEqual(rows[0], outcome, "the superseded row is untouched");
   assert.equal(rows[1]?.supersedes, outcome.id);
-  assert.deepEqual(store.getOutcome(outcome.id), outcome);
-  assert.deepEqual(store.getOutcome(correction.id), correction);
+  assert.deepEqual(store.getOutcome(outcome.id, "local"), outcome);
+  assert.deepEqual(store.getOutcome(correction.id, "local"), correction);
   store.close();
 });
 
 test("listOutcomes reads every idea in (idea_id, decided_at) order, not insert order", () => {
   const store = new Store();
   const second: Idea = { ...ideaV1, id: "idea_other0002" };
-  store.putIdea(ideaV1);
-  store.putIdea(second);
+  store.putIdea(ideaV1, "local");
+  store.putIdea(second, "local");
 
   // Insertion order is deliberately the reverse of the documented order: a
   // query that forgot the ORDER BY would still look plausible on one idea.
@@ -138,16 +138,16 @@ test("listOutcomes reads every idea in (idea_id, decided_at) order, not insert o
     idea_id: second.id,
     decided_at: "2026-03-01T00:00:00Z",
   };
-  store.putOutcome(late);
-  store.putOutcome(early);
-  store.putOutcome(middle);
+  store.putOutcome(late, "local");
+  store.putOutcome(early, "local");
+  store.putOutcome(middle, "local");
 
   assert.deepEqual(
-    store.listOutcomes().map((row) => row.id),
+    store.listOutcomes("local").map((row) => row.id),
     [middle.id, late.id, early.id],
   );
   assert.throws(
-    () => store.putOutcome({ ...early, decision: "abandoned" }),
+    () => store.putOutcome({ ...early, decision: "abandoned" }, "local"),
     (error: unknown) => {
       assert.equal((error as { code?: string }).code, "STORE_OUTCOME_DUPLICATE");
       return true;
@@ -158,16 +158,16 @@ test("listOutcomes reads every idea in (idea_id, decided_at) order, not insert o
 
 test("putIdea keeps every version: v1 stays readable after v2, and a version cannot be rewritten", () => {
   const store = new Store();
-  store.putIdea(ideaV1);
-  store.putIdea(ideaV2);
+  store.putIdea(ideaV1, "local");
+  store.putIdea(ideaV2, "local");
 
-  assert.deepEqual(store.getIdeaVersion(ideaV1.id, 1), ideaV1);
-  assert.deepEqual(store.getIdeaVersion(ideaV1.id, 2), ideaV2);
-  assert.deepEqual(store.getIdea(ideaV1.id), ideaV2, "head is still v2");
+  assert.deepEqual(store.getIdeaVersion(ideaV1.id, 1, "local"), ideaV1);
+  assert.deepEqual(store.getIdeaVersion(ideaV1.id, 2, "local"), ideaV2);
+  assert.deepEqual(store.getIdea(ideaV1.id, "local"), ideaV2, "head is still v2");
 
   const rewrite: Idea = { ...ideaV1, title: "rewritten from the future" };
   assert.throws(
-    () => store.putIdea(rewrite),
+    () => store.putIdea(rewrite, "local"),
     (error: unknown) => {
       assert.equal(
         (error as { code?: string }).code,
@@ -177,11 +177,11 @@ test("putIdea keeps every version: v1 stays readable after v2, and a version can
     },
   );
   assert.deepEqual(
-    store.getIdeaVersion(ideaV1.id, 1),
+    store.getIdeaVersion(ideaV1.id, 1, "local"),
     ideaV1,
     "the refused rewrite did not touch v1",
   );
-  assert.equal(store.getIdeaVersion(ideaV1.id, 9), null);
+  assert.equal(store.getIdeaVersion(ideaV1.id, 9, "local"), null);
   store.close();
 });
 
@@ -190,16 +190,16 @@ test("a version the store never recorded cannot rewind the head", () => {
   // row per idea, the head version it still had. v1 and v2 were never recorded,
   // so `putIdea(v2)` has no version row to compare against.
   const store = new Store();
-  store.putIdea(ideaV3);
-  assert.equal(store.getIdea(ideaV3.id)?.version, 3);
+  store.putIdea(ideaV3, "local");
+  assert.equal(store.getIdea(ideaV3.id, "local")?.version, 3);
   assert.deepEqual(
-    store.listIdeaVersions(ideaV3.id).map((version) => version.version),
+    store.listIdeaVersions(ideaV3.id, "local").map((version) => version.version),
     [3],
     "only the backfilled head was recorded",
   );
 
   assert.throws(
-    () => store.putIdea(ideaV2),
+    () => store.putIdea(ideaV2, "local"),
     (error: unknown) => {
       assert.equal(
         (error as { code?: string }).code,
@@ -209,10 +209,10 @@ test("a version the store never recorded cannot rewind the head", () => {
     },
     "a replay of v2 against a v3 head is refused instead of silently rewinding",
   );
-  assert.equal(store.getIdea(ideaV3.id)?.version, 3, "the head did not rewind");
-  assert.deepEqual(store.getIdea(ideaV3.id), ideaV3);
+  assert.equal(store.getIdea(ideaV3.id, "local")?.version, 3, "the head did not rewind");
+  assert.deepEqual(store.getIdea(ideaV3.id, "local"), ideaV3);
   assert.deepEqual(
-    store.listIdeaVersions(ideaV3.id).map((version) => version.version),
+    store.listIdeaVersions(ideaV3.id, "local").map((version) => version.version),
     [3],
     "no v2 row was inserted",
   );
@@ -221,32 +221,32 @@ test("a version the store never recorded cannot rewind the head", () => {
 
 test("the head may be rewritten at its own version, history stays byte-identical", () => {
   const store = new Store();
-  store.putIdea(ideaV1);
+  store.putIdea(ideaV1, "local");
 
   // The brief compiler attaches `brief_ref` to the version it just transitioned
   // to, without bumping it (application.ts:608-611). That write is allowed and
   // replaces the head row in place.
   const briefed: Idea = { ...ideaV1, brief_ref: "brief_out00001" };
-  store.putIdea(briefed);
-  assert.deepEqual(store.getIdea(ideaV1.id), briefed);
+  store.putIdea(briefed, "local");
+  assert.deepEqual(store.getIdea(ideaV1.id, "local"), briefed);
   assert.deepEqual(
-    store.getIdeaVersion(ideaV1.id, 1),
+    store.getIdeaVersion(ideaV1.id, 1, "local"),
     briefed,
     "the head version row was replaced in place",
   );
 
-  store.putIdea(ideaV2);
-  store.putIdea(ideaV3);
+  store.putIdea(ideaV2, "local");
+  store.putIdea(ideaV3, "local");
   assert.deepEqual(
-    store.getIdeaVersion(ideaV1.id, 1),
+    store.getIdeaVersion(ideaV1.id, 1, "local"),
     briefed,
     "v1 keeps the bytes it had when it stopped being the head",
   );
-  assert.deepEqual(store.getIdeaVersion(ideaV1.id, 2), ideaV2);
-  assert.deepEqual(store.getIdea(ideaV1.id), ideaV3);
+  assert.deepEqual(store.getIdeaVersion(ideaV1.id, 2, "local"), ideaV2);
+  assert.deepEqual(store.getIdea(ideaV1.id, "local"), ideaV3);
 
   assert.throws(
-    () => store.putIdea({ ...ideaV2, title: "rewritten after v3" }),
+    () => store.putIdea({ ...ideaV2, title: "rewritten after v3" }, "local"),
     (error: unknown) => {
       assert.equal(
         (error as { code?: string }).code,
@@ -255,7 +255,7 @@ test("the head may be rewritten at its own version, history stays byte-identical
       return true;
     },
   );
-  assert.deepEqual(store.getIdeaVersion(ideaV1.id, 2), ideaV2);
+  assert.deepEqual(store.getIdeaVersion(ideaV1.id, 2, "local"), ideaV2);
   store.close();
 });
 
@@ -267,9 +267,9 @@ test("reopening a v7 database rolls forward, backfills one version row per idea,
     // A database as the previous code shipped it: version 7, two idea rows, no
     // idea_versions table and no outcome table. The migration must keep them.
     const seeded = new Store(path);
-    seeded.putIdea(ideaV1);
-    seeded.putIdea({ ...ideaV2, id: "idea_out00002" });
-    ideasBefore = seeded.listIdeas().length;
+    seeded.putIdea(ideaV1, "local");
+    seeded.putIdea({ ...ideaV2, id: "idea_out00002" }, "local");
+    ideasBefore = seeded.listIdeas("local").length;
     seeded.close();
 
     const raw = new DatabaseSync(path);
@@ -285,17 +285,17 @@ test("reopening a v7 database rolls forward, backfills one version row per idea,
       migrated.schemaVersion() > before,
       `schema version moved forward past ${before}`,
     );
-    for (const idea of migrated.listIdeas()) {
+    for (const idea of migrated.listIdeas("local")) {
       assert.deepEqual(
-        migrated.getIdeaVersion(idea.id, idea.version),
+        migrated.getIdeaVersion(idea.id, idea.version, "local"),
         idea,
         "the backfilled version is the row that was already there",
       );
     }
-    const versions = migrated.listIdeaVersions(ideaV1.id);
+    const versions = migrated.listIdeaVersions(ideaV1.id, "local");
     assert.equal(versions.length, 1, "exactly one version row per legacy idea");
     assert.equal(versions[0]?.version, 1, "the legacy row's own version number");
-    assert.equal(migrated.listIdeaVersions(ideaV1.id).length, 1);
+    assert.equal(migrated.listIdeaVersions(ideaV1.id, "local").length, 1);
     const migratedVersion = migrated.schemaVersion();
     migrated.close();
 
@@ -305,8 +305,8 @@ test("reopening a v7 database rolls forward, backfills one version row per idea,
       migratedVersion,
       "a second open does not re-run the migration",
     );
-    assert.equal(reopened.listIdeaVersions(ideaV1.id).length, 1, "no duplicate backfill");
-    assert.equal(reopened.listIdeas().length, ideasBefore, "no idea was dropped");
+    assert.equal(reopened.listIdeaVersions(ideaV1.id, "local").length, 1, "no duplicate backfill");
+    assert.equal(reopened.listIdeas("local").length, ideasBefore, "no idea was dropped");
     reopened.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -318,13 +318,13 @@ test("two store instances racing the same outcome id leave exactly one row and n
   try {
     const first = new Store(path);
     const second = new Store(path);
-    first.putIdea(ideaV1);
+    first.putIdea(ideaV1, "local");
 
     let failures = 0;
     let duplicates = 0;
     const attempts = [first, second].map((store) => () => {
       try {
-        store.putOutcome(outcome);
+        store.putOutcome(outcome, "local");
       } catch (error) {
         const code = (error as { code?: string }).code;
         if (code === "STORE_OUTCOME_DUPLICATE") duplicates += 1;
@@ -335,7 +335,7 @@ test("two store instances racing the same outcome id leave exactly one row and n
 
     assert.equal(failures, 0, "no SQLITE_BUSY or other unclassified error");
     assert.equal(duplicates, 1, "exactly one writer lost the race");
-    assert.equal(first.readOutcomes(outcome.idea_id).length, 1);
+    assert.equal(first.readOutcomes(outcome.idea_id, "local").length, 1);
     first.close();
     second.close();
   } finally {
@@ -345,13 +345,13 @@ test("two store instances racing the same outcome id leave exactly one row and n
 
 test("an invalid outcome is refused before it reaches the table", () => {
   const store = new Store();
-  store.putIdea(ideaV1);
+  store.putIdea(ideaV1, "local");
   const { decided_at: _dropped, ...missingDecidedAt } = outcome;
   assert.throws(
-    () => store.putOutcome(missingDecidedAt as Outcome),
+    () => store.putOutcome(missingDecidedAt as Outcome, "local"),
     /decided_at|required/i,
   );
-  assert.equal(store.readOutcomes(outcome.idea_id).length, 0);
+  assert.equal(store.readOutcomes(outcome.idea_id, "local").length, 0);
   store.close();
 });
 
@@ -359,8 +359,8 @@ test("the raw table holds one row per outcome and no update path rewrites data",
   const { dir, path } = tempDb();
   try {
     const store = new Store(path);
-    store.putIdea(ideaV1);
-    store.putOutcome(outcome);
+    store.putIdea(ideaV1, "local");
+    store.putOutcome(outcome, "local");
     store.close();
 
     const raw = new DatabaseSync(path);

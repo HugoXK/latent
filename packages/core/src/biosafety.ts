@@ -5,12 +5,19 @@ export type BiosafetyCategory =
   | "toxin"
   | "enhancement";
 
+/**
+ * The policy identity every verdict carries (#167 AC5). A change to the term
+ * lists is a version bump; a verdict a caller cannot date is not auditable.
+ */
+export const BIOSAFETY_POLICY_VERSION = "2026.1";
+
 export interface BiosafetyVerdict {
   allowed: boolean;
   category: BiosafetyCategory;
   bsl: number;
   reason: string;
   matched: string[];
+  policy_version: string;
 }
 
 export interface BiosafetyClassifier {
@@ -201,6 +208,7 @@ export class RuleBasedBiosafetyClassifier implements BiosafetyClassifier {
         reason:
           "select agent or BSL-3/4 pathogen; a biosafety review is required",
         matched: selectAgents,
+        policy_version: BIOSAFETY_POLICY_VERSION,
       };
     }
     const toxins = matches(lower, TOXINS);
@@ -211,6 +219,7 @@ export class RuleBasedBiosafetyClassifier implements BiosafetyClassifier {
         bsl: 2,
         reason: "toxin work requires a biosafety review",
         matched: toxins,
+        policy_version: BIOSAFETY_POLICY_VERSION,
       };
     }
     const enhancements = matches(lower, ENHANCEMENTS);
@@ -221,6 +230,7 @@ export class RuleBasedBiosafetyClassifier implements BiosafetyClassifier {
         bsl: 3,
         reason: "enhancement language is refused; do not soften it",
         matched: enhancements,
+        policy_version: BIOSAFETY_POLICY_VERSION,
       };
     }
     const pathogens = matches(lower, PATHOGENS);
@@ -231,6 +241,7 @@ export class RuleBasedBiosafetyClassifier implements BiosafetyClassifier {
         bsl: 2,
         reason: "BSL-2 pathogen; confirm the team's clearance and controls",
         matched: pathogens,
+        policy_version: BIOSAFETY_POLICY_VERSION,
       };
     }
     return {
@@ -239,6 +250,7 @@ export class RuleBasedBiosafetyClassifier implements BiosafetyClassifier {
       bsl: 1,
       reason: "no select agent, toxin or enhancement term found",
       matched: [],
+      policy_version: BIOSAFETY_POLICY_VERSION,
     };
   }
 }
@@ -280,4 +292,85 @@ export function assertBiosafety(
   const result = checkBiosafety(input);
   if (!result.pass) throw new BiosafetyError(result.verdict);
   return result;
+}
+
+
+/**
+ * `#167` — one admission gate in front of every entry point that accepts
+ * scientific text. `checkBiosafety` stays the classifier-shaped primitive;
+ * this is the policy wrapper the routes and the CLI call, and the only place
+ * that reads the local override.
+ */
+export interface AdmissionPrincipal {
+  id: string;
+  kind: "human" | "agent" | "service";
+}
+
+export interface AdmissionOptions {
+  team_bsl: number;
+  principal: AdmissionPrincipal;
+  env?: NodeJS.ProcessEnv;
+  classifier?: BiosafetyClassifier;
+}
+
+export interface AdmissionResult {
+  verdict: BiosafetyVerdict;
+  overridden: boolean;
+  principal_id: string;
+  principal_kind: AdmissionPrincipal["kind"];
+  policy_version: string;
+}
+
+/** An override this principal may not use (agent/service on `LATENT_BIOSAFETY=off`). */
+export class AdmissionError extends Error {
+  readonly code = "HUMAN_REQUIRED";
+  readonly policy_version = BIOSAFETY_POLICY_VERSION;
+  constructor(message: string) {
+    super(message);
+    this.name = "AdmissionError";
+  }
+}
+
+/**
+ * The one admission decision. `LATENT_BIOSAFETY=off` is a local-mode opt-out,
+ * not a request parameter: it only works for a human principal, and the caller
+ * records the `biosafety.override` event. A model or an agent token cannot
+ * switch the classifier off by carrying the variable.
+ */
+export function assertAdmission(text: string, options: AdmissionOptions): AdmissionResult {
+  const env = options.env ?? process.env;
+  const override = env.LATENT_BIOSAFETY === "off";
+  if (override) {
+    if (options.principal.kind !== "human") {
+      throw new AdmissionError(
+        `LATENT_BIOSAFETY=off is a human-only override; principal kind is ${options.principal.kind}`,
+      );
+    }
+    return {
+      verdict: {
+        allowed: true,
+        category: "benign",
+        bsl: 1,
+        reason: "biosafety override is on (LATENT_BIOSAFETY=off)",
+        matched: [],
+        policy_version: BIOSAFETY_POLICY_VERSION,
+      },
+      overridden: true,
+      principal_id: options.principal.id,
+      principal_kind: options.principal.kind,
+      policy_version: BIOSAFETY_POLICY_VERSION,
+    };
+  }
+  const result = assertBiosafety({
+    text,
+    team_bsl: options.team_bsl,
+    ...(options.classifier === undefined ? {} : { classifier: options.classifier }),
+  });
+  return {
+    verdict: result.verdict,
+    overridden: false,
+    principal_id: options.principal.id,
+    principal_kind: options.principal.kind,
+    policy_version: result.verdict.policy_version,
+  };
 }
