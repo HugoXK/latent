@@ -3,7 +3,7 @@
 - Status: proposed
 - Date: 2026-12-07
 - Decision owner: Latent Product
-- Context issue: console-v1 session (no tracker issue yet)
+- Context issue: #509
 
 ## Context
 
