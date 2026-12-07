@@ -2,6 +2,7 @@
   "files": [
     "docs/security.md",
     "docs/decisions/0046-verifier-ensemble.md",
-    "docs/decisions/0081-claim-source-attach.md"
+    "docs/decisions/0081-claim-source-attach.md",
+    "docs/api.md"
   ]
 }
