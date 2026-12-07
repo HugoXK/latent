@@ -230,6 +230,51 @@ POST /v1/ideas
 }
 ```
 
+### Read an idea and its readiness
+
+```http
+GET /v1/ideas/{id}
+```
+
+The response carries the idea, `claims`, `gates`, the compiled `brief` (or
+`null`), the recorded constraint state, the `blocking` variables, the
+`next_question`, and a read-only `readiness` projection:
+
+```json
+{
+  "readiness": {
+    "ready": false,
+    "blockers": [
+      {
+        "code": "BLOCKING_CONSTRAINT",
+        "message": "What BSL level can the team work at?",
+        "target": "margin",
+        "ref": "lab.bsl"
+      },
+      {
+        "code": "BLOCKING_GATE",
+        "message": "measurable readout is unknown",
+        "target": "gates",
+        "ref": "gat_01h..."
+      }
+    ],
+    "blocking_questions": [
+      { "variable": "lab.bsl", "prompt": "What BSL level can the team work at?" }
+    ]
+  }
+}
+```
+
+`readiness` names the reasons `POST /v1/ideas/{id}/brief` would refuse, using the
+same predicates as the compiler: blocking constraints, high-risk unconfirmed
+assumptions, ledger issues, unsupported or contradicted claims, hard gates that
+are `fail`/`unknown`, and a collapsed set of readings. `target` is a presentation
+hint (`margin`, `ledger`, `gates`, `exposures`), never a decision.
+
+It projects the recorded rows; it is not the verdict. Compiling re-verifies the
+claims, and that refusal is the authority. Nothing in this read writes, changes a
+state or decides a gate.
+
 ### Read the constraints
 
 ```http
@@ -325,6 +370,9 @@ A hard gate cannot be decided by a model. The `decided_by` field is `human` for 
 gate that changes scope, spend or safety.
 
 ### Compile a brief
+
+The idea view's `readiness.blockers` names the same refusals before the call. It
+is a projection of the recorded rows, not a passed check.
 
 ```http
 POST /v1/ideas/{id}/brief
@@ -712,6 +760,14 @@ that is not listed 404s.
 | `/assets/favicon.svg` | `favicon.svg` | `image/svg+xml` |
 
 `lib/render.js` exports `createRenderers(doc)`, which returns `el`, `clear`,
-`safeUrl`, `num`, `renderLedger` and `renderBrief`. The document is a parameter so
+`safeUrl`, `num`, `renderLedger` and `renderBrief`; `createAuditCache()` for the
+audit read, and `briefStaleness()` for the warning on a compiled brief that a
+later decision made older than the record. The document is a parameter so
 `apps/server/test/render.test.ts` can pass a fake one; `lib/render.d.ts` types the
 import for `tsc` and is not served.
+
+The idea header and the brief tab render `readiness` from the idea view. Each
+blocker is a button to its `target`, so the console explains a refusal instead of
+waiting for the `409`. The bar widths are keyed on `data-fill`, not a `style`
+attribute: the page is served under `style-src 'self'`, which blocks inline
+styles.

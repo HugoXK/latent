@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 // The console's renderers are plain ESM so this test can call them with a fake
 // document. No jsdom, no bundler: the page imports the same module.
-import { createAuditCache, createRenderers } from "../public/lib/render.js";
+import { briefStaleness, createAuditCache, createRenderers } from "../public/lib/render.js";
 
 /* -------------------------------------------------------------- fake document */
 
@@ -455,4 +455,44 @@ test("A2: an invalidated audit cache re-reads the trail instead of serving the c
   const other = await cache.read("idea_2", load);
   assert.equal(fetches, 3);
   assert.equal(other.idea_id, "idea_2");
+});
+
+test("a brief is stale after a version, gate decision or verification", () => {
+  const brief = {
+    idea_id: "idea_1",
+    idea_version: 7,
+    compiled_at: "2026-12-07T00:00:00.000Z",
+  };
+
+  assert.equal(briefStaleness({ idea: { version: 7 }, brief }), null);
+  assert.equal(briefStaleness({ idea: { version: 8 }, brief })?.kind, "version");
+
+  assert.equal(
+    briefStaleness({
+      idea: { version: 7 },
+      brief,
+      gates: [{ decided_at: "2026-12-07T00:00:01.000Z" }],
+    })?.kind,
+    "gate",
+  );
+  assert.equal(
+    briefStaleness({
+      idea: { version: 7 },
+      brief,
+      claims: [{ verified_at: "2026-12-07T00:00:01.000Z" }],
+    })?.kind,
+    "claim",
+  );
+
+  // A decision made before the compile is part of what it recorded.
+  assert.equal(
+    briefStaleness({
+      idea: { version: 7 },
+      brief,
+      gates: [{ decided_at: "2026-12-06T23:59:59.000Z" }],
+      claims: [{ verified_at: "2026-12-06T23:59:59.000Z" }],
+    }),
+    null,
+  );
+  assert.equal(briefStaleness({ idea: { version: 7 }, brief: null }), null);
 });
