@@ -10,15 +10,15 @@
 `review-gate` is the approval check, and today it cannot say what it did. Every
 `file:line` below was read at `0e209fc` (main, 2026-12-04).
 
-1. `publish_check()` (`.github/scripts/review_gate.py:340-377`) returns early at
-   `:348-356` when a completed `review-gate` check on the same head already carries
+1. `publish_check` (`.github/scripts/review_gate.py:740-784`) returns early at
+   `:752-764` when a completed `review-gate` check on the same head already carries
    the same conclusion and summary, and prints only
    `review-gate: <sha7> already <conclusion>` — no check id, no timestamp, no run
    link. A dispatch that succeeds and writes nothing, and a dispatch that found the
    work already done, produce the same line. On 2026-11-30 run `46327112478`
    completed green on `pr=213` without creating a check, and there was no way to
    tell that from a no-op.
-2. The `*/10` schedule (`review-gate.yml:19`) is throttled by GitHub when the repo is
+2. The `*/10` schedule (`.github/workflows/review-gate.yml:19`, `cron`) is throttled by GitHub when the repo is
    idle: `event=schedule` runs for `review-gate` show `2026-11-29T15:40:16Z` then
    `2026-11-29T22:17:00Z`, a 6h37m gap, and nothing in the workflow notices.
 3. Consequence observed once: a pull request whose head carried a green
