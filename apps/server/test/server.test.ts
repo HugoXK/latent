@@ -414,6 +414,19 @@ test("API: POST /promote is the only way to viable, and a blocking gate answers 
       assert.equal(res.statusCode, 200);
     }
 
+    // A non-string reason is a payload mistake, not an internal error: the core
+    // refuses it with the same code as a blank waiver reason (#158, Test F1).
+    const badReason = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "waiver", reason: 123 },
+    });
+    assert.equal(badReason.statusCode, 422, badReason.payload);
+    assert.equal(
+      (badReason.json() as { error: { code: string } }).error.code,
+      "REASON_REQUIRED",
+    );
+
     // A gate nobody decided is a blocking gate: the promotion is refused with
     // the rule's own code and names the gate, not a generic conflict.
     const blocked = await app.inject({

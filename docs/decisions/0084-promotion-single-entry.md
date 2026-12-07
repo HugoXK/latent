@@ -45,11 +45,13 @@ not proof of the evidence inside it (see Consequences).
    history recorded, so a caller that supplies an invented `gates` record still
    writes a `viable` row.
 2. `packages/core/src/state.ts` gains `promote(idea, gates, actor, options)`, the
-   only function that creates a promotion record from gates. It refuses a blocking gate with
-   `NOT_PROMOTABLE` naming the gate ids, an empty gate set with `NOT_PROMOTABLE`
-   (a `viable` row without gate ids is invalid by construction), a non-human
-   waiver actor with `HUMAN_REQUIRED`, and a blank waiver reason with
-   `REASON_REQUIRED`. On success it returns the idea at `version + 1` with the
+   only function that creates a promotion record from gates. It refuses a
+   blocking gate with `NOT_PROMOTABLE` naming the gate ids, an empty gate set
+   with `NOT_PROMOTABLE` (a `viable` row without gate ids is invalid by
+   construction), a non-human waiver actor with `HUMAN_REQUIRED`, and a blank or
+   non-string waiver reason with `REASON_REQUIRED` (the type is checked because
+   JSON and argv are untyped; a `TypeError` would surface as a 500 instead of
+   the rule refusal). On success it returns the idea at `version + 1` with the
    promotion record, and `gatesPromote` finally has its production caller.
 3. `transition(idea, "viable")` throws `PROMOTION_REQUIRED` before the `ALLOWED`
    lookup unless the caller passes `options.restore`, so the message names the

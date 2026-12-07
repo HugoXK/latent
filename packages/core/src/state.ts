@@ -79,6 +79,16 @@ export function promote(
   const at = options.now ?? new Date().toISOString();
   const reason = options.reason ?? null;
 
+  // `options.reason` comes from JSON or argv, so its *type* is a runtime fact.
+  // A non-string would reach `reason.trim()` below as a TypeError and the HTTP
+  // edge would answer 500; refuse it here as the same rule refusal a blank
+  // reason gets, so every caller (CLI, HTTP, embedder) sees one code.
+  if (reason !== null && typeof reason !== "string") {
+    throw new PromotionError(
+      "REASON_REQUIRED",
+      `A promotion reason must be a string when present, got ${typeof reason}.`,
+    );
+  }
   if (mode !== "gates" && mode !== "waiver") {
     throw new PromotionError(
       "INVALID_PROMOTION_MODE",

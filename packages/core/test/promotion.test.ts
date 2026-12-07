@@ -128,6 +128,22 @@ test("a waiver needs a reason, and a blank one is no reason", () => {
   }
 });
 
+test("a non-string waiver reason is a rule refusal, not a TypeError", () => {
+  for (const reason of [123, {}, ["x"], true]) {
+    assert.throws(
+      () =>
+        promote(idea(), [gate()], human, {
+          mode: "waiver",
+          reason: reason as unknown as string,
+          now: AT,
+        }),
+      (error: unknown) =>
+        error instanceof PromotionError && error.code === "REASON_REQUIRED",
+      `reason ${JSON.stringify(reason)} must be refused`,
+    );
+  }
+});
+
 test("promote records the gates, the actor and the mode; version moves by one", () => {
   const passed = [
     gate({ id: "gate_one" }),
