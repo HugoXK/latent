@@ -192,7 +192,9 @@ def main() -> None:
                     "the ADR file is not on the base branch and not in this pull request"
                 )
     if tier == "T3" and OWNER_APPROVAL_RE.search(body) is None:
-        errors.append("a T3 pull request needs an owner approval line")
+        errors.append(
+            "a T3 pull request needs an owner approval line written by the owner (docs/decisions/0070-review-gate-t3-seats.md)"
+        )
 
     if errors:
         print("pr-lint: FAIL")
