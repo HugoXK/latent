@@ -52,15 +52,15 @@ Only logins the base policy admits: `seatLogins` when declared, otherwise
 `requiredPass` plus `reviewers[]`. The checker unions those and refuses a policy
 that asks for more seats than it names logins. The author of the pull request and
 the author of the head commit are excluded twice over — by the policy read
-(`review_gate.py:366-379`; the policy is read by `load_policy` at `:79-86`) and by the checker's own `$l != $author` filter.
+(`.github/scripts/review_gate.py:562-573`, `head_author`) and by the checker's own `$l != $author` filter.
 
 ## Who consumes this key
 
 No gate or CI code consumes `t3Seats` or `seatLogins`, and that is by design: the
 policy file is configuration for the **team-level merge checker**, not for the CI
-gate. Inside this tree only tests read them — `.github/scripts/test_review_policy_seats.py:45`
-pins `t3Seats`, `:57` and `:103-107` pin `seatLogins` — while the gate itself reads
-`requiredPass` and nothing else from the policy (`.github/scripts/review_gate.py:89-94`);
+gate. Inside this tree only tests read them — `.github/scripts/test_review_policy_seats.py:45` pins `t3Seats`
+and `seatLogins` — while the gate itself reads
+`requiredPass` and nothing else from the policy (`.github/scripts/review_gate.py:116-118`);
 `reviewers` is read by `.github/scripts/test_review_policy_authors.py:124` and the seat
 test, not by the gate.
 
@@ -179,6 +179,6 @@ that change.
   refusal that names both numbers is `:105`.
 - Existing assertions for the floor and the single-login refusal:
   `/home/xuke/work/teams/bin/test-check-verdict-seats.sh:113-117` (case ii) and `:143-148` (case vii).
-- Author/seat separation in the gate: `.github/scripts/review_gate.py:366-379`; the policy is read from the base ref by `load_policy`, `:79-86`.
+- Author/seat separation in the gate: `.github/scripts/review_gate.py:562-573` (`head_author`); the policy is read from the base ref by `load_policy`, `:79-86`.
 - End-to-end with this policy: `T3 seats at fabd36d760ff: 1/1 [HugoXK-bot]`.
 - With the base policy: `FAIL T3: base policy asks 2 seats but names 1 login(s)`.
