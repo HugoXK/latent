@@ -172,8 +172,8 @@ rule), so owner approval beyond the ADR review is not required — the same anal
   pinned: a body line at the item's content column keeps the fence, and a fence at
   the margin is never ended by a list-shaped line inside it.
 - Exception: correcting this changes one existing assertion,
-  `test_close_record_fence_indent.py:74-79`
-  (`test_a_nested_item_bounds_the_fence_by_its_own_column`), which pinned `[]` —
+  `test_a_nested_item_bounds_the_fence_by_its_own_column` in
+  `.github/scripts/test_close_record_fence_indent.py:74-84`, which pinned `[]` —
   the parser's swallow, not GFM. `test-integrity.sh` fails any pull request that
   edits a base gate test, and that guard must not be relaxed in general. So the
   correction is registered in `.github/agent/test-corrections.txt`, and
