@@ -1,4 +1,4 @@
-# 0077 — Both PASS channels bind to the head through one prose parser
+# 0080 — Both PASS channels bind to the head through one prose parser
 
 - Status: accepted
 - Date: 2026-12-07
