@@ -2,6 +2,8 @@
    this declaration only exists so `tsc --noEmit` can type the node test that
    imports it. It is not served: STATIC_ROUTES lists assets one by one. */
 
+import type { Translate } from "./i18n.js";
+
 export interface Renderers {
   el(tag: string, attrs?: Record<string, unknown>, ...children: unknown[]): any;
   clear(node: any): any;
@@ -25,11 +27,14 @@ export interface AuditCache {
 
 export function createAuditCache(): AuditCache;
 
-export function briefStaleness(input: {
-  idea?: { version: number } | null;
-  brief?: { idea_version: number; compiled_at?: string | null } | null;
-  gates?: Array<{ decided_at?: string | null }>;
-  claims?: Array<{ verified_at?: string | null }>;
-}): { kind: string; detail: string } | null;
+export function briefStaleness(
+  input: {
+    idea?: { version: number } | null;
+    brief?: { idea_version: number; compiled_at?: string | null } | null;
+    gates?: Array<{ decided_at?: string | null }>;
+    claims?: Array<{ verified_at?: string | null }>;
+  },
+  translate?: Translate,
+): { kind: string; detail: string } | null;
 
-export function createRenderers(doc?: any): Renderers;
+export function createRenderers(doc?: any, translate?: Translate): Renderers;

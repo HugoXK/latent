@@ -346,6 +346,12 @@ read-only `/v1/ideas/{id}/plan` projection. The page sets
 keyboard-navigable, and stays usable at 375 px with `prefers-reduced-motion`
 respected. The selected frame is in the URL hash, so a refresh keeps it.
 
+The chrome is bilingual: the **中 / EN** control rewrites the interface copy and
+sets `<html lang>` to `zh-Hans` or `en`, while hypotheses, assumptions and brief
+prose stay in the fragment's own language. The theme control offers **system**,
+**light** and **dark**; both choices persist and `/assets/boot.js` applies them
+before first paint, so a reload does not flash the wrong palette.
+
 The API binds loopback by default. A public deployment sets `LATENT_HOST`,
 `LATENT_AUTH_TOKEN` and `LATENT_ALLOWED_HOSTS`; a non-loopback bind without both
 guards exits at startup. The console keeps the bearer token in the tab (or in

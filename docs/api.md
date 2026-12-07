@@ -859,7 +859,9 @@ that is not listed 404s.
 |---|---|---|
 | `/`, `/ui` | `index.html` | `text/html; charset=utf-8` |
 | `/assets/app.js` | `app.js` | `text/javascript; charset=utf-8` |
+| `/assets/boot.js` | `boot.js` | `text/javascript; charset=utf-8` |
 | `/assets/lib/render.js` | `lib/render.js` | `text/javascript; charset=utf-8` |
+| `/assets/lib/i18n.js` | `lib/i18n.js` | `text/javascript; charset=utf-8` |
 | `/assets/style.css` | `style.css` | `text/css; charset=utf-8` |
 | `/assets/favicon.svg` | `favicon.svg` | `image/svg+xml` |
 
@@ -869,6 +871,13 @@ audit read, and `briefStaleness()` for the warning on a compiled brief that a
 later decision made older than the record. The document is a parameter so
 `apps/server/test/render.test.ts` can pass a fake one; `lib/render.d.ts` types the
 import for `tsc` and is not served.
+
+`lib/i18n.js` holds the English and Chinese chrome dictionaries plus the four
+packs' Chinese overlays. It is keyed by pack id, question variable and exact
+English gate name, so a translated pack is looked up rather than stored twice.
+`boot.js` runs in the head and applies the persisted `latent.lang` and
+`latent.theme` before the stylesheet paints; `script-src 'self'` forbids an
+inline copy. Generated hypothesis and brief prose is deliberately not translated.
 
 The idea header and the brief tab render `readiness` from the idea view. Each
 blocker is a button to its `target`, so the console explains a refusal instead of

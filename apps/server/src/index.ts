@@ -118,8 +118,10 @@ const WEB_CSP =
   "style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'";
 const STATIC_ROUTES: Record<string, { file: string; type: string }> = {
   "index.html": { file: "index.html", type: "text/html; charset=utf-8" },
+  "assets/boot.js": { file: "boot.js", type: "text/javascript; charset=utf-8" },
   "assets/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
   "assets/lib/render.js": { file: "lib/render.js", type: "text/javascript; charset=utf-8" },
+  "assets/lib/i18n.js": { file: "lib/i18n.js", type: "text/javascript; charset=utf-8" },
   "assets/style.css": { file: "style.css", type: "text/css; charset=utf-8" },
   "assets/favicon.svg": { file: "favicon.svg", type: "image/svg+xml" },
 };
@@ -662,8 +664,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   app.get("/ui/", async (_req, reply) => serveStatic(reply, "index.html"));
   app.get("/ui/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
   app.get("/assets/app.js", async (_req, reply) => serveStatic(reply, "assets/app.js"));
+  app.get("/assets/boot.js", async (_req, reply) =>
+    serveStatic(reply, "assets/boot.js"),
+  );
   app.get("/assets/lib/render.js", async (_req, reply) =>
     serveStatic(reply, "assets/lib/render.js"),
+  );
+  app.get("/assets/lib/i18n.js", async (_req, reply) =>
+    serveStatic(reply, "assets/lib/i18n.js"),
   );
   app.get("/assets/style.css", async (_req, reply) =>
     serveStatic(reply, "assets/style.css"),

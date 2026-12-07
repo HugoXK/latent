@@ -275,6 +275,11 @@ idea 版本、gate 决定或 claim 复核变得过时，会显示警告。
 或脚本，键盘可完整操作，在 375 px 下依然可用，并尊重
 `prefers-reduced-motion`。当前选中的 frame 写在 URL hash 里，刷新不会丢。
 
+界面是双语的：**中 / EN** 控件会重写界面文案，并把 `<html lang>` 设为
+`zh-Hans` 或 `en`；假设、前提和简报正文仍保持碎片本身的语言。主题控件提供
+**跟随系统**、**浅色** 和 **深色**；两个选择都会持久化，`/assets/boot.js`
+在首次绘制前应用它们，刷新时不会先闪出错误的配色。
+
 API 默认只绑定回环地址。公开部署需要设置 `LATENT_HOST`、`LATENT_AUTH_TOKEN` 和
 `LATENT_ALLOWED_HOSTS`；非回环绑定缺少任一保护都会在启动时退出。控制台把 bearer
 token 保存在当前标签页（只有勾选 **Remember** 时才写入 `localStorage`），并在每个
