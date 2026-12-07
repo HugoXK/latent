@@ -1,0 +1,53 @@
+# One Latent instance behind Caddy, with TLS and a persistent SQLite volume.
+#
+#   1. cp .env.example .env  and fill in LATENT_AUTH_TOKEN,
+#      LATENT_ALLOWED_HOSTS and the model settings you actually use.
+#   2. docker compose -f deploy/docker-compose.yml up -d --build
+#
+# The server refuses a non-loopback bind without a token and an allowlist
+# (`publicExposureProblem` in apps/server/src/index.ts), so a missing value is a
+# startup error rather than an open endpoint.
+
+services:
+  latent:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      LATENT_HOST: 0.0.0.0
+      LATENT_PORT: "4310"
+      LATENT_DB_PATH: /data/latent.sqlite
+      # Caddy overwrites X-Forwarded-For, so the rate limiter can trust it.
+      LATENT_TRUST_PROXY: "true"
+    volumes:
+      - latent-data:/data
+    expose:
+      - "4310"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - latent
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      LATENT_DOMAIN: ${LATENT_DOMAIN:-latent.hugoxk.online}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  latent-data:
+  caddy-data:
+  caddy-config:

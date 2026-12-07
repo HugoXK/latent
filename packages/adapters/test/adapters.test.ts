@@ -39,6 +39,36 @@ test("the template reconstructor is deterministic", async () => {
   assert.deepEqual(a, b);
 });
 
+test("the template reconstructor reads the pack, not iGEM boilerplate", async () => {
+  const reconstructor = new TemplateReconstructor();
+  const packs = ["research", "startup", "grant"] as const;
+  for (const verticalId of packs) {
+    const out = await reconstructor.reconstruct({ fragment, verticalId });
+    const prose = JSON.stringify(out).toLowerCase();
+    assert.ok(
+      !prose.includes("dbtl") && !prose.includes("bsl"),
+      `${verticalId} must not inherit iGEM assumptions`,
+    );
+    assert.ok(out.assumptions.length >= 1, verticalId);
+    assert.ok(out.open_questions.length >= 1, verticalId);
+    assert.ok(
+      out.open_questions.every((question) =>
+        Object.values(question).every((value) => value !== undefined),
+      ),
+      verticalId,
+    );
+  }
+
+  const research = await reconstructor.reconstruct({
+    fragment,
+    verticalId: "research",
+  });
+  assert.deepEqual(
+    research.open_questions.map((question) => question.variable),
+    ["outcome.metric", "data.available", "field"],
+  );
+});
+
 test("fakes satisfy their ports", async () => {
   const model = new FakeModelProvider("ok");
   assert.deepEqual(await model.complete({ prompt: "hi" }), { text: "ok" });

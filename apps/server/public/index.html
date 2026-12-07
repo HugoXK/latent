@@ -1,140 +1,298 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system" data-locale="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Latent develops a fragment into testable directions, keeps every assumption visible, and compiles a brief only when the evidence holds.">
 <meta name="referrer" content="no-referrer">
-<title>Latent — develop an idea</title>
+<meta name="color-scheme" content="light dark">
+<title data-i18n="app.title">Latent — develop an idea</title>
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<script src="/assets/boot.js"></script>
 <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>
-<a class="skip" href="#stage">Skip to the stage</a>
+<svg class="icon-sprite" hidden aria-hidden="true" focusable="false">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8.5" cy="12" r="3.5"/><path d="M12 12h9m-3 0v3m-3-3v2"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="1.5"/><path d="M9 20h6m-3-3.5V20"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></symbol>
+  <symbol id="i-print" viewBox="0 0 24 24"><path d="M7 9V4h10v5M7 17H5.5A1.5 1.5 0 0 1 4 15.5v-4A1.5 1.5 0 0 1 5.5 10h13a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5H17"/><rect x="7" y="14" width="10" height="6" rx="1"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 4 3.5 19.5h17L12 4Z"/><path d="M12 9.5v4.5m0 2.5h.01"/></symbol>
+  <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none"/></symbol>
+</svg>
 
-<header class="top">
-  <div class="brand">
+<a class="skip" href="#stage" data-i18n="a11y.skip">Skip to the stage</a>
+
+<header class="app-bar">
+  <button type="button" class="icon-btn app-bar__menu" id="sidebar-toggle" aria-label="Open frames" aria-controls="sidebar" aria-expanded="false" data-i18n-aria-label="sidebar.open">
+    <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
+  </button>
+  <a class="brand" href="/ui">
     <span class="wordmark">latent</span>
-    <span class="cn">显影</span>
+    <span class="brand-cn">显影</span>
+  </a>
+  <span class="app-bar__rule" aria-hidden="true"></span>
+  <div class="context" aria-live="polite">
+    <span class="context__code" id="context-code" data-i18n="context.workspace">Workspace</span>
+    <span class="context__title" id="context-title" data-i18n="sidebar.frames">Frames</span>
   </div>
-  <p class="tagline">Don’t generate. Develop.</p>
-  <div class="top-actions">
-    <button type="button" class="quiet" id="access-toggle" aria-expanded="false" aria-controls="access">Access</button>
-    <button type="button" class="primary" id="capture-toggle" aria-expanded="false" aria-controls="capture">Capture a fragment</button>
+  <div class="app-bar__actions">
+    <div class="segmented segmented--lang" role="group" aria-label="Language" data-i18n-aria-label="controls.language">
+      <button type="button" data-lang="zh" aria-pressed="false">中</button>
+      <button type="button" data-lang="en" aria-pressed="true">EN</button>
+    </div>
+    <div class="segmented segmented--theme" role="group" aria-label="Theme" data-i18n-aria-label="controls.theme">
+      <button type="button" data-theme-choice="system" aria-pressed="true" aria-label="System theme" data-i18n-aria-label="theme.system" title="System">
+        <svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg>
+      </button>
+      <button type="button" data-theme-choice="light" aria-pressed="false" aria-label="Light theme" data-i18n-aria-label="theme.light" title="Light">
+        <svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>
+      </button>
+      <button type="button" data-theme-choice="dark" aria-pressed="false" aria-label="Dark theme" data-i18n-aria-label="theme.dark" title="Dark">
+        <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+      </button>
+    </div>
+    <button type="button" class="btn btn--ghost app-bar__access" id="access-toggle" aria-expanded="false" aria-controls="access">
+      <svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>
+      <span data-i18n="access.button">Access</span>
+    </button>
+    <button type="button" class="btn btn--primary" id="capture-toggle" aria-expanded="false" aria-controls="capture">
+      <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+      <span data-i18n="capture.new">New frame</span>
+    </button>
   </div>
 </header>
 
 <section class="access" id="access" hidden aria-labelledby="access-title">
-  <h2 id="access-title">Local access</h2>
-  <p>The API may require a bearer token. Same-origin deployments inject it; local use needs one paste. It is kept in this tab and never written into the page.</p>
+  <div class="access__head">
+    <h2 id="access-title" data-i18n="access.title">Access</h2>
+    <button type="button" class="icon-btn" id="access-close" aria-label="Close" data-i18n-aria-label="action.close">
+      <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+    </button>
+  </div>
+  <p data-i18n="access.intro">A public deployment requires a bearer token; a loopback tool does not. It stays in this tab (or on this device when Remember is checked), is sent as an Authorization header, and is never rendered into the page.</p>
   <form id="token-form">
-    <label for="token">Bearer token</label>
+    <label for="token" data-i18n="access.tokenLabel">Bearer token</label>
     <div class="row">
       <input id="token" type="password" autocomplete="off" spellcheck="false">
-      <button type="submit" class="primary">Use token</button>
-      <button type="button" class="quiet" id="token-clear">Clear</button>
+      <button type="submit" class="btn btn--primary" data-i18n="access.use">Use token</button>
+      <button type="button" class="btn btn--ghost" id="token-clear" data-i18n="access.clear">Clear</button>
     </div>
-    <label class="check"><input type="checkbox" id="token-remember"> Remember on this device</label>
+    <label class="check"><input type="checkbox" id="token-remember"> <span data-i18n="access.remember">Remember on this device</span></label>
   </form>
 </section>
 
-<section class="capture" id="capture" hidden aria-labelledby="capture-title">
-  <p class="kicker">New frame</p>
-  <h2 id="capture-title">A half-thought is enough.</h2>
-  <form id="capture-form">
-    <label class="sr-only" for="fragment-text">Fragment</label>
-    <textarea id="fragment-text" rows="3" placeholder="soil microbial biosensor for heavy metals in urban gardens" spellcheck="true"></textarea>
-    <div class="capture-row">
-      <label>privacy
-        <select id="privacy">
-          <option value="private">private</option>
-          <option value="team">team</option>
-          <option value="public">public</option>
-        </select>
-      </label>
-      <label>team BSL
-        <select id="bsl">
-          <option value="">unspecified</option>
-          <option value="1">1</option>
-          <option value="2">2</option>
-          <option value="3">3</option>
-          <option value="4">4</option>
-        </select>
-      </label>
-      <button type="submit" class="primary" id="develop">Develop</button>
+<div class="app-shell" id="app-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Frames" data-i18n-aria-label="sidebar.frames">
+    <div class="sidebar__head">
+      <div>
+        <p class="eyebrow" data-i18n="sheet.label">Contact sheet</p>
+        <h1 class="sidebar__title" data-i18n="sidebar.frames">Frames</h1>
+      </div>
+      <button type="button" class="icon-btn" id="sidebar-new" aria-label="New frame" data-i18n-aria-label="capture.new" title="New frame" data-i18n-title="capture.new">
+        <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+      </button>
     </div>
-    <p class="note" id="capture-note" role="status" aria-live="polite"></p>
-  </form>
-</section>
 
-<nav class="sheet" aria-label="Contact sheet">
-  <ol class="frames" id="frames"></ol>
-  <p class="sheet-empty" id="sheet-empty" hidden>
-    No frames yet. A fragment is the first exposure; select one and press Develop.
-    Try <button type="button" class="example" data-example="soil microbial biosensor for heavy metals in urban gardens">a biosensor</button>,
-    <button type="button" class="example" data-example="a low-cost air quality network run by a school">a school network</button>, or
-    <button type="button" class="example" data-example="an open protocol for sharing negative lab results">an open protocol</button>.
-  </p>
-</nav>
+    <label class="search">
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input type="search" id="frame-search" placeholder="Search frames" data-i18n-placeholder="sidebar.search" aria-label="Search frames" data-i18n-aria-label="sidebar.search" autocomplete="off">
+    </label>
 
-<main class="stage" id="stage" tabindex="-1">
-  <p class="note" id="stage-status" role="status" aria-live="polite"></p>
-  <section class="stage-empty" id="stage-empty">
-    <p class="kicker">The darkroom</p>
-    <h1>Select a frame to develop it.</h1>
-    <p>A frame is a fragment or an idea. The stage shows one at a time; the margin keeps the guesses visible instead of hiding them in a prompt.</p>
-  </section>
+    <p class="sidebar__count" id="frame-count"></p>
+    <p class="sidebar__empty" id="sidebar-empty" hidden data-i18n="sidebar.empty">No frames yet. Capture a fragment to begin.</p>
+    <ol class="frames" id="frames"></ol>
 
-  <article class="fragment-view" id="fragment-view" hidden>
-    <p class="kicker" id="fragment-code"></p>
-    <h1>Fragment</h1>
-    <blockquote id="fragment-text-view"></blockquote>
-    <dl class="meta" id="fragment-meta"></dl>
-    <button type="button" class="primary" id="develop-fragment">Develop this fragment</button>
-    <p class="note" id="fragment-note" role="status" aria-live="polite"></p>
-  </article>
+    <div class="sidebar__foot">
+      <span class="status-dot" data-status="local" aria-hidden="true"></span>
+      <span data-i18n="sidebar.local">Local workspace · one tenant</span>
+    </div>
+  </aside>
+  <button type="button" class="sidebar-scrim" id="sidebar-scrim" aria-label="Close frames" data-i18n-aria-label="action.close" hidden></button>
 
-  <article class="idea" id="idea" hidden>
-    <header class="idea-head">
-      <p class="kicker" id="frame-code"></p>
-      <h1 id="idea-title"></h1>
-      <p class="one-liner" id="idea-one-liner"></p>
-      <div class="idea-meta" id="idea-meta"></div>
-      <section class="readiness" id="readiness" aria-live="polite"></section>
-    </header>
+  <main class="main" id="stage" tabindex="-1">
+    <div class="main__inner">
+      <p class="note main__note" id="stage-status" role="status" aria-live="polite"></p>
 
-    <div class="stage-grid">
-      <section class="hypotheses" aria-labelledby="hypotheses-title">
-        <h2 id="hypotheses-title">Exposures</h2>
-        <p class="hint">Each reconstruction carries its own confidence. None of them is the idea by default.</p>
-        <ol id="hypotheses"></ol>
+      <section class="start" id="stage-empty" hidden>
+        <p class="eyebrow" data-i18n="start.kicker">The darkroom</p>
+        <h1 data-i18n="start.title">A half-thought is enough.</h1>
+        <p class="lede" data-i18n="start.body">Capture a fragment. Latent reconstructs it into testable directions, keeps every guess visible, and compiles a brief only when the evidence holds.</p>
+        <div class="start__actions">
+          <button type="button" class="btn btn--primary" id="start-capture">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+            <span data-i18n="capture.new">New frame</span>
+          </button>
+        </div>
+        <ol class="start__steps">
+          <li><span class="step-num">01</span><strong data-i18n="start.step1">Capture</strong><span data-i18n="start.step1Body">Write the fragment you actually have.</span></li>
+          <li><span class="step-num">02</span><strong data-i18n="start.step2">Reconstruct</strong><span data-i18n="start.step2Body">Read three readings and the assumptions behind them.</span></li>
+          <li><span class="step-num">03</span><strong data-i18n="start.step3">Verify</strong><span data-i18n="start.step3Body">Answer the questions, decide the gates, compile the brief.</span></li>
+        </ol>
       </section>
 
-      <aside class="margin" aria-labelledby="margin-title">
-        <h2 id="margin-title">Margin</h2>
-        <p class="hint">Guesses are written here until a person confirms or refutes them.</p>
-        <div id="assumptions"></div>
-        <section class="question" id="question" aria-live="polite"></section>
-      </aside>
+      <section class="capture" id="capture" hidden aria-labelledby="capture-title">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow" data-i18n="capture.kicker">New frame</p>
+            <h2 id="capture-title" data-i18n="capture.formTitle">What are you trying to develop?</h2>
+          </div>
+          <button type="button" class="icon-btn" id="capture-close" aria-label="Close" data-i18n-aria-label="action.close">
+            <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+          </button>
+        </div>
+        <form id="capture-form">
+          <label class="sr-only" for="fragment-text" data-i18n="fragment.title">Fragment</label>
+          <textarea id="fragment-text" rows="3" placeholder="soil microbial biosensor for heavy metals in urban gardens" data-i18n-placeholder="capture.placeholder" spellcheck="true"></textarea>
+          <div class="examples" id="examples">
+            <span class="eyebrow" data-i18n="start.examples">Try one</span>
+            <button type="button" class="example" data-example="soil microbial biosensor for heavy metals in urban gardens" data-vertical="igem" data-i18n="sheet.exampleBiosensor">a biosensor</button>
+            <button type="button" class="example" data-example="does a bilingual retrieval prompt change recall for low-resource languages" data-vertical="research" data-i18n="sheet.exampleResearch">a research question</button>
+            <button type="button" class="example" data-example="a low-cost air quality network run by a school" data-vertical="startup" data-i18n="sheet.exampleStartup">a school network</button>
+            <button type="button" class="example" data-example="an open protocol for sharing negative lab results" data-vertical="grant" data-i18n="sheet.exampleGrant">an open protocol</button>
+          </div>
+          <div class="capture__controls">
+            <label class="field"><span data-i18n="capture.scenario">scenario</span>
+              <select id="vertical">
+                <option value="igem">iGEM season</option>
+                <option value="research">Research study</option>
+                <option value="startup">Startup validation</option>
+                <option value="grant">Grant proposal</option>
+              </select>
+            </label>
+            <label class="field"><span data-i18n="capture.privacy">privacy</span>
+              <select id="privacy">
+                <option value="private" data-i18n="privacy.private">private</option>
+                <option value="team" data-i18n="privacy.team">team</option>
+                <option value="public" data-i18n="privacy.public">public</option>
+              </select>
+            </label>
+            <label class="field" id="bsl-field"><span data-i18n="capture.bsl">team BSL</span>
+              <select id="bsl">
+                <option value="" data-i18n="capture.unspecified">unspecified</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+            </label>
+            <button type="submit" class="btn btn--primary capture__submit" id="develop">
+              <span data-i18n="capture.develop">Develop</span>
+              <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+            </button>
+          </div>
+          <p class="pack-line" id="pack-line"></p>
+          <p class="note" id="capture-note" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+
+      <article class="fragment-view" id="fragment-view" hidden>
+        <div class="fragment__head">
+          <p class="eyebrow" id="fragment-code"></p>
+          <h1 data-i18n="fragment.title">Fragment</h1>
+        </div>
+        <blockquote id="fragment-text-view"></blockquote>
+        <dl class="meta" id="fragment-meta"></dl>
+        <button type="button" class="btn btn--primary" id="develop-fragment">
+          <span data-i18n="fragment.develop">Develop this fragment</span>
+          <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+        </button>
+        <p class="note" id="fragment-note" role="status" aria-live="polite"></p>
+      </article>
+
+      <article class="idea" id="idea" hidden>
+        <header class="idea__header">
+          <div class="idea__kicker">
+            <span id="frame-code"></span>
+            <span class="idea__sep" aria-hidden="true">·</span>
+            <span id="idea-version"></span>
+          </div>
+          <h1 id="idea-title"></h1>
+          <p class="one-liner" id="idea-one-liner"></p>
+          <div class="idea__meta" id="idea-meta"></div>
+          <ol class="pipeline" id="pipeline"></ol>
+        </header>
+
+        <section class="next-step" id="next-step" aria-label="Next decision">
+          <div class="next-step__body" id="question"></div>
+        </section>
+
+        <section class="exposures" aria-labelledby="hypotheses-title">
+          <div class="section-head section-head--tight">
+            <div>
+              <p class="eyebrow" data-i18n="idea.exposures">Exposures</p>
+              <h2 id="hypotheses-title" data-i18n="idea.exposuresTitle">Three readings, not one answer</h2>
+              <p class="hint" data-i18n="idea.exposuresHint">Each reconstruction carries its own confidence. None of them is the idea by default.</p>
+            </div>
+          </div>
+          <ol id="hypotheses"></ol>
+        </section>
+
+        <nav class="tabs" aria-label="Idea detail" id="tabs">
+          <button type="button" data-tab="interview" data-i18n="tab.interview">Questions</button>
+          <button type="button" data-tab="ledger" data-i18n="tab.ledger">Evidence</button>
+          <button type="button" data-tab="gates" data-i18n="tab.gates">Gates</button>
+          <button type="button" data-tab="brief" data-i18n="tab.brief">Brief</button>
+          <button type="button" data-tab="plan" data-i18n="tab.plan">Plan</button>
+          <button type="button" data-tab="audit" data-i18n="tab.audit">Activity</button>
+        </nav>
+
+        <section class="tab-panel" id="tab-interview" aria-label="Interview" data-i18n-aria-label="tab.interview" hidden></section>
+        <section class="tab-panel" id="tab-ledger" aria-label="Claim ledger" data-i18n-aria-label="tab.ledger">
+          <p class="claim-counts" id="ledger-counts" aria-live="polite"></p>
+        </section>
+        <section class="tab-panel" id="tab-gates" aria-label="Gate board" data-i18n-aria-label="tab.gates" hidden></section>
+        <section class="tab-panel" id="tab-brief" aria-label="Brief" data-i18n-aria-label="tab.brief" hidden></section>
+        <section class="tab-panel" id="tab-plan" aria-label="Plan" data-i18n-aria-label="tab.plan" hidden></section>
+        <section class="tab-panel" id="tab-audit" aria-label="Audit" data-i18n-aria-label="tab.audit" hidden></section>
+      </article>
     </div>
+  </main>
 
-    <nav class="tabs" aria-label="Idea detail">
-      <button type="button" data-tab="ledger" aria-current="page">Ledger</button>
-      <button type="button" data-tab="gates">Gates</button>
-      <button type="button" data-tab="brief">Brief</button>
-      <button type="button" data-tab="audit">Audit</button>
-    </nav>
+  <aside class="inspector" id="inspector" aria-label="At a glance" data-i18n-aria-label="inspector.overview" hidden>
+    <section class="inspector__section">
+      <p class="eyebrow" data-i18n="inspector.overview">At a glance</p>
+      <div class="inspector__status" id="inspector-status"></div>
+      <dl class="stats" id="inspector-stats"></dl>
+    </section>
 
-    <section class="tab-panel" id="tab-ledger" aria-label="Claim ledger"></section>
-    <p class="claim-counts" id="ledger-counts" aria-live="polite"></p>
-    <section class="tab-panel" id="tab-gates" aria-label="Gate board" hidden></section>
-    <section class="tab-panel" id="tab-brief" aria-label="Brief" hidden></section>
-    <section class="tab-panel" id="tab-audit" aria-label="Audit" hidden></section>
-  </article>
-</main>
+    <section class="inspector__section" aria-labelledby="readiness-title">
+      <div class="section-head section-head--tight">
+        <p class="eyebrow" id="readiness-title" data-i18n="inspector.readiness">Readiness</p>
+        <span class="inspector__badge" id="readiness-count"></span>
+      </div>
+      <section class="readiness" id="readiness" aria-live="polite"></section>
+    </section>
+
+    <section class="inspector__section" aria-labelledby="assumptions-title">
+      <div class="section-head section-head--tight">
+        <p class="eyebrow" id="assumptions-title" data-i18n="inspector.assumptions">Assumptions</p>
+      </div>
+      <div id="assumptions"></div>
+    </section>
+
+    <section class="inspector__section inspector__section--last">
+      <p class="eyebrow" data-i18n="inspector.fragment">Fragment</p>
+      <div id="inspector-fragment"></div>
+    </section>
+  </aside>
+</div>
 
 <footer class="colophon">
-  <p>Latent reconstructs, shows what it guessed, and compiles a brief. It does not invent a fact to fill a gap.</p>
+  <p data-i18n="footer">Latent reconstructs, shows what it guessed, and compiles a brief. It does not invent a fact to fill a gap.</p>
 </footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
 <script type="module" src="/assets/app.js"></script>
 </body>

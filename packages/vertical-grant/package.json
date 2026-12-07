@@ -1,0 +1,18 @@
+{
+  "name": "@latent/vertical-grant",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "development": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@latent/core": "workspace:*"
+  },
+  "types": "./dist/index.d.ts"
+}

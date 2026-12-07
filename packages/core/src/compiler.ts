@@ -30,6 +30,12 @@ export interface CompileInput {
   claims: Claim[];
   gates: Gate[];
   unknowns?: string[];
+  /**
+   * Pack-aware next steps (for example the unanswered interview prompts).
+   * They come before the reconstructor's open questions, because a prompt a
+   * person can answer now is more useful than a generic one.
+   */
+  nextSteps?: string[];
   now?: string;
   /**
    * Optional results from vertical-specific checks. When a check is not
@@ -114,16 +120,20 @@ export function compileBrief(input: CompileInput): Brief {
     ...(input.idea.open_questions ?? [])
       .filter((q) => q.answered !== true)
       .map((q) => q.question),
-  ];
+  ].filter((item, index, all) => all.indexOf(item) === index);
   if (unknowns.length === 0) {
     unknowns.push(
       "No explicit gaps recorded; this is suspicious and must be reviewed.",
     );
   }
 
-  const nextSteps = (input.idea.open_questions ?? [])
-    .filter((q) => q.answered !== true)
-    .map((q) => q.question)
+  const nextSteps = [
+    ...(input.nextSteps ?? []),
+    ...(input.idea.open_questions ?? [])
+      .filter((q) => q.answered !== true)
+      .map((q) => q.question),
+  ]
+    .filter((item, index, all) => all.indexOf(item) === index)
     .slice(0, 3);
   if (nextSteps.length === 0) {
     nextSteps.push("Confirm the next blocking assumption.");
@@ -142,21 +152,35 @@ export function compileBrief(input: CompileInput): Brief {
   ]);
   const citationIssues = ledgerIssues.filter((i) => citationCodes.has(i.code));
   const numericIssues = ledgerIssues.filter((i) => numericCodes.has(i.code));
+  // An empty ledger has no citation issue because it has no citation. Calling
+  // that `pass` is the false green the product promises never to show: nothing
+  // was checked, so the validator is `skipped` with a reason.
+  const checkedClaims = input.claims.length > 0;
 
   const validators: BriefValidator[] = [
     {
       name: "citation",
-      status: citationIssues.length === 0 ? "pass" : "fail",
-      detail:
-        citationIssues.length === 0
+      status: checkedClaims
+        ? citationIssues.length === 0
+          ? "pass"
+          : "fail"
+        : "skipped",
+      detail: !checkedClaims
+        ? "no claims in the ledger; nothing was checked"
+        : citationIssues.length === 0
           ? null
           : `${citationIssues.length} citation issue(s)`,
     },
     {
       name: "numeric",
-      status: numericIssues.length === 0 ? "pass" : "fail",
-      detail:
-        numericIssues.length === 0
+      status: checkedClaims
+        ? numericIssues.length === 0
+          ? "pass"
+          : "fail"
+        : "skipped",
+      detail: !checkedClaims
+        ? "no claims in the ledger; nothing was checked"
+        : numericIssues.length === 0
           ? null
           : `${numericIssues.length} numeric issue(s)`,
     },

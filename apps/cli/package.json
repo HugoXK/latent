@@ -13,7 +13,10 @@
     "@latent/novelty": "workspace:*",
     "@latent/retrieval": "workspace:*",
     "@latent/store": "workspace:*",
-    "@latent/vertical-igem": "workspace:*"
+    "@latent/vertical-igem": "workspace:*",
+    "@latent/vertical-research": "workspace:*",
+    "@latent/vertical-startup": "workspace:*",
+    "@latent/vertical-grant": "workspace:*"
   },
   "types": "./dist/index.d.ts",
   "exports": {

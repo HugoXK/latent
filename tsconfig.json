@@ -7,6 +7,9 @@
       "@latent/store": ["packages/store/src/index.ts"],
       "@latent/adapters": ["packages/adapters/src/index.ts"],
       "@latent/vertical-igem": ["packages/vertical-igem/src/index.ts"],
+      "@latent/vertical-research": ["packages/vertical-research/src/index.ts"],
+      "@latent/vertical-startup": ["packages/vertical-startup/src/index.ts"],
+      "@latent/vertical-grant": ["packages/vertical-grant/src/index.ts"],
       "@latent/retrieval": ["packages/retrieval/src/index.ts"],
       "@latent/novelty": ["packages/novelty/src/index.ts"]
     }
