@@ -124,7 +124,7 @@ test("audit: transitions are the event log verbatim, in at order", async () => {
     };
     assert.equal(body.idea_id, ideaId);
 
-    const stored = store.listEvents(ideaId);
+    const stored = store.listEvents("local", ideaId);
     assert.equal(body.transitions.length, stored.length);
     assert.deepEqual(
       body.transitions,
@@ -155,8 +155,8 @@ test("audit: the span hash is derived at read time and never stored", async () =
   try {
     const developed = await captureAndDevelop(app);
     const ideaId = developed.idea.id;
-    store.putClaims(ideaId, [VERIFIED_CLAIM, BARE_CLAIM]);
-    assert.equal("span_hash" in (store.listClaims(ideaId)[0] as object), false);
+    store.putClaims(ideaId, [VERIFIED_CLAIM, BARE_CLAIM], "local");
+    assert.equal("span_hash" in (store.listClaims(ideaId, "local")[0] as object), false);
 
     const res = await app.inject({ method: "GET", url: `/v1/ideas/${ideaId}/audit` });
     assert.equal(res.statusCode, 200);

@@ -28,7 +28,7 @@ const AT = "2025-01-01T00:00:00.000Z";
 function seeded(): { store: Store; ids: string[] } {
   const store = new Store(":memory:");
   const ids = RECONSTRUCTION_TYPES.map((type, index) => {
-    const id = store.appendEvent(type, `idea_recon_${index}`, {}, AT);
+    const id = store.appendEvent(type, `idea_recon_${index}`, "local", {}, AT);
     store.enqueueOutbox(id, type, `idea_recon_${index}`, {}, AT);
     return id;
   });
@@ -57,8 +57,8 @@ test("the five reconstruction types are evidence, not purgeable by default", () 
 test("auditRetention names the five as evidence and keeps them out of retained_types", () => {
   const { store } = seeded();
   try {
-    const unknown = store.appendEvent("budget.exceeded", "budget_1", {}, AT);
-    const gate = store.appendEvent("gate.decided", "gate_1", {}, AT);
+    const unknown = store.appendEvent("budget.exceeded", "budget_1", "local", {}, AT);
+    const gate = store.appendEvent("gate.decided", "gate_1", "local", {}, AT);
     const report = store.auditRetention();
     for (const type of RECONSTRUCTION_TYPES) {
       assert.ok(report.evidence_types.includes(type), `${type} missing from evidence_types`);
@@ -66,8 +66,8 @@ test("auditRetention names the five as evidence and keeps them out of retained_t
     }
     assert.ok(!report.retained_types.includes("gate.decided"));
     assert.deepEqual(report.retained_types, ["budget.exceeded"]);
-    assert.ok(store.listEvents().some((event) => event.id === unknown));
-    assert.ok(store.listEvents().some((event) => event.id === gate));
+    assert.ok(store.listEvents("local").some((event) => event.id === unknown));
+    assert.ok(store.listEvents("local").some((event) => event.id === gate));
   } finally {
     store.close();
   }
@@ -77,13 +77,13 @@ test("listPurgeable selects the five only with includeEvidence", () => {
   const { store, ids } = seeded();
   try {
     const before = "2026-01-01T00:00:00.000Z";
-    const plain = store.listPurgeable({ before });
+    const plain = store.listPurgeable("local", { before });
     assert.deepEqual(
       plain.filter((row) => row.type.startsWith("reconstruction.")),
       [],
       "a default purge must not select a reconstruction event",
     );
-    const withEvidence = store.listPurgeable({ before, includeEvidence: true });
+    const withEvidence = store.listPurgeable("local", { before, includeEvidence: true });
     assert.deepEqual(
       withEvidence.map((row) => row.id).sort(),
       [...ids].sort(),
@@ -96,15 +96,15 @@ test("listPurgeable selects the five only with includeEvidence", () => {
 test("purgeAuditEvents keeps the five unless includeEvidence is passed, then removes rows and outbox copies", () => {
   const { store, ids } = seeded();
   try {
-    const dry = store.purgeAuditEvents({ windowDays: 90, dryRun: true });
+    const dry = store.purgeAuditEvents("local", { windowDays: 90, dryRun: true });
     assert.equal(dry.would_delete, 0, "a default dry run selects no reconstruction row");
     assert.equal(dry.deleted, 0);
 
-    const kept = store.purgeAuditEvents({ windowDays: 90 });
+    const kept = store.purgeAuditEvents("local", { windowDays: 90 });
     assert.equal(kept.deleted, 0);
-    assert.equal(store.listEvents().filter((event) => ids.includes(event.id)).length, 5);
+    assert.equal(store.listEvents("local").filter((event) => ids.includes(event.id)).length, 5);
 
-    const removed = store.purgeAuditEvents({ windowDays: 90, includeEvidence: true });
+    const removed = store.purgeAuditEvents("local", { windowDays: 90, includeEvidence: true });
     assert.equal(removed.deleted, 5);
     assert.deepEqual(removed.by_type, {
       "reconstruction.accepted": 1,
@@ -113,7 +113,7 @@ test("purgeAuditEvents keeps the five unless includeEvidence is passed, then rem
       "reconstruction.kept": 1,
       "reconstruction.shown": 1,
     });
-    assert.equal(store.listEvents().filter((event) => ids.includes(event.id)).length, 0);
+    assert.equal(store.listEvents("local").filter((event) => ids.includes(event.id)).length, 0);
     assert.deepEqual(
       store.drainOutbox().filter((row) => ids.includes(row.event_id)),
       [],

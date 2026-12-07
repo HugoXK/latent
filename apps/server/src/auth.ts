@@ -124,6 +124,27 @@ export function resolveAuthFromEnv(
 }
 
 /**
+ * The token the operator configured, or `null` when there is none.
+ *
+ * This is `resolveAuthFromEnv` with generation off, read as a value: a public
+ * bind has to decide "configured" before `resolveAuthFromEnv` would create
+ * `data/runtime/auth-token`. A token generated here-and-now is not an operator
+ * decision, so it must not satisfy the exposure guard (#510).
+ */
+export function configuredAuthToken(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { cwd?: string } = {},
+): string | null {
+  try {
+    const resolved = resolveAuthFromEnv(env, { ...options, generate: false });
+    return resolved.mode === "token" ? resolved.token : null;
+  } catch (error) {
+    if (error instanceof AuthError && error.code === "AUTH_NOT_CONFIGURED") return null;
+    throw error;
+  }
+}
+
+/**
  * Read a token file, or `null` when it does not exist. The check is the read:
  * `existsSync` followed by `readFileSync` is a check-then-use race, and a file
  * created or removed between the two would decide the wrong token.
@@ -233,6 +254,9 @@ export const ROUTE_SCOPES: Readonly<Record<string, string>> = {
   "GET /v1/ideas/:id/outcome": "outcomes:read",
   "POST /v1/ideas/:id/outcome": "outcomes:write",
   "POST /v1/retrieval/search": "retrieval:read",
+  "GET /v1/verticals": "ideas:read",
+  "POST /v1/verticals/igem/components": "ideas:read",
+  "GET /v1/ideas/:id/plan": "ideas:read",
 };
 
 /** Install the `onRequest` gate and return the bootstrap principal. */
@@ -319,7 +343,7 @@ export function installAuth(
         },
       });
     }
-    if (!match.principal.scopes.some((scope) => scopeAllows(scope, required))) {
+    if (!(match.principal.scopes ?? []).some((scope) => scopeAllows(scope, required))) {
       return reply.code(403).send({
         error: {
           code: "SCOPE_DENIED",

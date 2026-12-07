@@ -496,3 +496,44 @@ test("a brief is stale after a version, gate decision or verification", () => {
   );
   assert.equal(briefStaleness({ idea: { version: 7 }, brief: null }), null);
 });
+
+test("a brief section whose lines are bullets renders as a list, not one run-on paragraph", () => {
+  const { doc } = makeDoc();
+  const ui = createRenderers(doc);
+  const box = doc.createElement("div");
+  ui.renderBrief(
+    {
+      one_liner: "one line",
+      problem: { text: "problem" },
+      approach: { text: "approach" },
+      sections: [
+        {
+          title: "Answers",
+          text: "- Which field? — cognitive science\n- Where is the data? — an existing cohort",
+        },
+        { title: "Note", text: "A paragraph\nthat wraps." },
+      ],
+      evidence: [],
+      risks: [],
+      unknowns: [],
+      next_steps: [],
+    },
+    box,
+  );
+  const answers = findByTag(box, "section").find((section) =>
+    text(section).startsWith("Answers"),
+  );
+  assert.ok(answers, "the Answers section must be present");
+  const list = findByTag(answers, "ul")[0];
+  assert.ok(list, "bulleted lines must become a list");
+  assert.deepEqual(findByTag(list, "li").map(text), [
+    "Which field? — cognitive science",
+    "Where is the data? — an existing cohort",
+  ]);
+  const note = findByTag(box, "section").find((section) =>
+    text(section).startsWith("Note"),
+  );
+  assert.ok(note, "the Note section must be present");
+  assert.equal(findByTag(note, "ul").length, 0);
+  assert.match(text(note), /A paragraph that wraps\./);
+});

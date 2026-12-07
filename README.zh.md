@@ -22,7 +22,7 @@
 
 ---
 
-> **状态：** `0.2.0-alpha.1` 是一个可运行的早期垂直切片。它包含核心状态机、陈述台账、闸门引擎、简报编译器、信息增益访谈器、SQLite 存储、CLI、本地 Fastify API 和 iGEM pack。复原器默认是确定性模板，**不是模型**；模型适配器随包提供、按需开启（`LATENT_RECONSTRUCTOR=model` 加 `LATENT_MODEL_BASE_URL`、`LATENT_MODEL_API_KEY`、`LATENT_MODEL_NAME`，`LATENT_MODEL_REPLAY=1` 为离线回放）。这里不宣称生产级 agent；Schema 与决策记录仍是运行时必须遵守的契约。
+> **状态：** `0.2.0-alpha.1` 是一个可运行的早期垂直切片。它包含核心状态机、陈述台账、闸门引擎、简报编译器、信息增益访谈器、SQLite 存储、CLI、Fastify API、无需构建的控制台，以及四个垂直 pack（iGEM、科研开题、创业、基金）。复原器默认是确定性模板，**不是模型**；模型适配器随包提供、按需开启（`LATENT_RECONSTRUCTOR=model` 加 `LATENT_MODEL_BASE_URL`、`LATENT_MODEL_API_KEY`、`LATENT_MODEL_NAME`，`LATENT_MODEL_REPLAY=1` 为离线回放）。非 iGEM pack 结构完整，但尚未经过领域专家评审。这里不宣称生产级 agent；Schema 与决策记录仍是运行时必须遵守的契约。
 
 **显影（Latent）是一个证据驱动的想法开发平台，不是想法生成器。** 大多数工具优化“产出更多文本”；显影优化的是一个人在半成品想法出现之后真正需要的东西：**一个看得见、问得动、测得了、能动手的版本。**
 
@@ -38,6 +38,7 @@
 - [它如何工作](#它如何工作)
 - [快速开始](#快速开始)
 - [接触印相](#接触印相)
+- [部署](#部署)
 - [设计原则](#设计原则)
 - [垂直场景](#垂直场景)
 - [已有工作与证据](#已有工作与证据)
@@ -254,19 +255,46 @@ pnpm dev
 
 它的比喻是一张接触印相：每个碎片是底片条上的一格，选中一格打开的是单个想法的
 工作台，而不是一墙卡片。工作台给出三个复原版本、假设台账、带置信依据的 claim
-台账、gate 栈，以及那个最能消除不确定性的下一个问题。回答通过约束路由写回，
-所以这张纸记录的是做过的决定，而不是现有什么的仪表盘。
+台账、gate 栈、那个最能消除不确定性的下一个问题、按 pack 生成的**计划**页，以及
+当前垂直场景全部问题的**访谈**页。回答通过约束路由写回，所以这张纸记录的是做过
+的决定，而不是现有什么的仪表盘。
+
+捕获表单先选场景：**iGEM 赛季**、**科研开题**、**创业验证** 或 **基金申请**。pack
+记录在 idea 上，因此同一个 store 可以同时容纳四种场景，每个 idea 保留自己的访谈、
+闸门和简报模板。iGEM 的计划页还提供元件规划器（复用 / 重新表征 / 构建）和一条
+明确标注为 *illustrative* 的赛季时间线——它由任务模板模拟，不是真实赛季的预测。
 
 在 Compile 之前，页面会列出编译器将拒绝的原因——未回答的 blocking 问题、高风险的
 未确认假设、unsupported 或 contradicted 的 claim、仍未通过的硬 gate，以及坍缩成
 一个答案的三种读法——并让每一条跳到能清除它的位置。已编译的简报如果被之后的
 idea 版本、gate 决定或 claim 复核变得过时，会显示警告。
 
-所有请求都走文档里的 `/v1` 路由——`fragments`、`ideas`，以及包含 `brief` 和
-`next_question` 的 idea bundle。页面发送 `default-src 'self'`，不从别处加载字体
+所有请求都走文档里的 `/v1` 路由——`fragments`、`ideas`、包含 `brief` 和
+`next_question` 的 idea bundle、`/v1/verticals`，以及只读的
+`/v1/ideas/{id}/plan` 投影。页面发送 `default-src 'self'`，不从别处加载字体
 或脚本，键盘可完整操作，在 375 px 下依然可用，并尊重
-`prefers-reduced-motion`。它不在服务端存任何东西，也不持有 token：API 仍是
-回环工具。
+`prefers-reduced-motion`。当前选中的 frame 写在 URL hash 里，刷新不会丢。
+
+界面是双语的：**中 / EN** 控件会重写界面文案，并把 `<html lang>` 设为
+`zh-Hans` 或 `en`；假设、前提和简报正文仍保持碎片本身的语言。主题控件提供
+**跟随系统**、**浅色** 和 **深色**；两个选择都会持久化，`/assets/boot.js`
+在首次绘制前应用它们，刷新时不会先闪出错误的配色。
+
+API 默认只绑定回环地址。公开部署需要设置 `LATENT_HOST`、`LATENT_AUTH_TOKEN` 和
+`LATENT_ALLOWED_HOSTS`；非回环绑定缺少任一保护都会在启动时退出。控制台把 bearer
+token 保存在当前标签页（只有勾选 **Remember** 时才写入 `localStorage`），并在每个
+数据请求上发送。容器、Caddy 反向代理、备份和诚实的限制（尚无账号体系、尚无静态
+加密）见 [deploy/README.md](deploy/README.md)。
+
+## 部署
+
+`pnpm dev` 是回环工具。共享实例见 [`deploy/`](deploy/README.md)：compose 文件、
+Caddy TLS 反向代理和持久化 SQLite 卷。非回环绑定需要三个变量——`LATENT_HOST`、
+`LATENT_AUTH_TOKEN`（至少 16 字符）和 `LATENT_ALLOWED_HOSTS`；缺少后两个时进程会在
+启动阶段退出。控制台把 token 保存在当前标签页，并作为 bearer token 发送。
+
+当前部署刻意保持**单租户**：一个共享 token、一个 store、没有账号体系，也没有静态
+加密（#164、#168、#454）。在这些落地之前，把它当作只放非敏感材料的邀请制工作台。
 
 ## 设计原则
 
@@ -286,12 +314,17 @@ idea 版本、gate 决定或 claim 复核变得过时，会显示警告。
 
 | 垂直场景 | 状态 | 它增加什么 |
 |---|---|---|
-| **iGEM 选题** | 规格（`v0.1`） | 硬件约束（BSL、设备、预算、学期）、Registry/parts 审查、A/B/C 证据、DBTL 可行性、奖牌策略 |
-| 科研开题 | 计划中 | 文献撞车、假设规格化、可行性与伦理闸门 |
-| 创业想法 | 计划中 | 需求证据、竞品扫描、单位经济、MVP 规格 |
-| 基金 / fellowship | 计划中 | 资助方匹配、新颖性、方法、预算与时间闸门 |
+| **iGEM 选题** | 已实现（`v0.2`） | 硬件约束（BSL、设备、预算、学期）、Registry/parts 审查、A/B/C 证据、DBTL 可行性、奖牌策略、元件规划器、赛季时间线 |
+| 科研开题 | pack 已实现；待领域专家评审 | 可证伪问题、领域、既有工作、方法、数据、伦理、验证与报告闸门 |
+| 创业想法 | pack 已实现；待领域专家评审 | 需求证据、竞品扫描、单位经济、MVP 范围、分发与留存闸门 |
+| 基金 / fellowship | pack 已实现；待领域专家评审 | 资助方匹配、新颖性、方法、预算、时间线、评估与合规闸门 |
 
-先做 iGEM，是因为它有清晰的目标函数、半结构化的语料和年度评估周期。见 [docs/vertical-igem.md](docs/vertical-igem.md)。
+每个 pack 都是运行时数据：带先验和 blocking 标记的问题表、证据刻度、闸门定义和
+简报模板。idea 会记录它是在哪个 pack 下开发的，所以一个 store 可以同时容纳四种
+场景，而不会把一个领域的问题泄漏到另一个。iGEM 是参考实现，因为它有清晰的目标
+函数、半结构化语料和年度评估周期；其余 pack 复用同一套机制，但尚未经过从业者
+小组校准。见 [docs/vertical-igem.md](docs/vertical-igem.md) 与
+[docs/architecture.md](docs/architecture.md)。
 
 ## 已有工作与证据
 
@@ -336,10 +369,12 @@ idea 版本、gate 决定或 claim 复核变得过时，会显示警告。
 | `packages/store/` | SQLite 存储（`node:sqlite`）、事件、计数 |
 | `packages/adapters/` | 确定性复原器与离线 fake |
 | `packages/vertical-igem/` | 作为运行时数据的 iGEM pack |
-| `packages/client/` | 本地 HTTP API 的类型化客户端 |
-| `openapi/` | 本地 HTTP API 的 OpenAPI 3.1 描述 |
+| `packages/vertical-research/`、`vertical-startup/`、`vertical-grant/` | 其余三个垂直 pack |
+| `packages/client/` | HTTP API 的类型化客户端 |
+| `openapi/` | HTTP API 的 OpenAPI 3.1 描述 |
 | `apps/cli/` | `latent` CLI |
-| `apps/server/` | 本地 Fastify API |
+| `apps/server/` | Fastify API 与控制台 |
+| `deploy/` | 容器、Caddy 反向代理、备份与公网检查清单 |
 | `verticals/igem/` | iGEM 垂直场景说明与一页纸模板 |
 | `pnpm-workspace.yaml`、`pnpm-lock.yaml` | 工作区与锁定的依赖图 |
 | `AGENTS.md` | 在本仓库工作的 AI agent 必须遵守的规则 |

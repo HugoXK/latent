@@ -155,7 +155,7 @@ test("a job submitted through the runtime ends done through the callback", async
     // The events are the record a reader trusts, so they are asserted by name
     // rather than by count: `job.queued` from submit, `job.started` from the
     // claim, `job.completed` from the callback.
-    const types = store.listEvents(`job:${job.id}`).map((event) => event.type);
+    const types = store.listEvents("local", `job:${job.id}`).map((event) => event.type);
     assert.deepEqual(types, ["job.queued", "job.started", "job.completed"]);
 
     // The replay is a second round trip, so waiting for the job to be `done` is
@@ -168,7 +168,7 @@ test("a job submitted through the runtime ends done through the callback", async
     assert.equal(first?.status, 200, first?.body);
     assert.equal(replay?.status, 409, replay?.body);
     assert.equal(
-      store.listEvents(`job:${job.id}`).filter((event) => event.type === "job.completed").length,
+      store.listEvents("local", `job:${job.id}`).filter((event) => event.type === "job.completed").length,
       1,
     );
   } finally {
@@ -218,7 +218,7 @@ test("a runtime that answers 5xx leaves the job unstarted, not finished", async 
     // the state it must not reach: a 5xx from the runtime is never a `done` job.
     assert.equal(store.getJob(job.id)?.status, "running");
     assert.deepEqual(
-      store.listEvents(`job:${job.id}`).map((event) => event.type),
+      store.listEvents("local", `job:${job.id}`).map((event) => event.type),
       ["job.queued", "job.started"],
     );
   } finally {

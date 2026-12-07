@@ -1,0 +1,26 @@
+{$LATENT_DOMAIN:latent.hugoxk.online} {
+	encode zstd gzip
+
+	# Caddy terminates TLS and forwards plain HTTP on the compose network. The
+	# server's own Host allowlist still runs, so LATENT_ALLOWED_HOSTS must name
+	# the same host. Preserve the original Host header explicitly: the allowlist
+	# checks it, and a proxy that rewrote it to `latent:4310` would be refused.
+	reverse_proxy latent:4310 {
+		header_up Host {host}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# The HTML sets its own CSP; keep it in the app so a route change and a
+	# header change cannot drift apart.
+	log {
+		output stdout
+		format console
+	}
+}

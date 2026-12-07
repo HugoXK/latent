@@ -86,21 +86,21 @@ const gate: Gate = {
 test("store round-trips fragments, ideas, claims and gates", () => {
   const store = new Store(":memory:");
   try {
-    store.putFragment(fragment);
-    assert.deepEqual(store.getFragment(fragment.id), fragment);
+    store.putFragment(fragment, "local");
+    assert.deepEqual(store.getFragment(fragment.id, "local"), fragment);
 
-    store.putIdea(idea);
-    store.putClaims(idea.id, [claim]);
-    store.putGates(idea.id, [gate]);
+    store.putIdea(idea, "local");
+    store.putClaims(idea.id, [claim], "local");
+    store.putGates(idea.id, [gate], "local");
     const constraint = createConstraintState("igem", []);
-    store.putConstraintState(idea.id, constraint);
+    store.putConstraintState(idea.id, constraint, "local");
 
-    assert.deepEqual(store.getIdea(idea.id), idea);
-    assert.deepEqual(store.listClaims(idea.id), [claim]);
-    assert.deepEqual(store.listGates(idea.id), [gate]);
-    assert.deepEqual(store.listIdeas("developed"), [idea]);
-    assert.equal(store.getGate(gate.id)?.name, "readout");
-    assert.deepEqual(store.getConstraintState(idea.id), constraint);
+    assert.deepEqual(store.getIdea(idea.id, "local"), idea);
+    assert.deepEqual(store.listClaims(idea.id, "local"), [claim]);
+    assert.deepEqual(store.listGates(idea.id, "local"), [gate]);
+    assert.deepEqual(store.listIdeas("local", "developed"), [idea]);
+    assert.equal(store.getGate(gate.id, "local")?.name, "readout");
+    assert.deepEqual(store.getConstraintState(idea.id, "local"), constraint);
   } finally {
     store.close();
   }
@@ -110,36 +110,36 @@ test("the store rejects an invalid write for every primitive", () => {
   const store = new Store(":memory:");
   try {
     assert.throws(
-      () => store.putFragment(fixture("fragment/invalid.json") as Fragment),
+      () => store.putFragment(fixture("fragment/invalid.json") as Fragment, "local"),
       SchemaValidationError,
     );
     assert.throws(
-      () => store.putIdea(fixture("idea/invalid.json") as Idea),
+      () => store.putIdea(fixture("idea/invalid.json") as Idea, "local"),
       SchemaValidationError,
     );
     assert.throws(
       () =>
         store.putClaims("idea_fixture0001", [
           fixture("claim/invalid.json") as Claim,
-        ]),
+        ], "local"),
       SchemaValidationError,
     );
     assert.throws(
       () =>
         store.putGates("idea_fixture0001", [
           fixture("gate/invalid.json") as Gate,
-        ]),
+        ], "local"),
       SchemaValidationError,
     );
     assert.throws(
-      () => store.putBrief(fixture("brief/invalid.json") as Brief),
+      () => store.putBrief(fixture("brief/invalid.json") as Brief, "local"),
       SchemaValidationError,
     );
     assert.throws(
       () =>
         store.putConstraintState(
           "idea_fixture0001",
-          fixture("constraint-state/invalid.json") as ConstraintState,
+          fixture("constraint-state/invalid.json") as ConstraintState, "local",
         ),
       SchemaValidationError,
     );
@@ -169,13 +169,13 @@ test("putBriefWithVersion rolls the current row back when the version write fail
         db.close();
       }
 
-      assert.throws(() => store.putBriefWithVersion(brief), /test crash/);
+      assert.throws(() => store.putBriefWithVersion(brief, "local"), /test crash/);
       assert.equal(
-        store.getBrief(brief.id),
+        store.getBrief(brief.id, "local"),
         null,
         "the current row rolled back with the refused version",
       );
-      assert.deepEqual(store.getBriefVersions(brief.idea_id), []);
+      assert.deepEqual(store.getBriefVersions(brief.idea_id, "local"), []);
     } finally {
       store.close();
     }
@@ -187,10 +187,10 @@ test("putBriefWithVersion rolls the current row back when the version write fail
 test("events are append-only and queryable", () => {
   const store = new Store(":memory:");
   try {
-    store.appendEvent("fragment.captured", fragment.id, { kind: "text" });
-    store.appendEvent("idea.developed", idea.id, { gates: 1 });
-    assert.equal(store.listEvents().length, 2);
-    assert.equal(store.listEvents(fragment.id).length, 1);
+    store.appendEvent("fragment.captured", fragment.id, "local", { kind: "text" });
+    store.appendEvent("idea.developed", idea.id, "local", { gates: 1 });
+    assert.equal(store.listEvents("local").length, 2);
+    assert.equal(store.listEvents("local", fragment.id).length, 1);
   } finally {
     store.close();
   }
@@ -202,31 +202,31 @@ test("the store refuses an illegal new claim or gate and writes nothing", () => 
   const store = new Store(":memory:");
   try {
     const clean: Claim = { ...claim, id: "clm_test0002" };
-    store.putClaims(idea.id, [clean]);
+    store.putClaims(idea.id, [clean], "local");
 
     assert.throws(
       () =>
         store.putClaims(idea.id, [
           fixture("claim/invalid-verified-null-span.json") as Claim,
-        ]),
+        ], "local"),
       SchemaValidationError,
     );
-    assert.deepEqual(store.listClaims(idea.id), [clean], "no partial write");
+    assert.deepEqual(store.listClaims(idea.id, "local"), [clean], "no partial write");
 
     assert.throws(
       () =>
         store.putGates(idea.id, [
           fixture("gate/invalid-hard-gate-pass-model.json") as Gate,
-        ]),
+        ], "local"),
       SchemaValidationError,
     );
-    assert.equal(store.getGate("gate_fixhard01"), null, "no partial write");
+    assert.equal(store.getGate("gate_fixhard01", "local"), null, "no partial write");
   } finally {
     store.close();
   }
 });
 
-test("migration 10 -> 11 adds the history tables to a version-10 database", () => {
+test("migration 10 -> current adds the history tables to a version-10 database", () => {
   // A real v10 file has no `brief_versions`/`spec_versions`; the reopen is the
   // migration path. Build the current schema, rewind it to 10, then open it with
   // the shipped code and prove the two tables exist and the history append works.
@@ -245,15 +245,18 @@ test("migration 10 -> 11 adds the history tables to a version-10 database", () =
 
     const upgraded = new Store(dbPath);
     try {
-      // Not the literal 11: a later migration (#201's suggestions) moves the
-      // shipped version on, and this test is about the history tables, not about
-      // which version happens to be last.
+      // The shipped version, not the literal 11: this migration is still the one
+      // under test, and a later migration must not make this line fail (#165).
       assert.equal(upgraded.schemaVersion(), SCHEMA_VERSION);
+      // The brief's history is scoped through its idea's owner (#165), so the
+      // head row has to exist before the append: a v10 file has ideas, and this
+      // fixture did not, which is the one thing the test has to add.
+      upgraded.putIdea(fixture("idea/valid.json") as Idea, "local");
       const brief = fixture("brief/valid.json") as Brief;
-      assert.equal(upgraded.putBriefWithVersion(brief), 1);
-      assert.equal(upgraded.getBriefByIdea(brief.idea_id)?.id, brief.id);
+      assert.equal(upgraded.putBriefWithVersion(brief, "local"), 1);
+      assert.equal(upgraded.getBriefByIdea(brief.idea_id, "local")?.id, brief.id);
       assert.deepEqual(
-        upgraded.getBriefVersions(brief.idea_id).map((entry) => entry.version),
+        upgraded.getBriefVersions(brief.idea_id, "local").map((entry) => entry.version),
         [1],
       );
     } finally {
@@ -303,7 +306,7 @@ test("legacy rows still load and the same shapes are refused on write", () => {
 
     const store = new Store(dbPath);
     try {
-      assert.deepEqual(store.listClaims("idea_fixture0001"), rows);
+      assert.deepEqual(store.listClaims("idea_fixture0001", "local"), rows);
       for (const row of rows) {
         assert.throws(
           () => assertValid("claim", row),

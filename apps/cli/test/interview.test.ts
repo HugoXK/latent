@@ -102,7 +102,7 @@ function idea(id: string): Idea {
 function seedOpen(dbPath: string, id = "idea_interview0"): string {
   const store = new Store(dbPath);
   try {
-    store.putIdea(idea(id));
+    store.putIdea(idea(id), "local");
   } finally {
     store.close();
   }
@@ -113,7 +113,7 @@ function seedOpen(dbPath: string, id = "idea_interview0"): string {
 function seedComplete(dbPath: string, id = "idea_complete00"): string {
   const store = new Store(dbPath);
   try {
-    store.putIdea(idea(id));
+    store.putIdea(idea(id), "local");
     let state = createConstraintState("igem", igem.questions);
     for (const question of igem.questions) {
       const value =
@@ -122,7 +122,7 @@ function seedComplete(dbPath: string, id = "idea_complete00"): string {
           : (question.options[0]?.value ?? "x");
       state = setConstraintVariable(state, question.variable, value, "user", 1, NOW);
     }
-    store.putConstraintState(id, state);
+    store.putConstraintState(id, state, "local");
   } finally {
     store.close();
   }
@@ -373,7 +373,7 @@ test("interview: the real loop persists every answer, so a second run is complet
     assert.equal(code, 0);
     assert.ok(prompts > 0, "the loop must ask at least one question");
 
-    const state = store.getConstraintState(developed.idea.id);
+    const state = store.getConstraintState(developed.idea.id, "local");
     for (const question of igem.questions) {
       const answered = state?.variables[question.variable];
       if (answered === undefined) continue;
@@ -615,7 +615,7 @@ test("interview: the envelope says remaining 0 after a run that finishes the int
   try {
     const developed = await app.develop(fragment.id);
     ideaId = developed.idea.id;
-    const state = store.getConstraintState(ideaId);
+    const state = store.getConstraintState(ideaId, "local");
     assert.ok(state, "a developed idea needs a constraint state");
     const plan = completionPlan(state);
     assert.ok(plan.length > 1, "the fixture needs a multi-question interview");

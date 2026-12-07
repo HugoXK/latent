@@ -73,16 +73,16 @@ test("migrations and edges survive a reopen", () => {
   const path = join(dir, "latent.sqlite");
   try {
     const first = new Store(path);
-    first.putFragment(fragment);
-    first.putIdea(idea);
+    first.putFragment(fragment, "local");
+    first.putIdea(idea, "local");
     first.putEdge(edge("edg_dddd0001", fragment.id, idea.id));
     first.close();
 
     const second = new Store(path);
     try {
       assert.equal(second.schemaVersion(), SCHEMA_VERSION);
-      assert.deepEqual(second.getFragment(fragment.id), fragment);
-      assert.equal(second.getEdge("edg_dddd0001")?.relation, "derived_from");
+      assert.deepEqual(second.getFragment(fragment.id, "local"), fragment);
+      assert.equal(second.getEdge("edg_dddd0001", "local")?.relation, "derived_from");
     } finally {
       second.close();
     }
@@ -102,14 +102,14 @@ test("edges and connection queries are owner-scoped", () => {
     const alice = store.connectionExplanation(
       { type: "fragment", id: "frg_shared" },
       { type: "idea", id: "idea_alice" },
-      { ownerId: "alice" },
+      "alice",
     );
     assert.equal(alice.found, true);
 
     const cross = store.connectionExplanation(
       { type: "fragment", id: "frg_shared" },
       { type: "idea", id: "idea_alice" },
-      { ownerId: "bob" },
+      "bob",
     );
     assert.equal(cross.found, false);
 
@@ -122,16 +122,16 @@ test("edges and connection queries are owner-scoped", () => {
 test("searchMemory finds ideas and live fragments", () => {
   const store = new Store(":memory:");
   try {
-    store.putFragment(fragment);
-    store.putIdea(idea);
+    store.putFragment(fragment, "local");
+    store.putIdea(idea, "local");
 
-    const hits = store.searchMemory("biosensor");
+    const hits = store.searchMemory("biosensor", "local");
     assert.deepEqual(
       hits.map((hit) => `${hit.type}:${hit.id}`).sort(),
       [`fragment:${fragment.id}`, `idea:${idea.id}`],
     );
 
-    assert.equal(store.searchMemory("nothing-matches-this").length, 0);
+    assert.equal(store.searchMemory("nothing-matches-this", "local").length, 0);
   } finally {
     store.close();
   }
@@ -140,26 +140,26 @@ test("searchMemory finds ideas and live fragments", () => {
 test("deleting a referenced fragment blocks, then an explicit mark records the orphans", () => {
   const store = new Store(":memory:");
   try {
-    store.putFragment(fragment);
-    store.putIdea(idea);
+    store.putFragment(fragment, "local");
+    store.putIdea(idea, "local");
     store.putEdge(edge("edg_ffff0001", fragment.id, idea.id));
 
-    const blocked = store.deleteFragment(fragment.id);
+    const blocked = store.deleteFragment(fragment.id, "local");
     assert.equal(blocked.deleted, false);
     assert.equal(blocked.reason, "in_use");
     assert.deepEqual(blocked.orphanedIdeas, [idea.id]);
-    assert.notEqual(store.getFragment(fragment.id), null);
+    assert.notEqual(store.getFragment(fragment.id, "local"), null);
 
-    const marked = store.deleteFragment(fragment.id, { policy: "mark", now: NOW });
+    const marked = store.deleteFragment(fragment.id, "local", { policy: "mark", now: NOW });
     assert.equal(marked.deleted, true);
-    assert.equal(store.getFragment(fragment.id), null);
+    assert.equal(store.getFragment(fragment.id, "local"), null);
     assert.equal(
-      store.listEdges({ node: { type: "fragment", id: fragment.id } }).length,
+      store.listEdges({ ownerId: "local", node: { type: "fragment", id: fragment.id } }).length,
       0,
     );
     assert.ok(
       store
-        .listEvents(fragment.id)
+        .listEvents("local", fragment.id)
         .some((event) => event.type === "fragment.deleted"),
     );
   } finally {
@@ -173,7 +173,7 @@ test("exportMemory is a deterministic open-format graph", () => {
     store.putEdge(edge("edg_99990002", "frg_b", "idea_b"));
     store.putEdge(edge("edg_99990001", "frg_a", "idea_a"));
 
-    const exported = store.exportMemory({ now: NOW });
+    const exported = store.exportMemory({ ownerId: "local", now: NOW });
     assert.equal(exported.schema_version, "1.0.0");
     assert.equal(exported.exported_at, NOW);
     assert.deepEqual(
@@ -215,7 +215,7 @@ test("an existing v1 database migrates to v3 without losing fragments", () => {
     const store = new Store(path);
     try {
       assert.equal(store.schemaVersion(), SCHEMA_VERSION);
-      assert.deepEqual(store.getFragment(fragment.id), fragment);
+      assert.deepEqual(store.getFragment(fragment.id, "local"), fragment);
     } finally {
       store.close();
     }
@@ -227,8 +227,8 @@ test("an existing v1 database migrates to v3 without losing fragments", () => {
 test("repeated develop calls upsert the same edges instead of duplicating", () => {
   const store = new Store(":memory:");
   try {
-    store.putFragment(fragment);
-    store.putIdea(idea);
+    store.putFragment(fragment, "local");
+    store.putIdea(idea, "local");
 
     const first = developEdges({ idea, fragmentId: fragment.id, now: NOW });
     const second = developEdges({
@@ -250,21 +250,21 @@ test("repeated develop calls upsert the same edges instead of duplicating", () =
   }
 });
 
-test("searchMemory is owner scoped through the graph", () => {
+test("searchMemory scopes on the row owner, not on edges", () => {
   const store = new Store(":memory:");
   try {
-    store.putFragment(fragment);
-    store.putIdea(idea);
-    store.putEdge(edge("edg_scope0001", fragment.id, idea.id));
-
-    const mine = store.searchMemory("biosensor", { ownerId: "local" });
+    store.putFragment(fragment, "local");
+    store.putIdea(idea, "local");
+    // No edge is written: the #198 workaround scoped search through `edges`, so a
+    // node without one was invisible — a freshly captured fragment is that node.
+    const mine = store.searchMemory("biosensor", "local");
     assert.deepEqual(
       mine.map((hit) => `${hit.type}:${hit.id}`).sort(),
       [`fragment:${fragment.id}`, `idea:${idea.id}`],
     );
 
-    const other = store.searchMemory("biosensor", { ownerId: "bob" });
-    assert.deepEqual(other, [], "another owner must not see these nodes");
+    const other = store.searchMemory("biosensor", "bob");
+    assert.deepEqual(other, [], "another owner must not see these rows");
   } finally {
     store.close();
   }
@@ -283,23 +283,23 @@ test("searchMemory scopes two owners in the same fixture", () => {
       id: "idea_memory0002",
       fragment_ids: [bobFragment.id],
     };
-    store.putFragment(fragment);
-    store.putIdea(idea);
-    store.putFragment(bobFragment);
-    store.putIdea(bobIdea);
+    store.putFragment(fragment, "local");
+    store.putIdea(idea, "local");
+    store.putFragment(bobFragment, "bob");
+    store.putIdea(bobIdea, "bob");
     store.putEdge(edge("edg_scope0001", fragment.id, idea.id, "local"));
     store.putEdge(edge("edg_scope0002", bobFragment.id, bobIdea.id, "bob"));
 
     assert.deepEqual(
       store
-        .searchMemory("biosensor", { ownerId: "local" })
+        .searchMemory("biosensor", "local")
         .map((hit) => `${hit.type}:${hit.id}`)
         .sort(),
       [`fragment:${fragment.id}`, `idea:${idea.id}`],
     );
     assert.deepEqual(
       store
-        .searchMemory("biosensor", { ownerId: "bob" })
+        .searchMemory("biosensor", "bob")
         .map((hit) => `${hit.type}:${hit.id}`)
         .sort(),
       [`fragment:${bobFragment.id}`, `idea:${bobIdea.id}`],
@@ -321,7 +321,7 @@ test("putEdge refuses an id that already names a different edge", () => {
       "a foreign id must not take over an existing row",
     );
 
-    const stored = store.getEdge("edg_taken001");
+    const stored = store.getEdge("edg_taken001", "local");
     assert.deepEqual(stored?.to, { type: "idea", id: "idea_a" });
   } finally {
     store.close();
@@ -331,8 +331,8 @@ test("putEdge refuses an id that already names a different edge", () => {
 test("a repeated develop keeps the edge's first created_at", () => {
   const store = new Store(":memory:");
   try {
-    store.putFragment(fragment);
-    store.putIdea(idea);
+    store.putFragment(fragment, "local");
+    store.putIdea(idea, "local");
 
     const first = developEdges({ idea, fragmentId: fragment.id, now: NOW });
     const second = developEdges({
@@ -343,7 +343,7 @@ test("a repeated develop keeps the edge's first created_at", () => {
     store.putEdge(first[0]!);
     store.putEdge(second[0]!);
 
-    const stored = store.getEdge(first[0]!.id);
+    const stored = store.getEdge(first[0]!.id, "local");
     assert.equal(stored?.created_at, NOW, "the first created_at must survive");
   } finally {
     store.close();

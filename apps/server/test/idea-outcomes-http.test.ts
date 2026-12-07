@@ -42,7 +42,7 @@ test("park then revive over HTTP returns to the previous status", async () => {
     });
     assert.equal(parked.statusCode, 200);
     assert.deepEqual(parked.json(), { id, status: "parked" });
-    assert.equal(store.getIdea(id)?.status, "parked");
+    assert.equal(store.getIdea(id, "local")?.status, "parked");
 
     const revived = await app.inject({
       method: "POST",
@@ -106,7 +106,7 @@ test("a missing reason is a 400, not a transition", async () => {
     });
     assert.equal(res.statusCode, 400);
     assert.equal((res.json() as { error: { code: string } }).error.code, "INVALID_REASON");
-    assert.equal(store.getIdea(id)?.status, "developed");
+    assert.equal(store.getIdea(id, "local")?.status, "developed");
   } finally {
     await app.close();
     store.close();

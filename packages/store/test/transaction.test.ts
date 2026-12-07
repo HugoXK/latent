@@ -45,15 +45,15 @@ test("a throw inside transaction() rolls every write back and rethrows the same 
     assert.throws(
       () =>
         store.transaction(() => {
-          store.putIdea(idea);
-          store.appendEvent("idea.developed", idea.id, {});
+          store.putIdea(idea, "local");
+          store.appendEvent("idea.developed", idea.id, "local", {});
           throw boom;
         }),
       (error: unknown) => error === boom,
       "the caller's error instance is rethrown, not wrapped",
     );
-    assert.equal(store.getIdea(idea.id), null, "the state write did not survive");
-    assert.deepEqual(store.listEvents(idea.id), [], "the event write did not survive");
+    assert.equal(store.getIdea(idea.id, "local"), null, "the state write did not survive");
+    assert.deepEqual(store.listEvents("local", idea.id), [], "the event write did not survive");
   } finally {
     store.close();
   }
@@ -63,11 +63,11 @@ test("a successful transaction() commits the state and the event together", () =
   const store = new Store();
   try {
     const eventId = store.transaction(() => {
-      store.putIdea(idea);
-      return store.appendEvent("idea.developed", idea.id, {});
+      store.putIdea(idea, "local");
+      return store.appendEvent("idea.developed", idea.id, "local", {});
     });
-    assert.deepEqual(store.getIdea(idea.id), idea);
-    const events = store.listEvents(idea.id);
+    assert.deepEqual(store.getIdea(idea.id, "local"), idea);
+    const events = store.listEvents("local", idea.id);
     assert.equal(events.length, 1);
     assert.equal(events[0]?.id, eventId);
   } finally {
@@ -79,17 +79,17 @@ test("a nested transaction() throws STORE_TX_NESTED and the outer transaction st
   const store = new Store();
   try {
     store.transaction(() => {
-      store.putIdea(idea);
+      store.putIdea(idea, "local");
       assert.throws(
         () => store.transaction(() => undefined),
         (error: unknown) =>
           error instanceof Error &&
           (error as Error & { code?: string }).code === "STORE_TX_NESTED",
       );
-      store.appendEvent("idea.developed", idea.id, {});
+      store.appendEvent("idea.developed", idea.id, "local", {});
     });
-    assert.deepEqual(store.getIdea(idea.id), idea);
-    assert.equal(store.listEvents(idea.id).length, 1);
+    assert.deepEqual(store.getIdea(idea.id, "local"), idea);
+    assert.equal(store.listEvents("local", idea.id).length, 1);
   } finally {
     store.close();
   }
@@ -105,8 +105,8 @@ test("an async callback is refused before it runs and nothing is written", async
         store.transaction(async () => {
           await new Promise((resolve) => setTimeout(resolve, 20));
           reachedAfterAwait = true;
-          store.putIdea(idea);
-          store.appendEvent("idea.developed", idea.id, {});
+          store.putIdea(idea, "local");
+          store.appendEvent("idea.developed", idea.id, "local", {});
         }),
       (error: unknown) =>
         error instanceof Error &&
@@ -115,8 +115,8 @@ test("an async callback is refused before it runs and nothing is written", async
     );
     await new Promise((resolve) => setTimeout(resolve, 120));
     assert.equal(reachedAfterAwait, false, "the refused callback never resumed");
-    assert.equal(store.getIdea(idea.id), null, "the async body's write never happened");
-    assert.equal(store.listEvents(idea.id).length, 0, "no event was autocommitted");
+    assert.equal(store.getIdea(idea.id, "local"), null, "the async body's write never happened");
+    assert.equal(store.listEvents("local", idea.id).length, 0, "no event was autocommitted");
     assert.equal(store.schemaVersion(), SCHEMA_VERSION, "the connection is still usable");
   } finally {
     store.close();
@@ -129,7 +129,7 @@ test("a custom thenable and a generator callback are refused too", () => {
     const thenable = {
       then(resolve: () => void) {
         setTimeout(() => {
-          store.putIdea(idea);
+          store.putIdea(idea, "local");
           resolve();
         }, 0);
       },
@@ -162,7 +162,7 @@ test("a sync callback that returns a promise is refused, and work it already sch
         store.transaction(() =>
           // @ts-expect-error - the Sync<T> pin refuses a returned promise at compile time
           Promise.resolve().then(() => {
-            store.putIdea(idea);
+            store.putIdea(idea, "local");
           }),
         ),
       (error: unknown) =>
@@ -189,7 +189,7 @@ function secondIdea(): Idea {
 test("a drained row is re-delivered until it is acked, then never again", () => {
   const store = new Store();
   try {
-    const eventId = store.appendEvent("idea.developed", idea.id, { n: 1 });
+    const eventId = store.appendEvent("idea.developed", idea.id, "local", { n: 1 });
     store.enqueueOutbox(eventId, "idea.developed", idea.id, { n: 1 });
     const first = store.drainOutbox();
     assert.equal(first.length, 1);
@@ -213,13 +213,13 @@ test("state and outbox row are one transaction: a rollback leaves the outbox emp
   try {
     assert.throws(() =>
       store.transaction(() => {
-        store.putIdea(secondIdea());
-        const eventId = store.appendEvent("idea.developed", ideaId);
+        store.putIdea(secondIdea(), "local");
+        const eventId = store.appendEvent("idea.developed", ideaId, "local");
         store.enqueueOutbox(eventId, "idea.developed", ideaId, {});
         throw new Error("injected");
       }),
     );
-    assert.equal(store.getIdea(ideaId), null);
+    assert.equal(store.getIdea(ideaId, "local"), null);
     assert.deepEqual(store.drainOutbox(), [], "no delivery row survives a rolled-back state write");
   } finally {
     store.close();
@@ -231,8 +231,8 @@ test("a v4 database migrates to v7 with its rows intact and an empty outbox", ()
   const path = join(dir, "v4.sqlite");
   try {
     const store = new Store(path);
-    store.putIdea(idea);
-    store.appendEvent("idea.developed", idea.id, {});
+    store.putIdea(idea, "local");
+    store.appendEvent("idea.developed", idea.id, "local", {});
     store.close();
 
     const raw = new DatabaseSync(path);
@@ -249,8 +249,8 @@ test("a v4 database migrates to v7 with its rows intact and an empty outbox", ()
     const migrated = new Store(path);
     try {
       assert.equal(migrated.schemaVersion(), SCHEMA_VERSION);
-      assert.equal(migrated.getIdea(idea.id)?.id, idea.id, "the old idea row survived");
-      assert.equal(migrated.listEvents(idea.id).length, 1, "the old event row survived");
+      assert.equal(migrated.getIdea(idea.id, "local")?.id, idea.id, "the old idea row survived");
+      assert.equal(migrated.listEvents("local", idea.id).length, 1, "the old event row survived");
       assert.deepEqual(migrated.drainOutbox(), [], "history is not backfilled into the outbox");
     } finally {
       migrated.close();
@@ -354,7 +354,7 @@ test("develop, decideGate and compileBrief each enqueue their own event", async 
     assert.equal(developed[0]?.type, "idea.developed");
     store.ackOutbox(developed.map((row) => row.id));
 
-    const gate = store.listGates(idea.id)[0];
+    const gate = store.listGates(idea.id, "local")[0];
     assert.ok(gate);
     app.decideGate(idea.id, gate.id, "pass");
     const decided = store.drainOutbox();
@@ -363,7 +363,7 @@ test("develop, decideGate and compileBrief each enqueue their own event", async 
     store.ackOutbox(decided.map((row) => row.id));
 
     answerEverything(app, idea.id);
-    for (const assumption of store.getIdea(idea.id)?.assumptions ?? []) {
+    for (const assumption of store.getIdea(idea.id, "local")?.assumptions ?? []) {
       app.decideAssumption(idea.id, assumption.id);
     }
     app.decideGates(idea.id, "pass");
@@ -398,12 +398,12 @@ test("decideGate does not advance the gate when gate.decided cannot be written",
 
     const second = application(path);
     try {
-      const gate = second.store.listGates(idea.id)[0];
+      const gate = second.store.listGates(idea.id, "local")[0];
       assert.ok(gate);
-      const before = second.store.listEvents().length;
+      const before = second.store.listEvents("local").length;
       assert.throws(() => second.app.decideGate(idea.id, gate.id, "pass"), /injected/);
-      assert.equal(second.store.listGates(idea.id)[0]?.status, gate.status);
-      assert.equal(second.store.listEvents().length, before);
+      assert.equal(second.store.listGates(idea.id, "local")[0]?.status, gate.status);
+      assert.equal(second.store.listEvents("local").length, before);
     } finally {
       second.store.close();
     }
@@ -419,26 +419,26 @@ test("compileBrief does not advance the idea when brief.compiled cannot be writt
     const first = application(path);
     const { idea } = await first.app.develop(first.app.capture("arsenic in soil").id);
     answerEverything(first.app, idea.id);
-    for (const assumption of first.store.getIdea(idea.id)?.assumptions ?? []) {
+    for (const assumption of first.store.getIdea(idea.id, "local")?.assumptions ?? []) {
       first.app.decideAssumption(idea.id, assumption.id);
     }
     first.app.decideGates(idea.id, "pass");
-    const versionBefore = first.store.getIdea(idea.id)?.version;
+    const versionBefore = first.store.getIdea(idea.id, "local")?.version;
     first.store.close();
 
     injectEventFailure(path, "brief.compiled", "fail_brief_compiled");
 
     const second = application(path);
     try {
-      const before = second.store.listEvents().length;
+      const before = second.store.listEvents("local").length;
       // `drainOutbox()` is not empty here: the events this test wrote before the
       // failure are pending. The debt is that no row *for the rolled-back
       // brief.compiled work* may outlive it, so capture the set and compare.
       const outboxBefore = second.store.drainOutbox().map((row) => row.id);
       await assert.rejects(() => second.app.compileBrief(idea.id), /injected/);
-      assert.equal(second.store.getIdea(idea.id)?.version, versionBefore);
-      assert.equal(second.store.getBriefByIdea(idea.id), null);
-      assert.equal(second.store.listEvents().length, before);
+      assert.equal(second.store.getIdea(idea.id, "local")?.version, versionBefore);
+      assert.equal(second.store.getBriefByIdea(idea.id, "local"), null);
+      assert.equal(second.store.listEvents("local").length, before);
       assert.deepEqual(
         second.store.drainOutbox().map((row) => row.id),
         outboxBefore,
@@ -526,13 +526,13 @@ test("a second connection's write transaction does not lose the first one's even
     await ready;
     await new Promise((resolve) => setTimeout(resolve, 100));
     store.transaction(() => {
-      store.putIdea({ ...idea, id: subject, version: 9 });
-      store.appendEvent("idea.revised", subject);
+      store.putIdea({ ...idea, id: subject, version: 9 }, "local");
+      store.appendEvent("idea.revised", subject, "local");
     });
     const exitCode = await exited;
     assert.equal(exitCode, 0, "neither writer hit SQLITE_BUSY");
-    assert.equal(store.listEvents(subject).length, 2, "both events survived");
-    assert.equal(store.getIdea(subject)?.version, 9, "the later commit wins the row");
+    assert.equal(store.listEvents("local", subject).length, 2, "both events survived");
+    assert.equal(store.getIdea(subject, "local")?.version, 9, "the later commit wins the row");
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -621,7 +621,7 @@ test("develop's await does not hold the write lock: another connection writes me
     assert.equal(exitCode, 0, "the other writer finished instead of hitting busy_timeout");
     assert.ok(Date.now() - started < 2000, "it did not wait out the 5s busy_timeout");
     await pending;
-    assert.ok(store.listEvents(subject).length >= 1);
+    assert.ok(store.listEvents("local", subject).length >= 1);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -636,18 +636,18 @@ test("the outbox payload is the event's own data, not a subset, at every write s
     const { idea: developed } = await instance.app.develop(
       instance.app.capture("arsenic in soil").id,
     );
-    const gates = instance.store.listGates(developed.id);
+    const gates = instance.store.listGates(developed.id, "local");
     assert.ok(gates.length > 0);
     for (const gate of gates) {
       instance.app.decideGate(developed.id, gate.id, "pass");
     }
     answerEverything(instance.app, developed.id);
-    for (const assumption of instance.store.getIdea(developed.id)?.assumptions ?? []) {
+    for (const assumption of instance.store.getIdea(developed.id, "local")?.assumptions ?? []) {
       instance.app.decideAssumption(developed.id, assumption.id);
     }
     await instance.app.compileBrief(developed.id);
 
-    const events = new Map(instance.store.listEvents(developed.id).map((e) => [e.id, e]));
+    const events = new Map(instance.store.listEvents("local", developed.id).map((e) => [e.id, e]));
     const pending = instance.store.drainOutbox();
     assert.equal(
       pending.length,
@@ -680,8 +680,8 @@ test("decideGates commits every gate and its bulk gate.decided event together", 
     const first = application(path);
     const { idea } = await first.app.develop(first.app.capture("arsenic in soil").id);
     answerEverything(first.app, idea.id);
-    const before = first.store.listGates(idea.id).map((g) => g.status);
-    const eventsBefore = first.store.listEvents().length;
+    const before = first.store.listGates(idea.id, "local").map((g) => g.status);
+    const eventsBefore = first.store.listEvents("local").length;
     first.store.close();
 
     injectEventFailure(path, "gate.decided", "fail_bulk_gate_decided");
@@ -703,11 +703,11 @@ test("decideGates commits every gate and its bulk gate.decided event together", 
         "the rolled-back decideGates drained a delivery row",
       );
       assert.deepEqual(
-        second.store.listGates(idea.id).map((g) => g.status),
+        second.store.listGates(idea.id, "local").map((g) => g.status),
         before,
         "a refused event must not leave decided gate rows behind",
       );
-      assert.equal(second.store.listEvents().length, eventsBefore);
+      assert.equal(second.store.listEvents("local").length, eventsBefore);
     } finally {
       second.store.close();
     }
@@ -727,7 +727,7 @@ test("decideGates enqueues the bulk gate.decided event with its full payload", a
 
     const rows = instance.store.drainOutbox().filter((row) => row.type === "gate.decided");
     assert.equal(rows.length, 1, "the bulk path must not be silent while the single path enqueues");
-    const event = instance.store.listEvents(idea.id).find((e) => e.id === rows[0]?.event_id);
+    const event = instance.store.listEvents("local", idea.id).find((e) => e.id === rows[0]?.event_id);
     assert.ok(event, "the outbox row must point at a real event");
     assert.deepEqual(rows[0]?.payload, event.data);
     instance.store.close();
@@ -745,10 +745,10 @@ function purgeFixture(path: string) {
   const store = new Store(path);
   const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
   const { first, second } = store.transaction(() => {
-    store.putIdea({ ...idea, id: PURGE_SUBJECT, version: 1 });
-    const developed = store.appendEvent("idea.developed", PURGE_SUBJECT, { n: 1 }, old);
+    store.putIdea({ ...idea, id: PURGE_SUBJECT, version: 1 }, "local");
+    const developed = store.appendEvent("idea.developed", PURGE_SUBJECT, "local", { n: 1 }, old);
     store.enqueueOutbox(developed, "idea.developed", PURGE_SUBJECT, { n: 1 }, old);
-    const compiled = store.appendEvent("brief.compiled", PURGE_SUBJECT, { n: 2 }, old);
+    const compiled = store.appendEvent("brief.compiled", PURGE_SUBJECT, "local", { n: 2 }, old);
     store.enqueueOutbox(compiled, "brief.compiled", PURGE_SUBJECT, { n: 2 }, old);
     return { first: developed, second: compiled };
   });
@@ -784,7 +784,7 @@ test("a purge takes each purged event's outbox row with it and leaves no orphan 
     const before = purgeCounts(path);
     assert.equal(before.events, 2);
     assert.equal(before.outbox, 2, "the fixture enqueued one delivery row per event");
-    const report = store.purgeAuditEvents({ windowDays: 1 });
+    const report = store.purgeAuditEvents("local", { windowDays: 1 });
     assert.equal(report.deleted, 2, "both aged events are past a one-day window");
     const after = purgeCounts(path);
     assert.equal(after.events, 0);
@@ -794,7 +794,7 @@ test("a purge takes each purged event's outbox row with it and leaves no orphan 
       `the outbox rows for ${first} and ${second} outlived the events they prove`,
     );
     assert.equal(after.orphans, 0, "an outbox row points at an event that no longer exists");
-    assert.deepEqual(store.listEvents(PURGE_SUBJECT), []);
+    assert.deepEqual(store.listEvents("local", PURGE_SUBJECT), []);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -817,7 +817,7 @@ test("a purge deletes an acked outbox row exactly like a pending one (#283)", ()
       [second],
       "only the unacked row is pending",
     );
-    assert.equal(store.purgeAuditEvents({ windowDays: 1 }).deleted, 2);
+    assert.equal(store.purgeAuditEvents("local", { windowDays: 1 }).deleted, 2);
     const after = purgeCounts(path);
     assert.equal(after.outbox, 0, "the acked row was deleted with its event, not retained");
     assert.equal(after.orphans, 0);
@@ -834,14 +834,14 @@ test("a dry run reports the same selection and deletes no event and no outbox ro
   const { store } = purgeFixture(path);
   try {
     const before = purgeCounts(path);
-    const report = store.purgeAuditEvents({ windowDays: 1, dryRun: true });
+    const report = store.purgeAuditEvents("local", { windowDays: 1, dryRun: true });
     assert.equal(report.dry_run, true);
     assert.equal(report.would_delete, 2);
     assert.equal(report.deleted, 0);
     assert.deepEqual(purgeCounts(path), before, "a dry run changed a row count");
     assert.equal(store.drainOutbox().length, 2, "a dry run acked a delivery row");
     // The selection is the same one a real purge makes, not an empty one.
-    assert.equal(store.purgeAuditEvents({ windowDays: 1 }).deleted, 2);
+    assert.equal(store.purgeAuditEvents("local", { windowDays: 1 }).deleted, 2);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -867,7 +867,7 @@ test("a purge that throws inside its transaction rolls back and does not drain t
     } finally {
       trigger.close();
     }
-    assert.throws(() => store.purgeAuditEvents({ windowDays: 1 }), /injected/);
+    assert.throws(() => store.purgeAuditEvents("local", { windowDays: 1 }), /injected/);
     const after = purgeCounts(path);
     assert.deepEqual(after, before, "the rolled-back purge drained a delivery row");
     assert.equal(after.outbox, 2, "both outbox rows came back with their events");
@@ -876,11 +876,11 @@ test("a purge that throws inside its transaction rolls back and does not drain t
     // The store is usable again: no open-transaction marker and no write lock
     // survived the failed purge.
     const fresh = store.transaction(() => {
-      const id = store.appendEvent("idea.revised", PURGE_SUBJECT, { after: true });
+      const id = store.appendEvent("idea.revised", PURGE_SUBJECT, "local", { after: true });
       store.enqueueOutbox(id, "idea.revised", PURGE_SUBJECT, { after: true });
       return id;
     });
-    assert.ok(store.listEvents(PURGE_SUBJECT).some((event) => event.id === fresh));
+    assert.ok(store.listEvents("local", PURGE_SUBJECT).some((event) => event.id === fresh));
 
     const drop = new DatabaseSync(path);
     try {
@@ -889,7 +889,7 @@ test("a purge that throws inside its transaction rolls back and does not drain t
       drop.close();
     }
     assert.equal(
-      store.purgeAuditEvents({ windowDays: 1 }).deleted,
+      store.purgeAuditEvents("local", { windowDays: 1 }).deleted,
       2,
       "the two aged events are still purgeable after the rollback",
     );

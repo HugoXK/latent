@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Latent local API",
+    "title": "Latent API",
     "version": "0.2.0",
-    "description": "The local API and the twenty operations this server serves today. Every `/v1` operation requires a bearer token (`#164`): `401` when the token is missing, unknown or revoked, `403` when its principal does not hold the operation's `x-latent-scope`, and `429` after 120 failed authentications from one address in a minute. `/healthz`, `/readyz`, `/metrics` and the UI are public. The priors stack's priors, calibration, outcome capture and outcome listing landed with `#262`; `constraints/undo` still has no write path and stays tracked there. The canonical object schemas live in data/schemas/ and are referenced below.",
+    "description": "The local API and the operations this server serves today. Every `/v1` operation requires a bearer token (`#164`): `401` when the token is missing, unknown or revoked, `403` when its principal does not hold the operation's `x-latent-scope`, and `429` after 120 failed authentications from one address in a minute. `/healthz`, `/readyz`, `/metrics` and the UI are public. The priors stack's priors, calibration, outcome capture and outcome listing landed with `#262`; `constraints/undo` still has no write path and stays tracked there. Pack metadata (`GET /v1/verticals`), the iGEM component assessment and the plan projection require `ideas:read`. The canonical object schemas live in data/schemas/ and are referenced below.",
     "license": {
       "name": "Apache-2.0"
     }
@@ -34,6 +34,9 @@
     },
     {
       "name": "retrieval"
+    },
+    {
+      "name": "verticals"
     }
   ],
   "components": {
@@ -875,6 +878,147 @@
         }
       }
     },
+    "/v1/verticals/igem/components": {
+      "post": {
+        "tags": [
+          "verticals"
+        ],
+        "operationId": "assessIgemComponents",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-latent-scope": "ideas:read",
+        "summary": "Assess an iGEM component table with the shipped reuse/re-characterise/build rules",
+        "responses": {
+          "200": {
+            "description": "The assessed component table and its Markdown rendering",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "table",
+                    "markdown"
+                  ],
+                  "properties": {
+                    "table": {
+                      "type": "object"
+                    },
+                    "markdown": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        }
+      }
+    },
+    "/v1/verticals": {
+      "get": {
+        "tags": [
+          "verticals"
+        ],
+        "operationId": "listVerticals",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-latent-scope": "ideas:read",
+        "summary": "The vertical packs this server can develop an idea against",
+        "responses": {
+          "200": {
+            "description": "One entry per registered pack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "name",
+                          "variables",
+                          "questions",
+                          "gates",
+                          "brief_template"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "evidence_scale": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "rules": {
+                            "type": [
+                              "object",
+                              "null"
+                            ]
+                          },
+                          "variables": {
+                            "type": "integer"
+                          },
+                          "questions": {
+                            "type": "integer"
+                          },
+                          "gates": {
+                            "type": "integer"
+                          },
+                          "brief_template": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        }
+      }
+    },
     "/v1/fragments": {
       "get": {
         "tags": [
@@ -1286,6 +1430,87 @@
           }
         },
         "x-latent-scope": "ideas:read"
+      }
+    },
+    "/v1/ideas/{id}/plan": {
+      "get": {
+        "tags": [
+          "ideas"
+        ],
+        "operationId": "getIdeaPlan",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-latent-scope": "ideas:read",
+        "summary": "A vertical-aware, read-only planning projection for one idea",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pack metadata, recorded answers, unanswered prompts and an illustrative timeline when the pack provides one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "idea_id",
+                    "vertical",
+                    "pack",
+                    "answers",
+                    "unanswered",
+                    "illustrative"
+                  ],
+                  "properties": {
+                    "idea_id": {
+                      "type": "string"
+                    },
+                    "vertical": {
+                      "type": "string"
+                    },
+                    "pack": {
+                      "type": "object"
+                    },
+                    "answers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "unanswered": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "timeline": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "illustrative": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        }
       }
     },
     "/v1/ideas/{id}/constraints": {

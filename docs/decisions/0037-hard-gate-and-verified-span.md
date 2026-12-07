@@ -61,7 +61,7 @@ derived from it rather than deleted.**
   `#/properties/confidence/` → `CONFIDENCE_OUT_OF_RANGE`). A schema error with no
   row does not become a `ClaimIssue` — the `id` pattern is a store rule, not a
   ledger diagnostic, which keeps the `citationCodes` / `numericCodes` sets at
-  `packages/core/src/compiler.ts:134-141` untouched (`citationCodes` at `:134`).
+  `packages/core/src/compiler.ts:144` untouched (`citationCodes` at `:134`).
 - The gate rule has no code twin, so no runtime file changes for it: the store,
   the CLI and the server inherit it from `assertValid`.
 - **Read old, refuse new.** Stored rows are not rewritten and no
@@ -128,7 +128,7 @@ derived from it rather than deleted.**
   `data/schemas/claim.schema.json` (the `allOf` if/then entries), and
   `packages/core/src/ledger.ts`, which is the frozen ledger that the gate and
   claim judgement reaches: `blocksBrief` at `packages/core/src/ledger.ts:57-59`,
-  surfaced by `UNSUPPORTED_CLAIMS` at `packages/core/src/compiler.ts:57` and `packages/core/src/spec.ts:97`. A T3 change merges only on green CI, a PASS
+  surfaced by `UNSUPPORTED_CLAIMS` at `packages/core/src/compiler.ts:63` and `packages/core/src/spec.ts:97`. A T3 change merges only on green CI, a PASS
   at the tip and a recorded owner approval at the same head, and the approval is
   written at the head that merges rather than cited here: a comment id in this
   file would be a new commit, which moves the head and voids the approval it
