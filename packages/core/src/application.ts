@@ -23,6 +23,8 @@ import { newId } from "./ids.js";
 import { developEdges } from "./memory.js";
 import { observationsFromOutcomes, questionPriors } from "./priors.js";
 import type { QuestionPrior } from "./priors.js";
+import { ideaReadiness } from "./readiness.js";
+import type { IdeaReadiness } from "./readiness.js";
 import type { AgentRuntime, Reconstructor } from "./ports.js";
 import { transition } from "./state.js";
 import type {
@@ -234,6 +236,11 @@ export interface IdeaView {
   constraint: ConstraintState;
   blocking: string[];
   next_question: QuestionDefinition | null;
+  /**
+   * #503: the reasons `compileBrief` would refuse, projected from the same
+   * predicates. Read-only; `compileBrief` remains the authority.
+   */
+  readiness: IdeaReadiness;
 }
 
 export interface Application {
@@ -921,16 +928,25 @@ export function createApplication(options: ApplicationOptions): Application {
     getIdeaView(ideaId: string): IdeaView {
       const idea = requireIdea(ideaId);
       const constraint = constraintFor(idea, now());
+      const claims = store.listClaims(idea.id);
+      const gates = store.listGates(idea.id);
       return {
         idea,
-        claims: store.listClaims(idea.id),
-        gates: store.listGates(idea.id),
+        claims,
+        gates,
         brief: store.getBriefByIdea(idea.id),
         constraint,
         blocking: blockingQuestions(constraint, vertical.questions).map(
           (q) => q.variable,
         ),
         next_question: selectNextQuestion(constraint, vertical.questions),
+        readiness: ideaReadiness({
+          idea,
+          claims,
+          gates,
+          constraint,
+          questions: vertical.questions,
+        }),
       };
     },
 
