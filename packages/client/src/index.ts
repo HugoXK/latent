@@ -277,8 +277,19 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "decideGate", method: "post", path: "/v1/ideas/{id}/gates/{gateId}/decide" },
   { operationId: "compileBrief", method: "post", path: "/v1/ideas/{id}/brief" },
   { operationId: "getBrief", method: "get", path: "/v1/ideas/{id}/brief" },
-  { operationId: "getIdeaAudit", method: "get", path: "/v1/ideas/{id}/audit" },
+  // #203: the outcome verbs, human-only; the parity test keeps these aligned
+  // with `openapi/latent.openapi.json`.
+  { operationId: "parkIdea", method: "post", path: "/v1/ideas/{id}/park" },
+  { operationId: "killIdea", method: "post", path: "/v1/ideas/{id}/kill" },
+  { operationId: "reviveIdea", method: "post", path: "/v1/ideas/{id}/revive" },
   { operationId: "searchRetrieval", method: "post", path: "/v1/retrieval/search" },
+  // #201: a model proposes, a human decides; these are listed so the parity test
+  // fails if the routes and the client manifest drift apart.
+  { operationId: "listSuggestions", method: "get", path: "/v1/ideas/{id}/suggestions" },
+  { operationId: "proposeSuggestion", method: "post", path: "/v1/ideas/{id}/suggestions" },
+  { operationId: "decideSuggestion", method: "post", path: "/v1/suggestions/{id}/decide" },
+  { operationId: "editSuggestion", method: "post", path: "/v1/suggestions/{id}/edit" },
+  { operationId: "getIdeaAudit", method: "get", path: "/v1/ideas/{id}/audit" },
   // #262: the four operations `#134` trimmed and the tree can now serve.
   { operationId: "listPriors", method: "get", path: "/v1/priors" },
   { operationId: "getCalibration", method: "get", path: "/v1/calibration" },
@@ -433,6 +444,31 @@ export class LatentClient {
       "POST",
       `/v1/ideas/${encodeURIComponent(id)}/assumptions/${encodeURIComponent(assumptionId)}/decide`,
       { status },
+    );
+  }
+
+  /** #203 AC1: park as a human; the server answers 403 for a model principal. */
+  parkIdea(id: string, input: { reason: string; principal: { id: string; kind: "human" | "model" } }) {
+    return this.#request<{ id: string; status: string }>(
+      "POST",
+      `/v1/ideas/${encodeURIComponent(id)}/park`,
+      input,
+    );
+  }
+
+  killIdea(id: string, input: { reason: string; principal: { id: string; kind: "human" | "model" } }) {
+    return this.#request<{ id: string; status: string }>(
+      "POST",
+      `/v1/ideas/${encodeURIComponent(id)}/kill`,
+      input,
+    );
+  }
+
+  reviveIdea(id: string, input: { principal: { id: string; kind: "human" | "model" } }) {
+    return this.#request<{ id: string; status: string }>(
+      "POST",
+      `/v1/ideas/${encodeURIComponent(id)}/revive`,
+      input,
     );
   }
 

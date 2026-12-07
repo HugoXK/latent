@@ -783,7 +783,7 @@ export class Store {
         suggestion.proposed_by,
         suggestion.decided_by,
         suggestion.decided_at,
-        suggestion.edit_diff === undefined ? null : JSON.stringify(suggestion.edit_diff),
+        suggestion.edit_diff == null ? null : JSON.stringify(suggestion.edit_diff),
         suggestion.created_at,
         suggestion.updated_at,
       );
@@ -1247,6 +1247,19 @@ export class Store {
    * always shown. A cursor is that same expression, so page two continues the
    * list a reader was looking at instead of re-sorting by a hidden column (#170).
    */
+  /**
+   * `#203` AC4: how many ideas sit in each status. The report divides by the
+   * sum, so `total` is the number of rows, not a hard-coded page size.
+   */
+  ideaStatusCounts(): Record<string, number> {
+    const rows = this.#db
+      .prepare("SELECT status, COUNT(*) AS n FROM ideas GROUP BY status")
+      .all() as unknown as Array<{ status: string; n: number }>;
+    const counts: Record<string, number> = {};
+    for (const row of rows) counts[row.status] = Number(row.n);
+    return counts;
+  }
+
   listIdeas(status?: IdeaStatus, cursor?: PageCursor, limit = 200): Idea[] {
     const created =
       "COALESCE(json_extract(data, '$.updated_at'), json_extract(data, '$.created_at'), '')";
@@ -3117,7 +3130,7 @@ function rowToJob(row: JobRow): Job {
   };
 }
 
-/** One row of the `idea_followups` table (#203). */
+/** One row of the `idea_followups` table (#203 AC3). */
 export interface FollowUpRecord {
   id: string;
   idea_id: string;
@@ -3136,7 +3149,7 @@ export interface SuggestionRecord {
   proposed_by: string;
   decided_by: string | null;
   decided_at: string | null;
-  edit_diff?: Record<string, { from: unknown; to: unknown }>;
+  edit_diff?: Record<string, { from: unknown; to: unknown }> | null;
   created_at: string;
   updated_at: string;
 }

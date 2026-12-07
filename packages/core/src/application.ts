@@ -1,4 +1,4 @@
-import { BiosafetyError } from "./biosafety.js";
+﻿import { BiosafetyError } from "./biosafety.js";
 import {
   BriefValidationError,
   compileBrief as compileBriefDocument,
@@ -27,7 +27,8 @@ import type { QuestionPrior } from "./priors.js";
 import { ideaReadiness } from "./readiness.js";
 import type { IdeaReadiness } from "./readiness.js";
 import type { AgentRuntime, Reconstructor } from "./ports.js";
-import { transition } from "./state.js";
+import type { PrincipalRef } from "./suggestions.js";
+import { TransitionError, transition } from "./state.js";
 import type {
   Brief,
   BriefExtraSection,
@@ -75,11 +76,28 @@ export interface ApplicationStore {
   putEdge(edge: MemoryEdge): void;
   appendEvent(type: string, subject: string, data?: unknown, at?: string): string;
   /**
+   * Optional: the append-only log. `reviveIdea` reads the last park event's
+   * `from` so it returns the idea to where it was instead of guessing.
+   */
+  listEvents?(subject?: string): Array<{ type: string; data: unknown }>;
+  /**
    * Run `fn` as one store transaction. Multi-step writes go inside it, and only
    * after the last `await`: a transaction held across an `await` holds the
    * SQLite write lock for the length of the network call (#159).
    */
   transaction<T>(fn: () => T & (T extends PromiseLike<unknown> ? never : T)): T;
+  /**
+   * Optional: record a follow-up that is due later. A park or a kill schedules
+   * one at 30 and one at 90 days through this, so `dueFollowUps(now)` has rows
+   * the user did not have to type (#203 AC3).
+   */
+  recordFollowUp?(input: {
+    id: string;
+    idea_id: string;
+    due_at: string;
+    note: string;
+    at?: Date;
+  }): unknown;
   /** Optional: record the event for delivery in the same transaction. */
   enqueueOutbox?(
     eventId: string,
@@ -137,6 +155,31 @@ export class ApplicationValidationError extends Error {
     this.name = "ApplicationValidationError";
     this.code = code;
   }
+}
+
+/**
+ * #203: an outcome verb that cannot be applied is a 409 with the state machine's
+ * reason 鈥?never a 500. A model principal is refused with 403, the same rule the
+ * suggestion state machine enforces.
+ */
+export class IdeaOutcomeError extends Error {
+  readonly code: "IDEA_INVALID_TRANSITION" | "HUMAN_REQUIRED";
+  readonly status: number;
+
+  constructor(
+    code: "IDEA_INVALID_TRANSITION" | "HUMAN_REQUIRED",
+    message: string,
+  ) {
+    super(message);
+    this.name = "IdeaOutcomeError";
+    this.code = code;
+    this.status = code === "HUMAN_REQUIRED" ? 403 : 409;
+  }
+}
+
+export interface IdeaOutcomeOptions {
+  reason: string;
+  principal: PrincipalRef;
 }
 
 export interface ApplicationOptions {
@@ -311,6 +354,9 @@ export interface Application {
    * `job.scheduled` event after the runtime accepts the job; a rejected
    * `schedule` writes nothing and rejects with the runtime's error.
    */
+  parkIdea(ideaId: string, options: IdeaOutcomeOptions): Idea;
+  killIdea(ideaId: string, options: IdeaOutcomeOptions): Idea;
+  reviveIdea(ideaId: string, options: { principal: PrincipalRef }): Idea;
   startIncubation(ideaId: string): Promise<{ job_id: string; ref: string }>;
   listFragments(limit?: number, cursor?: PageCursor): Fragment[];
   listIdeas(options?: ListIdeasOptions): Idea[];
@@ -448,6 +494,74 @@ export function createApplication(options: ApplicationOptions): Application {
 
   function packFor(idea: Idea): VerticalPack {
     return packs.get(idea.vertical ?? vertical.id) ?? vertical;
+  }
+
+  function requireHumanPrincipal(principal: PrincipalRef | undefined): PrincipalRef {
+    if (!principal || principal.kind !== "human") {
+      throw new IdeaOutcomeError(
+        "HUMAN_REQUIRED",
+        "parking, killing or reviving an idea is a human decision",
+      );
+    }
+    return principal;
+  }
+
+  function moveIdeaOutcome(
+    idea: Idea,
+    to: IdeaStatus,
+    eventType: "idea.parked" | "idea.killed" | "idea.revived",
+    reason: string | null,
+    principal: PrincipalRef,
+    at: string,
+  ): Idea {
+    let next: Idea;
+    try {
+      next = transition(idea, to, at);
+    } catch (error) {
+      if (error instanceof TransitionError) {
+        throw new IdeaOutcomeError("IDEA_INVALID_TRANSITION", error.message);
+      }
+      throw error;
+    }
+    store.transaction(() => {
+      store.putIdea(next);
+      store.appendEvent(
+        eventType,
+        idea.id,
+        {
+          from: idea.status,
+          to,
+          reason,
+          principal_id: principal.id,
+          principal_kind: principal.kind,
+          at,
+        },
+        at,
+      );
+      // AC3: the follow-up exists because the idea left the pipeline, not
+      // because someone remembered to type `latent followup add`. Both rows are
+      // written in the same transaction as the state move.
+      scheduleFollowUps(next, to, at);
+    });
+    return next;
+  }
+
+  /**
+   * The 30/90-day follow-ups for a parked or killed idea. Ids include the move's
+   * timestamp, so parking the same idea twice in two quarters keeps both pairs.
+   */
+  function scheduleFollowUps(idea: Idea, outcome: IdeaStatus, at: string): void {
+    if (!store.recordFollowUp) return;
+    const base = new Date(at);
+    for (const days of [30, 90] as const) {
+      store.recordFollowUp({
+        id: `fu_${idea.id}_${days}_${base.getTime()}`,
+        idea_id: idea.id,
+        due_at: new Date(base.getTime() + days * 24 * 60 * 60 * 1000).toISOString(),
+        note: `${outcome}: revisit in ${days} days`,
+        at: base,
+      });
+    }
   }
 
   function requireIdea(ideaId: string): Idea {
@@ -710,6 +824,70 @@ export function createApplication(options: ApplicationOptions): Application {
         true,
         undefined,
         decideOptions.refute === true,
+        now(),
+      );
+    },
+
+    parkIdea(ideaId: string, parkOptions: IdeaOutcomeOptions): Idea {
+      const idea = requireIdea(ideaId);
+      const principal = requireHumanPrincipal(parkOptions.principal);
+      return moveIdeaOutcome(
+        idea,
+        "parked",
+        "idea.parked",
+        parkOptions.reason,
+        principal,
+        now(),
+      );
+    },
+
+    killIdea(ideaId: string, killOptions: IdeaOutcomeOptions): Idea {
+      const idea = requireIdea(ideaId);
+      const principal = requireHumanPrincipal(killOptions.principal);
+      return moveIdeaOutcome(
+        idea,
+        "killed",
+        "idea.killed",
+        killOptions.reason,
+        principal,
+        now(),
+      );
+    },
+
+    reviveIdea(ideaId: string, reviveOptions: { principal: PrincipalRef }): Idea {
+      const idea = requireIdea(ideaId);
+      const principal = requireHumanPrincipal(reviveOptions.principal);
+      if (idea.status !== "parked") {
+        throw new IdeaOutcomeError(
+          "IDEA_INVALID_TRANSITION",
+          `cannot revive a ${idea.status} idea`,
+        );
+      }
+      // A1: the previous state comes from the last park event, so `revive`
+      // returns the idea to where it was instead of guessing "developed".
+      const events = store.listEvents?.(idea.id);
+      if (!events) {
+        throw new IdeaOutcomeError(
+          "IDEA_INVALID_TRANSITION",
+          "the store cannot report where this idea was parked",
+        );
+      }
+      const parked = events
+        .filter((event) => event.type === "idea.parked")
+        .at(-1);
+      const previous = (parked?.data as { from?: unknown } | undefined)?.from;
+      if (typeof previous !== "string") {
+        throw new IdeaOutcomeError(
+          "IDEA_INVALID_TRANSITION",
+          "no park event records where this idea came from",
+        );
+      }
+      return moveIdeaOutcome(
+        idea,
+        previous as IdeaStatus,
+        "idea.revived",
+        null,
+        principal,
         now(),
       );
     },

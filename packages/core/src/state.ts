@@ -8,6 +8,9 @@ const ALLOWED: Record<IdeaStatus, readonly IdeaStatus[]> = {
   viable: ["briefed", "parked", "killed"],
   briefed: ["learned"],
   learned: [],
+  // A parked idea returns to any state it could be parked from: revive restores
+  // the last park event's `from`, and a `viable` idea must not come back as
+  // `developed` (#203 finding 2).
   parked: ["developed", "incubating", "verifying", "viable", "killed"],
   killed: [],
 };

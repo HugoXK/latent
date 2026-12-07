@@ -10,6 +10,7 @@ import {
   plural,
 } from "./lib/i18n.js";
 import { briefStaleness, createAuditCache, createRenderers } from "./lib/render.js";
+import { outcomeActions } from "./lib/outcomes.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -710,6 +711,31 @@ function renderCurrent() {
   }
 }
 
+// #203 AC5: the outcome verbs are human-only. Until #166 lands the UI states a
+// human principal the same way the CLI states "cli"; the server still refuses a
+// model principal.
+const UI_PRINCIPAL = { id: "ui", kind: "human" };
+
+async function moveIdea(kind, button) {
+  if (!state.data) return;
+  const id = state.data.idea.id;
+  const reason = kind === "revive" ? null : window.prompt(`Why ${kind} this idea?`);
+  if (kind !== "revive" && !reason) return;
+  if (button) button.disabled = true;
+  stageNote(`${kind === "revive" ? "Reviving" : kind === "park" ? "Parking" : "Killing"}…`);
+  try {
+    await api(`/v1/ideas/${id}/${kind}`, {
+      method: "POST",
+      body: kind === "revive" ? { principal: UI_PRINCIPAL } : { reason, principal: UI_PRINCIPAL },
+    });
+    await refresh();
+    stageNote(`Idea is now ${$("#idea-status").textContent}.`);
+  } catch (error) {
+    stageNote(error.message, { error: true });
+    if (button) button.disabled = false;
+  }
+}
+
 /* -------------------------------------------------------------- readiness */
 
 function blockerCode(code) {
@@ -902,6 +928,20 @@ function renderIdea() {
   $("#idea-title").textContent = idea.title || t("idea.untitled");
   $("#idea-one-liner").textContent =
     idea.one_liner && idea.one_liner !== idea.title ? idea.one_liner : "";
+
+  // #203 AC5: the status is visible on the card, and the buttons that are legal
+  // from that status are the only ones offered (`lib/outcomes.js` holds the rule).
+  const actions = outcomeActions(idea.status);
+  $("#idea-status").textContent = idea.status;
+  const park = $("#park-idea");
+  const kill = $("#kill-idea");
+  const revive = $("#revive-idea");
+  park.hidden = !actions.park;
+  kill.hidden = !actions.kill;
+  revive.hidden = !actions.revive;
+  park.onclick = () => moveIdea("park", park);
+  kill.onclick = () => moveIdea("kill", kill);
+  revive.onclick = () => moveIdea("revive", revive);
 
   const meta = clear($("#idea-meta"));
   for (const [label, value] of [
