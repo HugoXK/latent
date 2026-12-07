@@ -80,7 +80,7 @@ test("UI: every served asset keeps its content type and an unknown one is a 404"
 });
 
 test("UI: the console exposes the four packs, Interview and Plan", async () => {
-  const app = buildServer({ store: new Store(":memory:") });
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
   try {
     const page = await app.inject({ method: "GET", url: "/ui" });
     assert.equal(page.statusCode, 200);
@@ -149,7 +149,7 @@ test("UI: the two list reads answer as GET through the same service", async () =
 });
 
 test("UI: boot, language and theme are part of the served shell", async () => {
-  const app = buildServer({ store: new Store(":memory:") });
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
   try {
     const page = await app.inject({ method: "GET", url: "/ui" });
     assert.equal(page.statusCode, 200);
@@ -176,7 +176,7 @@ test("UI: boot, language and theme are part of the served shell", async () => {
 });
 
 test("UI: every literal translation key exists in English and Chinese", async () => {
-  const app = buildServer({ store: new Store(":memory:") });
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
   try {
     const page = await app.inject({ method: "GET", url: "/ui" });
     const script = await app.inject({ method: "GET", url: "/assets/app.js" });
@@ -213,7 +213,7 @@ test("UI: every literal translation key exists in English and Chinese", async ()
 });
 
 test("UI: every shipped pack has a complete Chinese overlay", async () => {
-  const app = buildServer({ store: new Store(":memory:") });
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
   try {
     for (const pack of VERTICAL_PACKS) {
       const localized = localizePack(pack, "zh");

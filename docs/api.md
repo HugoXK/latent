@@ -154,12 +154,12 @@ in `x-latent-scope` in the OpenAPI document and in `ROUTE_SCOPES`
   (`AUTH_NOT_CONFIGURED`).
 - **Scopes**: `*`, `resource:*`, `resource:action`, where a resource is one of
   `fragments`, `ideas`, `gates`, `briefs`, `audit`, `priors`, `calibration`,
-  `outcomes`, `retrieval`, `verticals` and an action is `read` or `write`. Matching is
+  `outcomes`, `retrieval` and an action is `read` or `write`. Matching is
   exact-segment; there is no implicit prefix match.
 
 Public routes are unchanged: `/healthz`, `/readyz`, `/metrics` and the UI assets
-answer without a token. The pack catalogue and the iGEM component assessment
-need `verticals:read`; the plan projection needs `ideas:read`.
+answer without a token. The pack catalogue, the iGEM component assessment and the
+plan projection need `ideas:read`.
 
 ## Resources
 

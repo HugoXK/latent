@@ -3,7 +3,7 @@
   "info": {
     "title": "Latent API",
     "version": "0.2.0",
-    "description": "The local API and the operations this server serves today. Every `/v1` operation requires a bearer token (`#164`): `401` when the token is missing, unknown or revoked, `403` when its principal does not hold the operation's `x-latent-scope`, and `429` after 120 failed authentications from one address in a minute. `/healthz`, `/readyz`, `/metrics` and the UI are public. The priors stack's priors, calibration, outcome capture and outcome listing landed with `#262`; `constraints/undo` still has no write path and stays tracked there. Pack metadata (`GET /v1/verticals`) and the iGEM component assessment require `verticals:read`; the plan projection requires `ideas:read`. The canonical object schemas live in data/schemas/ and are referenced below.",
+    "description": "The local API and the operations this server serves today. Every `/v1` operation requires a bearer token (`#164`): `401` when the token is missing, unknown or revoked, `403` when its principal does not hold the operation's `x-latent-scope`, and `429` after 120 failed authentications from one address in a minute. `/healthz`, `/readyz`, `/metrics` and the UI are public. The priors stack's priors, calibration, outcome capture and outcome listing landed with `#262`; `constraints/undo` still has no write path and stays tracked there. Pack metadata (`GET /v1/verticals`), the iGEM component assessment and the plan projection require `ideas:read`. The canonical object schemas live in data/schemas/ and are referenced below.",
     "license": {
       "name": "Apache-2.0"
     }
@@ -715,7 +715,7 @@
             "bearerAuth": []
           }
         ],
-        "x-latent-scope": "verticals:read",
+        "x-latent-scope": "ideas:read",
         "summary": "Assess an iGEM component table with the shipped reuse/re-characterise/build rules",
         "responses": {
           "200": {
@@ -739,6 +739,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
         }
       }
@@ -754,7 +763,7 @@
             "bearerAuth": []
           }
         ],
-        "x-latent-scope": "verticals:read",
+        "x-latent-scope": "ideas:read",
         "summary": "The vertical packs this server can develop an idea against",
         "responses": {
           "200": {
@@ -823,6 +832,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
         }
       }
@@ -1308,6 +1326,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
         }
       }

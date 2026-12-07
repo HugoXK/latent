@@ -1690,27 +1690,16 @@ const isMain =
   import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isMain) {
-  const port = Number(process.env.LATENT_PORT ?? 4310);
   // A local tool binds loopback by default. A container or a reverse-proxied
   // deployment sets `LATENT_HOST=0.0.0.0`; the Host allowlist and the bearer
   // token are what keep that from becoming an open endpoint.
   const host = process.env.LATENT_HOST ?? "127.0.0.1";
-  const exposure = publicExposureProblem(
-    host,
-    process.env.LATENT_AUTH_TOKEN ?? "",
-    process.env.LATENT_ALLOWED_HOSTS ?? "",
-  );
-  if (exposure !== null) {
-    console.error(`latent refuses to start: ${exposure}`);
-    process.exit(1);
-  }
+  const port = Number(process.env.LATENT_PORT ?? 4310);
   const dbPath = process.env.LATENT_DB_PATH ?? "data/runtime/latent.sqlite";
   if (dbPath !== ":memory:") {
     mkdirSync(dirname(resolve(dbPath)), { recursive: true });
   }
   const store = new Store(dbPath);
-  const host = "127.0.0.1";
-  const port = Number(process.env.LATENT_PORT ?? 4310);
   // #164 AC3/AC7: resolve the token (or the explicit opt-out) before a server
   // exists. A weak token or a missing configuration stops here, before listen.
   const resolved = resolveAuthFromEnv();
@@ -1718,6 +1707,17 @@ if (isMain) {
     resolved.mode === "off"
       ? "off"
       : { token: resolved.token, source: resolved.source };
+  // A non-loopback bind is also a Host boundary: name the public hosts so a
+  // DNS-rebinding request cannot borrow this process through a foreign Host.
+  const exposure = publicExposureProblem(
+    host,
+    resolved.mode === "off" ? "" : resolved.token,
+    process.env.LATENT_ALLOWED_HOSTS ?? "",
+  );
+  if (exposure !== null) {
+    console.error(`latent refuses to start: ${exposure}`);
+    process.exit(1);
+  }
   const app = buildServer({
     store,
     logger: true,

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { buildServer, VERTICAL_PACKS } from "../src/index.js";
 import { Store } from "@latent/store";
 import { validateVerticalPack } from "@latent/core";
@@ -20,7 +21,7 @@ test("every shipped pack passes the pack contract", () => {
 
 test("the vertical registry is public and complete", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({ method: "GET", url: "/v1/verticals" });
     assert.equal(res.statusCode, 200);
@@ -44,7 +45,7 @@ test("the vertical registry is public and complete", async () => {
 
 test("an idea developed against a non-default pack resolves that pack everywhere", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const fragment = await app.inject({
       method: "POST",
@@ -111,7 +112,7 @@ test("an idea developed against a non-default pack resolves that pack everywhere
 
 test("an unknown vertical is refused by name", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const fragment = await app.inject({
       method: "POST",
@@ -137,7 +138,7 @@ test("an unknown vertical is refused by name", async () => {
 
 test("the plan projection is read-only and marks a template timeline illustrative", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const fragment = await app.inject({
       method: "POST",
@@ -195,7 +196,7 @@ test("the plan projection is read-only and marks a template timeline illustrativ
 
 test("the component planner refuses an unknown grade and never writes", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const empty = await app.inject({
       method: "POST",
@@ -245,31 +246,35 @@ test("the component planner refuses an unknown grade and never writes", async ()
   }
 });
 
-test("a configured bearer token protects data routes but not probes or the shell", async () => {
+test("pack routes declare their scope, so a token can read them", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, authToken: "correct horse battery staple" });
+  const token = randomBytes(32).toString("base64url");
+  const app = buildServer({ store, auth: { token } });
   try {
-    for (const url of ["/healthz", "/readyz", "/v1/verticals", "/", "/assets/app.js"]) {
+    for (const url of ["/healthz", "/readyz", "/", "/assets/app.js"]) {
       const res = await app.inject({ method: "GET", url });
       assert.equal(res.statusCode, 200, url);
     }
-    const denied = await app.inject({ method: "GET", url: "/v1/ideas" });
+
+    const denied = await app.inject({ method: "GET", url: "/v1/verticals" });
     assert.equal(denied.statusCode, 401);
-    assert.equal(denied.headers["www-authenticate"], "Bearer");
+    assert.match(String(denied.headers["www-authenticate"] ?? ""), /^Bearer /);
 
-    const wrong = await app.inject({
+    const packs = await app.inject({
+      method: "GET",
+      url: "/v1/verticals",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(packs.statusCode, 200, packs.body);
+    const ids = (packs.json() as { items: Array<{ id: string }> }).items.map((pack) => pack.id);
+    assert.deepEqual(ids, ["igem", "research", "startup", "grant"]);
+
+    const ideas = await app.inject({
       method: "GET",
       url: "/v1/ideas",
-      headers: { authorization: "Bearer wrong" },
+      headers: { authorization: `Bearer ${token}` },
     });
-    assert.equal(wrong.statusCode, 401);
-
-    const allowed = await app.inject({
-      method: "GET",
-      url: "/v1/ideas",
-      headers: { authorization: "Bearer correct horse battery staple" },
-    });
-    assert.equal(allowed.statusCode, 200);
+    assert.equal(ideas.statusCode, 200);
   } finally {
     await app.close();
     store.close();
@@ -279,6 +284,7 @@ test("a configured bearer token protects data routes but not probes or the shell
 test("a public deployment refuses a foreign Host header", async () => {
   const store = new Store(":memory:");
   const app = buildServer({
+    auth: "off",
     store,
     allowedHosts: ["latent.example.test"],
   });
