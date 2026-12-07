@@ -1,7 +1,8 @@
 # Vertical: iGEM topic selection
 
-- Status: spec (`v0.1`)
-- Date: 2026-11-25
+- Status: implemented pack (`v0.2`); the 2026 rule anchors still need a fresh
+  review before a real season
+- Date: 2026-11-25 (pack description and evidence scale added 2026-12-07)
 - Owner: HugoXK
 
 iGEM is the first vertical because it is the strictest small world we could find:
@@ -11,8 +12,8 @@ evaluation cycle. If the loop works here, it can be generalised.
 
 > **Rules change every year.** The 2026 anchors below are a starting point, not
 > authority. Re-check `competition.igem.org/judging/*` before relying on them. The
-> runtime loads the rules from a versioned config with a checked date and warns
-> when the date is stale.
+> pack carries `rules.version` (`igem-2026.1`) and `rules.checked_at`; the console
+> shows the version, but a stale-date warning is not wired yet.
 
 ## The job
 

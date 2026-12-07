@@ -24,12 +24,14 @@
 
 > **Status:** `0.2.0-alpha.1` is an early, working vertical slice. It ships the
 > core state machine, the claim ledger, the gate engine, the brief compiler, an
-> information-gain interviewer, a SQLite store, a CLI, a local Fastify API and the
-> iGEM pack. Reconstruction is a
+> information-gain interviewer, a SQLite store, a CLI, a Fastify API, a
+> no-build console and four vertical packs (iGEM, research, startup, grant).
+> Reconstruction is a
 > deterministic template by default, **not a model**; a model adapter ships in the
 > package and is opt-in (`LATENT_RECONSTRUCTOR=model` plus
 > `LATENT_MODEL_BASE_URL`, `LATENT_MODEL_API_KEY`, `LATENT_MODEL_NAME`;
-> `LATENT_MODEL_REPLAY=1` replays offline). Nothing
+> `LATENT_MODEL_REPLAY=1` replays offline). The non-iGEM packs are structurally
+> complete but have not had a domain-expert review. Nothing
 > here claims a production agent, and the schemas and decisions remain the
 > contract the runtime is held to.
 
@@ -53,6 +55,7 @@ person or an agent.
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
 - [The contact sheet](#the-contact-sheet)
+- [Deploying](#deploying)
 - [Design principles](#design-principles)
 - [Verticals](#verticals)
 - [Prior art and evidence](#prior-art-and-evidence)
@@ -316,10 +319,18 @@ pnpm dev
 The metaphor is a contact sheet: every fragment is a frame on the strip, and
 selecting one opens a single-idea workbench rather than a grid of cards. The
 workbench shows the three reconstructions, the assumption ledger, the claim
-ledger with its confidence basis, the gate stack, and the next question that
-would collapse the most uncertainty. Answers are written back through the
-constraint route, so the sheet is a record of what was decided, not a dashboard
-of what exists.
+ledger with its confidence basis, the gate stack, the next question that
+would collapse the most uncertainty, a pack-aware **Plan** tab, and the
+**Interview** with every question the current vertical asks. Answers are written
+back through the constraint route, so the sheet is a record of what was decided,
+not a dashboard of what exists.
+
+The capture form picks a scenario: **iGEM season**, **research study**, **startup
+validation** or **grant proposal**. The pack is stored on the idea, so the same
+store can hold all four and each idea keeps its own interviewer, gates and brief
+template. For iGEM, the Plan tab also offers a component planner (reuse /
+re-characterise / build) and a season timeline that is explicitly labelled
+*illustrative* because it is simulated from a task template, not a real season.
 
 Before Compile, the page names the refusal the compiler would give — unanswered
 blocking questions, high-risk unconfirmed assumptions, unsupported or
@@ -328,12 +339,32 @@ contradicted claims, hard gates that are still open, and readings that collapsed
 a later idea version, gate decision or claim verification made it older than the
 record.
 
-Every request goes to the documented `/v1` routes — `fragments`, `ideas` and the
-idea bundle including `brief` and `next_question`. The page sets
+Every request goes to the documented `/v1` routes — `fragments`, `ideas`, the
+idea bundle including `brief` and `next_question`, `/v1/verticals`, and the
+read-only `/v1/ideas/{id}/plan` projection. The page sets
 `default-src 'self'`, loads no fonts or scripts from anywhere else, is
 keyboard-navigable, and stays usable at 375 px with `prefers-reduced-motion`
-respected. It stores nothing server-side and holds no token: the API remains a
-loopback tool.
+respected. The selected frame is in the URL hash, so a refresh keeps it.
+
+The API binds loopback by default. A public deployment sets `LATENT_HOST`,
+`LATENT_AUTH_TOKEN` and `LATENT_ALLOWED_HOSTS`; a non-loopback bind without both
+guards exits at startup. The console keeps the bearer token in the tab (or in
+`localStorage` only when **Remember** is checked) and sends it with every data
+request. See [deploy/README.md](deploy/README.md) for the container, the Caddy
+proxy, backups and the honest limits (no accounts, no encryption at rest yet).
+
+## Deploying
+
+`pnpm dev` is a loopback tool. For a shared instance, [`deploy/`](deploy/README.md)
+has a compose file, a Caddy TLS proxy and a persistent SQLite volume. Three
+variables are required for a non-loopback bind — `LATENT_HOST`,
+`LATENT_AUTH_TOKEN` (16+ characters) and `LATENT_ALLOWED_HOSTS` — and the process
+exits at startup without the last two. The console keeps the token in the tab and
+sends it as a bearer token.
+
+The deployment is deliberately **single-tenant**: one shared token, one store, no
+accounts and no encryption at rest (#164, #168, #454). Treat it as an invite-only
+workbench for non-sensitive material until those land.
 
 ## Design principles
 
@@ -363,14 +394,20 @@ evidence scale, the gates and the compiler template.
 
 | Vertical | Status | What it adds |
 |---|---|---|
-| **iGEM topic selection** | Spec (`v0.1`) | Constraints (BSL, equipment, budget, term-time), Registry/parts review, A/B/C evidence, DBTL feasibility, medal strategy |
-| Research proposal | Planned | Literature collision, hypothesis specification, feasibility and ethics gates |
-| Startup idea | Planned | Demand evidence, competitive scan, unit economics, MVP spec |
-| Grant / fellowship | Planned | Funder fit, novelty, methods, budget and timeline gates |
+| **iGEM topic selection** | Implemented (`v0.2`) | Constraints (BSL, equipment, budget, term-time), Registry/parts review, A/B/C evidence, DBTL feasibility, medal strategy, component planner, season timeline |
+| Research proposal | Implemented pack; expert review pending | Falsifiable question, field, prior work, method, data, ethics, validation and reporting gates |
+| Startup idea | Implemented pack; expert review pending | Demand evidence, competitive scan, unit economics, MVP scope, distribution and retention gates |
+| Grant / fellowship | Implemented pack; expert review pending | Funder fit, novelty, methods, budget, timeline, evaluation and compliance gates |
 
-The iGEM vertical is the first because it has a clear objective function, a
-semi-structured corpus, and an annual evaluation cycle. See
-[docs/vertical-igem.md](docs/vertical-igem.md).
+Each pack is runtime data: a question list with priors and blocking flags, an
+evidence scale, gate definitions and a brief template. An idea records the pack
+it was developed against, so one store holds all four without the interviewer
+leaking one domain's questions into another. The iGEM vertical is the reference
+implementation because it has a clear objective function, a semi-structured
+corpus, and an annual evaluation cycle; the other packs reuse the same machinery
+but are not yet calibrated against a panel of practitioners. See
+[docs/vertical-igem.md](docs/vertical-igem.md) and
+[docs/architecture.md](docs/architecture.md).
 
 ## Prior art and evidence
 
@@ -429,10 +466,12 @@ and fixtures live in [`data/replay/`](data/replay/); validate a case with
 | `packages/store/` | SQLite store (`node:sqlite`), events, counts |
 | `packages/adapters/` | Deterministic reconstructor and offline fakes |
 | `packages/vertical-igem/` | The iGEM pack as runtime data |
-| `packages/client/` | Typed client for the local HTTP API |
-| `openapi/` | OpenAPI 3.1 description of the local HTTP API |
+| `packages/vertical-research/`, `vertical-startup/`, `vertical-grant/` | The other three packs |
+| `packages/client/` | Typed client for the HTTP API |
+| `openapi/` | OpenAPI 3.1 description of the HTTP API |
 | `apps/cli/` | The `latent` CLI |
-| `apps/server/` | Local Fastify API |
+| `apps/server/` | Fastify API and the no-build console |
+| `deploy/` | Container, Caddy proxy, backups and the public checklist |
 | `verticals/igem/` | iGEM vertical notes and the one-page template |
 | `pnpm-workspace.yaml`, `pnpm-lock.yaml` | The workspace and the locked dependency graph |
 | `AGENTS.md` | Binding rules for AI agents working on this repo |

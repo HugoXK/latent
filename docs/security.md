@@ -67,7 +67,7 @@ with a `path:line`, otherwise it names the issue that will land it.
 | --- | --- | --- | --- |
 | **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:217`); the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:1989`) |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:22` `isHard` |
-| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` (the field, `packages/core/src/gates.ts:46`; the `GateDecider` enum, `packages/core/src/types.ts:97`) and writes an audit event (`appendEvent("gate.decided"`, `packages/core/src/application.ts:689`) |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` (the field, `packages/core/src/gates.ts:46`; the `GateDecider` enum, `packages/core/src/types.ts:97`) and writes an audit event (`appendEvent("gate.decided"`, `packages/core/src/application.ts:745`) |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` `isHard` |
@@ -96,6 +96,7 @@ exist in this repository yet, whatever a README says.
 | --- | --- | --- |
 | local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1406`: the server binds `127.0.0.1` and serves one local store, and every `/v1` call needs the local token |
 | hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | authentication exists for the local caller (`#164`); tenant isolation and encryption are not implemented (`#165`, `#168`), and nothing in `apps/server` reads a tenant |
+| public single-tenant | per-caller bearer tokens, Host allowlist, TLS at the proxy, one store | partial: authentication and scopes are implemented (`installAuth`, `apps/server/src/auth.ts:217`) and a non-loopback bind also enforces `LATENT_ALLOWED_HOSTS` (`apps/server/src/index.ts:1670-1690`); tenant isolation (#165) and encryption at rest (#168) are not implemented |
 
 ## Abuse cases
 
