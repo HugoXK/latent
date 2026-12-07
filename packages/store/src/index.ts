@@ -1,12 +1,17 @@
 import { DatabaseSync } from "node:sqlite";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, rmSync } from "node:fs";
 import {
   MemoryEdgeError,
+  PrincipalError,
   SnapshotIntegrityError,
+  assertPrincipalKind,
+  assertStrongToken,
   assertValid,
   explainConnection,
   hashContent,
   newId,
+  normaliseScopes,
 } from "@latent/core";
 import type {
   Brief,
@@ -23,6 +28,9 @@ import type {
   MemoryRelation,
   Outcome,
   PageCursor,
+  Principal,
+  PrincipalKind,
+  Scope,
   Spec,
   UsageOutcome,
   UsageQuery,
@@ -747,7 +755,7 @@ export class Store {
         suggestion.proposed_by,
         suggestion.decided_by,
         suggestion.decided_at,
-        suggestion.edit_diff === null ? null : JSON.stringify(suggestion.edit_diff),
+        suggestion.edit_diff === undefined ? null : JSON.stringify(suggestion.edit_diff),
         suggestion.created_at,
         suggestion.updated_at,
       );
@@ -1891,6 +1899,198 @@ export class Store {
       OPEN_TRANSACTIONS.delete(this);
     }
   }
+
+  // --- principals and API tokens (#164) ------------------------------------
+
+  /**
+   * Store one principal. An update keeps `created_at`: the row's age is a fact
+   * about when the identity was first written, not about the last edit.
+   */
+  putPrincipal(principal: Principal): void {
+    assertPrincipalKind(principal.kind);
+    const scopes = normaliseScopes(principal.scopes);
+    this.#db
+      .prepare(
+        `INSERT INTO principals (id, kind, owner_id, scopes, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           kind = excluded.kind,
+           owner_id = excluded.owner_id,
+           scopes = excluded.scopes`,
+      )
+      .run(
+        principal.id,
+        principal.kind,
+        principal.ownerId,
+        JSON.stringify(scopes),
+        principal.createdAt,
+      );
+  }
+
+  getPrincipal(id: string): Principal | null {
+    const row = this.#db
+      .prepare("SELECT id, kind, owner_id, scopes, created_at FROM principals WHERE id = ?")
+      .get(id) as PrincipalRow | undefined;
+    return row === undefined ? null : rowToPrincipal(row);
+  }
+
+  /**
+   * Store a bearer token as a salted SHA-256 verifier. The plaintext is never
+   * written: `prefix` is a non-secret lookup key, `salt` makes two identical
+   * tokens hash differently, and `hash` is the only comparison value. The
+   * entropy floor is enforced here as well as at startup, so a direct store
+   * caller cannot create the weak credential the API refuses.
+   */
+  putToken(input: {
+    principalId: string;
+    token: string;
+    at?: string;
+    id?: string;
+  }): ApiTokenIssued {
+    assertStrongToken(input.token);
+    if (this.getPrincipal(input.principalId) === null) {
+      throw new PrincipalError(
+        "PRINCIPAL_INVALID",
+        `no principal ${JSON.stringify(input.principalId)} to issue a token for`,
+      );
+    }
+    const id = input.id ?? newId("tok");
+    const salt = randomBytes(16).toString("hex");
+    const hash = tokenHash(salt, input.token);
+    const prefix = input.token.slice(0, TOKEN_PREFIX_LENGTH);
+    this.#db
+      .prepare(
+        `INSERT INTO api_tokens
+           (id, principal_id, prefix, salt, hash, created_at, last_used_at, revoked_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+      )
+      .run(id, input.principalId, prefix, salt, hash, input.at ?? new Date().toISOString());
+    return { id, prefix };
+  }
+
+  /**
+   * Issue a replacement token and revoke every active token for the principal
+   * in the same transaction. A rotation that left the old secret usable would
+   * be a new credential, not a rotation.
+   */
+  rotateToken(input: {
+    principalId: string;
+    token: string;
+    at?: string;
+    id?: string;
+  }): ApiTokenIssued {
+    const at = input.at ?? new Date().toISOString();
+    return this.transaction(() => {
+      this.#db
+        .prepare(
+          "UPDATE api_tokens SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL",
+        )
+        .run(at, input.principalId);
+      return this.putToken({ ...input, at });
+    });
+  }
+
+  /**
+   * Resolve a presented token to its principal, or `null`.
+   *
+   * Lookup is by the non-secret prefix, then every candidate hash is compared
+   * with `timingSafeEqual`; a mismatch in length is skipped rather than passed
+   * to a function that throws. The loop does not stop at the first match, so a
+   * caller cannot learn a token's position in the candidate set from timing.
+   * A revoked token is not a candidate at all.
+   */
+  findToken(token: string): ApiTokenMatch | null {
+    const prefix = token.slice(0, TOKEN_PREFIX_LENGTH);
+    const rows = this.#db
+      .prepare(
+        `SELECT id, principal_id, prefix, salt, hash, created_at, last_used_at, revoked_at
+         FROM api_tokens
+         WHERE prefix = ? AND revoked_at IS NULL`,
+      )
+      .all(prefix) as unknown as Array<{
+      id: string;
+      principal_id: string;
+      prefix: string;
+      created_at: string;
+      last_used_at: string | null;
+      revoked_at: string | null;
+      salt: string;
+      hash: string;
+    }>;
+    let match: (typeof rows)[number] | null = null;
+    for (const row of rows) {
+      const computed = Buffer.from(tokenHash(row.salt, token), "hex");
+      const stored = Buffer.from(row.hash, "hex");
+      if (computed.length !== stored.length) continue;
+      if (timingSafeEqual(computed, stored)) match ??= row;
+    }
+    if (match === null) return null;
+    const principal = this.getPrincipal(match.principal_id);
+    if (principal === null) return null;
+    return {
+      token: {
+        id: match.id,
+        principalId: match.principal_id,
+        prefix: match.prefix,
+        createdAt: match.created_at,
+        lastUsedAt: match.last_used_at,
+        revokedAt: match.revoked_at,
+      },
+      principal,
+    };
+  }
+
+  markTokenUsed(id: string, at = new Date().toISOString()): void {
+    this.#db.prepare("UPDATE api_tokens SET last_used_at = ? WHERE id = ?").run(at, id);
+  }
+
+  /** Revoke one token. The row is kept so the audit trail can name it. */
+  revokeToken(id: string, at = new Date().toISOString()): boolean {
+    return this.revokeTokenById(id, at);
+  }
+
+  /**
+   * Revoke one token by its row id. This is the owner-facing handle: the id is
+   * what `listTokens` returns, so a leaked credential can be retired without
+   * ever handling the secret again.
+   */
+  revokeTokenById(id: string, at = new Date().toISOString()): boolean {
+    const result = this.#db
+      .prepare("UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(at, id);
+    return Number(result.changes) === 1;
+  }
+
+  /**
+   * List token rows, optionally for one owner. The row names the principal, its
+   * owner and kind, and the timestamps; it never carries the token, its prefix,
+   * `salt` or `hash`, so a listing is safe to print, log or paste into a report.
+   * Revoked rows are included, which is what makes revocation auditable.
+   */
+  listTokens(ownerId?: string): ApiTokenListEntry[] {
+    const select = `SELECT t.id, t.principal_id, t.created_at, t.last_used_at, t.revoked_at,
+                           p.owner_id, p.kind
+                      FROM api_tokens t
+                      JOIN principals p ON p.id = t.principal_id`;
+    const order = "ORDER BY t.created_at ASC, t.id ASC";
+    const rows = (
+      ownerId === undefined
+        ? this.#db.prepare(`${select} ${order}`).all()
+        : this.#db.prepare(`${select} WHERE p.owner_id = ? ${order}`).all(ownerId)
+    ) as unknown as ApiTokenListRow[];
+    return rows.map((row) => {
+      assertPrincipalKind(row.kind);
+      return {
+        id: row.id,
+        principalId: row.principal_id,
+        ownerId: row.owner_id,
+        kind: row.kind,
+        createdAt: row.created_at,
+        lastUsedAt: row.last_used_at,
+        revokedAt: row.revoked_at,
+      };
+    });
+  }
 }
 
 /**
@@ -2254,6 +2454,120 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_idea_followups_unique
 
 MIGRATIONS[MIGRATIONS.length] = FOLLOWUPS_SCHEMA;
 
+/**
+ * `#164`: identity before permission. `principals` is who a bearer token names;
+ * `api_tokens` is the verifier, never the secret. `prefix` is a non-secret
+ * lookup key (the first characters of the token, as GitHub does), `salt` is
+ * per-token random bytes, and `hash` is SHA-256(salt || token). `revoked_at`
+ * makes revocation a fact the lookup can respect without deleting the row.
+ *
+ * Migration 13 -> 14 on live `main` (the card's 5 -> 6 was written against an
+ * older base; a migration is appended, never inserted, because `user_version`
+ * is the position in `MIGRATIONS`).
+ */
+const PRINCIPAL_SCHEMA = `
+CREATE TABLE IF NOT EXISTS principals (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id TEXT PRIMARY KEY,
+  principal_id TEXT NOT NULL,
+  prefix TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_api_tokens_prefix ON api_tokens(prefix);
+CREATE INDEX IF NOT EXISTS idx_api_tokens_principal ON api_tokens(principal_id);
+`;
+
+MIGRATIONS[MIGRATIONS.length] = PRINCIPAL_SCHEMA;
+
+/**
+ * The non-secret part of a token kept for indexed lookup. Twelve base64url
+ * characters are 72 bits of the token: enough to make a scan rare, and not
+ * enough to narrow a 256-bit secret usefully. The full token is never stored.
+ */
+const TOKEN_PREFIX_LENGTH = 12;
+
+interface PrincipalRow {
+  id: string;
+  kind: string;
+  owner_id: string;
+  scopes: string;
+  created_at: string;
+}
+
+/** A token joined to its principal for `listTokens`; no verifier is selected. */
+interface ApiTokenListRow {
+  id: string;
+  principal_id: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  owner_id: string;
+  kind: string;
+}
+
+function rowToPrincipal(row: PrincipalRow): Principal {
+  assertPrincipalKind(row.kind);
+  return {
+    id: row.id,
+    kind: row.kind as PrincipalKind,
+    ownerId: row.owner_id,
+    scopes: normaliseScopes(JSON.parse(row.scopes) as string[]) as Scope[],
+    createdAt: row.created_at,
+  };
+}
+
+/** The verifier: salted SHA-256, 64 lowercase hex characters. */
+function tokenHash(salt: string, token: string): string {
+  return createHash("sha256").update(salt).update(token).digest("hex");
+}
+
+/** A token row as read back; it never carries `salt` or `hash` outward. */
+export interface ApiTokenRecord {
+  id: string;
+  principalId: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+/** What `putToken`/`rotateToken` tell the caller: the row id and its prefix. */
+export interface ApiTokenIssued {
+  id: string;
+  prefix: string;
+}
+
+/**
+ * One row of `listTokens`. It deliberately omits `prefix`, `salt`, `hash` and
+ * the token itself: an owner can enumerate and retire credentials without the
+ * listing ever holding a secret.
+ */
+export interface ApiTokenListEntry {
+  id: string;
+  principalId: string;
+  ownerId: string;
+  kind: PrincipalKind;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+/** A resolved bearer token: the row that matched and the principal it names. */
+export interface ApiTokenMatch {
+  token: ApiTokenRecord;
+  principal: Principal;
+}
+
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only
@@ -2304,7 +2618,7 @@ function rowToJob(row: JobRow): Job {
   };
 }
 
-/** One row of the `idea_followups` table (#203 AC3). */
+/** One row of the `idea_followups` table (#203). */
 export interface FollowUpRecord {
   id: string;
   idea_id: string;
@@ -2313,6 +2627,7 @@ export interface FollowUpRecord {
   recorded_at: string;
 }
 
+/** The row is the durable form of the core `Suggestion`, so the shapes match. */
 export interface SuggestionRecord {
   id: string;
   idea_id: string;
@@ -2322,7 +2637,7 @@ export interface SuggestionRecord {
   proposed_by: string;
   decided_by: string | null;
   decided_at: string | null;
-  edit_diff: Record<string, { from: unknown; to: unknown }> | null;
+  edit_diff?: Record<string, { from: unknown; to: unknown }>;
   created_at: string;
   updated_at: string;
 }
@@ -2342,7 +2657,7 @@ interface SuggestionRow {
 }
 
 function rowToSuggestion(row: SuggestionRow): SuggestionRecord {
-  return {
+  const record: SuggestionRecord = {
     id: row.id,
     idea_id: row.idea_id,
     kind: row.kind,
@@ -2351,12 +2666,13 @@ function rowToSuggestion(row: SuggestionRow): SuggestionRecord {
     proposed_by: row.proposed_by,
     decided_by: row.decided_by ?? null,
     decided_at: row.decided_at ?? null,
-    edit_diff: row.edit_diff
-      ? (JSON.parse(row.edit_diff) as Record<string, { from: unknown; to: unknown }>)
-      : null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+  if (row.edit_diff) {
+    record.edit_diff = JSON.parse(row.edit_diff) as Record<string, { from: unknown; to: unknown }>;
+  }
+  return record;
 }
 
 /** Every legal edge. A terminal state has no outgoing edge. */

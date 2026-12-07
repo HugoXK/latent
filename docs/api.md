@@ -21,9 +21,9 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   writing a second row. See `## Idempotency` below.
 - Pagination: `?limit=50&cursor=...` on the two list routes; see `## Pagination`
   below.
-- Rate limits: the unauthenticated routes are limited per client address; see
-  `## Rate limits` below. The per-caller budgets of a hosted install are under
-  `## Quotas`.
+- Rate limits: the public routes are limited per client address, and `/v1` counts
+  failed authentications; see `## Rate limits` below. The per-caller budgets of a
+  hosted install are under `## Quotas`.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
   `code`. The **transport** table below is the contract for refusals the server
   makes before or around a handler; refusals a handler makes on purpose are listed
@@ -35,10 +35,13 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   | 400 | `INVALID_INPUT` | a field has the wrong type, with `details` naming each path |
   | 400 | `INVALID_QUERY` | a query parameter is outside its documented set |
   | 400 | `INVALID_IDEMPOTENCY_KEY` | more than one `Idempotency-Key` header was sent |
+  | 401 | `AUTH_REQUIRED` | no bearer token, or one the store does not recognise; the reply carries `WWW-Authenticate: Bearer realm="latent"` |
+  | 403 | `SCOPE_DENIED` | the principal does not hold the route's required scope |
   | 404 | `NOT_FOUND` | the fragment or idea does not exist |
   | 408 | `REQUEST_TIMEOUT` | the handler did not finish within its deadline |
   | 413 | `PAYLOAD_TOO_LARGE` | the body exceeds the limit |
   | 415 | `UNSUPPORTED_MEDIA_TYPE` | the `Content-Type` is not JSON |
+  | 429 | `RATE_LIMITED` | more than 120 failed authentications from one address in a minute; `Retry-After` says when the window resets |
   | 500 | `INTERNAL` | anything unclassified; the message is exactly `internal error` |
 
   A 4xx a handler throws with a `statusCode` keeps its status and its message, so
@@ -52,11 +55,11 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE` | the route or the use case that read the argument |
   | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
   | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `HUMAN_REQUIRED`, `REASON_REQUIRED`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the gate engine, the model budget, the idempotency key |
-  | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED` | the biosafety verdict, the brief compiler |
+  | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED`, `DIVERSITY_TOO_LOW`, `DUPLICATE_VARIANTS` | the biosafety verdict, the brief compiler, the diversity gate |
 
   `FRAGMENT_IN_USE` is not in this table: only the CLI produces it, on
   `latent delete` of a fragment an idea still cites (exit `1`), and no HTTP route
-  answers it. `#164` will add the auth codes.
+  answers it.
 
   Five seconds of silence from a client closes the connection, and a keep-alive
   socket serves at most 1000 requests. `SIGTERM` and `SIGINT` close the listener,
@@ -115,20 +118,47 @@ The OpenAPI document does not describe `cursor` yet (`#262`).
 
 ## Rate limits
 
-The unauthenticated routes — `/healthz`, `/readyz`, `/`, `/index.html`, `/ui*`,
+The public routes — `/healthz`, `/readyz`, `/metrics`, `/`, `/index.html`, `/ui*`,
 `/assets/*` — allow 60 requests a minute per client address; the 61st is
 `429 RATE_LIMITED` with `Retry-After` in whole seconds. The window is fixed and
-per address, and the map is swept past 1024 entries. `/v1/*` is not throttled
-here; its budgets belong to the caller identity in `#164`.
+per address, and the map is swept past 1024 entries.
+
+`/v1/*` has a separate budget for failed authentication: 120 failures from one
+address in a minute, then `429 RATE_LIMITED` with `Retry-After`. A successful
+token resets nothing, and the count is in memory, so a restart clears it. The
+per-caller budget of a hosted install is under `## Quotas`.
 
 ## Auth
 
-- **Local**: a bearer token stored in the OS keychain, or a loopback-only session
-  cookie for the web UI.
-- **Hosted**: session cookie plus CSRF for browser forms; bearer token for the CLI
-  and integrations.
-- Scopes: `fragments:read`, `fragments:write`, `ideas:read`, `ideas:write`,
-  `gates:run`, `briefs:compile`, `memory:read`, `admin`.
+Every `/v1` route requires a bearer token. The server resolves the token to a
+`Principal` and the principal's scopes decide the answer; the route's scope is
+in `x-latent-scope` in the OpenAPI document and in `ROUTE_SCOPES`
+(`apps/server/src/auth.ts`).
+
+- **Token sources**, in order: `LATENT_AUTH_TOKEN`, `LATENT_AUTH_TOKEN_FILE`, then
+  `data/runtime/auth-token`. A missing default file is created with 32 random bytes
+  and mode `0600`. The token must be at least 43 characters and pass the entropy
+  floor (`AUTH_TOKEN_WEAK` otherwise).
+- **Storage**: only a salted SHA-256 verifier and a non-secret prefix are stored;
+  the plaintext token is never in the database.
+- **Rotation and revocation**: `rotateToken` revokes every active token for the
+  principal and issues one replacement in the same transaction; `revokeToken` keeps
+  the row so the audit trail can name it.
+- **Owner CLI**: `latent token list [--owner <id>]` prints each row's id, owner,
+  kind, creation time, last use and revocation time, never the token or its hash.
+  `latent token revoke <id>` retires one row by that id; the owner's other tokens
+  keep working, and an unknown id exits `2` (`NOT_FOUND`).
+- **Opt-out**: `LATENT_AUTH=off` (or `auth: "off"`) is the explicit local opt-out.
+  It writes one `auth.disabled` audit event with the host and port, and a server
+  built without either a token or the opt-out refuses to start
+  (`AUTH_NOT_CONFIGURED`).
+- **Scopes**: `*`, `resource:*`, `resource:action`, where a resource is one of
+  `fragments`, `ideas`, `gates`, `briefs`, `audit`, `priors`, `calibration`,
+  `outcomes`, `retrieval` and an action is `read` or `write`. Matching is
+  exact-segment; there is no implicit prefix match.
+
+Public routes are unchanged: `/healthz`, `/readyz`, `/metrics` and the UI assets
+answer without a token.
 
 ## Resources
 
@@ -141,7 +171,11 @@ here; its budgets belong to the caller identity in `#164`.
 | Claim | `/v1/ideas/{id}` | Claims come back in the idea view; there is no separate claims route |
 | Gate | `/v1/ideas/{id}` | Produced by `POST /v1/ideas` and returned in the idea view; decide or waive at `POST /v1/ideas/{id}/gates/{gateId}/decide` |
 | Brief | `/v1/ideas/{id}/brief` | Compile `POST`, get `GET` |
-| Outcome | `/v1/ideas/{id}/park`, `/kill`, `/revive` | `POST` with a human `principal`; `/park` and `/kill` also require a `reason`. `403 HUMAN_REQUIRED` for a model, `409 IDEA_INVALID_TRANSITION` for an illegal edge; the body is `{id, status}` |
+| Outcome verbs | `/v1/ideas/{id}/park`, `/kill`, `/revive` | `POST` with a human `principal`; `/park` and `/kill` also require a `reason`. `403 HUMAN_REQUIRED` for a model, `409 IDEA_INVALID_TRANSITION` for an illegal edge; the body is `{id, status}` |
+| Audit | `/v1/ideas/{id}/audit` | Read-only `GET`: the event log verbatim, and the claims with a derived span hash |
+| Outcome | `/v1/ideas/{id}/outcome` | Record `POST` (append-only; a correction names `supersedes`), list `GET` |
+| Priors | `/v1/priors` | Read `GET`: pooled priors per vertical question, from realised outcomes |
+| Calibration | `/v1/calibration` | Read `GET`: Brier score, bins and Wilson intervals; `?bins=2..20` |
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
 
@@ -227,6 +261,51 @@ POST /v1/ideas
 }
 ```
 
+### Read an idea and its readiness
+
+```http
+GET /v1/ideas/{id}
+```
+
+The response carries the idea, `claims`, `gates`, the compiled `brief` (or
+`null`), the recorded constraint state, the `blocking` variables, the
+`next_question`, and a read-only `readiness` projection:
+
+```json
+{
+  "readiness": {
+    "ready": false,
+    "blockers": [
+      {
+        "code": "BLOCKING_CONSTRAINT",
+        "message": "What BSL level can the team work at?",
+        "target": "margin",
+        "ref": "lab.bsl"
+      },
+      {
+        "code": "BLOCKING_GATE",
+        "message": "measurable readout is unknown",
+        "target": "gates",
+        "ref": "gat_01h..."
+      }
+    ],
+    "blocking_questions": [
+      { "variable": "lab.bsl", "prompt": "What BSL level can the team work at?" }
+    ]
+  }
+}
+```
+
+`readiness` names the reasons `POST /v1/ideas/{id}/brief` would refuse, using the
+same predicates as the compiler: blocking constraints, high-risk unconfirmed
+assumptions, ledger issues, unsupported or contradicted claims, hard gates that
+are `fail`/`unknown`, and a collapsed set of readings. `target` is a presentation
+hint (`margin`, `ledger`, `gates`, `exposures`), never a decision.
+
+It projects the recorded rows; it is not the verdict. Compiling re-verifies the
+claims, and that refusal is the authority. Nothing in this read writes, changes a
+state or decides a gate.
+
 ### Read the constraints
 
 ```http
@@ -283,6 +362,22 @@ The response returns the updated state, the remaining blocking variables and the
 next question. A string value that matches an option value or label is normalised
 to the option's typed value.
 
+### Record an outcome
+
+`POST /v1/ideas/{id}/outcome` takes `decision`, optional `realised_success` and `notes`,
+and an `Idempotency-Key` (the request shape is in `openapi/latent.openapi.json`). The id
+(`out_…`) is minted server-side, and `decided_at` defaults to the server's clock when
+omitted; when sent it must be ISO 8601, or the route answers `400`. The table is append-only:
+a correction is a new outcome whose `supersedes` names an earlier one of the same idea, and
+`GET` returns the history oldest first. A row without `realised_success` is
+stored but never used as evidence, so it moves no prior.
+
+`GET /v1/priors` pools realised outcomes into one prior per vertical question; `source` is
+`uniform` under the minimum sample count. `GET /v1/calibration` scores the confidence each
+answered variable published against what happened: a Brier score, `bins` buckets
+(`?bins=2..20`, default 5) with Wilson 95 % intervals, and the counts it excluded rather
+than guessed. Both read the store and change nothing.
+
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
@@ -306,6 +401,9 @@ A hard gate cannot be decided by a model. The `decided_by` field is `human` for 
 gate that changes scope, spend or safety.
 
 ### Compile a brief
+
+The idea view's `readiness.blockers` names the same refusals before the call. It
+is a projection of the recorded rows, not a passed check.
 
 ```http
 POST /v1/ideas/{id}/brief
@@ -335,6 +433,35 @@ The compiler refuses to write if any of the four validators fails:
   }
 }
 ```
+
+### Read the audit view
+
+```http
+GET /v1/ideas/{id}/audit
+```
+
+The answer is what the store already recorded, not a summary: `transitions`
+carries every event row for the idea (`id`, `at`, `type`, `data` — `data` is
+returned verbatim, so a recorded reason stays readable), and `claims` carries
+each claim's `verifier`, `verified_at` and per-source `span_sha256`. The span
+hash is derived from the stored `span` at read time; it is not persisted.
+
+```json
+{
+  "idea_id": "idea_01h...",
+  "transitions": [
+    { "id": "evt_01h...", "at": "2026-01-02T00:00:00Z", "type": "gate.decided",
+      "data": { "gate_id": "gat_01h...", "status": "pass", "decided_by": "human" } }
+  ],
+  "claims": [
+    { "id": "clm_01h...", "status": "verified", "verifier": "deterministic-span-v1",
+      "verified_at": "2026-01-03T10:00:00Z",
+      "sources": [{ "kind": "paper", "url": "https://example.org/x", "span_sha256": "9f2c..." }] }
+  ]
+}
+```
+
+An unknown idea answers `404 NOT_FOUND`.
 
 ### Search retrieval evidence
 
@@ -391,7 +518,7 @@ latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "...
 latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent brief undo <idea-id> [--to <version>]     # appends an earlier version; --to <current> is refused
 latent spec <idea-id> [--format md|json]
-latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due
+latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due; a bare --due date is UTC midnight
 latent followup list [--now <iso>] [--json]   # follow-ups whose due date has passed, oldest first
 latent report decisions [--json]   # total/parked/killed/briefed and the decided share, 3 decimals
 latent park <idea-id> --reason "..." [--json]   # a human parks an idea; revive returns it to where it was
@@ -413,6 +540,8 @@ latent memory search <query> [--owner <id>]
 latent memory connect <from-id> <to-id> [--depth N]
 latent memory export [--owner <id>]
 latent memory delete <fragment-id> [--mark]
+latent token list [--owner <id>] [--json]   # token ids, owner, kind and timestamps; never the secret
+latent token revoke <id> [--owner <id>] [--json]   # retire one token by id; other tokens keep working
 latent help
 ```
 
@@ -456,7 +585,7 @@ Exit codes:
 | `0` | Success | — |
 | `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
-| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
+| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, a brief/spec that does not compile, or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `DIVERSITY_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
 | `5` | Provider or runtime error — not produced today (planned #179) | — |
 
@@ -472,9 +601,12 @@ The code → exit mapping lives in one table in `apps/cli/src/index.ts`
 table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
 `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE` and `UNREACHABLE`, exit `2` for
-`NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`.
+`NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED`, `SPEC_BLOCKED` and
+`DIVERSITY_BLOCKED`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
-`MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`. `INVALID_JSON`,
+`MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`, and
+`apps/cli/test/diversity-brief.test.ts` pins `DIVERSITY_BLOCKED` at exit `3` with
+`details.diversity_code`, `details.score` and `details.floor`. `INVALID_JSON`,
 `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
 are not driven by any test, so those rows rest on a read of `failureOf` and
 `EXIT_BY_CODE` rather than on a check: an edit that flipped one would keep
@@ -515,7 +647,7 @@ the `orphanedIdeas` of a refused fragment delete).
 |---|---|---|
 | `latent capture <text> --json` | `data: {id, status}` | — |
 | `latent develop <fragment-id> --json` | `data: {id, status, hypotheses, assumptions, questions, blocking, first_question, gates}`, `--bsl <1-4>` sets the team level | — |
-| `latent followup add <idea-id> --due <iso> --note <text> --json` | `data: {id, idea_id, due_at, note, recorded_at}` | the same note for the same idea and due date is one row; a second call returns it |
+| `latent followup add <idea-id> --due <iso> --note <text> --json` | `data: {id, idea_id, due_at, note, recorded_at}` | the same note for the same idea and due date is one row; a second call returns it. A bare `--due` date is UTC midnight |
 | `latent followup list [--now <iso>] --json` | `data: [{id, idea_id, due_at, note, recorded_at}]` | oldest due first; `--now` is the clock, so the boundary is exact |
 | `latent park <idea-id> --reason "…" --json` | `data: {id, status}` | a human decision; one `idea.parked` audit event with the reason |
 | `latent kill <idea-id> --reason "…" --json` | `data: {id, status}` | terminal: a later park is `IDEA_INVALID_TRANSITION`, exit `1` |
@@ -535,6 +667,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |
 | `latent eval replay --cases <dir> [--out <path>]` | the suite prints `cases:`/`passed:`/`failed:`/`report:` and writes `{generated_at, suite, cases, misses, totals}` to `--out` (default `data/runtime/replay-report.json`); the process exits `1` when `totals.failed > 0` | each case carries `case_id`, `passed` and its named `misses[]`; one invalid case fails the run instead of being skipped and its reason is printed as `code at path: message`; `--format md` prints a `## Misses` section with one line per miss; `--out` without `--cases` is a `USAGE` refusal |
+| `latent eval report --suite <dir> --json` | `data: {suite, cases, agreement, wilson: {point, low, high}, disagreements: [{case_id, misses}], illustrative}`; `agreement` is `passed / cases` and the Wilson interval is the same one `calibration.ts` computes, at 95% | a suite with no disagreement is `disagreements: []` and exit 0 even when a case failed a judgement (the report is not a gate); `--format md` prints `agreement: … (95% CI …)` and one `### <case>` block per disagreement; `--suite` is the only directory flag, so `--cases` is an unknown flag here |
 | `latent eval calibration [--format json|md]` | a bare top-level object `{n, excluded_backdated, excluded_unlabelled, brier, bins}`, **not** the `{ok, command, data}` envelope; `n` counts answered variables with a first human decision, `excluded_backdated` counts a first decision that precedes its prediction or whose timestamps are unreadable (a missing `decided_at`, or a present but unparseable `predicted_at`), and `excluded_unlabelled` counts the adapter drops per first outcome (no boolean `realised_success`, or no constraint state), so neither enters `n`; `brier` is the mean squared error of the published confidence and `bins` is the reliability table | an empty store is `n: 0` and `bins: []`, not an error; `--format md` prints the `# Calibration` document (the counts, and `No labelled observation:` on an empty store) and `--format` with any other value is a `USAGE` refusal |
 | `latent eval reconstruction [--days <n>] --json` | `data: {shown, accepted, kept, edited, deleted, accept_rate, keep_rate, sample_size, low_sample, bias_note, mean_edit_size}`; `shown` is the denominator (`reconstruction.shown` events), `sample_size` equals it, and `low_sample` is `shown < 30` | an empty store is `{shown: 0, low_sample: true}` and exit 0, not an error; `--days` must be a positive whole number or the command is a `USAGE` refusal |
 | `latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N] --json` | `data: {idea_id, variant, decision, event_id, event_type}`; exactly one `events` row per call | a variant the idea does not have is `UNKNOWN_VARIANT`; `--diff-size` on anything but `edit` is `DIFF_SIZE_REQUIRES_EDIT` and writes nothing |
@@ -546,6 +679,8 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent digest [--json]` | `data: {items, generated_at}` | each item is a `rankResurfacing()` recommendation; `off` returns `items: []`, exit `0`, and an unknown frequency is `INVALID_FREQUENCY`, exit `1` |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
+| `latent token list [--owner <id>] --json` | `data: {owner_id, tokens}`, where a token is `{id, principalId, ownerId, kind, createdAt, lastUsedAt, revokedAt}` | never carries the token, its prefix or its verifier; `--owner` narrows the list to one owner |
+| `latent token revoke <id> [--owner <id>] --json` | `data: {id, revoked, revoked_at}`; `revoked` is `false` when the row was already revoked | an unknown id, or one outside `--owner`, is `NOT_FOUND`, exit `2`, empty stdout |
 | `latent ops slo [--url <base-url>] [--json]` | `data: {window: {scraped_at}, requests, availability, error_rate, p95_ms, cost_cny, targets}` | one envelope with or without `--json`; `availability` and `error_rate` are `null` when nothing was served, `p95_ms` is `null` past the last bucket, and a dead endpoint is `UNREACHABLE`, exit `1`, empty stdout |
 | any command, missing id | — | exit `2`, empty stdout, `NOT_FOUND: idea not found: <id>` / `NOT_FOUND: fragment not found: <id>` on stderr |
 
@@ -585,6 +720,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:685` |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/interview.ts:120` |
 | `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:994` |
+| `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:1` |
 | `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:987` |
 | `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:810` |
 | `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:856` |
@@ -593,7 +729,9 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:647` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts:150` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:118` |
-| authentication, sessions and token handling | planned #164 | — |
+| authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
+| an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
+| `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
 | encryption at rest for fragments, blobs and provider keys | planned #168 | — |
 | owner scoping on every read and write | planned #165 | — |
 | idempotency keys on the HTTP API | implemented | `apps/server/test/idempotency.test.ts` |
@@ -615,7 +753,7 @@ reader can tell a missing feature from an undocumented one.
 | `latent export <idea-id> --out <dir>` | write an idea as a portable directory | #187 |
 | `latent job list [--status running]` | list incubation and research jobs | #187 |
 | `latent list`, `latent status`, `latent verify` | finish the loop outside `show` | #187 |
-| `latent` with an auth token | a `--token` flag once the server authenticates | #164 |
+| `latent` with an auth token | a `--token` flag that forwards the server's bearer token; the server side landed in `#164` | #187 |
 
 ## Jobs and callbacks
 
@@ -667,6 +805,14 @@ that is not listed 404s.
 | `/assets/favicon.svg` | `favicon.svg` | `image/svg+xml` |
 
 `lib/render.js` exports `createRenderers(doc)`, which returns `el`, `clear`,
-`safeUrl`, `num`, `renderLedger` and `renderBrief`. The document is a parameter so
+`safeUrl`, `num`, `renderLedger` and `renderBrief`; `createAuditCache()` for the
+audit read, and `briefStaleness()` for the warning on a compiled brief that a
+later decision made older than the record. The document is a parameter so
 `apps/server/test/render.test.ts` can pass a fake one; `lib/render.d.ts` types the
 import for `tsc` and is not served.
+
+The idea header and the brief tab render `readiness` from the idea view. Each
+blocker is a button to its `target`, so the console explains a refusal instead of
+waiting for the `409`. The bar widths are keyed on `data-fill`, not a `style`
+attribute: the page is served under `style-src 'self'`, which blocks inline
+styles.

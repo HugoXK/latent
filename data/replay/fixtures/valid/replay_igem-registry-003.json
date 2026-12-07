@@ -1,0 +1,185 @@
+{
+  "metadata": {
+    "id": "replay_igem-registry-003",
+    "title": "Replay: mercury in industrial effluent (2010)",
+    "vertical": "igem",
+    "season": 2010,
+    "village": "unstated",
+    "illustrative": false,
+    "temporal_cutoff": "2010-12-31",
+    "created_at": "2026-12-06T00:00:00Z",
+    "owner": "dev-lead",
+    "license": null,
+    "url": "https://registry.igem.org/part/bba-k346002",
+    "source_grade": "registry"
+  },
+  "constraints": {
+    "version": 1,
+    "vertical": "igem",
+    "variables": {
+      "lab.bsl": {
+        "value": 1,
+        "confidence": 1,
+        "source": "user",
+        "updated_at": "2026-12-06T00:00:00Z"
+      },
+      "lab.readers": {
+        "value": "plate_reader",
+        "confidence": 1,
+        "source": "user",
+        "updated_at": "2026-12-06T00:00:00Z"
+      },
+      "time.summer_weeks": {
+        "value": 10,
+        "confidence": 1,
+        "source": "user",
+        "updated_at": "2026-12-06T00:00:00Z"
+      },
+      "success.metric": {
+        "value": "detection_limit",
+        "confidence": 1,
+        "source": "user",
+        "updated_at": "2026-12-06T00:00:00Z"
+      }
+    },
+    "unknowns": [
+      "problem.who",
+      "budget.total"
+    ],
+    "blocking_unknowns": [],
+    "updated_at": "2026-12-06T00:00:00Z",
+    "schema_version": "1.0.0"
+  },
+  "fragment": {
+    "id": "frg_replay0003",
+    "captured_at": "2026-12-06T00:00:00Z",
+    "kind": "text",
+    "content": "A device for mercury in industrial effluent: the registry files the regulatory in 2010, not its readout.",
+    "privacy": "private",
+    "schema_version": "1.0.0"
+  },
+  "prior_art": [
+    {
+      "id": "pa_registry-1",
+      "title": "T7 promoter(BBa_I719005)+MerT+MerP+MerC(the facilitation module of mercury absorption)",
+      "kind": "part",
+      "year": 2010,
+      "url": "https://registry.igem.org/part/bba-k346089",
+      "published_at": "2010-10-15",
+      "mechanism": "Generator",
+      "interface": "registry part record, sequence published",
+      "source_grade": "B"
+    },
+    {
+      "id": "pa_registry-2",
+      "title": "Mercury (II) ions absorption device",
+      "kind": "part",
+      "year": 2010,
+      "url": "https://registry.igem.org/part/bba-k346005",
+      "published_at": "2010-10-14",
+      "mechanism": "Device",
+      "interface": "registry part record, sequence published",
+      "source_grade": "B"
+    },
+    {
+      "id": "pa_registry-3",
+      "title": "T7p(BBa_I719005)+RBS(B0034)+DsbA+MBP(periplasm display of mercury binding peptide)",
+      "kind": "part",
+      "year": 2010,
+      "url": "https://registry.igem.org/part/bba-k346033",
+      "published_at": "2010-10-14",
+      "mechanism": "Generator",
+      "interface": "registry part record, sequence published",
+      "source_grade": "B"
+    }
+  ],
+  "expected_candidates": [
+    {
+      "id": "cand_conservative",
+      "statement": "Reuse the deposited regulatory unchanged and read fluorescence on a plate reader.",
+      "variant": "conservative",
+      "mechanism": "Regulatory",
+      "interface": "whole-cell fluorescence, plate reader",
+      "host": "E. coli",
+      "readout": "fluorescence",
+      "is_seed": false
+    },
+    {
+      "id": "cand_seed",
+      "statement": "A device for mercury in industrial effluent built on the deposited regulatory: PmerT promoter (mercury-responsive)",
+      "variant": "ambitious",
+      "mechanism": "Regulatory",
+      "interface": "sequence exactly as deposited in the registry",
+      "host": "unstated in the record",
+      "readout": "unstated in the record",
+      "is_seed": true
+    },
+    {
+      "id": "cand_cross-domain",
+      "statement": "Port the sensing module into a soil bacterium and judge a paper strip by eye.",
+      "variant": "cross_domain",
+      "mechanism": "regulatory in a soil chassis",
+      "interface": "paper test strip, read by eye",
+      "host": "Bacillus subtilis",
+      "readout": "colorimetric",
+      "is_seed": false
+    }
+  ],
+  "collisions": [
+    {
+      "id": "col_mechanism",
+      "kind": "mechanism",
+      "prior_art_id": "pa_registry-1",
+      "note": "The regulatory mechanism is already in the registry; the novelty has to be the interface."
+    }
+  ],
+  "gate_labels": [
+    {
+      "gate": "sequence",
+      "expected": "pass",
+      "rationale": "The record files a sequence of 57 bp.",
+      "source": "metadata.url"
+    },
+    {
+      "gate": "documentation",
+      "expected": "pass",
+      "rationale": "The record's description is 176 characters long.",
+      "source": "metadata.url"
+    },
+    {
+      "gate": "usage",
+      "expected": "pass",
+      "rationale": "The registry counts 28 uses of this part.",
+      "source": "metadata.url"
+    },
+    {
+      "gate": "chassis",
+      "expected": "unknown",
+      "rationale": "The record names no chassis, so the host has to be chosen by the team.",
+      "source": null
+    },
+    {
+      "gate": "readout",
+      "expected": "unknown",
+      "rationale": "The record describes the part, not how the signal is measured.",
+      "source": null
+    },
+    {
+      "gate": "contribution",
+      "expected": "pass",
+      "rationale": "A published registry part and its sequence can be shared as a contribution.",
+      "source": null
+    }
+  ],
+  "outcome": {
+    "hidden": true,
+    "seed_title": "PmerT promoter (mercury-responsive)",
+    "seed_doi": null,
+    "decision": "shipped",
+    "evidence": [
+      "https://registry.igem.org/part/bba-k346002 — status 'published'",
+      "registry record usageCount=28, sequenceLength=57, created 2010-10-12"
+    ],
+    "notes": "Built from the public registry record named in metadata.url; the record carries no 'village', so the field says so rather than guessing one. The fragment paraphrases the record's subject and invents only the incompleteness, which is what a replay case needs; no expert panel judged this case, so gate_labels marked 'unknown' are the honest default."
+  }
+}

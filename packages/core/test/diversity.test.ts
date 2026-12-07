@@ -110,6 +110,25 @@ test("structural fields pull two identical sentences apart", () => {
   assert.ok(structural > 0 && structural < 1, `structural distance ${structural}`);
 });
 
+test("the structural term divides by the fields both sides carry (#444 F1)", () => {
+  const text = "Move the thermosensor into a paper strip.";
+  // Identical statements that share a single structural field and agree on it:
+  // the structural term is fully satisfied, so the pair is a duplicate.
+  const agreeing = variantDistance(
+    { statement: text, mechanism: "RNA thermosensor" },
+    { statement: text, mechanism: "RNA thermosensor" },
+  );
+  assert.equal(agreeing, 0);
+  // A disagreement on that one shared field still leaves the pair above the
+  // floor: a real mechanism change must never be refused.
+  const disagreeing = variantDistance(
+    { statement: text, mechanism: "RNA thermosensor" },
+    { statement: text, mechanism: "colorimetric assay" },
+  );
+  assert.equal(disagreeing, 0.4);
+  assert.ok(disagreeing > DEFAULT_DIVERSITY_FLOOR);
+});
+
 test("three near-copy variants fail the floor and refuse to compile", () => {
   const nearCopies = [
     hypothesis("Use a whole-cell reporter for soil lead detection.", "conservative"),

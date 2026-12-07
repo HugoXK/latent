@@ -3,7 +3,7 @@
   "info": {
     "title": "Latent local API",
     "version": "0.2.0",
-    "description": "The local, loopback-only API, describing the fifteen operations this server serves today. It has no authentication yet: token scopes, bearer auth and the 401/403 responses are a target tracked in #164. Five further operations from the priors stack (priors, calibration, outcome capture, outcome listing and constraint undo) are tracked in #262. The canonical object schemas live in data/schemas/ and are referenced below.",
+    "description": "The local API and the twenty operations this server serves today. Every `/v1` operation requires a bearer token (`#164`): `401` when the token is missing, unknown or revoked, `403` when its principal does not hold the operation's `x-latent-scope`, and `429` after 120 failed authentications from one address in a minute. `/healthz`, `/readyz`, `/metrics` and the UI are public. The priors stack's priors, calibration, outcome capture and outcome listing landed with `#262`; `constraints/undo` still has no write path and stays tracked there. The canonical object schemas live in data/schemas/ and are referenced below.",
     "license": {
       "name": "Apache-2.0"
     }
@@ -49,6 +49,107 @@
       },
       "Claim": {
         "$ref": "../data/schemas/claim.schema.json"
+      },
+      "AuditView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "idea_id",
+          "transitions",
+          "claims"
+        ],
+        "properties": {
+          "idea_id": {
+            "type": "string"
+          },
+          "transitions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "at",
+                "type",
+                "data"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "data": {}
+              }
+            }
+          },
+          "claims": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "status",
+                "verifier",
+                "verified_at",
+                "sources"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "verifier": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "verified_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "url",
+                      "span_sha256"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "span_sha256": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       },
       "Gate": {
         "$ref": "../data/schemas/gate.schema.json"
@@ -263,6 +364,135 @@
             "description": "True when the index read only the newest 200 fragments, so `evidence_sufficiency: none` means \"not in those 200\", not \"not in the store\"."
           }
         }
+      },
+      "Outcome": {
+        "$ref": "../data/schemas/outcome.schema.json"
+      },
+      "QuestionPrior": {
+        "type": "object",
+        "required": [
+          "id",
+          "variable",
+          "sample_count",
+          "source",
+          "options"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "variable": {
+            "type": "string"
+          },
+          "sample_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source": {
+            "enum": [
+              "empirical",
+              "uniform"
+            ]
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "value",
+                "label",
+                "prior",
+                "samples"
+              ],
+              "properties": {
+                "value": {},
+                "label": {
+                  "type": "string"
+                },
+                "prior": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "samples": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      },
+      "CalibrationReport": {
+        "type": "object",
+        "required": [
+          "n",
+          "excluded_backdated",
+          "excluded_unlabelled",
+          "brier",
+          "bins"
+        ],
+        "properties": {
+          "n": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "excluded_backdated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "excluded_unlabelled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "brier": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "bins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "confidence",
+                "observed",
+                "n",
+                "ci",
+                "low_sample"
+              ],
+              "properties": {
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "observed": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "n": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "ci": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                },
+                "low_sample": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "responses": {
@@ -325,6 +555,53 @@
             }
           }
         }
+      },
+      "Unauthorized": {
+        "description": "No bearer token, or a token the store does not recognise",
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            },
+            "description": "Always `Bearer realm=\"latent\"`"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The principal does not hold the operation's scope",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RateLimitedAuth": {
+        "description": "Too many failed authentications from this address",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Whole seconds until the failure window resets"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     },
     "parameters": {
@@ -351,6 +628,14 @@
         "schema": {
           "type": "string"
         }
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "opaque",
+        "description": "A token resolved by the server to a principal and its scopes."
       }
     }
   },
@@ -470,8 +755,18 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "fragments:read"
       },
       "post": {
         "tags": [
@@ -521,8 +816,18 @@
           },
           "413": {
             "$ref": "#/components/responses/TooLarge"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "fragments:write"
       }
     },
     "/v1/fragments/{id}": {
@@ -550,8 +855,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "fragments:read"
       }
     },
     "/v1/ideas": {
@@ -624,8 +939,18 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:read"
       },
       "post": {
         "tags": [
@@ -692,8 +1017,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/ideas/{id}": {
@@ -768,8 +1103,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:read"
       }
     },
     "/v1/ideas/{id}/constraints": {
@@ -816,8 +1161,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:read"
       }
     },
     "/v1/ideas/{id}/constraints/answer": {
@@ -892,8 +1247,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/ideas/{id}/assumptions/{assumptionId}/decide": {
@@ -948,8 +1313,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/ideas/{id}/gates/{gateId}/decide": {
@@ -1015,8 +1390,18 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "gates:write"
       }
     },
     "/v1/ideas/{id}/brief": {
@@ -1050,8 +1435,18 @@
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "briefs:write"
       },
       "get": {
         "tags": [
@@ -1077,8 +1472,57 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "briefs:read"
+      }
+    },
+    "/v1/ideas/{id}/audit": {
+      "get": {
+        "tags": [
+          "ideas"
+        ],
+        "operationId": "getIdeaAudit",
+        "summary": "Read the audit view: the event log verbatim and the claims with a derived span hash",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The audit view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditView"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        },
+        "x-latent-scope": "audit:read"
       }
     },
     "/v1/retrieval/search": {
@@ -1127,8 +1571,18 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "retrieval:read"
       }
     },
     "/metrics": {
@@ -1152,6 +1606,228 @@
             }
           }
         }
+      }
+    },
+    "/v1/priors": {
+      "get": {
+        "tags": [
+          "priors"
+        ],
+        "operationId": "listPriors",
+        "summary": "Pooled priors for every vertical question, from realised outcomes only",
+        "responses": {
+          "200": {
+            "description": "One prior per vertical question",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "priors"
+                  ],
+                  "properties": {
+                    "priors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/QuestionPrior"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        },
+        "x-latent-scope": "priors:read"
+      }
+    },
+    "/v1/calibration": {
+      "get": {
+        "tags": [
+          "calibration"
+        ],
+        "operationId": "getCalibration",
+        "summary": "Confidence calibration over realised outcomes: Brier score, bins, Wilson intervals",
+        "parameters": [
+          {
+            "name": "bins",
+            "in": "query",
+            "required": false,
+            "description": "Number of confidence bins; defaults to 5",
+            "schema": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The calibration report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrationReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        },
+        "x-latent-scope": "calibration:read"
+      }
+    },
+    "/v1/ideas/{id}/outcome": {
+      "get": {
+        "tags": [
+          "outcomes"
+        ],
+        "operationId": "listOutcomes",
+        "summary": "Read one idea's append-only outcome history, oldest first",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The outcomes recorded for the idea, in `decided_at` order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "outcomes"
+                  ],
+                  "properties": {
+                    "outcomes": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Outcome"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        },
+        "x-latent-scope": "outcomes:read"
+      },
+      "post": {
+        "tags": [
+          "outcomes"
+        ],
+        "operationId": "recordOutcome",
+        "summary": "Record an outcome; a correction is a new outcome that names the one it supersedes",
+        "description": "Append-only: there is no update or delete. The id is server-minted, so a client cannot collide with another idea's outcome. Send `Idempotency-Key` to make a retry replay the first response instead of appending a second outcome.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "decision"
+                ],
+                "properties": {
+                  "decision": {
+                    "enum": [
+                      "approved",
+                      "tested",
+                      "shipped",
+                      "abandoned"
+                    ]
+                  },
+                  "decided_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Defaults to the server's clock"
+                  },
+                  "realised_success": {
+                    "type": "boolean"
+                  },
+                  "supersedes": {
+                    "type": "string",
+                    "pattern": "^out_[a-z0-9]{8,}$"
+                  },
+                  "notes": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The recorded outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Outcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        },
+        "x-latent-scope": "outcomes:write"
       }
     },
     "/v1/ideas/{id}/suggestions": {
@@ -1184,8 +1860,18 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:read"
       },
       "post": {
         "tags": [
@@ -1258,8 +1944,18 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/suggestions/{id}/decide": {
@@ -1358,8 +2054,15 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/suggestions/{id}/edit": {
@@ -1438,8 +2141,18 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/ideas/{id}/park": {
@@ -1537,8 +2250,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/ideas/{id}/kill": {
@@ -1636,8 +2356,15 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/ideas/{id}/revive": {
@@ -1730,10 +2457,22 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     }
   },
-  "x-latent-note": "The canonical object schemas are referenced from data/schemas; a client must bundle them or treat them as external refs."
+  "x-latent-note": "The canonical object schemas are referenced from data/schemas; a client must bundle them or treat them as external refs.",
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ]
 }

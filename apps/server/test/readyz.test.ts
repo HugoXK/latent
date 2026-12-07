@@ -20,7 +20,7 @@ test("counts are cached for a second instead of counted on every probe", async (
     counted += 1;
     return counts();
   };
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
 
   for (let i = 0; i < 5; i += 1) {
     const res = await app.inject({ method: "GET", url: "/readyz" });
@@ -34,7 +34,7 @@ test("a store that throws is not ready, and says so", async () => {
   store.counts = () => {
     throw new Error("database is locked");
   };
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
 
   const res = await app.inject({ method: "GET", url: "/readyz" });
   assert.equal(res.statusCode, 503);
@@ -45,7 +45,7 @@ test("a store that throws is not ready, and says so", async () => {
 
 test("the cache does not hide a store that broke after a good probe", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   assert.equal((await app.inject({ method: "GET", url: "/readyz" })).statusCode, 200);
 
   store.counts = () => {

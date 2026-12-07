@@ -23,7 +23,6 @@ function record(overrides: Partial<SuggestionRecord> = {}): SuggestionRecord {
     proposed_by: "model_reconstructor",
     decided_by: null,
     decided_at: null,
-    edit_diff: null,
     created_at: "2026-12-05T03:00:00.000Z",
     updated_at: "2026-12-05T03:00:00.000Z",
     ...overrides,

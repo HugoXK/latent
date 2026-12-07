@@ -27,7 +27,7 @@ async function propose(app: ReturnType<typeof buildServer>) {
 
 test("a model proposes over HTTP and the row is stored", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const suggestion = await propose(app);
     assert.match(suggestion.id, /^sug_/);
@@ -41,7 +41,7 @@ test("a model proposes over HTTP and the row is stored", async () => {
 
 test("a model cannot accept over HTTP, and nothing is written", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const suggestion = await propose(app);
     const res = await app.inject({
@@ -60,7 +60,7 @@ test("a model cannot accept over HTTP, and nothing is written", async () => {
 
 test("a human accepts, the row records who and when", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const suggestion = await propose(app);
     const res = await app.inject({
@@ -81,7 +81,7 @@ test("a human accepts, the row records who and when", async () => {
 
 test("an illegal edge is 409 and an unknown id is 404", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const suggestion = await propose(app);
     await app.inject({
@@ -113,7 +113,7 @@ test("an illegal edge is 409 and an unknown id is 404", async () => {
 
 test("an edit returns the diff, and a no-op edit is 409", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const suggestion = await propose(app);
     const edited = await app.inject({
@@ -141,7 +141,7 @@ test("an edit returns the diff, and a no-op edit is 409", async () => {
 
 test("a malformed principal is a 400, not a 500", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({
       method: "POST",
@@ -160,13 +160,13 @@ test("suggestions survive a server restart over one database file (#447 finding 
   const dir = mkdtempSync(join(tmpdir(), "latent-suggestions-"));
   const path = join(dir, "store.sqlite");
   const first = new Store(path);
-  const app1 = buildServer({ store: first });
+  const app1 = buildServer({ auth: "off", store: first });
   const suggestion = await propose(app1);
   await app1.close();
   first.close();
 
   const second = new Store(path);
-  const app2 = buildServer({ store: second });
+  const app2 = buildServer({ auth: "off", store: second });
   try {
     const list = await app2.inject({
       method: "GET",

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Store } from "@latent/store";
 import { createApplication, IdeaOutcomeError } from "../src/application.js";
 import type { Idea, IdeaStatus } from "../src/types.js";
-import type { Principal } from "../src/suggestions.js";
+import type { PrincipalRef } from "../src/suggestions.js";
 import type { Reconstructor } from "../src/ports.js";
 import type { VerticalPack } from "../src/vertical.js";
 
@@ -14,7 +14,7 @@ import type { VerticalPack } from "../src/vertical.js";
  */
 
 const NOW = "2026-12-05T03:10:00.000Z";
-const HUMAN: Principal = { id: "user_owner", kind: "human" };
+const HUMAN: PrincipalRef = { id: "user_owner", kind: "human" };
 
 const vertical: VerticalPack = {
   id: "test",

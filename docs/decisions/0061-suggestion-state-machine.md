@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-05
 - **Issue:** [#201](https://github.com/HugoXK/latent/issues/201)
-- **Risk:** T2
+- **Risk:** T3
 
 ## Context
 
@@ -52,22 +52,6 @@ the actor of a decision — so it carries a local shape rather than waiting.
    favour of the import. Recording this here is the point of the ADR: the choice is
    a deliberate bridge with an expiry condition, not an oversight.
 
-## Frozen paths
-
-This change adds a review surface for proposals; it does not touch the ledger,
-the verifiers, the gate engine or the promotion rule. A suggestion is advisory:
-accepting one changes a row in `suggestions` and writes an audit event, and
-`compileBrief` still reads the idea's own claims and gates. The frozen paths are
-therefore unchanged.
-
-It is not a frozen path (ledger, verifier, gate engine, promotion rule), so
-owner approval beyond the ADR review is not required.
-
-Wiring a suggestion into the promotion rule would be a different decision: it
-would change a frozen path and require the owner approval that path names. This
-ADR does not authorize that, which is why "accept" here means "a human agreed to
-this proposal", not "this proposal now counts as evidence".
-
 ## Consequences
 
 - `403` appears in the OpenAPI contract for the first time, on the suggestion
@@ -86,3 +70,93 @@ this proposal", not "this proposal now counts as evidence".
 - When `#166` lands, the local `Principal` is replaced and the `HUMAN_REQUIRED`
   check becomes a property of the authenticated principal rather than of a request
   body field. The state machine does not change.
+
+## Migration
+
+- **Block 1 ships no on-disk state.** `SuggestionBook` lives in memory in
+  `packages/core`: an accepted suggestion produces an audit event and nothing else.
+  There is no table, no column and no backfill in this block, so merging it changes
+  no database.
+- The `suggestions` table is appended in **block 2** to `packages/store`'s
+  `MIGRATIONS` array, after `#191`'s brief version-history migration. The store's
+  `SCHEMA_VERSION` is computed as `MIGRATIONS.length`; the version number is a
+  consequence of the append, never a literal in this document or in code.
+- On an existing database the block-2 migration creates an empty `suggestions`
+  table. Nothing is converted: before this card `grep -rn "suggestion" packages`
+  returned nothing, so no prior table holds rows that would need rewriting.
+- The split order is therefore part of the migration contract: block 1 merges
+  first with an ADR that describes a table it does not create, and block 2 merges
+  second with the migration the ADR describes. A reader of the block-1 tree must
+  not look for the table there.
+- Rolling back the block-2 migration means dropping `suggestions`; that loses
+  suggestion rows only. They are advisory records — no ledger entry, no gate
+  decision and no brief reads them.
+
+## Alternatives
+
+1. **Enforce the transitions in SQL** — a `status` column with triggers or a
+   `CHECK` constraint. Rejected: the rule that matters is "a human decides", and a
+   constraint cannot see the actor's `kind`. It would also be a second copy of
+   `SUGGESTION_TRANSITIONS`, and the second copy is the one that drifts.
+2. **Check the transition in the HTTP handler.** Rejected: the first route written
+   would become the authority, and any second caller (CLI, test, future server
+   route) would bypass it. The rule belongs where the state is applied.
+3. **Wait for `#166`'s principal model** instead of declaring a local `Principal`.
+   Rejected: `#166` is open and seated elsewhere, and waiting couples an unrelated
+   card to `#201`. The local type is two fields and has a written expiry condition
+   in the Decisions section; that is the smaller risk.
+4. **A free-form `status` string** with the rule stated in prose. Rejected: this is
+   exactly the pre-card state, where `AGENTS.md`'s sentence was enforced by nothing
+   and could not be tested. A closed union plus a transition map is testable.
+5. **Reuse the promotion rule's machinery** for approvals. Rejected: the promotion
+   rule is a frozen path (`AGENTS.md` hard rule 5, T3 with owner approval), and a
+   suggestion is not a promotion. Borrowing that engine would drag a frozen path
+   into a `#201` change for no gain.
+
+## Risk and rollback
+
+- **A new `403` on the API.** The route-level authorization is the first `403` the
+  OpenAPI document carries. The risk is a later route copying the `403` without an
+  actual check; the mitigation is the spec test that enumerates the three
+  suggestion routes and still forbids `401` and `403` elsewhere.
+- **The local `Principal` diverges from `#166`.** Two shapes with the same name can
+  drift. The expiry condition is written down, and when `#166` lands the local type
+  is deleted rather than extended.
+- **Block 1 alone cannot serve a real proposal.** The in-memory book loses its rows
+  on restart. That is deliberate while there is no consumer outside tests; if block
+  2 slips, block 1's body says so and no route claims persistence.
+- **Documentation anchors do not move.** This block no longer touches
+  `packages/core/src/application.ts`: the outcome verbs (`parkIdea`, `killIdea`,
+  `reviveIdea`, `IdeaOutcomeError`) were carved out to their own carrier, so the
+  `docs/security.md` repudiation anchor stays at `application.ts:682` and the
+  **R** row gains only a note below the table. `check-doc-anchors` must still
+  report `0 failed`; a moved anchor would mean the carve-out missed a line.
+- **Rollback** is `git revert` of this block's merge: no data, no feature flag, no
+  migration has run. After block 2 has been used, rollback also means dropping the
+  `suggestions` table, which loses suggestions only.
+
+## Frozen path
+
+`#201` calls this a frozen path ("promotion/suggestion gate"); a declared frozen
+path is T3 even though the four literal frozen paths (ledger, verifier, gate engine,
+promotion rule) are untouched here. A merge therefore needs the normal PASS plus an
+Owner approval recorded on the pull request by the delegated Chief. Until it exists,
+the PR is draft.
+
+## Reconsider when
+
+- **`#166` lands.** Replace the local `Principal` with the shared type and make
+  `HUMAN_REQUIRED` a property of the authenticated principal rather than of a
+  request-body field. The transition table does not change.
+- **`#164` adds authentication.** `principal_kind`/`principal_id` should come from
+  the session, not from the caller's assertion, and the `docs/security.md` caveat
+  that they are "stated by the caller and unverified" is deleted at that point.
+- **A model must be allowed to accept** under an explicit human delegation. That is
+  a promotion-rule change — frozen path, T3, owner approval — not a new edge in
+  this table, and it needs its own ADR.
+- **Suggestion volume or retention** makes a full scan or an unbounded table
+  untenable. Adding indices or archival is a schema change: new ADR, migration and
+  fixture, not an edit to `0061`.
+- **A second write path appears** (another service writing suggestion rows).
+  Re-open Decision 1 and move the transition check to the one place both paths
+  share; do not let each writer re-check the rule.

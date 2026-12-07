@@ -8,7 +8,7 @@ import { buildServer, installShutdownHandlers } from "../../src/index.js";
  * test exercises the real handler rather than a copy of it.
  */
 const store = new Store(":memory:");
-const app = buildServer({ store });
+const app = buildServer({ auth: "off", store });
 app.get("/__slow", async () => {
   await new Promise((resolve) => setTimeout(resolve, 300));
   return { ok: true, marks: ["one", "two", "three"] };

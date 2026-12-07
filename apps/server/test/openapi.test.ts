@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildServer } from "../src/index.js";
+import { ROUTE_SCOPES } from "../src/auth.js";
 import { Store } from "@latent/store";
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
@@ -129,22 +130,23 @@ test("the spec's info.version is the shipped package version", () => {
 
 test("the OpenAPI 3.1 spec matches the Fastify routes", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const document = spec();
     assert.equal(document.openapi, "3.1.0");
-    // The server has no authentication hook yet (#164). While that is true the
-    // spec must not claim one: the day auth lands this test fails and forces the
-    // contract to move with the server instead of staying a target document.
-    assert.equal(
+    // #164 landed: the spec and the server must agree that `/v1` needs a bearer
+    // token. Before this change the test asserted the opposite, which is what
+    // made the contract move with the server instead of staying a target.
+    assert.deepEqual(
       document.security,
-      undefined,
-      "the server authenticates nothing, so the spec must not declare a global security requirement (#164)",
+      [{ bearerAuth: [] }],
+      "every route defaults to bearer auth; the public routes opt out with security: []",
     );
     assert.equal(
-      document.components.securitySchemes,
-      undefined,
-      "the server authenticates nothing, so the spec must not declare a security scheme (#164)",
+      document.components.securitySchemes?.bearerAuth &&
+        (document.components.securitySchemes.bearerAuth as { scheme?: string }).scheme,
+      "bearer",
+      "the spec must declare the bearer scheme the server now enforces (#164)",
     );
 
     assert.deepEqual(specRoutes(document), actualRoutes(app));
@@ -154,33 +156,22 @@ test("the OpenAPI 3.1 spec matches the Fastify routes", async () => {
         assert.ok(operation.operationId, `${method} ${path} needs an operationId`);
         assert.ok(operation.responses?.["200"] ?? operation.responses?.["201"], `${method} ${path} needs a success response`);
         if (path.startsWith("/v1/")) {
-          // Same rule per operation (#164): document only what the server does.
-          assert.equal(
-            operation.responses?.["401"],
-            undefined,
-            `${method} ${path} must not document 401 until the server can return it (#164)`,
-          );
-          // #201/#203: the only routes that return 403 are the ones where a
-          // model principal asks for a human decision — accepting a suggestion,
-          // or parking/killing an idea. The refusal is enforced in core, not
-          // advertised ahead of the code. 401 stays forbidden until the server
-          // authenticates anyone (#164).
-          if (operation.responses?.["403"] !== undefined) {
-            const humanOnly =
-              path.startsWith("/v1/suggestions/") ||
-              ["/park", "/kill", "/revive"].some((suffix) =>
-                path.endsWith(`{id}${suffix}`),
-              );
-            assert.ok(
-              humanOnly,
-              `${method} ${path} documents 403, which only the human-decision routes return`,
-            );
-          }
+          // #164: the spec documents the refusal paths the server can return,
+          // and the scope must be the one the server's route table enforces.
+          const route = path.replace(/\{([^}]+)\}/g, ":$1");
+          const expectedScope = ROUTE_SCOPES[`${method.toUpperCase()} ${route}`];
+          assert.ok(expectedScope, `${method} ${path} is served but missing from ROUTE_SCOPES`);
           assert.equal(
             operation["x-latent-scope"],
-            undefined,
-            `${method} ${path} must not name a scope until the server enforces one (#164)`,
+            expectedScope,
+            `${method} ${path} must name the scope the server enforces (#164)`,
           );
+          for (const status of ["401", "403", "429"]) {
+            assert.ok(
+              operation.responses?.[status],
+              `${method} ${path} must document ${status} now that the server returns it (#164)`,
+            );
+          }
         }
       }
     }

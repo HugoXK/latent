@@ -17,6 +17,19 @@ export interface RecordedEvent {
   readonly data?: unknown;
 }
 
+/**
+ * A window the function cannot read truthfully. The arithmetic below turns a bad
+ * `windowDays` or an invalid `now` into `NaN` (or `-Infinity`), which silently
+ * widens the window to all of history; refusing the input is the only honest
+ * answer, and naming the value is what makes the message actionable.
+ */
+export class ReconstructionWindowError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ReconstructionWindowError";
+  }
+}
+
 export interface ReconstructionWindow {
   /** Days of history to read, counted back from `now`. Inclusive at the start. */
   readonly windowDays: number;
@@ -124,9 +137,25 @@ export function reconstructionMetrics(
   events: readonly RecordedEvent[],
   window: ReconstructionWindow,
 ): ReconstructionMetrics {
+  const windowDays = window.windowDays;
+  if (!Number.isInteger(windowDays) || windowDays < 1) {
+    throw new ReconstructionWindowError(
+      `windowDays must be a positive integer, got ${String(windowDays)}`,
+    );
+  }
+  if (!Number.isFinite(windowDays * DAY_MS)) {
+    throw new ReconstructionWindowError(
+      `windowDays is too large to form a window, got ${String(windowDays)}`,
+    );
+  }
   const now = window.now ?? new Date();
+  if (!Number.isFinite(now.getTime())) {
+    throw new ReconstructionWindowError(
+      `now must be a valid Date, got ${String(now)}`,
+    );
+  }
   const nowMs = now.getTime();
-  const startMs = nowMs - window.windowDays * DAY_MS;
+  const startMs = nowMs - windowDays * DAY_MS;
 
   const shownIds = new Set<string>();
   const latest = new Map<

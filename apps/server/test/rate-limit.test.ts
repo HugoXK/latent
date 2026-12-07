@@ -12,7 +12,7 @@ import { Store } from "@latent/store";
  */
 
 function app() {
-  return buildServer({ store: new Store(":memory:") });
+  return buildServer({ auth: "off", store: new Store(":memory:") });
 }
 
 test("the sixty-first public request in a minute is refused, with a retry hint", async () => {
@@ -46,6 +46,17 @@ test("the budget is per address, not per server", async () => {
     remoteAddress: "10.0.0.1",
   });
   assert.equal(same.statusCode, 429);
+});
+
+test("/metrics is public and shares the sixty-a-minute budget", async () => {
+  const server = app();
+  for (let i = 0; i < 60; i += 1) {
+    const res = await server.inject({ method: "GET", url: "/metrics" });
+    assert.equal(res.statusCode, 200, `scrape ${String(i + 1)}`);
+  }
+  const refused = await server.inject({ method: "GET", url: "/metrics" });
+  assert.equal(refused.statusCode, 429);
+  assert.equal((refused.json() as { error: { code: string } }).error.code, "RATE_LIMITED");
 });
 
 test("/v1 keeps its own budgets and is not throttled here", async () => {

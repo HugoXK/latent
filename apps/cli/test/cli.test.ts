@@ -632,6 +632,44 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     dataOf(purge.stdout, "audit purge");
     pinEnvelope("audit purge");
 
+    // `token list`/`revoke` are owner-facing handles: the listing never carries
+    // the secret, and revocation works from the id alone. Seed a row directly so
+    // the envelope probe does not need the server's hashing path.
+    const identity = new DatabaseSync(dbPath);
+    try {
+      identity
+        .prepare(
+          "INSERT INTO principals (id, kind, owner_id, scopes, created_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run("prn_envelope", "service", "local", '["*"]', "2026-12-07T02:00:00.000Z");
+      identity
+        .prepare(
+          `INSERT INTO api_tokens
+             (id, principal_id, prefix, salt, hash, created_at, last_used_at, revoked_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+        )
+        .run(
+          "tok_envelope",
+          "prn_envelope",
+          "prefix123456",
+          "salt",
+          "hash",
+          "2026-12-07T02:00:00.000Z",
+        );
+    } finally {
+      identity.close();
+    }
+
+    const tokenList = run(["token", "list", "--json"]);
+    assert.equal(tokenList.status, 0, tokenList.stderr);
+    dataOf<{ tokens: Array<{ id: string }> }>(tokenList.stdout, "token list");
+    pinEnvelope("token list");
+
+    const tokenRevoke = run(["token", "revoke", "tok_envelope", "--json"]);
+    assert.equal(tokenRevoke.status, 0, tokenRevoke.stderr);
+    dataOf<{ id: string; revoked: boolean }>(tokenRevoke.stdout, "token revoke");
+    pinEnvelope("token revoke");
+
     const validate = run([
       "eval",
       "validate",
@@ -651,6 +689,26 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.equal(replay.status, 0, replay.stderr);
     dataOf(replay.stdout, "eval replay");
     pinEnvelope("eval replay");
+
+    // #192a: `eval report` is the suite read as a rate with an interval. It
+    // takes a directory, so the probe is the shipped suite, and the interval is
+    // asserted rather than the percentage: a rate without its interval is the
+    // thing the card exists to stop printing.
+    const report = run(["eval", "report", "--suite", "data/replay/fixtures/valid", "--json"]);
+    assert.equal(report.status, 0, report.stderr);
+    const reportData = dataOf<{
+      cases: number;
+      agreement: number;
+      wilson: { point: number; low: number; high: number };
+      disagreements: unknown[];
+    }>(report.stdout, "eval report");
+    assert.equal(reportData.cases, 20);
+    assert.equal(reportData.agreement, 1);
+    assert.equal(reportData.wilson.point, 1);
+    assert.ok(reportData.wilson.low < 1);
+    assert.equal(reportData.wilson.high, 1);
+    assert.equal(reportData.disagreements.length, 0);
+    pinEnvelope("eval report");
 
     // #414: `eval calibration` shipped with a flag key, a working command and
     // no advertised surface — no help line, no docs row, no pin, and `pnpm
@@ -945,6 +1003,7 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
     "memory",
     "novelty",
     "ops",
+    "token",
     "help",
   ]);
   const commands = keys.filter((name) => !groups.has(name));

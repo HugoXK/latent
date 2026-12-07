@@ -20,6 +20,7 @@ import {
   BriefValidationError,
   ConstraintAnswerError,
   ConstraintError,
+  DiversityError,
   SpecValidationError,
   GateError,
   TransitionError,
@@ -36,8 +37,10 @@ import {
   questionKind,
   renderBriefMarkdown,
   renderReplayMarkdown,
+  renderSuiteSummaryMarkdown,
   renderSpecMarkdown,
   runReplayCase,
+  summarizeReplaySuite,
   validateReplayCase,
   calibrationFromOutcomes,
   blocksBrief,
@@ -117,6 +120,7 @@ type CliCode =
   | "INVALID_FREQUENCY"
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
+  | "DIVERSITY_BLOCKED"
   | "FRAGMENT_IN_USE"
   | "NOT_FOUND"
   | "GATE_BLOCKED"
@@ -143,6 +147,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_FREQUENCY: 1,
   INTERNAL: 1,
   BIOSAFETY_BLOCKED: 1,
+  DIVERSITY_BLOCKED: 3,
   FRAGMENT_IN_USE: 1,
   NOT_FOUND: 2,
   GATE_BLOCKED: 3,
@@ -193,6 +198,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval validate": [],
   "eval replay": ["format", "cases", "out"],
   "eval calibration": ["format"],
+  "eval report": ["format", "suite"],
   "eval reconstruction": ["days"],
   novelty: [],
   variant: ["diff-size"],
@@ -207,6 +213,9 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   digest: [],
   "audit retention": [],
   "audit purge": ["dry-run", "yes", "include-evidence"],
+  token: [],
+  "token list": ["owner"],
+  "token revoke": ["owner"],
   help: [],
 };
 
@@ -217,6 +226,7 @@ const GROUPED_COMMANDS = new Set([
   "eval",
   "ledger",
   "audit",
+  "token",
   "novelty",
   "ops",
 ]);
@@ -247,6 +257,9 @@ const VALUE_FLAGS = new Set([
   "bsl",
   "min-score",
   "cases",
+  // `#192a`: a report names a directory, so `--suite` without one is a usage
+  // error rather than a boolean the branch would read as `true`.
+  "suite",
   "out",
   "prior",
   "blast",
@@ -660,7 +673,7 @@ Usage:
   latent confirm <idea-id> --all [--refute]   confirm/refute every assumption (human)
   latent decide <idea-id> --all <status>      decide every gate (human)
   latent decide <idea-id> <gate-id> <status>  decide one gate (human)
-  latent followup add <idea-id> --due <iso> --note <text>  record a follow-up
+  latent followup add <idea-id> --due <iso> --note <text>  record a follow-up (a bare date is UTC midnight)
   latent followup list [--now <iso>]           follow-ups that are due
   latent report decisions [--json]             how many ideas reached a decision
   latent park <idea-id> [--reason "..."]       park an idea (human); revive returns it
@@ -673,6 +686,7 @@ Usage:
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
+  latent eval report --suite <dir> [--format json|md]  agreement with a 95% interval
   latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
   latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
@@ -684,6 +698,8 @@ Usage:
   latent audit retention [--json]             report the audit-event retention window (JSON output)
   latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]
                                               delete events past the window and their outbox rows
+  latent token list [--owner <id>] [--json]   token rows: id, owner, kind and timestamps (never the secret)
+  latent token revoke <id> [--owner <id>] [--json]  revoke one token by id; other tokens keep working
   latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
@@ -1263,11 +1279,12 @@ async function main(): Promise<number> {
         const casesDir =
           typeof flags.cases === "string" ? flags.cases : undefined;
         const format = typeof flags.format === "string" ? flags.format : undefined;
+        const suiteDir = typeof flags.suite === "string" ? flags.suite : undefined;
         // #340: the printer adds `USAGE: `, so the literal never does. The
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval calibration [--format json|md]";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json]";
         if (sub === "reconstruction") {
           // `latent eval reconstruction [--days 7] [--json]` (#194). It reads the
           // event log, not a file: a hand-built file would be a second source of
@@ -1309,7 +1326,6 @@ async function main(): Promise<number> {
               `--format must be one of md, json, got "${format}"`,
             );
           }
-          const store = openStore();
           const states = new Map<
             string,
             { variables: Record<string, { confidence: number; updated_at?: string | null }>; updated_at?: string | null }
@@ -1334,10 +1350,35 @@ async function main(): Promise<number> {
           }
           return 0;
         }
-        if (sub !== "validate" && sub !== "replay") {
+        if (sub === "report") {
+          // `latent eval report --suite <dir> [--format json|md]` (#192a). It is
+          // the same run as `eval replay --cases`, read as a rate with an
+          // interval instead of a per-case list; neither refuses a case the
+          // other accepts.
+          if (casesDir !== undefined) {
+            throw new CliError("latent eval report reads --suite <dir>, not --cases");
+          }
+          if (suiteDir === undefined) {
+            throw new CliError("latent eval report --suite <dir> [--format json|md]");
+          }
+          if (file !== undefined) {
+            throw new CliError("latent eval report takes a directory, not a case file");
+          }
+          if (format !== undefined && !["md", "json"].includes(format)) {
+            throw new CliError(`--format must be one of md, json, got "${format}"`);
+          }
+          if (flags.out !== undefined) {
+            throw new CliError("--out is not a report flag: the report is printed");
+          }
+        }
+        // `--suite` on any other eval sub-command never reaches here: the flag
+        // registry refuses it by name before the branch runs.
+        if (sub !== "validate" && sub !== "replay" && sub !== "report") {
           throw new CliError(evalUsage);
         }
-        if (casesDir !== undefined) {
+        if (sub === "report") {
+          // Validated above; the run happens after `readCase` is in scope.
+        } else if (casesDir !== undefined) {
           if (sub !== "replay") throw new CliError(evalUsage);
           if (format !== undefined && format !== "md") {
             throw new CliError(`--format must be one of md, got "${format}"`);
@@ -1389,21 +1430,29 @@ async function main(): Promise<number> {
           return value as ReplayCase;
         };
 
-        // Directory mode: `latent eval replay --cases <dir>`. One bad case
-        // fails the whole run instead of being skipped and averaged away.
-        if (sub === "replay" && casesDir !== undefined) {
-          const dir = resolve(casesDir);
+        // One loader for both directory commands: `eval replay --cases` and
+        // `eval report --suite` must agree on what a suite is, so a report can
+        // never be computed over a different set of cases than the replay run.
+        const loadSuite = async (
+          casesDirPath: string,
+        ): Promise<{
+          suite: string;
+          cases: Array<ReplayResult & { misses: ReplayMiss[] }>;
+          misses: ReplayMiss[];
+          totals: { cases: number; passed: number; failed: number };
+        }> => {
+          const dir = resolve(casesDirPath);
           let names: string[];
           try {
             names = readdirSync(dir)
               .filter((name) => name.endsWith(".json"))
               .sort();
           } catch {
-            throw new CliError(`replay suite not found: ${casesDir}`, "NOT_FOUND");
+            throw new CliError(`replay suite not found: ${casesDirPath}`, "NOT_FOUND");
           }
           if (names.length === 0) {
             throw new CliError(
-              `replay suite has no cases: ${casesDir}`,
+              `replay suite has no cases: ${casesDirPath}`,
               "INVALID_REPLAY_CASE",
             );
           }
@@ -1430,8 +1479,7 @@ async function main(): Promise<number> {
           const misses = cases.flatMap((result) => result.misses);
           const passed = cases.filter((result) => result.misses.length === 0)
             .length;
-          const report = {
-            generated_at: new Date().toISOString(),
+          return {
             suite: dir,
             cases,
             misses,
@@ -1440,6 +1488,49 @@ async function main(): Promise<number> {
               passed,
               failed: cases.length - passed,
             },
+          };
+        };
+
+        if (sub === "report") {
+          const summary = summarizeReplaySuite(await loadSuite(suiteDir as string));
+          // A report is a rate with an interval, so `--json` and `--format md`
+          // print the same object; the status stays 0 even with disagreements,
+          // because a report that exits non-zero for a failed case is a gate,
+          // and every gate already exists (`docs/review.md`).
+          if (flags.json || format === "json") {
+            emit(summary);
+            return 0;
+          }
+          if (format === "md") {
+            console.log(renderSuiteSummaryMarkdown(summary));
+            return 0;
+          }
+          console.log(`cases: ${summary.cases}`);
+          console.log(
+            `agreement: ${(summary.agreement * 100).toFixed(1)}% (95% CI ${(summary.wilson.low * 100).toFixed(1)}%-${(summary.wilson.high * 100).toFixed(1)}%)`,
+          );
+          if (summary.illustrative > 0) {
+            console.log(
+              `illustrative: ${summary.illustrative} of ${summary.cases} (demo cases, not evidence)`,
+            );
+          }
+          console.log(`disagreements: ${summary.disagreements.length}`);
+          for (const disagreement of summary.disagreements) {
+            for (const miss of disagreement.misses) {
+              console.log(
+                `  ${disagreement.case_id} ${miss.axis}: expected ${miss.expected}, got ${miss.actual}`,
+              );
+            }
+          }
+          return 0;
+        }
+
+        // Directory mode: `latent eval replay --cases <dir>`. One bad case
+        // fails the whole run instead of being skipped and averaged away.
+        if (sub === "replay" && casesDir !== undefined) {
+          const report = {
+            generated_at: new Date().toISOString(),
+            ...(await loadSuite(casesDir)),
           };
           const out =
             typeof flags.out === "string"
@@ -1812,6 +1903,63 @@ async function main(): Promise<number> {
         );
       }
 
+      case "token": {
+        const sub = positionals[0];
+        // A row id is the handle the owner gets from `list`; `--owner` narrows
+        // both commands, so a caller cannot retire another owner's token by
+        // guessing an id.
+        const owner = typeof flags.owner === "string" ? flags.owner : undefined;
+        if (sub === "list") {
+          const usage = "latent token list [--owner <id>] [--json]";
+          if (positionals.length > 1) {
+            throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
+          }
+          const tokens = store.listTokens(owner);
+          if (jsonOutput) {
+            emit({ owner_id: owner ?? null, tokens });
+            return 0;
+          }
+          if (tokens.length === 0) {
+            console.log("no tokens");
+            return 0;
+          }
+          for (const token of tokens) {
+            const state =
+              token.revokedAt === null ? "active" : `revoked ${token.revokedAt}`;
+            console.log(
+              `${token.id}  ${token.ownerId}  ${token.kind}  ` +
+                `created ${token.createdAt}  last used ${token.lastUsedAt ?? "never"}  ${state}`,
+            );
+          }
+          return 0;
+        }
+        if (sub === "revoke") {
+          const id = positionals[1];
+          const usage = "latent token revoke <id> [--owner <id>] [--json]";
+          if (!id) throw new CliError(usage);
+          if (positionals.length > 2) {
+            throw new CliError(`${usage}\nunexpected argument: ${positionals[2]}`);
+          }
+          const token = store.listTokens(owner).find((row) => row.id === id);
+          if (token === undefined) {
+            throw new CliError(`token not found: ${id}`, "NOT_FOUND");
+          }
+          // Revoking twice is not an error: the second call reports that the
+          // credential was already retired instead of pretending it did work.
+          const at = new Date().toISOString();
+          const revoked = token.revokedAt === null && store.revokeTokenById(id, at);
+          emit({
+            id,
+            revoked,
+            revoked_at: token.revokedAt ?? (revoked ? at : null),
+          });
+          return 0;
+        }
+        throw new CliError(
+          "latent token list [--owner <id>] [--json] | latent token revoke <id> [--owner <id>] [--json]",
+        );
+      }
+
       case "ops": {
         const sub = positionals[0];
         const usage = "latent ops slo [--url http://127.0.0.1:4310] [--json]";
@@ -2058,6 +2206,21 @@ function failureOf(error: unknown): Failure {
   }
   if (error instanceof IdeaOutcomeError) {
     return { code: error.code, message: error.message };
+  }
+  if (error instanceof DiversityError) {
+    // #444 F2: a row stored before the gate existed is legal old data; compiling
+    // its brief is refused by name instead of surfacing as an internal error.
+    // `diversity_code` keeps `DIVERSITY_TOO_LOW` and `DUPLICATE_VARIANTS`
+    // machine-distinguishable without parsing prose.
+    return {
+      code: "DIVERSITY_BLOCKED",
+      message: error.message,
+      details: {
+        diversity_code: error.code,
+        score: error.score,
+        floor: error.floor,
+      },
+    };
   }
   if (error instanceof TransitionError) {
     return { code: "GATE_BLOCKED", message: `${error.code}: ${error.message}` };

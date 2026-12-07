@@ -16,7 +16,7 @@ type ErrBody = { error: { code: string; message: string; details?: { parameter?:
 
 async function seeded() {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   const fragmentIds: string[] = [];
   for (const content of [
     "soil biosensor for heavy metals",
