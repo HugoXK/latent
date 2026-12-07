@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,10 +12,22 @@ import {
   ConstraintAnswerError,
   ConstraintError,
   GateError,
+  SchemaValidationError,
   TransitionError,
+  calibrationFromOutcomes,
   createApplication,
+  observationsFromOutcomes,
+  questionPriors,
+  spanHash,
 } from "@latent/core";
-import type { FragmentKind, IdeaStatus, PageCursor, Privacy } from "@latent/core";
+import type {
+  ConstraintState,
+  FragmentKind,
+  IdeaStatus,
+  Outcome,
+  PageCursor,
+  Privacy,
+} from "@latent/core";
 import {
   BudgetExceededError,
   TemplateReconstructor,
@@ -838,6 +850,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       constraint: view.constraint,
       blocking: view.blocking,
       next_question: view.next_question,
+      readiness: view.readiness,
     };
   });
 
@@ -937,7 +950,50 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return brief;
   });
 
+  // #360: the audit view is a read surface, not a new write path. The idea view
+  // supplies the 404 rule; transitions are the event log verbatim (`data` is
+  // never summarised, so every recorded reason stays visible) and each source's
+  // span hash is derived here — the claim schema stores no such field.
+  app.get("/v1/ideas/:id/audit", async (req) => {
+    const { id } = req.params as { id: string };
+    service.getIdeaView(id);
+    const transitions = store.listEvents(id).map((event) => ({
+      id: event.id,
+      at: event.at,
+      type: event.type,
+      data: event.data,
+    }));
+    const claims = store.listClaims(id).map((claim) => ({
+      id: claim.id,
+      status: claim.status,
+      verifier: claim.verifier ?? null,
+      verified_at: claim.verified_at ?? null,
+      sources: (claim.sources ?? []).map((source) => ({
+        kind: source.kind,
+        url: source.url,
+        span_sha256:
+          typeof source.span === "string" && source.span.length > 0
+            ? spanHash(source.span)
+            : null,
+      })),
+    }));
+    return { idea_id: id, transitions, claims };
+  });
+
   app.setErrorHandler((error, _req, reply) => {
+    if (error instanceof DiversityError) {
+      // #444 F2: both brief-compile paths answer the same named refusal. An idea
+      // stored before the gate existed is legal old data, but its brief cannot
+      // be compiled; the row is not rewritten, so editing the variants (or one
+      // compile with LATENT_DIVERSITY_FLOOR=0) is the recovery.
+      return reply.code(422).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          details: { score: error.score, floor: error.floor },
+        },
+      });
+    }
     if (error instanceof BriefValidationError) {
       return reply.code(422).send({
         error: {
@@ -996,6 +1052,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (error instanceof GateError) {
       return reply.code(409).send({ error: { code: error.code, message: error.message } });
     }
+    // #494 R1: a client field that reached the canonical schema and failed it is
+    // the caller's mistake. Without this branch the store's refusal surfaced as
+    // 500 INTERNAL on a route whose spec documents 400.
+    if (error instanceof SchemaValidationError) {
+      return reply.code(400).send({
+        error: { code: "SCHEMA_INVALID", message: error.message },
+      });
+    }
     const classified = classifyError(error, handlerTimeout);
     if (classified !== null) {
       return reply.code(classified.status).send({
@@ -1024,7 +1088,244 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return reply.code(500).send({ error: { code: "INTERNAL", message: "internal error" } });
   });
 
+  // #262: four of the five operations `#134` trimmed. `constraints/undo` has no
+  // write path in the tree, so it stays out rather than becoming a stub route.
+  app.get("/v1/priors", async () => {
+    const outcomes = realisedOutcomes(store);
+    return {
+      priors: questionPriors(
+        igem.questions,
+        observationsFromOutcomes(
+          outcomes,
+          constraintStates(store, outcomes),
+          igem.questions,
+        ),
+      ),
+    };
+  });
+
+  app.get("/v1/calibration", async (req, reply) => {
+    const { bins } = req.query as { bins?: unknown };
+    const options: { bins?: number } = {};
+    if (bins !== undefined) {
+      const parsed = typeof bins === "string" ? Number(bins) : Number.NaN;
+      if (!Number.isInteger(parsed) || parsed < 2 || parsed > 20) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_BINS",
+            message: `bins must be an integer between 2 and 20, got ${JSON.stringify(bins)}`,
+          },
+        });
+      }
+      options.bins = parsed;
+    }
+    const outcomes = store.listOutcomes();
+    return calibrationFromOutcomes(outcomes, constraintStates(store, outcomes), options);
+  });
+
+  app.get("/v1/ideas/:id/outcome", async (req) => {
+    const { id } = req.params as { id: string };
+    requireIdea(store, id);
+    return { outcomes: store.readOutcomes(id) };
+  });
+
+  app.post(
+    "/v1/ideas/:id/outcome",
+    { schema: { body: { type: "object", required: ["decision"] } } },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const body = req.body as
+        | {
+            decision?: unknown;
+            decided_at?: unknown;
+            realised_success?: unknown;
+            supersedes?: unknown;
+            notes?: unknown;
+          }
+        | null;
+      requireIdea(store, id);
+      const decision = body?.decision;
+      if (
+        decision !== "approved" &&
+        decision !== "tested" &&
+        decision !== "shipped" &&
+        decision !== "abandoned"
+      ) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_OUTCOME",
+            message: `decision must be one of approved, tested, shipped, abandoned, got ${JSON.stringify(decision)}`,
+          },
+        });
+      }
+      const decidedAt =
+        body?.decided_at === undefined ? new Date().toISOString() : body.decided_at;
+      if (typeof decidedAt !== "string" || !isIsoDateTime(decidedAt)) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_OUTCOME",
+            message: `decided_at must be an ISO 8601 date-time, got ${JSON.stringify(body?.decided_at)}`,
+          },
+        });
+      }
+      if (
+        body?.realised_success !== undefined &&
+        typeof body.realised_success !== "boolean"
+      ) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_OUTCOME",
+            message: "realised_success must be a boolean",
+          },
+        });
+      }
+      if (
+        body?.notes !== undefined &&
+        (typeof body.notes !== "string" || body.notes === "")
+      ) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_OUTCOME",
+            message: "notes must be a non-empty string when present",
+          },
+        });
+      }
+      let supersedes: string | undefined;
+      if (body?.supersedes !== undefined) {
+        if (typeof body.supersedes !== "string") {
+          return reply.code(400).send({
+            error: { code: "INVALID_OUTCOME", message: "supersedes must be an outcome id" },
+          });
+        }
+        const prior = store.getOutcome(body.supersedes);
+        if (!prior) {
+          return reply.code(400).send({
+            error: {
+              code: "INVALID_OUTCOME",
+              message: `supersedes names an outcome that does not exist: ${body.supersedes}`,
+            },
+          });
+        }
+        if (prior.idea_id !== id) {
+          return reply.code(400).send({
+            error: {
+              code: "INVALID_OUTCOME",
+              message: `supersedes must name an outcome of idea ${id}, not ${prior.idea_id}`,
+            },
+          });
+        }
+        supersedes = body.supersedes;
+      }
+      const repeatedKey = repeatedIdempotencyKeyMessage(req.raw.headersDistinct);
+      if (repeatedKey !== null) {
+        return reply.code(400).send({
+          error: { code: "INVALID_IDEMPOTENCY_KEY", message: repeatedKey },
+        });
+      }
+      const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
+      const scoped = scopedKey(key, "POST /v1/ideas/:id/outcome");
+      if (scoped !== null) {
+        const start = await beginIdempotent(
+          store,
+          scoped,
+          // The caller's body, not the server's defaults: `decided_at` is minted
+          // per request, so fingerprinting the defaulted value would make every
+          // honest retry a conflict.
+          fingerprintOf({ idea_id: id, body }),
+        );
+        if (start.kind === "conflict") return reply.code(409).send(conflictBody(key!));
+        if (start.kind === "in-progress") return reply.code(409).send(inProgressBody());
+        if (start.kind === "replay") {
+          return reply
+            .code(start.status)
+            .header("idempotency-replayed", "true")
+            .send(JSON.parse(start.body) as unknown);
+        }
+      }
+      // The id is server-minted: a client-chosen id could collide with another
+      // idea's outcome, and the append-only table has no path to overwrite one.
+      const outcome: Outcome = {
+        id: `out_${randomUUID().replace(/-/g, "")}`,
+        idea_id: id,
+        decision,
+        decided_at: decidedAt,
+        ...(body?.realised_success === undefined
+          ? {}
+          : { realised_success: body.realised_success }),
+        ...(supersedes === undefined ? {} : { supersedes }),
+        ...(body?.notes === undefined ? {} : { notes: body.notes as string }),
+        schema_version: "1.0.0",
+      };
+      try {
+        store.putOutcome(outcome);
+        if (scoped !== null) store.completeIdempotency(scoped, 201, JSON.stringify(outcome));
+        return reply.code(201).send(outcome);
+      } catch (error) {
+        if (scoped !== null) store.releaseIdempotency(scoped);
+        throw error;
+      }
+    },
+  );
+
   return app;
+}
+
+/**
+ * The shape `decided_at` promises, not merely "something `Date.parse` accepts"
+ * (#494 R1): `"2026-12-06 17:00"` parses, reached `putOutcome()`, failed the
+ * canonical schema and came back as 500. The regex pins the ISO 8601 form; the
+ * calendar round trip rejects `2026-02-30` and `:60`, which `Date.parse` rolls
+ * over silently, while an offset such as `+02:00` stays legal.
+ */
+const ISO_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isIsoDateTime(value: string): boolean {
+  const m = ISO_DATE_TIME.exec(value);
+  if (m === null || Number.isNaN(Date.parse(value))) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const when = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  return (
+    when.getUTCFullYear() === year &&
+    when.getUTCMonth() === month - 1 &&
+    when.getUTCDate() === day &&
+    when.getUTCHours() === hour &&
+    when.getUTCMinutes() === minute &&
+    when.getUTCSeconds() === second
+  );
+}
+
+/** The outcomes that happened; `nextQuestion` applies the same filter to evidence. */
+function realisedOutcomes(store: Store): Array<Outcome & { realised_success: boolean }> {
+  return store
+    .listOutcomes()
+    .filter(
+      (outcome): outcome is Outcome & { realised_success: boolean } =>
+        typeof outcome.realised_success === "boolean",
+    );
+}
+
+/** The answered constraint state of every idea an outcome names, read once each. */
+function constraintStates(
+  store: Store,
+  outcomes: readonly Outcome[],
+): Map<string, ConstraintState> {
+  const states = new Map<string, ConstraintState>();
+  for (const outcome of outcomes) {
+    if (states.has(outcome.idea_id)) continue;
+    const state = store.getConstraintState(outcome.idea_id);
+    if (state) states.set(outcome.idea_id, state);
+  }
+  return states;
+}
+
+/** The 404 the other idea routes raise, so one handler maps it. */
+function requireIdea(store: Store, id: string): void {
+  if (!store.getIdea(id)) throw new ApplicationNotFoundError("idea", id);
 }
 
 /**

@@ -159,7 +159,7 @@ test("each variant command writes one event, and only the last decision counts",
   }
 });
 
-test("a variant that was never shown is refused and writes no event", () => {
+test("a variant that is not one of the idea's hypotheses is refused and writes no event", () => {
   const db = freshDb();
   try {
     const { ideaId } = developed(db);

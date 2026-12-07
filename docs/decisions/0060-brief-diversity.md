@@ -27,7 +27,10 @@ statements and, when both sides carry them, three structural fields:
   and the overlap coefficient, so a near-copy that adds or drops a few words is
   still close. `variantDistance(a, b)` is `1 - similarity` in `[0, 1]`.
 - When both variants carry `mechanism`, `interface` or `readout`, agreement on
-  those fields contributes `0.4` of the similarity; text contributes `0.6`. A
+  those fields contributes `0.4` of the similarity; text contributes `0.6`. The
+  structural share is measured over the fields both sides carry, so a pair that
+  shares one field and agrees on it is a duplicate (`0`), while a pair that
+  shares one field and differs on it stays at `0.4` and is not refused. A
   hypothesis supplies only a statement, so a brief is scored on text; the
   structural half exists for replay candidates, which do carry the fields.
 - Two statements whose tokens are all short or stop words (`Use AI`, `Use ML`)
@@ -90,6 +93,15 @@ before the field existed still validates — `data/fixtures/brief/valid.json` is
 exactly such a brief, and `packages/core/test/fixtures.test.ts` asserts it
 validates without a `diversity` key. A stored brief without `diversity` is read
 as "not measured", not as "passed".
+
+An **idea** stored before the gate existed is legal old data and is not rewritten:
+it stays readable and stays in the state it was in. It is no longer compilable,
+and both compile paths say so by name instead of answering an internal error:
+`POST /v1/ideas/{id}/brief` answers `422` with the gate's code, score and floor,
+and `latent brief` exits `3` with `DIVERSITY_BLOCKED` and
+`details.diversity_code` (plus `score` and `floor`). `LATENT_DIVERSITY_FLOOR=0` is
+the one-off pass for an operator who must compile the old row; the durable answer
+is a new idea with distinct variants. Nothing is migrated automatically.
 
 ## Alternatives
 

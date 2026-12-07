@@ -123,12 +123,14 @@ function normalise(value: string | undefined): string {
 /**
  * `1 - similarity`, so identical variants are `0`. Similarity is the mean of
  * two terms: the content-token Jaccard overlap and, when both variants carry
- * structural fields, the share of those fields that agree. Structural fields
- * are weighted `0.4` because a renamed mechanism with the same sentence is
- * still the same proposal; text is weighted `0.6` for the same reason. The
- * structural term counts only when both sides supply it, so a pair without
- * shared fields is carried by its text alone rather than diluted by an absent
- * term. This measures lexical/structural near-duplication; a semantic
+ * structural fields, the share of the fields both sides carry that agree.
+ * Structural fields are weighted `0.4` because a renamed mechanism with the same
+ * sentence is still the same proposal; text is weighted `0.6` for the same
+ * reason. The structural term counts only when both sides supply it, and it is
+ * measured over the fields both sides carry: a pair without shared fields is
+ * carried by its text alone rather than diluted by an absent term, and a pair
+ * with one shared field that agrees is a duplicate instead of scoring one third
+ * of the weight. This measures lexical/structural near-duplication; a semantic
  * paraphrase whose content vocabulary is replaced is out of scope (ADR 0060).
  */
 export function variantDistance(a: VariantText, b: VariantText): number {
@@ -149,7 +151,7 @@ export function variantDistance(a: VariantText, b: VariantText): number {
   if (shared.length === 0) return 1 - text;
   const structural =
     shared.filter((field) => normalise(a[field]) === normalise(b[field])).length /
-    STRUCTURAL_FIELDS.length;
+    shared.length;
   return 1 - (0.6 * text + 0.4 * structural);
 }
 

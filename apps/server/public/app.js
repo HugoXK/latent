@@ -1,11 +1,12 @@
-import { createRenderers } from "./lib/render.js";
+import { briefStaleness, createAuditCache, createRenderers } from "./lib/render.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
 // The DOM writers and the ledger/brief renderers live in `lib/render.js` so
 // `node --test` can call them with a fake document; this page passes the real one.
 const renderers = createRenderers(document);
-const { el, clear, num, renderLedger, renderBrief } = renderers;
+const auditCache = createAuditCache();
+const { el, clear, num, renderLedger, renderBrief, renderAudit } = renderers;
 
 /* ------------------------------------------------------------------ state */
 
@@ -362,6 +363,72 @@ async function loadIdea(id, { silent = false } = {}) {
   }
 }
 
+/* -------------------------------------------------------------- readiness */
+
+function blockerItems(blockers) {
+  return el("ol", { class: "readiness-list" },
+    ...blockers.map((blocker) =>
+      el("li", { class: "readiness-item", dataset: { code: blocker.code } },
+        el("button", {
+          type: "button",
+          class: "readiness-item__go",
+          onclick: () => goToBlocker(blocker.target),
+        },
+          el("span", { class: "readiness-item__code", text: blocker.code.replace(/_/g, " ").toLowerCase() }),
+          el("span", { class: "readiness-item__message", text: blocker.message }),
+          el("span", { class: "readiness-item__target", text: blocker.target }),
+        ),
+      ),
+    ),
+  );
+}
+
+function goToBlocker(target) {
+  if (["ledger", "gates", "brief", "audit"].includes(target)) {
+    selectTab(target);
+    $(`#tab-${target}`).scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  const node = target === "margin" ? $("#assumptions") : target === "exposures" ? $("#hypotheses") : null;
+  if (!node) return;
+  node.scrollIntoView({ behavior: "smooth", block: "start" });
+  const control = node.querySelector("button, input, textarea, select");
+  if (control) control.focus({ preventScroll: true });
+  else {
+    node.setAttribute("tabindex", "-1");
+    node.focus({ preventScroll: true });
+  }
+}
+
+function renderReadiness() {
+  const box = clear($("#readiness"));
+  const readiness = state.data?.readiness;
+  if (!readiness) return;
+  box.dataset.ready = readiness.ready ? "true" : "false";
+  if (readiness.ready) {
+    box.append(el("p", {
+      class: "readiness__summary",
+      text: "No blocker recorded. Compile re-checks the evidence before it writes a brief.",
+    }));
+    return;
+  }
+  const count = readiness.blockers.length;
+  const summary = el("p", { class: "readiness__summary" },
+    el("strong", { text: `${count} ${count === 1 ? "blocker" : "blockers"}` }),
+    " before a brief can compile.",
+  );
+  summary.append(el("button", {
+    type: "button",
+    class: "readiness__review",
+    text: "Review",
+    onclick: () => {
+      selectTab("brief");
+      $("#tab-brief").scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+  }));
+  box.append(summary);
+}
+
 function renderIdea() {
   const { idea, claims, gates, constraint, blocking, next_question } = state.data;
   $("#frame-code").textContent = `${frameCode(idea.id)} · ${idea.status} · v${idea.version}`;
@@ -378,6 +445,8 @@ function renderIdea() {
     meta.append(el("span", {}, `${label} `, el("strong", { text: value })));
   }
 
+  renderReadiness();
+
   const list = clear($("#hypotheses"));
   if (idea.hypotheses.length === 0) {
     list.append(el("li", { class: "hint", text: "No reconstruction was produced. This is an empty result, not a hidden one." }));
@@ -388,7 +457,9 @@ function renderIdea() {
         el("span", { class: "variant", text: hypothesis.variant.replace("_", " ") }),
         el("p", { text: hypothesis.statement }),
         el("span", { class: "conf" }, num(hypothesis.confidence), el("small", { text: "confidence" })),
-        el("span", { class: "bar" }, el("span", { style: `width:${Math.round((hypothesis.confidence || 0) * 100)}%` })),
+        el("span", { class: "bar" },
+          el("span", { dataset: { fill: String(Math.max(0, Math.min(10, Math.round((hypothesis.confidence || 0) * 10)))) } }),
+        ),
       ),
     );
   }
@@ -398,6 +469,7 @@ function renderIdea() {
   renderLedger(claims, state.brief);
   renderGates(gates);
   renderBriefTab();
+  renderAuditTab();
 }
 
 function renderAssumptions(idea, constraint) {
@@ -576,11 +648,18 @@ async function decideGate(gateId, status, reason) {
 function renderBriefTab() {
   const box = clear($("#tab-brief"));
   const brief = state.brief;
+  const readiness = state.data?.readiness;
   if (!brief) {
-    box.append(
-      el("p", { class: "hint", text: "The brief is compiled from the ledger and the gates. It is not written until you ask for it." }),
-      el("button", { type: "button", class: "primary", text: "Compile brief", onclick: compileBrief }),
-    );
+    if (readiness && !readiness.ready) {
+      box.append(
+        el("p", { class: "hint", text: "The compiler refuses while any of these remain:" }),
+        blockerItems(readiness.blockers),
+        el("p", { class: "hint", text: "Compile re-checks the evidence, so this list is a reading of the record, not a verdict." }),
+      );
+    } else {
+      box.append(el("p", { class: "hint", text: "The brief is compiled from the ledger and the gates. It is not written until you ask for it." }));
+    }
+    box.append(el("button", { type: "button", class: "primary", text: "Compile brief", onclick: compileBrief }));
     return;
   }
   renderBrief(brief, box, {
@@ -590,6 +669,46 @@ function renderBriefTab() {
     print: () => window.print(),
     recompile: compileBrief,
   });
+  const stale = briefStaleness({
+    idea: state.data?.idea,
+    brief,
+    gates: state.data?.gates,
+    claims: state.data?.claims,
+  });
+  if (stale) {
+    box.prepend(
+      el("div", { class: "stale", dataset: { kind: stale.kind } },
+        el("strong", { text: "This brief is older than the record." }),
+        el("p", { text: `${stale.detail} Compile again before sharing it.` }),
+      ),
+    );
+  }
+}
+
+/* ------------------------------------------------------------------ audit */
+
+// The audit view is read once per idea and kept until a write lands: a silent
+// refresh of an untouched idea must not re-fetch, while every write from the
+// console invalidates the cache in `refresh()` so the next render shows the row
+// it just recorded. `createAuditCache` (lib/render.js) owns that contract, so
+// `node --test` proves it without a DOM.
+async function renderAuditTab() {
+  const box = clear($("#tab-audit"));
+  const id = state.data?.idea?.id;
+  if (!id) return;
+  let audit;
+  try {
+    audit = await auditCache.read(
+      id,
+      (ideaId) => api(`/v1/ideas/${ideaId}/audit`),
+      () => box.append(el("p", { class: "hint", text: "Reading the audit trail…" })),
+    );
+  } catch (error) {
+    box.append(el("p", { class: "hint", text: error.message }));
+    return;
+  }
+  if (state.data?.idea?.id !== id) return;
+  renderAudit(audit, box);
 }
 
 function briefMarkdown(brief) {
@@ -639,6 +758,13 @@ async function compileBrief() {
     state.brief = brief;
     selectTab("brief");
     renderBriefTab();
+    // The POST appended `claims.verified` and `brief.compiled`, so the cached
+    // trail is missing the rows it just wrote. `selectTab` only toggles panels and
+    // never repaints one, so dropping the cache is not enough on its own: the
+    // audit panel has to be written again here, because nothing else runs before
+    // the person switches tabs.
+    auditCache.invalidate();
+    await renderAuditTab();
     stageNote("Brief compiled.");
   } catch (error) {
     if (error.status === 409 && error.payload?.error?.details) {
@@ -671,6 +797,8 @@ for (const button of document.querySelectorAll(".tabs button[data-tab]")) {
 async function refresh() {
   if (!state.data) return;
   const id = state.data.idea.id;
+  // A write just landed, so the cached trail is missing its newest row.
+  auditCache.invalidate();
   await Promise.all([loadIdea(id, { silent: true }), loadSheet()]);
 }
 
