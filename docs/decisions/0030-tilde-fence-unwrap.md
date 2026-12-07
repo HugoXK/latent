@@ -6,9 +6,9 @@
 - Date: 2026-12-01
 - Decision owner: HugoXK (repository owner)
 - Context issue: #139
-- Risk tier: **T3**. The issue judged this T2 and `docs/code-standards.md:63`
+- Risk tier: **T3**. The issue judged this T2 and `docs/code-standards.md:63` (`verifier`)
   lists the verifier under T2, but `:64` makes "a frozen path" T3 and `:93`
-  freezes the verifiers (`AGENTS.md:58-60`); this change moves the verifier's
+  freezes the verifiers (`AGENTS.md:58-60`, `Frozen paths`); this change moves the verifier's
   accept set, so the conservative reading is T3. The tier was raised by the
   Lead, not by the author and not by a reviewer.
 
@@ -17,12 +17,12 @@
 Two independent consumers of a model reply unwrapped a code fence, each in its own
 way, and neither read CommonMark's tilde fence:
 
-- `packages/adapters/src/model-reconstructor.ts:442-446` matched only
+- `packages/adapters/src/model-reconstructor.ts` matched only
   `/^```(?:json)?\s*([\s\S]*?)\s*```$/i`. A `~~~json … ~~~` reply was not
   unwrapped, `JSON.parse` threw, and after the single repair attempt the whole
   `develop` job failed with `MODEL_INVALID_OUTPUT` / `response is not valid JSON`
   on a payload that was valid.
-- `packages/core/src/verifier.ts:309-313` stripped the opening and closing
+- `packages/core/src/verifier.ts` stripped the opening and closing
   backtick runs with two independent replaces. A tilde-fenced verdict was not
   stripped at all and fell into the catch, so the claim was recorded
   `supported: false, reason: "model returned invalid JSON"` — a verdict the model
@@ -251,7 +251,7 @@ model could not be understood when it could, and the adapter lost a job outright
 ## Risk and rollback
 
 The change touches `packages/core/src/verifier.ts`, a frozen path (`AGENTS.md`
-hard rule 5, `docs/code-standards.md:93`), so it carries this ADR, needs a PASS at
+hard rule 5, `docs/code-standards.md:93` (`frozen paths`)), so it carries this ADR, needs a PASS at
 the tip and the repository owner's approval at the head SHA; the merge is the
 repository owner's own action (`HugoXK`). It does **not** touch the ledger, the
 gate engine or the promotion rule, and it cannot manufacture support: no new

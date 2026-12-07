@@ -168,7 +168,7 @@ envelope.
   real tokens, so reading only accepted rows makes the caps bound accepted
   spend instead of spend; a caller can then exceed the ceiling without bound by
   feeding responses that always fail the schema (`:96-105`). The probe in
-  `budget.test.ts:480-511` is refused only because the rejected first attempt
+  `packages/adapters/test/budget.test.ts:480-511` (`a cap without a budget guard is refused at configuration time`) is refused only because the rejected first attempt
   is a paid row.
 - **Local-time day boundary.** Rejected: events are UTC and the store compares
   the `at` prefix; a second timezone would make totals irreproducible.

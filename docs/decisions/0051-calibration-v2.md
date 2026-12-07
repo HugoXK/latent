@@ -18,7 +18,7 @@ The stored data decides the shape. `outcome.schema.json` has no confidence field
 (`required: ["id", "idea_id", "decision", "decided_at"]`, `additionalProperties:
 false`), so the reliability curve's x-axis cannot come from the outcome row. The
 confidence a project actually committed to lives one level up, on the answered
-variable: `ConstraintVariable.confidence` (`packages/core/src/constraints.ts:5-11`,
+variable: `ConstraintVariable`'s `.confidence` (`packages/core/src/constraints.ts:5-11`,
 `required: ["value", "confidence", "source"]` in `constraint-state.schema.json`).
 So calibration reads outcomes for the label and constraint states for the
 confidence, and no schema changes.
@@ -27,13 +27,13 @@ confidence, and no schema changes.
 
 1. **The observation is `(idea, answered variable)`, not the idea.** `n` counts
    observations. This is the only unit under which AC5's "the counts agree"
-   can hold: `observationsFromOutcomes` (`priors.ts:91`) yields one observation
+   can hold: `observationsFromOutcomes` (`packages/core/src/priors.ts:91`) yields one observation
    per answered variable of a decided idea, so an idea-level `n` would be lower
    than that count as soon as an idea answers a second question.
 
 2. **Dedupe keeps the first decision.** `outcomes` is append-only, so a corrected
    idea has several rows. Calibration scores the earliest `decided_at`; ties keep
-   the caller's first entry so the result is stable. `priors.ts:88-99` makes the
+   the caller's first entry so the result is stable. `packages/core/src/priors.ts:88-99` (`decided_at`) makes the
    opposite choice — "a correction is a newer outcome: the newest `decided_at`
    wins" — and both are deliberate:
    - calibration asks whether *the published confidence* was right, and the

@@ -11,7 +11,7 @@
 
 `docs/api.md` printed an `Idempotency-Key` example and said the header was ignored,
 and the two list routes returned `next_cursor: null` as a constant
-(`apps/server/src/index.ts:249` and `:322` before this change). Two consequences,
+(`apps/server/src/index.ts`, `:249` and `:322` before this change). Two consequences,
 both reproducible:
 
 - A caller that retried `POST /v1/fragments` after a timeout wrote a second
@@ -38,7 +38,7 @@ The store could not answer either: nothing recorded a request key, and
    the first request owns the row, a concurrent one polls it until the owner fills
    in the answer and then replays that answer, and work that throws deletes the
    reservation so the next retry can own the key. Both write routes release in
-   their catch: `apps/server/src/index.ts:492` (fragments) and `:556` (ideas).
+   their catch: `apps/server/src/index.ts` (fragments at `:492`, ideas at `:556`).
    A `capture` that throws is covered too — the first version released only on
    `develop`, and a retry of the failed write waited out the TTL for a `409`.
    Reserving after the work — the first version of this change — let two
@@ -91,7 +91,7 @@ A reader of `#421` must not treat those three as implemented there.
 - A store that predates cursors still works: the application sorts and slices the
   rows it gets, so a port cannot leak a whole table by ignoring a parameter.
 - The in-process race is closed by the synchronous `getIdempotency` → `reserve`
-  pair with no `await` between them (`apps/server/src/index.ts:184-186`), not by
+  pair with no `await` between them (`apps/server/src/index.ts`, `:184-186`), not by
   `ON CONFLICT DO NOTHING`: two server processes on one SQLite file would both
   take that branch and run the work. One process per database file is the
   assumption today; a multi-process deployment needs a real lock or an owner
