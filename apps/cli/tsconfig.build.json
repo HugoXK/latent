@@ -29,6 +29,15 @@
     },
     {
       "path": "../../packages/vertical-igem/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/vertical-research/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/vertical-startup/tsconfig.build.json"
+    },
+    {
+      "path": "../../packages/vertical-grant/tsconfig.build.json"
     }
   ]
 }

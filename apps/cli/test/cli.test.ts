@@ -1788,3 +1788,46 @@ test("confirm one assumption still changes only that one", () => {
     cleanup();
   }
 });
+
+test("develop --vertical develops against that pack, not the iGEM default", () => {
+  try {
+    const captured = run([
+      "capture",
+      "does a bilingual retrieval prompt change recall for low-resource languages",
+      "--json",
+    ]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+
+    const developed = run([
+      "develop",
+      fragmentId,
+      "--vertical",
+      "research",
+      "--json",
+    ]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const idea = dataOf<{ id: string; vertical: string }>(
+      developed.stdout,
+      "develop",
+    );
+    assert.equal(idea.vertical, "research");
+
+    const constraints = run(["constraints", idea.id, "--json"]);
+    assert.equal(constraints.status, 0, constraints.stderr);
+    const view = dataOf<{
+      next_question: { variable: string } | null;
+    }>(constraints.stdout, "constraints");
+    assert.ok(view.next_question, "the research pack must have a next question");
+    // `field` is a research variable and not an iGEM one; if the default pack
+    // leaked through, the answer would be refused by name.
+    const answered = run(["answer", idea.id, "field", "cognitive science", "--json"]);
+    assert.equal(answered.status, 0, answered.stderr);
+
+    const unknown = run(["develop", fragmentId, "--vertical", "nope", "--json"]);
+    assert.equal(unknown.status, 1);
+    assert.equal(failureOf(unknown.stderr).error.code, "UNKNOWN_VERTICAL");
+  } finally {
+    cleanup();
+  }
+});

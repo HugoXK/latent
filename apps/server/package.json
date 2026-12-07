@@ -17,6 +17,9 @@
     "@latent/retrieval": "workspace:*",
     "@latent/store": "workspace:*",
     "@latent/vertical-igem": "workspace:*",
+    "@latent/vertical-research": "workspace:*",
+    "@latent/vertical-startup": "workspace:*",
+    "@latent/vertical-grant": "workspace:*",
     "fastify": "^5.2.0"
   },
   "types": "./dist/index.d.ts"

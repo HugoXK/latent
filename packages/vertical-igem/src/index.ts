@@ -3,6 +3,17 @@ import type { VerticalPack } from "@latent/core";
 export const igem: VerticalPack = {
   id: "igem",
   name: "iGEM topic selection",
+  description:
+    "Turn a topic fragment into a season plan that the team, the lab and the medal criteria can actually carry.",
+  evidenceScale: [
+    "A: peer-reviewed characterisation or an independently replicated part",
+    "B: Registry or team-wiki documentation with a method",
+    "C: sequence only, with no functional data",
+  ],
+  rules: {
+    version: "igem-2026.1",
+    checked_at: "2026-12-01",
+  },
   variables: [
     "team.size",
     "team.years",
