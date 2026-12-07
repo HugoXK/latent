@@ -86,3 +86,42 @@ this proposal", not "this proposal now counts as evidence".
 - When `#166` lands, the local `Principal` is replaced and the `HUMAN_REQUIRED`
   check becomes a property of the authenticated principal rather than of a request
   body field. The state machine does not change.
+
+## Alternatives
+
+1. **Enforce the transitions in SQL** — a `status` column with triggers or a
+   `CHECK` constraint. Rejected: the rule that matters is "a human decides", and a
+   constraint cannot see the actor's `kind`. It would also be a second copy of
+   `SUGGESTION_TRANSITIONS`, and the second copy is the one that drifts.
+2. **Check the transition in the HTTP handler.** Rejected: the first route written
+   would become the authority, and any second caller (CLI, test, future server
+   route) would bypass it. The rule belongs where the state is applied.
+3. **Wait for `#166`'s principal model** instead of declaring a local `Principal`.
+   Rejected: `#166` is open and seated elsewhere, and waiting couples an unrelated
+   card to `#201`. The local type is two fields and has a written expiry condition
+   in the Decisions section; that is the smaller risk.
+4. **A free-form `status` string** with the rule stated in prose. Rejected: this is
+   exactly the pre-card state, where `AGENTS.md`'s sentence was enforced by nothing
+   and could not be tested. A closed union plus a transition map is testable.
+5. **Reuse the promotion rule's machinery** for approvals. Rejected: the promotion
+   rule is a frozen path (`AGENTS.md` hard rule 5, T3 with owner approval), and a
+   suggestion is not a promotion. Borrowing that engine would drag a frozen path
+   into a `#201` change for no gain.
+
+## Reconsider when
+
+- **`#166` lands.** Replace the local `Principal` with the shared type and make
+  `HUMAN_REQUIRED` a property of the authenticated principal rather than of a
+  request-body field. The transition table does not change.
+- **`#164` adds authentication.** `principal_kind`/`principal_id` should come from
+  the session, not from the caller's assertion, and the `docs/security.md` caveat
+  that they are "stated by the caller and unverified" is deleted at that point.
+- **A model must be allowed to accept** under an explicit human delegation. That is
+  a promotion-rule change — frozen path, T3, owner approval — not a new edge in
+  this table, and it needs its own ADR.
+- **Suggestion volume or retention** makes a full scan or an unbounded table
+  untenable. Adding indices or archival is a schema change: new ADR, migration and
+  fixture, not an edit to `0061`.
+- **A second write path appears** (another service writing suggestion rows).
+  Re-open Decision 1 and move the transition check to the one place both paths
+  share; do not let each writer re-check the rule.

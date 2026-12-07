@@ -23,8 +23,11 @@ The author of the tip may never PASS it. That rule is checked, not assumed.
 
 The gate reads four channels and takes the **newest verdict at the head SHA**:
 
-1. **PR review** — a review by `HugoXK-bot` with `state: APPROVED` and
-   `commit_id == head`.
+1. **PR review** — a review by `HugoXK-bot` with `state: APPROVED` whose body
+   names the head it read: `Verdict: PASS at <sha>` or `## Review — PASS at <sha>`
+   (7–40 hex, prefix of the head). The review object's `commit_id` is not used:
+   GitHub moves it to the new head when the branch moves, so a review can appear
+   to cover a tree its body never named (#429).
 2. **PR review body** — a `COMMENTED` review whose body contains
    `Verdict: PASS` (or `## Review — PASS`).
 3. **PR issue comment** — a comment by `HugoXK-bot` that contains the head SHA and
@@ -34,9 +37,21 @@ The gate reads four channels and takes the **newest verdict at the head SHA**:
    accepted; a commit comment does not trigger a workflow, which is why the gate
    also runs on a schedule.
 
-A `REQUEST_CHANGES` at the same SHA blocks, even if an earlier PASS exists. The
-newest verdict wins. A new commit moves the head, so every PASS is tied to a tip:
-**a new commit voids the PASS**.
+A `REQUEST_CHANGES` **review** at a head SHA blocks until it is retired by two
+records, both at that head: the newest PASS names that review object
+(`Supersedes: <review-id>`, one line per block) **and** a human who is not the
+reviewer records the dismissal in an issue comment (`Dismiss: <review-id> at
+<40-hex sha>`, the sha equal to the head). A later PASS alone never retires a
+block: the gate fails closed and its summary starts with `mixed state`, naming the
+ids still open (#274, #278). The id has to resolve to a `CHANGES_REQUESTED` review
+by `HugoXK-bot` at this head — a missing id, another login's review, or an approval
+retires nothing — and the dismissal has to come from a login in `writers` other
+than `requiredPass` in `.github/agent/review-policy.json`. Both markers are whole
+lines; a copy inside a fence, a blockquote or an indented code block is not a
+record.
+
+A new commit moves the head, so every PASS is tied to a tip: **a new commit voids
+the PASS**, and a block recorded at the old head is void with it.
 
 A docs-only pull request is not special. The auto-pass was withdrawn
 (`docs/decisions/0010-docs-only-auto-pass-withdrawn.md`), and
@@ -46,6 +61,18 @@ blocked like any other.
 
 The gate also requires that the PR author is not `HugoXK-bot`. A reviewer cannot
 approve its own tip.
+
+### Only a live object at the head counts
+
+A dismissal kills the review object, and the gate believes the event over the
+list: GitHub can still answer `state: APPROVED` for an object it killed seconds
+earlier, so the id in the `review_dismissed` payload is subtracted before any
+verdict is scored (`#499`). An `APPROVED` object the list reports as `DISMISSED`
+does not pass either. The same run rewrites the head's `review-gate` row, because
+the row is rewritten when the set of objects scored changes, not only when the
+conclusion does. A green `review-gate` row, a status row or the merge button is
+not verdict evidence: green means the gate last read a verdict, never that a live
+one exists now.
 
 ### What makes that PASS checkable
 
@@ -59,6 +86,7 @@ these is not a PASS, and the check summary names the missing piece:
 | at least two distinct `file:line` references under it | one line is an impression; two are a reading. The same reference twice counts once. |
 | a backticked command on a `Ran:` line at column 0 | `Ran: tests pass` is not evidence; the command is, and an indented `Ran:` is inside a quote |
 | `Addressed:` when a `CHANGES_REQUESTED` came before this PASS, bare or as a heading | otherwise the review answers nothing |
+| one `Supersedes: <review-id>` line per unresolved `CHANGES_REQUESTED` at this head, plus a `Dismiss: <review-id> at <sha>` comment from a writer | a later PASS alone would retire a block with no record that it existed (#274) |
 | a `## Split` heading when the diff exceeds 800 lines (`pnpm-lock.yaml` excluded, since a lockfile is regenerated rather than read) | the size rule is not enforced by asking the reviewer to be careful |
 
 `#375` is the case that produced this: it merged on an 820-character `APPROVED`
@@ -104,7 +132,8 @@ The script checks out the **base** ref, reads the reviewer from
 
 ## Getting a PASS
 
-1. Open the PR with the template filled in (`Fixes #N` or `No-issue:`, one risk
+1. Open the PR with the template filled in (`Fixes #N`, `Part of #N`, `Refs #N`,
+   a `Bundle: #N, #N` line of two to four cards, or `No-issue:`; one risk
    tier, `Ran:` and `Not run:`).
 2. Wait for `ci-ok` and `pr-lint`.
 3. Let `HugoXK-bot` review the head. If it comments on the commit, the scheduled
@@ -160,7 +189,7 @@ place.
 | What | Where |
 |---|---|
 | head | `842b4e599b4f2180df6236a695eaa1f6e3f27b94` |
-| verdict | PR review `APPROVED` by `HugoXK-bot`, `commit_id == head`, review `6149241756` (channel 1) |
+| verdict | PR review `APPROVED` by `HugoXK-bot` whose body names the head (`Verdict: PASS at 842b4e5…`), review `6149241756` (channel 1) |
 | `ci-ok` | [run 46862949221](https://github.com/HugoXK/latent/actions/runs/46862949221/job/143397600200) |
 | `pr-lint` | [run 46863115154](https://github.com/HugoXK/latent/actions/runs/46863115154/job/143397316899) |
 | `review-gate` | [run 143401196492](https://github.com/HugoXK/latent/runs/143401196492) |
@@ -185,10 +214,13 @@ invitation `346189841` are two separate things: the invitation stays withdrawn,
 while the account's current permission on the repository is `write`, which is what
 makes channel 1 possible.
 
-The bot submits a **PR review** (`APPROVED` with `commit_id == head`, channel 1)
-and has also posted commit comments (channel 4). Both remain valid, and a commit
-comment is enough without a submitted review — the gate does not require the
-review, only a verdict bound to the head.
+The bot submits a **PR review** whose body names the head it read — `APPROVED`
+with `Verdict: PASS at <sha>` (channel 1) — and has also posted commit comments
+(channel 4). Both remain valid, and a commit comment is enough without a
+submitted review: the gate does not require the review, only a verdict bound to
+the head. Do not read `commit_id` to decide what a review covers. GitHub moves it
+to the new head when the branch moves, so only the body says which tree the
+reviewer read — see [What counts as a PASS](#what-counts-as-a-pass) (#429).
 
 ## Fork pull requests
 

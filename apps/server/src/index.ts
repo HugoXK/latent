@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,27 +15,64 @@ import {
   SuggestionBook,
   IdeaOutcomeError,
   SuggestionError,
+  SchemaValidationError,
   TransitionError,
+  calibrationFromOutcomes,
   createApplication,
+  observationsFromOutcomes,
+  questionPriors,
+  spanHash,
 } from "@latent/core";
-import type { FragmentKind, IdeaStatus, PageCursor, Principal, Privacy, Suggestion } from "@latent/core";
+import type {
+  ConstraintState,
+  FragmentKind,
+  IdeaStatus,
+  Outcome,
+  PageCursor,
+  PrincipalRef,
+  Privacy,
+  Suggestion,
+} from "@latent/core";
 import {
   BudgetExceededError,
   TemplateReconstructor,
   reconstructorFromEnv,
+  verifyJobCallback,
 } from "@latent/adapters";
-import { Store } from "@latent/store";
+import { JobError, Store } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import type { Reconstructor } from "@latent/core";
 import { classifyError } from "./errors.js";
+import { AuthError, resolveAuthFromEnv, installAuth } from "./auth.js";
+import type { AuthOption } from "./auth.js";
 import { createMetrics } from "./metrics.js";
 import type { Metrics } from "./metrics.js";
 import { runWithTrace, traceAwareStore, traceIdFrom } from "./trace.js";
 import { loggerOptions, resolveLogLevel } from "./logging.js";
 import type { LogSink } from "./logging.js";
 import type { FastifyServerOptions } from "fastify";
+import rateLimit from "@fastify/rate-limit";
+
+/**
+ * `#183`: `@fastify/rate-limit` throws whatever `errorResponseBuilder` returns, so
+ * the refusal has to be a real error that the app's handler can recognise. A plain
+ * `{error: {...}}` object became `500 INTERNAL` -- the test caught it as a 500 where
+ * a 429 belonged.
+ */
+class CallbackRateLimitedError extends Error {
+  readonly statusCode = 429;
+  readonly code = "CALLBACK_RATE_LIMITED";
+
+  constructor(
+    message: string,
+    readonly retryAfterSeconds: number,
+  ) {
+    super(message);
+    this.name = "CallbackRateLimitedError";
+  }
+}
 
 export interface ServerOptions {
   store: Store;
@@ -47,6 +84,36 @@ export interface ServerOptions {
   modelProvider?: string;
   /** Test seam: collect the log lines this server writes. */
   logStream?: LogSink;
+  /**
+   * `#183`: the root secret a callback is signed with. Read from
+   * `LATENT_CALLBACK_SECRET` when a test does not pass one. Absent is a 503, not
+   * an unverified accept: a route that cannot check a signature must not act on
+   * one, and a default secret would be the same as no signature at all.
+   */
+  callbackSecret?: string;
+  /**
+   * `#183`: the key ids a callback may name. The root secret derives one job
+   * secret per key id, so an unknown id is a typo'd signer, not a new key: it is
+   * refused rather than quietly derived. Rotation adds ids here.
+   */
+  callbackKeyIds?: readonly string[];
+  /**
+   * `#183`: the callback route is reachable without credentials, so it is also
+   * the cheapest place to make the server do HMAC work. CodeQL flagged the first
+   * version (`js/missing-rate-limiting`, high) and it was right: the window is
+   * per client, enforced by `@fastify/rate-limit` so the window is a plugin
+   * concern rather than a bespoke map, and the test shortens the window instead of
+   * sleeping a minute.
+   */
+  callbackRateLimit?: { max: number; windowMs: number };
+  /**
+   * `#164`: identity before permission. Omitted is a refusal, `"off"` is the
+   * explicit audited local opt-out, and a token config installs the gate.
+   */
+  auth?: AuthOption;
+  /** Recorded in the `auth.disabled` audit event; the entry point knows them. */
+  host?: string;
+  port?: number;
   /**
    * Test seam for the socket ceilings. The shipped values are the defaults in
    * `buildServer`; a test that wants to see the 408 does not need to wait ten
@@ -346,6 +413,14 @@ function statusFrom(raw: unknown): IdeaStatus | undefined {
 }
 
 export function buildServer(options: ServerOptions): FastifyInstance {
+  // #164 AC7: no token and no opt-out is not a warning in a log line. The
+  // process must not build a server it would then listen on anonymously.
+  if (options.auth === undefined) {
+    throw new AuthError(
+      "AUTH_NOT_CONFIGURED",
+      "no bearer token configured: set LATENT_AUTH_TOKEN, LATENT_AUTH_TOKEN_FILE or LATENT_AUTH=off",
+    );
+  }
   // #205 AC4: resolved even when logging is off, so a typo in
   // LATENT_LOG_LEVEL fails at startup instead of at the first log line.
   const logLevel = resolveLogLevel(process.env.LATENT_LOG_LEVEL);
@@ -455,17 +530,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   };
   /** The principal is stated by the caller until #166 lands; see ADR 0061. */
-  const principalFrom = (value: unknown): Principal => {
+  const principalFrom = (value: unknown): PrincipalRef => {
     const candidate = value as { id?: unknown; kind?: unknown } | null;
     if (
       !candidate ||
       typeof candidate.id !== "string" ||
       candidate.id.trim() === "" ||
-      (candidate.kind !== "human" && candidate.kind !== "model")
+      (candidate.kind !== "human" &&
+        candidate.kind !== "agent" &&
+        candidate.kind !== "service")
     ) {
       throw new ApplicationValidationError(
         "INVALID_PRINCIPAL",
-        'principal must be { id: string, kind: "human" | "model" }',
+        'principal must be { id: string, kind: "human" | "agent" | "service" }',
       );
     }
     return { id: candidate.id, kind: candidate.kind };
@@ -491,8 +568,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   };
 
   // #205 AC1: aggregates only — no fragment, claim or key ever reaches this
-  // body, so the endpoint needs no auth. `onResponse` skips it: a scrape that
-  // counts itself makes every reading depend on how often it is read.
+  // body, so the endpoint needs no auth. It is still a public route, so the
+  // sixty-a-minute budget below covers it (`docs/api.md`). `onResponse` skips
+  // it: a scrape that counts itself makes every reading depend on how often it
+  // is read.
   app.get("/metrics", async (_req, reply) =>
     reply.type("text/plain; version=0.0.4; charset=utf-8").send(metrics.render()),
   );
@@ -527,7 +606,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const PUBLIC_PREFIXES = ["/healthz", "/readyz", "/assets/", "/ui"];
 
   function publicRoute(url: string): boolean {
-    if (url === "/" || url === "/index.html") return true;
+    // `/metrics` is exact, unlike the prefix entries: `/metricsfoo` is not a
+    // route and must not inherit the public budget.
+    if (url === "/" || url === "/index.html" || url === "/metrics") return true;
     return PUBLIC_PREFIXES.some((prefix) => url.startsWith(prefix));
   }
 
@@ -563,6 +644,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         },
       });
   });
+
+  // #164: the gate is installed after the public throttle and before the first
+  // route. A public route is skipped inside `installAuth`; an unmatched path is
+  // left to Fastify's 404; a disabled server writes one audited opt-out event.
+  if (options.auth === "off") {
+    store.appendEvent("auth.disabled", "auth", {
+      mode: "local-optout",
+      host: options.host ?? "127.0.0.1",
+      port: options.port ?? Number(process.env.LATENT_PORT ?? 4310),
+    });
+  } else {
+    installAuth(app, store, options.auth);
+  }
 
   app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
   // #170 AC4: a probe loop asks once a second, and eight `COUNT`s per probe were
@@ -902,6 +996,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       constraint: view.constraint,
       blocking: view.blocking,
       next_question: view.next_question,
+      readiness: view.readiness,
     };
   });
 
@@ -1173,7 +1268,50 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return { suggestion };
   });
 
+  // #360: the audit view is a read surface, not a new write path. The idea view
+  // supplies the 404 rule; transitions are the event log verbatim (`data` is
+  // never summarised, so every recorded reason stays visible) and each source's
+  // span hash is derived here — the claim schema stores no such field.
+  app.get("/v1/ideas/:id/audit", async (req) => {
+    const { id } = req.params as { id: string };
+    service.getIdeaView(id);
+    const transitions = store.listEvents(id).map((event) => ({
+      id: event.id,
+      at: event.at,
+      type: event.type,
+      data: event.data,
+    }));
+    const claims = store.listClaims(id).map((claim) => ({
+      id: claim.id,
+      status: claim.status,
+      verifier: claim.verifier ?? null,
+      verified_at: claim.verified_at ?? null,
+      sources: (claim.sources ?? []).map((source) => ({
+        kind: source.kind,
+        url: source.url,
+        span_sha256:
+          typeof source.span === "string" && source.span.length > 0
+            ? spanHash(source.span)
+            : null,
+      })),
+    }));
+    return { idea_id: id, transitions, claims };
+  });
+
   app.setErrorHandler((error, _req, reply) => {
+    if (error instanceof DiversityError) {
+      // #444 F2: both brief-compile paths answer the same named refusal. An idea
+      // stored before the gate existed is legal old data, but its brief cannot
+      // be compiled; the row is not rewritten, so editing the variants (or one
+      // compile with LATENT_DIVERSITY_FLOOR=0) is the recovery.
+      return reply.code(422).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          details: { score: error.score, floor: error.floor },
+        },
+      });
+    }
     if (error instanceof BriefValidationError) {
       return reply.code(422).send({
         error: {
@@ -1246,6 +1384,22 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (error instanceof GateError) {
       return reply.code(409).send({ error: { code: error.code, message: error.message } });
     }
+    if (error instanceof CallbackRateLimitedError) {
+      // Thrown by `@fastify/rate-limit`'s builder, so it arrives here rather than in
+      // the route: the header has to be set on the way out.
+      return reply
+        .code(429)
+        .header("retry-after", String(error.retryAfterSeconds))
+        .send({ error: { code: error.code, message: error.message } });
+    }
+    // #494 R1: a client field that reached the canonical schema and failed it is
+    // the caller's mistake. Without this branch the store's refusal surfaced as
+    // 500 INTERNAL on a route whose spec documents 400.
+    if (error instanceof SchemaValidationError) {
+      return reply.code(400).send({
+        error: { code: "SCHEMA_INVALID", message: error.message },
+      });
+    }
     const classified = classifyError(error, handlerTimeout);
     if (classified !== null) {
       return reply.code(classified.status).send({
@@ -1274,7 +1428,401 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return reply.code(500).send({ error: { code: "INTERNAL", message: "internal error" } });
   });
 
+  // #262: four of the five operations `#134` trimmed. `constraints/undo` has no
+  // write path in the tree, so it stays out rather than becoming a stub route.
+  app.get("/v1/priors", async () => {
+    const outcomes = realisedOutcomes(store);
+    return {
+      priors: questionPriors(
+        igem.questions,
+        observationsFromOutcomes(
+          outcomes,
+          constraintStates(store, outcomes),
+          igem.questions,
+        ),
+      ),
+    };
+  });
+
+  app.get("/v1/calibration", async (req, reply) => {
+    const { bins } = req.query as { bins?: unknown };
+    const options: { bins?: number } = {};
+    if (bins !== undefined) {
+      const parsed = typeof bins === "string" ? Number(bins) : Number.NaN;
+      if (!Number.isInteger(parsed) || parsed < 2 || parsed > 20) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_BINS",
+            message: `bins must be an integer between 2 and 20, got ${JSON.stringify(bins)}`,
+          },
+        });
+      }
+      options.bins = parsed;
+    }
+    const outcomes = store.listOutcomes();
+    return calibrationFromOutcomes(outcomes, constraintStates(store, outcomes), options);
+  });
+
+  app.get("/v1/ideas/:id/outcome", async (req) => {
+    const { id } = req.params as { id: string };
+    requireIdea(store, id);
+    return { outcomes: store.readOutcomes(id) };
+  });
+
+  app.post(
+    "/v1/ideas/:id/outcome",
+    { schema: { body: { type: "object", required: ["decision"] } } },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const body = req.body as
+        | {
+            decision?: unknown;
+            decided_at?: unknown;
+            realised_success?: unknown;
+            supersedes?: unknown;
+            notes?: unknown;
+          }
+        | null;
+      requireIdea(store, id);
+      const decision = body?.decision;
+      if (
+        decision !== "approved" &&
+        decision !== "tested" &&
+        decision !== "shipped" &&
+        decision !== "abandoned"
+      ) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_OUTCOME",
+            message: `decision must be one of approved, tested, shipped, abandoned, got ${JSON.stringify(decision)}`,
+          },
+        });
+      }
+      const decidedAt =
+        body?.decided_at === undefined ? new Date().toISOString() : body.decided_at;
+      if (typeof decidedAt !== "string" || !isIsoDateTime(decidedAt)) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_OUTCOME",
+            message: `decided_at must be an ISO 8601 date-time, got ${JSON.stringify(body?.decided_at)}`,
+          },
+        });
+      }
+      if (
+        body?.realised_success !== undefined &&
+        typeof body.realised_success !== "boolean"
+      ) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_OUTCOME",
+            message: "realised_success must be a boolean",
+          },
+        });
+      }
+      if (
+        body?.notes !== undefined &&
+        (typeof body.notes !== "string" || body.notes === "")
+      ) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_OUTCOME",
+            message: "notes must be a non-empty string when present",
+          },
+        });
+      }
+      let supersedes: string | undefined;
+      if (body?.supersedes !== undefined) {
+        if (typeof body.supersedes !== "string") {
+          return reply.code(400).send({
+            error: { code: "INVALID_OUTCOME", message: "supersedes must be an outcome id" },
+          });
+        }
+        const prior = store.getOutcome(body.supersedes);
+        if (!prior) {
+          return reply.code(400).send({
+            error: {
+              code: "INVALID_OUTCOME",
+              message: `supersedes names an outcome that does not exist: ${body.supersedes}`,
+            },
+          });
+        }
+        if (prior.idea_id !== id) {
+          return reply.code(400).send({
+            error: {
+              code: "INVALID_OUTCOME",
+              message: `supersedes must name an outcome of idea ${id}, not ${prior.idea_id}`,
+            },
+          });
+        }
+        supersedes = body.supersedes;
+      }
+      const repeatedKey = repeatedIdempotencyKeyMessage(req.raw.headersDistinct);
+      if (repeatedKey !== null) {
+        return reply.code(400).send({
+          error: { code: "INVALID_IDEMPOTENCY_KEY", message: repeatedKey },
+        });
+      }
+      const key = idempotencyKeyFrom(req.headers as Record<string, unknown>);
+      const scoped = scopedKey(key, "POST /v1/ideas/:id/outcome");
+      if (scoped !== null) {
+        const start = await beginIdempotent(
+          store,
+          scoped,
+          // The caller's body, not the server's defaults: `decided_at` is minted
+          // per request, so fingerprinting the defaulted value would make every
+          // honest retry a conflict.
+          fingerprintOf({ idea_id: id, body }),
+        );
+        if (start.kind === "conflict") return reply.code(409).send(conflictBody(key!));
+        if (start.kind === "in-progress") return reply.code(409).send(inProgressBody());
+        if (start.kind === "replay") {
+          return reply
+            .code(start.status)
+            .header("idempotency-replayed", "true")
+            .send(JSON.parse(start.body) as unknown);
+        }
+      }
+      // The id is server-minted: a client-chosen id could collide with another
+      // idea's outcome, and the append-only table has no path to overwrite one.
+      const outcome: Outcome = {
+        id: `out_${randomUUID().replace(/-/g, "")}`,
+        idea_id: id,
+        decision,
+        decided_at: decidedAt,
+        ...(body?.realised_success === undefined
+          ? {}
+          : { realised_success: body.realised_success }),
+        ...(supersedes === undefined ? {} : { supersedes }),
+        ...(body?.notes === undefined ? {} : { notes: body.notes as string }),
+        schema_version: "1.0.0",
+      };
+      try {
+        store.putOutcome(outcome);
+        if (scoped !== null) store.completeIdempotency(scoped, 201, JSON.stringify(outcome));
+        return reply.code(201).send(outcome);
+      } catch (error) {
+        if (scoped !== null) store.releaseIdempotency(scoped);
+        throw error;
+      }
+    },
+  );
+  // #183 AC1: the signature covers the raw bytes, so this route needs them
+  // verbatim -- a JSON parser that returns an object cannot reproduce them. The
+  // parser is added inside a scope so the routes above keep the shared one;
+  // `parseAs: "buffer"` is what makes the exact bytes available, and the limit is
+  // the same 64 KiB ceiling the signer enforces (`MAX_PAYLOAD_BYTES`, adapters).
+  const callbackSecret = options.callbackSecret ?? process.env.LATENT_CALLBACK_SECRET;
+  void app.register(rateLimit, { global: false });
+  void app.register(async (scope) => {
+    // `#183`: the route is reachable without credentials and compares an HMAC per
+    // request, so it is rate-limited. `@fastify/rate-limit` is registered at the
+    // root with `global: false` and opted in per route: registering it inside this
+    // scope looked right and did nothing (a nested `fp` plugin adds its hook to a
+    // scope that the route then escapes), which the test below caught as a 401
+    // where a 429 belonged. CodeQL's `js/missing-rate-limiting` does not model a
+    // hand-written counter -- it kept flagging mine as a high -- and it does model
+    // this plugin.
+    scope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_req, body, done) => {
+      done(null, body);
+    });
+    scope.post(
+      "/v1/jobs/callback",
+      {
+        bodyLimit: 65_536,
+        config: {
+          rateLimit: {
+            max: options.callbackRateLimit?.max ?? 30,
+            timeWindow: options.callbackRateLimit?.windowMs ?? 60_000,
+            keyGenerator: (request: { ip: string }) => request.ip,
+            errorResponseBuilder: (
+              _request: unknown,
+              context: { max: number; after: string },
+            ) =>
+              new CallbackRateLimitedError(
+                `${context.max} callbacks per ${context.after} from one client`,
+                Number.parseInt(context.after, 10) || 1,
+              ),
+          },
+        },
+      },
+      async (req, reply) => {
+      if (!callbackSecret) {
+        return reply.code(503).send({
+          error: {
+            code: "CALLBACK_SECRET_MISSING",
+            message:
+              "this server has no LATENT_CALLBACK_SECRET, so it cannot verify a callback and will not act on one",
+          },
+        });
+      }
+      const header = (name: string): string | null => {
+        const value = req.headers[name];
+        return typeof value === "string" && value !== "" ? value : null;
+      };
+      const signature = header("x-latent-signature");
+      const kid = header("x-latent-kid");
+      const nonce = header("x-latent-nonce");
+      const timestamp = header("x-latent-timestamp");
+      if (!signature || !kid || !nonce || !timestamp) {
+        return reply.code(400).send({
+          error: {
+            code: "CALLBACK_HEADERS_MISSING",
+            message:
+              "a callback needs x-latent-signature, x-latent-kid, x-latent-nonce and x-latent-timestamp",
+          },
+        });
+      }
+      const keyIds = options.callbackKeyIds ?? ["v1"];
+      if (!keyIds.includes(kid)) {
+        return reply.code(401).send({
+          error: {
+            code: "CALLBACK_KID_UNKNOWN",
+            message: `key id ${JSON.stringify(kid)} is not configured; this server accepts ${keyIds.join(", ")}`,
+          },
+        });
+      }
+      if (!Buffer.isBuffer(req.body)) {
+        return reply.code(415).send({
+          error: {
+            code: "CALLBACK_BODY_NOT_RAW",
+            message: "the callback route needs a raw application/json body",
+          },
+        });
+      }
+      const body = req.body.toString("utf8");
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        return reply.code(400).send({
+          error: { code: "CALLBACK_BODY_INVALID", message: "the callback body is not JSON" },
+        });
+      }
+      const record =
+        typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+      const jobId = typeof record.job_id === "string" ? record.job_id : "";
+      if (jobId === "") {
+        return reply.code(400).send({
+          error: { code: "CALLBACK_JOB_ID_MISSING", message: "the callback body needs a job_id" },
+        });
+      }
+      // The verifier requires a Set; a fresh one leaves the decision to the table
+      // below. A process-local Set would accept the second delivery after a
+      // restart, and two instances would each accept the same nonce.
+      const accepted = verifyJobCallback({
+        secret: callbackSecret,
+        jobId,
+        timestamp,
+        nonce,
+        body,
+        keyId: kid,
+        signature,
+        seenNonces: new Set<string>(),
+      });
+      if (!accepted) {
+        return reply.code(401).send({
+          error: {
+            code: "CALLBACK_SIGNATURE_INVALID",
+            message: "the callback signature does not verify for this job",
+          },
+        });
+      }
+      if (record.status !== undefined && record.status !== "done") {
+        return reply.code(400).send({
+          error: {
+            code: "CALLBACK_STATUS_UNSUPPORTED",
+            message: `a callback may only report "done", got ${JSON.stringify(record.status)}`,
+          },
+        });
+      }
+      try {
+        // One transaction: the nonce is spent only if the transition commits, so
+        // a retry of a delivery that hit a 409 still finds its nonce available.
+        const completed = store.completeJobOnce(jobId, nonce, { kid });
+        return reply.code(200).send({ job_id: jobId, status: completed.status });
+      } catch (error) {
+        if (error instanceof JobError && error.code === "CALLBACK_REPLAYED") {
+          // The nonce was already spent by a delivery that committed. 409 rather
+          // than 200: a runtime that retries learns it was a duplicate instead of
+          // believing it succeeded twice.
+          return reply.code(409).send({
+            error: { code: "CALLBACK_REPLAYED", message: error.message },
+          });
+        }
+        if (error instanceof JobError && error.code === "JOB_NOT_RUNNING") {
+          return reply.code(409).send({
+            error: { code: "CALLBACK_JOB_NOT_RUNNING", message: error.message },
+          });
+        }
+        if (error instanceof JobError && error.code === "JOB_NOT_FOUND") {
+          return reply.code(404).send({
+            error: { code: "CALLBACK_JOB_NOT_FOUND", message: error.message },
+          });
+        }
+        throw error;
+      }
+    });
+  });
+
   return app;
+}
+
+/**
+ * The shape `decided_at` promises, not merely "something `Date.parse` accepts"
+ * (#494 R1): `"2026-12-06 17:00"` parses, reached `putOutcome()`, failed the
+ * canonical schema and came back as 500. The regex pins the ISO 8601 form; the
+ * calendar round trip rejects `2026-02-30` and `:60`, which `Date.parse` rolls
+ * over silently, while an offset such as `+02:00` stays legal.
+ */
+const ISO_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isIsoDateTime(value: string): boolean {
+  const m = ISO_DATE_TIME.exec(value);
+  if (m === null || Number.isNaN(Date.parse(value))) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const when = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  return (
+    when.getUTCFullYear() === year &&
+    when.getUTCMonth() === month - 1 &&
+    when.getUTCDate() === day &&
+    when.getUTCHours() === hour &&
+    when.getUTCMinutes() === minute &&
+    when.getUTCSeconds() === second
+  );
+}
+
+/** The outcomes that happened; `nextQuestion` applies the same filter to evidence. */
+function realisedOutcomes(store: Store): Array<Outcome & { realised_success: boolean }> {
+  return store
+    .listOutcomes()
+    .filter(
+      (outcome): outcome is Outcome & { realised_success: boolean } =>
+        typeof outcome.realised_success === "boolean",
+    );
+}
+
+/** The answered constraint state of every idea an outcome names, read once each. */
+function constraintStates(
+  store: Store,
+  outcomes: readonly Outcome[],
+): Map<string, ConstraintState> {
+  const states = new Map<string, ConstraintState>();
+  for (const outcome of outcomes) {
+    if (states.has(outcome.idea_id)) continue;
+    const state = store.getConstraintState(outcome.idea_id);
+    if (state) states.set(outcome.idea_id, state);
+  }
+  return states;
+}
+
+/** The 404 the other idea routes raise, so one handler maps it. */
+function requireIdea(store: Store, id: string): void {
+  if (!store.getIdea(id)) throw new ApplicationNotFoundError("idea", id);
 }
 
 /**
@@ -1317,20 +1865,31 @@ if (isMain) {
     mkdirSync(dirname(resolve(dbPath)), { recursive: true });
   }
   const store = new Store(dbPath);
+  const host = "127.0.0.1";
+  const port = Number(process.env.LATENT_PORT ?? 4310);
+  // #164 AC3/AC7: resolve the token (or the explicit opt-out) before a server
+  // exists. A weak token or a missing configuration stops here, before listen.
+  const resolved = resolveAuthFromEnv();
+  const auth: AuthOption =
+    resolved.mode === "off"
+      ? "off"
+      : { token: resolved.token, source: resolved.source };
   const app = buildServer({
     store,
     logger: true,
+    auth,
+    host,
+    port,
     reconstructor: reconstructorFromEnv(process.env, {
       meter: store,
       events: store,
       budget: store,
     }),
   });
-  const port = Number(process.env.LATENT_PORT ?? 4310);
   app
-    .listen({ port, host: "127.0.0.1" })
+    .listen({ port, host })
     .then(() => {
-      console.error(`latent listening on http://127.0.0.1:${port}`);
+      console.error(`latent listening on http://${host}:${port}`);
     })
     .catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));

@@ -1,4 +1,4 @@
-import { BiosafetyError } from "./biosafety.js";
+﻿import { BiosafetyError } from "./biosafety.js";
 import {
   BriefValidationError,
   compileBrief as compileBriefDocument,
@@ -23,8 +23,10 @@ import { newId } from "./ids.js";
 import { developEdges } from "./memory.js";
 import { observationsFromOutcomes, questionPriors } from "./priors.js";
 import type { QuestionPrior } from "./priors.js";
+import { ideaReadiness } from "./readiness.js";
+import type { IdeaReadiness } from "./readiness.js";
 import type { AgentRuntime, Reconstructor } from "./ports.js";
-import type { Principal } from "./suggestions.js";
+import type { PrincipalRef } from "./suggestions.js";
 import { TransitionError, transition } from "./state.js";
 import type {
   Brief,
@@ -155,7 +157,7 @@ export class ApplicationValidationError extends Error {
 
 /**
  * #203: an outcome verb that cannot be applied is a 409 with the state machine's
- * reason — never a 500. A model principal is refused with 403, the same rule the
+ * reason 鈥?never a 500. A model principal is refused with 403, the same rule the
  * suggestion state machine enforces.
  */
 export class IdeaOutcomeError extends Error {
@@ -175,7 +177,7 @@ export class IdeaOutcomeError extends Error {
 
 export interface IdeaOutcomeOptions {
   reason: string;
-  principal: Principal;
+  principal: PrincipalRef;
 }
 
 export interface ApplicationOptions {
@@ -277,6 +279,11 @@ export interface IdeaView {
   constraint: ConstraintState;
   blocking: string[];
   next_question: QuestionDefinition | null;
+  /**
+   * #503: the reasons `compileBrief` would refuse, projected from the same
+   * predicates. Read-only; `compileBrief` remains the authority.
+   */
+  readiness: IdeaReadiness;
 }
 
 export interface Application {
@@ -334,7 +341,7 @@ export interface Application {
    */
   parkIdea(ideaId: string, options: IdeaOutcomeOptions): Idea;
   killIdea(ideaId: string, options: IdeaOutcomeOptions): Idea;
-  reviveIdea(ideaId: string, options: { principal: Principal }): Idea;
+  reviveIdea(ideaId: string, options: { principal: PrincipalRef }): Idea;
   startIncubation(ideaId: string): Promise<{ job_id: string; ref: string }>;
   listFragments(limit?: number, cursor?: PageCursor): Fragment[];
   listIdeas(options?: ListIdeasOptions): Idea[];
@@ -445,7 +452,7 @@ export function createApplication(options: ApplicationOptions): Application {
   const { store, reconstructor, vertical } = options;
   const now = (): string => options.clock?.() ?? new Date().toISOString();
 
-  function requireHumanPrincipal(principal: Principal | undefined): Principal {
+  function requireHumanPrincipal(principal: PrincipalRef | undefined): PrincipalRef {
     if (!principal || principal.kind !== "human") {
       throw new IdeaOutcomeError(
         "HUMAN_REQUIRED",
@@ -460,7 +467,7 @@ export function createApplication(options: ApplicationOptions): Application {
     to: IdeaStatus,
     eventType: "idea.parked" | "idea.killed" | "idea.revived",
     reason: string | null,
-    principal: Principal,
+    principal: PrincipalRef,
     at: string,
   ): Idea {
     let next: Idea;
@@ -791,7 +798,7 @@ export function createApplication(options: ApplicationOptions): Application {
       );
     },
 
-    reviveIdea(ideaId: string, reviveOptions: { principal: Principal }): Idea {
+    reviveIdea(ideaId: string, reviveOptions: { principal: PrincipalRef }): Idea {
       const idea = requireIdea(ideaId);
       const principal = requireHumanPrincipal(reviveOptions.principal);
       if (idea.status !== "parked") {
@@ -1011,10 +1018,10 @@ export function createApplication(options: ApplicationOptions): Application {
     /**
      * `#194`: one explicit decision, one event.
      *
-     * The variant must exist on the idea, because an event naming a variant that
-     * was never shown would enter the denominator of nothing and the numerator of
-     * a rate. `diff_size` is only meaningful for an edit and is refused elsewhere
-     * rather than stored and ignored.
+     * The variant must be one of the idea's hypotheses: an event naming any other
+     * variant would enter the denominator of nothing and the numerator of a rate.
+     * `diff_size` is only meaningful for an edit and is refused elsewhere rather
+     * than stored and ignored.
      */
     recordReconstructionDecision(
       ideaId: string,
@@ -1099,16 +1106,25 @@ export function createApplication(options: ApplicationOptions): Application {
     getIdeaView(ideaId: string): IdeaView {
       const idea = requireIdea(ideaId);
       const constraint = constraintFor(idea, now());
+      const claims = store.listClaims(idea.id);
+      const gates = store.listGates(idea.id);
       return {
         idea,
-        claims: store.listClaims(idea.id),
-        gates: store.listGates(idea.id),
+        claims,
+        gates,
         brief: store.getBriefByIdea(idea.id),
         constraint,
         blocking: blockingQuestions(constraint, vertical.questions).map(
           (q) => q.variable,
         ),
         next_question: selectNextQuestion(constraint, vertical.questions),
+        readiness: ideaReadiness({
+          idea,
+          claims,
+          gates,
+          constraint,
+          questions: vertical.questions,
+        }),
       };
     },
 

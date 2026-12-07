@@ -1,4 +1,5 @@
 import { newId } from "./ids.js";
+import type { PrincipalKind } from "./principal.js";
 
 /**
  * Suggestions are the data structure behind "a model proposes, a human decides"
@@ -6,13 +7,15 @@ import { newId } from "./ids.js";
  * "suggestion" packages` returned nothing, so nothing stopped a model principal
  * from accepting its own proposal and nothing recorded who decided what.
  *
- * `Principal` is declared here because `#166` (the API's principal model) is not
- * merged yet; it is the same shape, and this local declaration collapses into
- * that one when it lands. See `docs/decisions/0061-suggestion-state-machine.md`.
+ * `PrincipalRef` is the narrow part of the API's `Principal` (`#164`) that the
+ * suggestion state machine needs: an id and a kind. A full `Principal` is
+ * assignable to it, so the local shape did collapse into the identity model when
+ * it landed, as `docs/decisions/0061-suggestion-state-machine.md` said it would.
+ * See `docs/decisions/0076-local-api-principal.md`.
  */
-export interface Principal {
+export interface PrincipalRef {
   id: string;
-  kind: "human" | "model";
+  kind: PrincipalKind;
 }
 
 export type SuggestionStatus = "proposed" | "accepted" | "rejected" | "withdrawn";
@@ -46,12 +49,15 @@ export interface Suggestion {
   updated_at: string;
 }
 
+/** A row as storage hands it back: `status` is a raw string until it is checked. */
+export type StoredSuggestion = Omit<Suggestion, "status"> & { status: string };
+
 export interface SuggestionAuditEvent {
   type: SuggestionEventType;
   suggestion_id: string;
   idea_id: string;
   principal_id: string;
-  principal_kind: Principal["kind"];
+  principal_kind: PrincipalRef["kind"];
   at: string;
   edit_diff?: SuggestionDiff;
 }
@@ -60,7 +66,8 @@ export type SuggestionErrorCode =
   | "HUMAN_REQUIRED"
   | "SUGGESTION_INVALID_TRANSITION"
   | "SUGGESTION_NOT_FOUND"
-  | "SUGGESTION_NO_CHANGE";
+  | "SUGGESTION_NO_CHANGE"
+  | "NOT_PROPOSAL_AUTHOR";
 
 export class SuggestionError extends Error {
   readonly code: SuggestionErrorCode;
@@ -103,11 +110,12 @@ export interface SuggestionBookOptions {
   /** Injected for deterministic ids in tests; defaults to `newId("sug")`. */
   idFactory?: () => string;
   /**
-   * Rows already in the store. The book is in memory, so a server that builds a
+   * Rows already in the store, or restored from storage on a restart; seeding
+   * emits no audit event. The book is in memory, so a server that builds a
    * fresh one on restart must hand the persisted rows back or it answers an
    * empty list and `404` on decide (#447 finding 1).
    */
-  initial?: readonly Suggestion[];
+  initial?: readonly StoredSuggestion[];
 }
 
 /**
@@ -126,8 +134,15 @@ export class SuggestionBook {
     this.#appendEvent = options.appendEvent;
     this.#now = options.now ?? (() => new Date());
     this.#idFactory = options.idFactory ?? (() => newId("sug"));
-    for (const suggestion of options.initial ?? []) {
-      this.#suggestions.set(suggestion.id, structuredClone(suggestion));
+    for (const row of options.initial ?? []) {
+      // Storage is untyped text: a row whose status is not one of the four is a
+      // corrupt table, not a suggestion we can honour.
+      const status = row.status as SuggestionStatus;
+      if (!(status in SUGGESTION_TRANSITIONS)) {
+        throw new SuggestionError("SUGGESTION_INVALID_TRANSITION", `stored status ${row.status}`);
+      }
+      const { edit_diff, ...rest } = row;
+      this.#suggestions.set(row.id, structuredClone(edit_diff ? { ...rest, status, edit_diff } : { ...rest, status }));
     }
   }
 
@@ -146,7 +161,7 @@ export class SuggestionBook {
   #emit(
     type: SuggestionEventType,
     suggestion: Suggestion,
-    principal: Principal,
+    principal: PrincipalRef,
     at: string,
     editDiff?: SuggestionDiff,
   ): void {
@@ -167,7 +182,7 @@ export class SuggestionBook {
     idea_id: string;
     kind: string;
     payload: Record<string, unknown>;
-    principal: Principal;
+    principal: PrincipalRef;
   }): Suggestion {
     const at = this.#at();
     const suggestion: Suggestion = {
@@ -198,7 +213,7 @@ export class SuggestionBook {
   decide(
     id: string,
     decision: SuggestionDecision,
-    principal: Principal,
+    principal: PrincipalRef,
   ): Suggestion {
     const suggestion = this.#require(id);
     if (HUMAN_DECISIONS.has(decision) && principal.kind !== "human") {
@@ -225,11 +240,14 @@ export class SuggestionBook {
       );
     }
     const at = this.#at();
+    // The audit event is written before the row: if the log throws, the
+    // decision did not happen. The event is built from id/idea_id/principal/at
+    // only, so appending it first cannot record the wrong state.
+    this.#emit(`suggestion.${decision}` as SuggestionEventType, suggestion, principal, at);
     suggestion.status = decision;
     suggestion.decided_by = principal.id;
     suggestion.decided_at = at;
     suggestion.updated_at = at;
-    this.#emit(`suggestion.${decision}` as SuggestionEventType, suggestion, principal, at);
     return structuredClone(suggestion);
   }
 
@@ -242,13 +260,26 @@ export class SuggestionBook {
   edit(
     id: string,
     payload: Record<string, unknown>,
-    principal: Principal,
+    principal: PrincipalRef,
   ): Suggestion {
     const suggestion = this.#require(id);
     if (SUGGESTION_TRANSITIONS[suggestion.status].length === 0 || suggestion.status !== "proposed") {
       throw new SuggestionError(
         "SUGGESTION_INVALID_TRANSITION",
         `a ${suggestion.status} suggestion cannot be edited`,
+      );
+    }
+    // A model may edit only what it proposed: a human body rewritten by a model
+    // and then accepted reads like consent to text the human never wrote (#480).
+    // Humans keep editing model drafts — that is a normal pre-decision act — and
+    // a human may also edit another human's body: `Suggestion` stores no author
+    // kind, so refusing that row would refuse the draft case too. Ids are
+    // compared verbatim; `propose()` copies `principal.id` unchanged and there
+    // is no normalisation layer, so an id that differs in case is another id.
+    if (principal.kind !== "human" && suggestion.proposed_by !== principal.id) {
+      throw new SuggestionError(
+        "NOT_PROPOSAL_AUTHOR",
+        `${principal.kind} ${principal.id} may not edit a proposal written by ${suggestion.proposed_by}`,
       );
     }
     const diff: SuggestionDiff = {};

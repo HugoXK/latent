@@ -1,10 +1,14 @@
 # 0036 — A contradicted claim blocks the brief and the spec
 
-- Status: accepted (T3; owner approval 7322845572, 2026-12-01T19:27:22Z, Chief delegated)
+- Status: accepted (T3 on the frozen-path axis; a PASS at the tip and the owner
+  approval recorded at that tip are the gates)
 - Date: 2026-12-02
 - Owner: HugoXK
 - Issue: #161
-- Decision owner: HugoXK (repository owner)
+- Decision owner: HugoXK (repository owner), through delegated sprint authority;
+  the approval is recorded as
+  `Owner approval — 962a1027d1ff7648e539a3bb8deeced655ebcf16 — by Chief (delegated)`
+  in comment `7322845572` (`2026-12-01T19:27:22Z`); the author does not sign it.
 - Note on numbering: `0034-reconstruct-output-schema.md` landed with `#302`/`#181`
   and `0035-spend-accounting.md` with `#303`, both before this work branched at
   `47b92922`, so the next free number was `0036`.
@@ -103,12 +107,12 @@ is reported under its own code, `CONTRADICTED_CLAIMS: <ids>`.**
   intended contract, and the ADR is the record.
 - Tier: the diff touches the ledger, the compiler and the spec. The card's
   assumption 3 argued T3 (a frozen judgement) and the Lead ruled T3 on the
-  frozen-path axis (`7322939366`); owner approval is recorded in `7322845572`
-  (Chief, signed against `962a1027`, and re-signed at any later head because a
-  new commit voids it). `AGENTS.md`'s tier table names the ledger under T2 and the
-  dispatch carried `risk:T2`; the ruling overrides the label, so the gate is a
-  PASS at the tip by a reviewer who is not the author *plus* the recorded
-  approval.
+  frozen-path axis (`7322939366`); the approval above — comment `7322845572`,
+  `962a1027d1ff7648e539a3bb8deeced655ebcf16`, `2026-12-01T19:27:22Z` — is the
+  record at the tip, and a new commit at the tip voids it. `AGENTS.md`'s tier
+  table names the ledger under T2 and the dispatch carried `risk:T2`; the ruling
+  overrides the label, so the gate is a PASS at the tip by a reviewer who is not
+  the author *plus* the recorded approval.
 - Frozen path: yes — the ledger (`packages/core/src/ledger.ts:70-72`, where
   `blocksBrief` widens) is a frozen path under `AGENTS.md` rule 5, so this change
   requires owner approval beyond the ADR review, and that approval is recorded in

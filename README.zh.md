@@ -257,6 +257,11 @@ pnpm dev
 台账、gate 栈，以及那个最能消除不确定性的下一个问题。回答通过约束路由写回，
 所以这张纸记录的是做过的决定，而不是现有什么的仪表盘。
 
+在 Compile 之前，页面会列出编译器将拒绝的原因——未回答的 blocking 问题、高风险的
+未确认假设、unsupported 或 contradicted 的 claim、仍未通过的硬 gate，以及坍缩成
+一个答案的三种读法——并让每一条跳到能清除它的位置。已编译的简报如果被之后的
+idea 版本、gate 决定或 claim 复核变得过时，会显示警告。
+
 所有请求都走文档里的 `/v1` 路由——`fragments`、`ideas`，以及包含 `brief` 和
 `next_question` 的 idea bundle。页面发送 `default-src 'self'`，不从别处加载字体
 或脚本，键盘可完整操作，在 375 px 下依然可用，并尊重

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SuggestionBook, SuggestionError } from "../src/suggestions.js";
-import type { Principal, SuggestionAuditEvent } from "../src/suggestions.js";
+import type { PrincipalRef, Suggestion, SuggestionAuditEvent } from "../src/suggestions.js";
 
 /**
  * #201's red half: the suggestion state machine and the human check.
@@ -12,8 +12,8 @@ import type { Principal, SuggestionAuditEvent } from "../src/suggestions.js";
  * while the first test still passes.
  */
 
-const MODEL: Principal = { id: "model_reconstructor", kind: "model" };
-const HUMAN: Principal = { id: "user_owner", kind: "human" };
+const MODEL: PrincipalRef = { id: "model_reconstructor", kind: "agent" };
+const HUMAN: PrincipalRef = { id: "user_owner", kind: "human" };
 const NOW = "2026-12-05T03:10:00.000Z";
 
 function book(): { book: SuggestionBook; events: SuggestionAuditEvent[] } {
@@ -24,6 +24,22 @@ function book(): { book: SuggestionBook; events: SuggestionAuditEvent[] } {
   });
   return { book: instance, events };
 }
+
+test("a book restored from storage lists its rows without re-emitting events", () => {
+  // #201 R1 1: the server restarts with an empty book unless it is seeded.
+  const stored: Suggestion = {
+    id: "sug_restored", idea_id: "idea_arsenic", kind: "hypothesis",
+    payload: { title: "restored" }, status: "accepted", proposed_by: MODEL.id,
+    decided_by: HUMAN.id, decided_at: NOW, created_at: NOW, updated_at: NOW,
+  };
+  const events: SuggestionAuditEvent[] = [];
+  const restored = new SuggestionBook({ appendEvent: (event) => events.push(event), initial: [stored] });
+  assert.deepEqual(restored.list("idea_arsenic"), [stored]);
+  assert.equal(events.length, 0);
+  // A status outside the four is a corrupt row, not a suggestion to honour.
+  const bogus = [{ ...stored, status: "bogus" }];
+  assert.throws(() => new SuggestionBook({ appendEvent: () => {}, initial: bogus }), SuggestionError);
+});
 
 function propose(target: SuggestionBook, payload: Record<string, unknown> = { title: "A cheaper arsenic sensor" }) {
   return target.propose({
@@ -145,4 +161,69 @@ test("a decided suggestion cannot be edited", () => {
 test("an unknown suggestion is a typed error", () => {
   const { book: target } = book();
   assert.equal(codeOf(() => target.decide("sugg_missing", "accepted", HUMAN)), "SUGGESTION_NOT_FOUND");
+});
+
+test("a failing audit log leaves the row undecided", () => {
+  // #201 review B5: the event is written before the row, so a log that throws
+  // leaves no decision that the log does not record — "no write path is silent".
+  const events: SuggestionAuditEvent[] = [];
+  let logDown = false;
+  const target = new SuggestionBook({
+    appendEvent: (event) => {
+      if (logDown) throw new Error("event log down");
+      events.push(event);
+    },
+    now: () => new Date(NOW),
+  });
+  const suggestion = propose(target);
+  logDown = true;
+  assert.throws(() => target.decide(suggestion.id, "accepted", HUMAN), /event log down/);
+  const after = target.get(suggestion.id);
+  assert.equal(after?.status, "proposed", "a failed audit write must not decide the row");
+  assert.equal(after?.decided_by, null);
+  assert.equal(after?.decided_at, null);
+  assert.deepEqual(events.map((event) => event.type), ["suggestion.proposed"]);
+});
+
+test("a model cannot edit a human's open proposal", () => {
+  // #480: the edit path checked status and change, never who is writing.
+  const { book: target, events } = book();
+  const suggestion = target.propose({
+    idea_id: "idea_arsenic",
+    kind: "hypothesis",
+    payload: { title: "human text" },
+    principal: HUMAN,
+  });
+  assert.equal(
+    codeOf(() => target.edit(suggestion.id, { title: "model-rewritten text" }, MODEL)),
+    "NOT_PROPOSAL_AUTHOR",
+    "model edit of a human proposal was accepted",
+  );
+  assert.equal(target.get(suggestion.id)?.payload.title, "human text", "a refused edit changes nothing");
+  assert.deepEqual(events.map((event) => event.type), ["suggestion.proposed"], "a refused edit writes no event");
+});
+
+test("a model may still edit its own open draft", () => {
+  // The check must not become "models cannot edit": the author keeps its pen.
+  const { book: target, events } = book();
+  const suggestion = propose(target, { title: "draft" });
+  const edited = target.edit(suggestion.id, { title: "better draft" }, MODEL);
+  assert.equal(edited.payload.title, "better draft");
+  assert.deepEqual(events.map((event) => event.type), ["suggestion.proposed", "suggestion.edited"]);
+});
+
+test("author ids are compared verbatim, not case-folded", () => {
+  // #511 review MINOR 1: the guard is an identity check, not a username check.
+  const { book: target } = book();
+  const suggestion = target.propose({
+    idea_id: "idea_arsenic",
+    kind: "hypothesis",
+    payload: { title: "human text" },
+    principal: { id: "model_a", kind: "agent" },
+  });
+  assert.equal(
+    codeOf(() => target.edit(suggestion.id, { title: "x" }, { id: "Model_A", kind: "agent" })),
+    "NOT_PROPOSAL_AUTHOR",
+  );
+  assert.equal(target.edit(suggestion.id, { title: "x" }, { id: "model_a", kind: "agent" }).payload.title, "x");
 });

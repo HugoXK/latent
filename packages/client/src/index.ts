@@ -1,10 +1,13 @@
 import type {
   Brief,
+  CalibrationReport,
   Claim,
   ConstraintState,
   Fragment,
   Gate,
   Idea,
+  Outcome,
+  QuestionPrior,
 } from "@latent/core";
 
 export interface QuestionOption {
@@ -42,6 +45,35 @@ export interface ListResponse<T> {
   next_cursor: string | null;
 }
 
+/** One event-log row, as the audit view returns it (#360). */
+export interface AuditTransition {
+  id: string;
+  at: string;
+  type: string;
+  data: unknown;
+}
+
+/** A claim's source in the audit view: the span hash is derived at read time. */
+export interface AuditSource {
+  kind: string;
+  url: string;
+  span_sha256: string | null;
+}
+
+export interface AuditClaim {
+  id: string;
+  status: string;
+  verifier: string | null;
+  verified_at: string | null;
+  sources: AuditSource[];
+}
+
+export interface AuditView {
+  idea_id: string;
+  transitions: AuditTransition[];
+  claims: AuditClaim[];
+}
+
 export interface DevelopResponse {
   idea: Idea;
   claims: Claim[];
@@ -56,6 +88,16 @@ export interface Health {
 export interface Ready {
   status: string;
   counts: Record<string, number>;
+}
+
+/** The pooled priors `GET /v1/priors` reports, one per vertical question (#262). */
+export interface PriorsResponse {
+  priors: QuestionPrior[];
+}
+
+/** The append-only outcome history of one idea, oldest first (#262). */
+export interface OutcomesResponse {
+  outcomes: Outcome[];
 }
 
 /** One ranked document, as `searchEvidence()` returns it (#172). */
@@ -162,6 +204,12 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "proposeSuggestion", method: "post", path: "/v1/ideas/{id}/suggestions" },
   { operationId: "decideSuggestion", method: "post", path: "/v1/suggestions/{id}/decide" },
   { operationId: "editSuggestion", method: "post", path: "/v1/suggestions/{id}/edit" },
+  { operationId: "getIdeaAudit", method: "get", path: "/v1/ideas/{id}/audit" },
+  // #262: the four operations `#134` trimmed and the tree can now serve.
+  { operationId: "listPriors", method: "get", path: "/v1/priors" },
+  { operationId: "getCalibration", method: "get", path: "/v1/calibration" },
+  { operationId: "recordOutcome", method: "post", path: "/v1/ideas/{id}/outcome" },
+  { operationId: "listOutcomes", method: "get", path: "/v1/ideas/{id}/outcome" },
 ];
 
 /**
@@ -344,10 +392,51 @@ export class LatentClient {
     );
   }
 
+  getIdeaAudit(id: string): Promise<AuditView> {
+    return this.#request<AuditView>(
+      "GET",
+      `/v1/ideas/${encodeURIComponent(id)}/audit`,
+    );
+  }
+
   search(input: { query: string; minScore?: number }): Promise<RetrievalEvidence> {
     return this.#request<RetrievalEvidence>(
       "POST",
       "/v1/retrieval/search",
+      input,
+    );
+  }
+
+  listPriors(): Promise<PriorsResponse> {
+    return this.#request<PriorsResponse>("GET", "/v1/priors");
+  }
+
+  getCalibration(input: { bins?: number } = {}): Promise<CalibrationReport> {
+    const query =
+      input.bins === undefined ? "" : `?bins=${encodeURIComponent(String(input.bins))}`;
+    return this.#request<CalibrationReport>("GET", `/v1/calibration${query}`);
+  }
+
+  listOutcomes(id: string): Promise<OutcomesResponse> {
+    return this.#request<OutcomesResponse>(
+      "GET",
+      `/v1/ideas/${encodeURIComponent(id)}/outcome`,
+    );
+  }
+
+  recordOutcome(
+    id: string,
+    input: {
+      decision: Outcome["decision"];
+      decided_at?: string;
+      realised_success?: boolean;
+      supersedes?: string;
+      notes?: string;
+    },
+  ): Promise<Outcome> {
+    return this.#request<Outcome>(
+      "POST",
+      `/v1/ideas/${encodeURIComponent(id)}/outcome`,
       input,
     );
   }
