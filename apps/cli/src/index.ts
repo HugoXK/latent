@@ -32,6 +32,7 @@ import {
   compileSpec,
   createConstraintState,
   GATE_AGREEMENT_THRESHOLD,
+  IdeaOutcomeError,
   exportBriefHtml,
   findQuestion,
   questionKind,
@@ -130,7 +131,9 @@ type CliCode =
   | "UNREACHABLE"
   | "TRANSCRIBER_UNAVAILABLE"
   | "MEDIA_UNREADABLE"
-  | "INVALID_PRIVACY";
+  | "INVALID_PRIVACY"
+  | "IDEA_INVALID_TRANSITION"
+  | "HUMAN_REQUIRED";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -156,6 +159,8 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   TRANSCRIBER_UNAVAILABLE: 1,
   MEDIA_UNREADABLE: 1,
   INVALID_PRIVACY: 1,
+  IDEA_INVALID_TRANSITION: 1,
+  HUMAN_REQUIRED: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -179,6 +184,11 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   spec: ["format"],
   ledger: [],
   followup: [],
+  park: ["reason"],
+  kill: ["reason"],
+  revive: [],
+  report: [],
+  "report decisions": [],
   "followup add": ["due", "note"],
   "followup list": ["now"],
   "ledger export": ["format"],
@@ -224,6 +234,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 const GROUPED_COMMANDS = new Set([
   "claim",
   "followup",
+  "report",
   "memory",
   "eval",
   "ledger",
@@ -682,6 +693,10 @@ Usage:
   latent decide <idea-id> <gate-id> <status>  decide one gate (human)
   latent followup add <idea-id> --due <iso> --note <text>  record a follow-up (a bare date is UTC midnight)
   latent followup list [--now <iso>]           follow-ups that are due
+  latent report decisions [--json]             how many ideas reached a decision
+  latent park <idea-id> [--reason "..."]       park an idea (human); revive returns it
+  latent kill <idea-id> [--reason "..."]       kill an idea (human); terminal
+  latent revive <idea-id>                      bring a parked idea back (human)
   latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked);
                                                   'brief undo <idea-id> [--to <version>]' appends a stored version
   latent spec <idea-id> [--format md|json]            compile an implementation spec
@@ -981,6 +996,51 @@ async function main(): Promise<number> {
           })),
         });
         return 0;
+      }
+
+      case "park":
+      case "kill": {
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError(`latent ${command} <idea-id> [--reason "..."]`);
+        const reason = typeof flags.reason === "string" ? flags.reason.trim() : "";
+        if (reason === "") {
+          throw new CliError(`--reason is required: latent ${command} <idea-id> --reason "..."`);
+        }
+        const options = {
+          reason,
+          principal: { kind: "human" as const, id: "cli" },
+        };
+        const updated =
+          command === "park" ? app.parkIdea(ideaId, options) : app.killIdea(ideaId, options);
+        emit({ id: updated.id, status: updated.status });
+        return 0;
+      }
+
+      case "revive": {
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent revive <idea-id>");
+        const updated = app.reviveIdea(ideaId, {
+          principal: { kind: "human", id: "cli" },
+        });
+        emit({ id: updated.id, status: updated.status });
+        return 0;
+      }
+
+      case "report": {
+        const sub = positionals[0];
+        if (sub === "decisions") {
+          const counts = store.ideaStatusCounts();
+          const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+          const parked = counts.parked ?? 0;
+          const killed = counts.killed ?? 0;
+          const briefed = counts.briefed ?? 0;
+          // Three decimals, as the card asks: 1/3 is 0.333, not 0.33.
+          const decided_share =
+            total === 0 ? 0 : Math.round(((parked + killed) / total) * 1000) / 1000;
+          emit({ total, parked, killed, briefed, decided_share });
+          return 0;
+        }
+        throw new CliError("latent report decisions [--json]");
       }
 
       case "followup": {
@@ -2217,6 +2277,9 @@ function failureOf(error: unknown): Failure {
       details: { category: error.verdict.category, bsl: error.verdict.bsl },
       plain: error.verdict.category,
     };
+  }
+  if (error instanceof IdeaOutcomeError) {
+    return { code: error.code, message: error.message };
   }
   if (error instanceof DiversityError) {
     // #444 F2: a row stored before the gate existed is legal old data; compiling
