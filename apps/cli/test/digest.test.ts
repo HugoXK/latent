@@ -95,12 +95,12 @@ const noise = idea({
 {
   const store = new Store(dbPath);
   try {
-    store.putIdea(alpha);
-    store.putIdea(beta);
-    store.putIdea(noise);
+    store.putIdea(alpha, "local");
+    store.putIdea(beta, "local");
+    store.putIdea(noise, "local");
     store.putClaims(beta.id, [
       claim({ id: "clm_digestblocking", status: "unsupported" }),
-    ]);
+    ], "local");
     store.putClaims(noise.id, [
       claim({
         id: "clm_digestverified",
@@ -116,7 +116,7 @@ const noise = idea({
           },
         ],
       }),
-    ]);
+    ], "local");
   } finally {
     store.close();
   }

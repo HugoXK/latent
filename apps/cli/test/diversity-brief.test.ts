@@ -57,7 +57,7 @@ function cleanup(): void {
 test("latent brief on a row stored before the gate is DIVERSITY_BLOCKED, exit 3 (#444 F2)", () => {
   const store = new Store(dbPath);
   try {
-    store.putIdea(legacyIdea);
+    store.putIdea(legacyIdea, "local");
   } finally {
     store.close();
   }
@@ -91,7 +91,7 @@ test("latent brief on a row stored before the gate is DIVERSITY_BLOCKED, exit 3 
     // The refusal is read-only: the row is still there, still viable.
     const after = new Store(dbPath);
     try {
-      const stored = after.getIdea(legacyIdea.id);
+      const stored = after.getIdea(legacyIdea.id, "local");
       assert.equal(stored?.status, "viable");
       assert.deepEqual(stored?.hypotheses, legacyIdea.hypotheses);
     } finally {

@@ -60,10 +60,11 @@ export const INVARIANTS: readonly Invariant[] = [
   {
     id: "hard-gate-human",
     statement:
-      "A hard gate is passed or waived only by a human; a model decision is refused with HUMAN_REQUIRED, and neither the API nor the CLI can name a non-human decider.",
+      "A hard gate is passed or waived only by a human; a model decision is refused with HUMAN_REQUIRED, neither the API nor the CLI can name a non-human decider, and a waiver carries a reason and the id of the human approval that authorised it.",
     enforcement: {
       guard: "packages/core/src/gates.ts",
-      guardNeedle: '(status === "pass" || status === "waived") && by !== "human"',
+      guardNeedle:
+        'const needsHuman = status === "waived" || (isHard && status === "pass");',
       caller: "packages/core/src/application.ts",
       callerNeedle: "const decided = applyGateDecision(",
     },
@@ -136,13 +137,18 @@ export const INVARIANTS: readonly Invariant[] = [
     statement:
       "Every memory read, search and delete is scoped to one owner; omitting the owner must not cross tenants.",
     enforcement: {
+      // `requireOwner` is the one gate every scoped method passes through; the
+      // rejection drivers below prove each entry actually reaches it, because a
+      // single needle cannot see a method that stopped asking.
       guard: "packages/store/src/index.ts",
-      guardNeedle: "options.ownerId !== undefined",
+      guardNeedle: '(ownerId ?? "").trim()',
+      // The caller resolves exactly one principal per process and passes its
+      // owner on every call, instead of falling back to an unowned default.
       caller: "apps/cli/src/index.ts",
-      callerNeedle: "ownerFlag === undefined ? {}",
+      callerNeedle: "const PRINCIPAL = resolvePrincipal(process.env);",
     },
-    // #165 (W2-02) makes owner scoping mandatory on every read and write.
-    status: "pending:#165",
+    // #165 (W2-02) landed as `0061-store-owner-scoping.md`.
+    status: "enforced",
     entries: ["store", "server", "cli"],
   },
 ];

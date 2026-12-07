@@ -199,14 +199,14 @@ test("every verified claim in a compiled brief resolves its snapshot", () => {
       open_questions: [],
       schema_version: "1.0.0",
     };
-    store.putIdea(idea);
-    store.putClaims(idea.id, claims);
+    store.putIdea(idea, "local");
+    store.putClaims(idea.id, claims, "local");
 
     const brief = compileBrief({ idea, claims, gates: [], now: NOW });
     assert.equal(brief.evidence.length, 3);
 
     const expanded = brief.evidence.map((claimId) => {
-      const stored = store.listClaims(idea.id).find((claim) => claim.id === claimId);
+      const stored = store.listClaims(idea.id, "local").find((claim) => claim.id === claimId);
       assert.ok(stored, `claim ${claimId} must be readable back`);
       const source = stored.sources[0];
       assert.ok(source?.snapshot_hash, "a verified claim keeps its snapshot binding");

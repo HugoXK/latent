@@ -6,6 +6,7 @@ import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import {
   ApplicationNotFoundError,
   ApplicationValidationError,
+  AdmissionError,
   BiosafetyError,
   DiversityError,
   BriefValidationError,
@@ -17,19 +18,23 @@ import {
   SuggestionError,
   SchemaValidationError,
   TransitionError,
+  assertAdmission,
   calibrationFromOutcomes,
   createApplication,
   observationsFromOutcomes,
   questionPriors,
+  resolvePrincipal,
   questionApplies,
   spanHash,
 } from "@latent/core";
 import type {
+  AdmissionResult,
   ConstraintState,
   FragmentKind,
   IdeaStatus,
   Outcome,
   PageCursor,
+  Principal,
   PrincipalRef,
   Privacy,
   Suggestion,
@@ -86,6 +91,11 @@ class CallbackRateLimitedError extends Error {
 
 export interface ServerOptions {
   store: Store;
+  /**
+   * `#165`: the owner every request reads and writes as. Resolved from the
+   * environment when absent, so a test can pin it without touching `process.env`.
+   */
+  principal?: Principal;
   logger?: boolean;
   reconstructor?: Reconstructor;
   /** Injected so a test can read the registry it served from. */
@@ -458,6 +468,72 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       "no bearer token configured: set LATENT_AUTH_TOKEN, LATENT_AUTH_TOKEN_FILE or LATENT_AUTH=off",
     );
   }
+  const principal = options.principal ?? resolvePrincipal(process.env);
+
+  /**
+   * `#167` — one gate in front of every route that takes scientific text. A
+   * refusal is content-free: the category, BSL and policy version go out, the
+   * matched text does not. An override is recorded once per admission and only
+   * ever reaches here for a human principal (`assertAdmission` refuses an agent).
+   */
+  const runAdmission = (
+    text: string,
+    teamBsl: number,
+    subject: string,
+  ):
+    | { ok: true }
+    | { ok: false; status: number; body: unknown } => {
+    let result: AdmissionResult;
+    try {
+      result = assertAdmission(text, {
+        team_bsl: teamBsl,
+        principal,
+        env: process.env,
+      });
+    } catch (error) {
+      if (error instanceof BiosafetyError) {
+        return {
+          ok: false,
+          status: 422,
+          body: {
+            error: {
+              code: error.code,
+              message: error.message,
+              details: {
+                category: error.verdict.category,
+                bsl: error.verdict.bsl,
+                reason: error.verdict.reason,
+                policy_version: error.verdict.policy_version,
+              },
+            },
+          },
+        };
+      }
+      if (error instanceof AdmissionError) {
+        return {
+          ok: false,
+          status: 403,
+          body: {
+            error: {
+              code: error.code,
+              message: error.message,
+              details: { policy_version: error.policy_version },
+            },
+          },
+        };
+      }
+      throw error;
+    }
+    if (result.overridden) {
+      options.store.appendEvent("biosafety.override", subject, principal.ownerId, {
+        principal_id: result.principal_id,
+        principal_kind: result.principal_kind,
+        reason: "LATENT_BIOSAFETY=off",
+        policy_version: result.policy_version,
+      });
+    }
+    return { ok: true };
+  };
   // #205 AC4: resolved even when logging is off, so a typo in
   // LATENT_LOG_LEVEL fails at startup instead of at the first log line.
   const logLevel = resolveLogLevel(process.env.LATENT_LOG_LEVEL);
@@ -540,6 +616,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     store: traceAwareStore(store),
     reconstructor,
     vertical: igem,
+    principal,
     verticals: verticalPacks,
   });
 
@@ -558,6 +635,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       store.appendEvent(
         event.type,
         event.suggestion_id,
+        principal.ownerId,
         {
           idea_id: event.idea_id,
           principal_id: event.principal_id,
@@ -615,7 +693,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     truncated: boolean;
   }> => {
     if (retrievalIndex) return retrievalIndex;
-    const built = await buildStoreIndex(store);
+    const built = await buildStoreIndex(store, principal.ownerId);
     if (built.index === null) return { index: null, truncated: false };
     retrievalIndex = { index: built.index, truncated: built.truncated };
     return retrievalIndex;
@@ -732,11 +810,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // route. A public route is skipped inside `installAuth`; an unmatched path is
   // left to Fastify's 404; a disabled server writes one audited opt-out event.
   if (options.auth === "off") {
-    store.appendEvent("auth.disabled", "auth", {
-      mode: "local-optout",
-      host: options.host ?? "127.0.0.1",
-      port: options.port ?? Number(process.env.LATENT_PORT ?? 4310),
-    });
+    store.appendEvent(
+      "auth.disabled",
+      "auth",
+      principal.ownerId,
+      {
+        mode: "local-optout",
+        host: options.host ?? "127.0.0.1",
+        port: options.port ?? Number(process.env.LATENT_PORT ?? 4310),
+      },
+    );
   } else {
     installAuth(app, store, options.auth);
   }
@@ -1017,6 +1100,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         .code(400)
         .send({ error: { code: "INVALID_FRAGMENT", message: "content is required" } });
     }
+    const admitted = runAdmission(body.content, 2, "capture");
+    if (!admitted.ok) return reply.code(admitted.status).send(admitted.body);
     const privacy: Privacy =
       body.privacy === "team" || body.privacy === "public"
         ? body.privacy
@@ -1064,7 +1149,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/v1/fragments/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const fragment = store.getFragment(id);
+    const fragment = store.getFragment(id, principal.ownerId);
     if (!fragment) {
       return reply
         .code(404)
@@ -1101,6 +1186,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
     }
     const fragmentId = body.fragment_id;
+    const existingFragment = options.store.getFragment(fragmentId, principal.ownerId);
+    if (existingFragment !== null) {
+      const admitted = runAdmission(existingFragment.content, body.bsl ?? 2, fragmentId);
+      if (!admitted.ok) return reply.code(admitted.status).send(admitted.body);
+    }
     const repeatedKey = repeatedIdempotencyKeyMessage(req.raw.headersDistinct);
     if (repeatedKey !== null) {
       return reply
@@ -1152,6 +1242,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
             details: {
               category: error.verdict.category,
               bsl: error.verdict.bsl,
+              reason: error.verdict.reason,
+              policy_version: error.verdict.policy_version,
             },
           },
         });
@@ -1286,6 +1378,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         },
       });
     }
+    const answerText =
+      typeof body.value === "string" ? body.value : JSON.stringify(body.value ?? "");
+    const admitted = runAdmission(answerText, 2, id);
+    if (!admitted.ok) return reply.code(admitted.status).send(admitted.body);
     const confidence = body.confidence ?? 1;
     const view = service.answerConstraint(
       id,
@@ -1322,7 +1418,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.post("/v1/ideas/:id/gates/:gateId/decide", { schema: { body: { type: "object" } } }, async (req, reply) => {
     const { id, gateId } = req.params as { id: string; gateId: string };
-    const body = req.body as { status?: string; reason?: string } | null;
+    const body = req.body as {
+      status?: string;
+      reason?: string;
+      approval_id?: string;
+    } | null;
     const status = body?.status;
     if (
       status !== "pass" &&
@@ -1339,11 +1439,26 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
     return service.decideGate(id, gateId, status, {
       reason: body?.reason ?? null,
+      // `#166`: the human approval record behind a waiver. The status is read
+      // from the body by this route, but the principal is not: it comes from the
+      // deployment, so a request cannot promote itself to `human`.
+      approval_id: typeof body?.approval_id === "string" ? body.approval_id : null,
     });
   });
 
   app.post("/v1/ideas/:id/brief", { schema: { body: { type: ["object", "null"] } } }, async (req, reply) => {
     const { id } = req.params as { id: string };
+    const idea = options.store.getIdea(id, principal.ownerId);
+    if (idea !== null) {
+      const text = [
+        idea.title,
+        idea.one_liner,
+        ...idea.hypotheses.map((hypothesis) => hypothesis.statement),
+        ...idea.assumptions.map((assumption) => assumption.statement),
+      ].join("\n");
+      const admitted = runAdmission(text, 2, id);
+      if (!admitted.ok) return reply.code(admitted.status).send(admitted.body);
+    }
     const brief = await service.compileBrief(id);
     return reply.code(201).send(brief);
   });
@@ -1538,13 +1653,13 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   app.get("/v1/ideas/:id/audit", async (req) => {
     const { id } = req.params as { id: string };
     service.getIdeaView(id);
-    const transitions = store.listEvents(id).map((event) => ({
+    const transitions = store.listEvents(principal.ownerId, id).map((event) => ({
       id: event.id,
       at: event.at,
       type: event.type,
       data: event.data,
     }));
-    const claims = store.listClaims(id).map((claim) => ({
+    const claims = store.listClaims(id, principal.ownerId).map((claim) => ({
       id: claim.id,
       status: claim.status,
       verifier: claim.verifier ?? null,
@@ -1645,7 +1760,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       return reply.code(409).send({ error: { code: error.code, message: error.message } });
     }
     if (error instanceof GateError) {
-      return reply.code(409).send({ error: { code: error.code, message: error.message } });
+      // `#166`: the status names the refusal. A non-human hard-gate decision is
+      // 403 (the caller is not allowed), a waiver missing half its evidence is
+      // 400 (the caller's payload is incomplete), and everything else the gate
+      // engine refuses stays the 409 conflict it was.
+      const status =
+        error.code === "HUMAN_REQUIRED"
+          ? 403
+          : error.code === "APPROVAL_REQUIRED"
+            ? 400
+            : 409;
+      return reply.code(status).send({ error: { code: error.code, message: error.message } });
     }
     if (error instanceof CallbackRateLimitedError) {
       // Thrown by `@fastify/rate-limit`'s builder, so it arrives here rather than in
@@ -1694,13 +1819,13 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // #262: four of the five operations `#134` trimmed. `constraints/undo` has no
   // write path in the tree, so it stays out rather than becoming a stub route.
   app.get("/v1/priors", async () => {
-    const outcomes = realisedOutcomes(store);
+    const outcomes = realisedOutcomes(store, principal.ownerId);
     return {
       priors: questionPriors(
         igem.questions,
         observationsFromOutcomes(
           outcomes,
-          constraintStates(store, outcomes),
+          constraintStates(store, outcomes, principal.ownerId),
           igem.questions,
         ),
       ),
@@ -1722,14 +1847,18 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
       options.bins = parsed;
     }
-    const outcomes = store.listOutcomes();
-    return calibrationFromOutcomes(outcomes, constraintStates(store, outcomes), options);
+    const outcomes = store.listOutcomes(principal.ownerId);
+    return calibrationFromOutcomes(
+      outcomes,
+      constraintStates(store, outcomes, principal.ownerId),
+      options,
+    );
   });
 
   app.get("/v1/ideas/:id/outcome", async (req) => {
     const { id } = req.params as { id: string };
-    requireIdea(store, id);
-    return { outcomes: store.readOutcomes(id) };
+    requireIdea(store, id, principal.ownerId);
+    return { outcomes: store.readOutcomes(id, principal.ownerId) };
   });
 
   app.post(
@@ -1746,7 +1875,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
             notes?: unknown;
           }
         | null;
-      requireIdea(store, id);
+      requireIdea(store, id, principal.ownerId);
       const decision = body?.decision;
       if (
         decision !== "approved" &&
@@ -1800,7 +1929,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
             error: { code: "INVALID_OUTCOME", message: "supersedes must be an outcome id" },
           });
         }
-        const prior = store.getOutcome(body.supersedes);
+        const prior = store.getOutcome(body.supersedes, principal.ownerId);
         if (!prior) {
           return reply.code(400).send({
             error: {
@@ -1860,7 +1989,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         schema_version: "1.0.0",
       };
       try {
-        store.putOutcome(outcome);
+        store.putOutcome(outcome, principal.ownerId);
         if (scoped !== null) store.completeIdempotency(scoped, 201, JSON.stringify(outcome));
         return reply.code(201).send(outcome);
       } catch (error) {
@@ -2060,9 +2189,12 @@ function isIsoDateTime(value: string): boolean {
 }
 
 /** The outcomes that happened; `nextQuestion` applies the same filter to evidence. */
-function realisedOutcomes(store: Store): Array<Outcome & { realised_success: boolean }> {
+function realisedOutcomes(
+  store: Store,
+  ownerId: string,
+): Array<Outcome & { realised_success: boolean }> {
   return store
-    .listOutcomes()
+    .listOutcomes(ownerId)
     .filter(
       (outcome): outcome is Outcome & { realised_success: boolean } =>
         typeof outcome.realised_success === "boolean",
@@ -2073,19 +2205,20 @@ function realisedOutcomes(store: Store): Array<Outcome & { realised_success: boo
 function constraintStates(
   store: Store,
   outcomes: readonly Outcome[],
+  ownerId: string,
 ): Map<string, ConstraintState> {
   const states = new Map<string, ConstraintState>();
   for (const outcome of outcomes) {
     if (states.has(outcome.idea_id)) continue;
-    const state = store.getConstraintState(outcome.idea_id);
+    const state = store.getConstraintState(outcome.idea_id, ownerId);
     if (state) states.set(outcome.idea_id, state);
   }
   return states;
 }
 
 /** The 404 the other idea routes raise, so one handler maps it. */
-function requireIdea(store: Store, id: string): void {
-  if (!store.getIdea(id)) throw new ApplicationNotFoundError("idea", id);
+function requireIdea(store: Store, id: string, ownerId: string): void {
+  if (!store.getIdea(id, ownerId)) throw new ApplicationNotFoundError("idea", id);
 }
 
 /**
@@ -2193,7 +2326,12 @@ if (isMain) {
     port,
     reconstructor: reconstructorFromEnv(process.env, {
       meter: store,
-      events: store,
+      // The adapter sink predates owner scoping and names no owner; the
+      // deployment principal owns the audit rows it writes.
+      events: {
+        appendEvent: (type, subject, data, at) =>
+          store.appendEvent(type, subject, resolvePrincipal(process.env).ownerId, data, at),
+      },
       budget: store,
     }),
   });

@@ -129,7 +129,7 @@ test("an invalid outcome is refused by name and not stored", async () => {
     assert.equal(response.statusCode, 400, JSON.stringify(payload));
     assert.equal((response.json() as { error: { code: string } }).error.code, "INVALID_OUTCOME");
   }
-  assert.equal(store.listOutcomes().length, 0);
+  assert.equal(store.listOutcomes("local").length, 0);
 });
 
 test("a correction must name an existing outcome of the same idea", async () => {

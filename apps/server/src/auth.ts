@@ -341,7 +341,7 @@ export function installAuth(
         },
       });
     }
-    if (!match.principal.scopes.some((scope) => scopeAllows(scope, required))) {
+    if (!(match.principal.scopes ?? []).some((scope) => scopeAllows(scope, required))) {
       return reply.code(403).send({
         error: {
           code: "SCOPE_DENIED",

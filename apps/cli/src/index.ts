@@ -14,9 +14,11 @@ import { computeSlo } from "./slo.js";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
+  AdmissionError,
   ApplicationNotFoundError,
   ApplicationValidationError,
   BiosafetyError,
+  assertAdmission,
   BriefValidationError,
   ConstraintAnswerError,
   ConstraintError,
@@ -27,6 +29,7 @@ import {
   screenBiosafety,
   createApplication,
   reconstructionMetrics,
+  resolvePrincipal,
   type ReconstructionMetrics,
   compileSpec,
   createConstraintState,
@@ -124,6 +127,8 @@ type CliCode =
   | "INVALID_FREQUENCY"
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
+  | "HUMAN_REQUIRED"
+  | "APPROVAL_REQUIRED"
   | "DIVERSITY_BLOCKED"
   | "FRAGMENT_IN_USE"
   | "NOT_FOUND"
@@ -151,7 +156,9 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   NEEDS_TTY: 1,
   INVALID_FREQUENCY: 1,
   INTERNAL: 1,
-  BIOSAFETY_BLOCKED: 1,
+  BIOSAFETY_BLOCKED: 3,
+  HUMAN_REQUIRED: 3,
+  APPROVAL_REQUIRED: 3,
   DIVERSITY_BLOCKED: 3,
   FRAGMENT_IN_USE: 1,
   NOT_FOUND: 2,
@@ -164,7 +171,6 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   MEDIA_UNREADABLE: 1,
   INVALID_PRIVACY: 1,
   IDEA_INVALID_TRANSITION: 1,
-  HUMAN_REQUIRED: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -180,7 +186,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   capture: ["kind", "media", "language", "privacy", "source"],
   develop: ["bsl", "preview", "exclude", "vertical"],
   confirm: ["all", "refute"],
-  decide: ["all", "reason"],
+  decide: ["all", "reason", "approval-id"],
   ask: [],
   answer: [],
   constraints: [],
@@ -273,6 +279,8 @@ const VALUE_FLAGS = new Set([
   // `#194`: an eval window and an edit distance are numbers, not switches.
   "days",
   "diff-size",
+  // `#166`: the approval record behind a gate waiver is an id, not a switch.
+  "approval-id",
   "media",
   "language",
   "privacy",
@@ -409,6 +417,10 @@ function parseArgs(args: string[]): Parsed {
   return { positionals, flags, repeated };
 }
 
+// `#165`: the CLI is one process for one principal. Resolution happens once, at
+// start, so a bad `LATENT_OWNER_ID` fails before any command reads the store.
+const PRINCIPAL = resolvePrincipal(process.env);
+
 function openStore(): Store {
   const dbPath = process.env.LATENT_DB_PATH ?? "data/runtime/latent.sqlite";
   if (dbPath !== ":memory:") {
@@ -494,7 +506,7 @@ function renderLedgerMarkdown(claims: Claim[]): string {
 
 function requireIdea(store: Store, id: string | undefined): Idea {
   if (!id) throw new CliError("missing idea id");
-  const idea = store.getIdea(id);
+  const idea = store.getIdea(id, PRINCIPAL.ownerId);
   if (!idea) throw new CliError(`idea not found: ${id}`, "NOT_FOUND");
   return idea;
 }
@@ -680,6 +692,7 @@ Usage:
   latent confirm <idea-id> --all [--refute]   confirm/refute every assumption (human)
   latent decide <idea-id> --all <status>      decide every gate (human)
   latent decide <idea-id> <gate-id> <status>  decide one gate (human)
+                                              a waive also needs --reason and --approval-id
   latent followup add <idea-id> --due <iso> --note <text>  record a follow-up (a bare date is UTC midnight)
   latent followup list [--now <iso>]           follow-ups that are due
   latent report decisions [--json]             how many ideas reached a decision
@@ -805,7 +818,12 @@ async function main(): Promise<number> {
   // rows the spend cap reads are the rows the operator can query later.
   const reconstructor = reconstructorFromEnv(process.env, {
     meter: store,
-    events: store,
+    // The adapter sink predates owner scoping and names no owner; the process
+    // principal owns the audit rows it writes.
+    events: {
+      appendEvent: (type, subject, data, at) =>
+        store.appendEvent(type, subject, PRINCIPAL.ownerId, data, at),
+    },
     budget: store,
   });
   const app = createApplication({
@@ -813,6 +831,7 @@ async function main(): Promise<number> {
     reconstructor,
     vertical: igem,
     verticals: [igem, research, startup, grant],
+    principal: PRINCIPAL,
   });
 
   try {
@@ -875,6 +894,18 @@ async function main(): Promise<number> {
           }
         }
         if (!content) throw new CliError("latent capture <text>");
+        const admission = assertAdmission(content, {
+          team_bsl: 2,
+          principal: PRINCIPAL,
+        });
+        if (admission.overridden) {
+          store.appendEvent("biosafety.override", "capture", PRINCIPAL.ownerId, {
+            principal_id: admission.principal_id,
+            principal_kind: admission.principal_kind,
+            reason: "LATENT_BIOSAFETY=off",
+            policy_version: admission.policy_version,
+          });
+        }
         const fragment = app.capture(content, {
           source,
           ...(kind === undefined ? {} : { kind: kind as FragmentKind }),
@@ -909,7 +940,7 @@ async function main(): Promise<number> {
               );
             }
           }
-          const fragment = store.getFragment(fragmentId);
+          const fragment = store.getFragment(fragmentId, PRINCIPAL.ownerId);
           if (!fragment) throw new CliError(`fragment not found: ${fragmentId}`, "NOT_FOUND");
           // The preview shows the exact bytes a send would carry, so it must pass
           // the same admission decision the send does, through the same core
@@ -1097,14 +1128,20 @@ async function main(): Promise<number> {
         const gateId = all ? null : positionals[1];
         const rawStatus = positionals[all ? 1 : 2] ?? "";
         const reason = typeof flags.reason === "string" ? flags.reason : null;
+        // `#166`: a waiver carries the id of the human approval that authorised
+        // it. The CLI does not invent one; the same engine refusal the API
+        // answers is what stops a waiver without it.
+        const approvalId =
+          typeof flags["approval-id"] === "string" ? flags["approval-id"] : null;
+        const options = { reason, approval_id: approvalId };
 
         if (!all && !gateId) {
           throw new CliError("latent decide <idea-id> <gate-id> <status>");
         }
 
         const updated = all
-          ? app.decideGates(ideaId, rawStatus, { reason })
-          : [app.decideGate(ideaId, gateId as string, rawStatus, { reason })];
+          ? app.decideGates(ideaId, rawStatus, options)
+          : [app.decideGate(ideaId, gateId as string, rawStatus, options)];
         emit({
           id: ideaId,
           gates: updated.map((g) => ({
@@ -1332,7 +1369,7 @@ async function main(): Promise<number> {
             );
           }
           const days = rawDays === undefined ? 7 : Number(rawDays);
-          const metrics = reconstructionMetrics(openStore().listEvents(), {
+          const metrics = reconstructionMetrics(openStore().listEvents(PRINCIPAL.ownerId), {
             windowDays: days,
             now: new Date(),
           });
@@ -1361,10 +1398,10 @@ async function main(): Promise<number> {
             { variables: Record<string, { confidence: number; updated_at?: string | null }>; updated_at?: string | null }
           >();
           const outcomes: Array<{ idea_id: string; realised_success?: boolean; decided_at?: string | null }> = [];
-          for (const idea of store.listIdeas()) {
-            const state = store.getConstraintState(idea.id);
+          for (const idea of store.listIdeas(PRINCIPAL.ownerId)) {
+            const state = store.getConstraintState(idea.id, PRINCIPAL.ownerId);
             if (state) states.set(idea.id, state);
-            for (const outcome of store.readOutcomes(idea.id)) {
+            for (const outcome of store.readOutcomes(idea.id, PRINCIPAL.ownerId)) {
               outcomes.push({
                 idea_id: outcome.idea_id,
                 realised_success: outcome.realised_success,
@@ -1737,13 +1774,13 @@ async function main(): Promise<number> {
 
       case "spec": {
         const idea = requireIdea(store, positionals[0]);
-        const claims = store.listClaims(idea.id);
-        const gates = store.listGates(idea.id);
+        const claims = store.listClaims(idea.id, PRINCIPAL.ownerId);
+        const gates = store.listGates(idea.id, PRINCIPAL.ownerId);
         const spec = compileSpec({ idea, claims, gates });
         // `#191` AC1: a compile is appended to `spec_versions`, so the document a
         // person was shown can be recovered after a recompile. The store refuses a
         // spec that does not validate against `spec.schema.json`.
-        store.appendSpecVersion(spec);
+        store.appendSpecVersion(spec, PRINCIPAL.ownerId);
         const format = typeof flags.format === "string" ? flags.format : undefined;
         if (format !== undefined && !["md", "json"].includes(format)) {
           throw new CliError(`--format must be one of md, json, got "${format}"`);
@@ -1767,7 +1804,7 @@ async function main(): Promise<number> {
           );
         }
         const idea = requireIdea(store, ideaId);
-        const claims = store.listClaims(idea.id);
+        const claims = store.listClaims(idea.id, PRINCIPAL.ownerId);
         const format = typeof flags.format === "string" ? flags.format : undefined;
         if (format !== undefined && !["jsonl", "md"].includes(format)) {
           throw new CliError(
@@ -1789,13 +1826,13 @@ async function main(): Promise<number> {
         const id = positionals[0];
         if (!id) throw new CliError("latent show <id>");
         if (id.startsWith("frg_")) {
-          const fragment = store.getFragment(id);
+          const fragment = store.getFragment(id, PRINCIPAL.ownerId);
           if (!fragment) throw new CliError(`fragment not found: ${id}`, "NOT_FOUND");
           emit(fragment);
           return 0;
         }
         if (id.startsWith("brf_")) {
-          const brief = store.getBrief(id);
+          const brief = store.getBrief(id, PRINCIPAL.ownerId);
           if (!brief) throw new CliError(`brief not found: ${id}`, "NOT_FOUND");
           emit(brief);
           return 0;
@@ -1803,27 +1840,25 @@ async function main(): Promise<number> {
         const idea = requireIdea(store, id);
         emit({
           idea,
-          claims: store.listClaims(idea.id),
-          gates: store.listGates(idea.id),
-          brief: store.getBriefByIdea(idea.id),
+          claims: store.listClaims(idea.id, PRINCIPAL.ownerId),
+          gates: store.listGates(idea.id, PRINCIPAL.ownerId),
+          brief: store.getBriefByIdea(idea.id, PRINCIPAL.ownerId),
         });
         return 0;
       }
 
       case "memory": {
         const sub = positionals[0];
-        // `--owner` is opt-in: without it memory search keeps the library's
-        // unscoped local mode, so a fresh fragment with no edge is still found.
+        // `--owner` still lets an operator read another owner's memory in a
+        // shared install; without it the scope is this process's principal,
+        // never an unowned row (#165).
         const ownerFlag =
           typeof flags.owner === "string" ? flags.owner : undefined;
-        const ownerId = ownerFlag ?? "local";
+        const ownerId = ownerFlag ?? PRINCIPAL.ownerId;
         if (sub === "search") {
           const query = positionals.slice(1).join(" ").trim();
           if (!query) throw new CliError("latent memory search <query>");
-          const hits = store.searchMemory(
-            query,
-            ownerFlag === undefined ? {} : { ownerId: ownerFlag },
-          );
+          const hits = store.searchMemory(query, ownerId);
           emit({ owner_id: ownerId, hits });
           return 0;
         }
@@ -1843,7 +1878,8 @@ async function main(): Promise<number> {
             store.connectionExplanation(
               { type: nodeTypeFromId(fromId), id: fromId },
               { type: nodeTypeFromId(toId), id: toId },
-              { ownerId, maxDepth: depth },
+              ownerId,
+              depth,
             ),
           );
           return 0;
@@ -1859,9 +1895,8 @@ async function main(): Promise<number> {
           }
           // Read the media hash before the row is soft-deleted, so the blob can
           // be removed with the fragment (#190 E2).
-          const before = store.getFragment(fragmentId);
-          const result = store.deleteFragment(fragmentId, {
-            ownerId,
+          const before = store.getFragment(fragmentId, PRINCIPAL.ownerId);
+          const result = store.deleteFragment(fragmentId, ownerId, {
             policy: flags.mark === true ? "mark" : "block",
           });
           if (!result.deleted) {
@@ -1920,7 +1955,7 @@ async function main(): Promise<number> {
             );
           }
           emit(
-            store.purgeAuditEvents({
+            store.purgeAuditEvents(PRINCIPAL.ownerId, {
               windowDays,
               dryRun,
               includeEvidence: flags["include-evidence"] === true,
@@ -2056,7 +2091,7 @@ async function main(): Promise<number> {
         // #172: the same corpus and the same call site as the server route —
         // the store's fragments and claims, indexed in process for this one
         // command. Nothing is persisted; that is #171's card.
-        const { index, truncated } = await buildStoreIndex(store);
+        const { index, truncated } = await buildStoreIndex(store, PRINCIPAL.ownerId);
         const evidence = index
           ? await index.searchEvidence({
               text: query,
@@ -2116,7 +2151,7 @@ async function main(): Promise<number> {
           );
         }
         const generatedAt = now.toISOString();
-        const candidates = store.listIdeas().map((idea) => ({
+        const candidates = store.listIdeas(PRINCIPAL.ownerId).map((idea) => ({
           id: idea.id,
           title: idea.title,
           status: idea.status,
@@ -2124,7 +2159,7 @@ async function main(): Promise<number> {
           open_questions: idea.open_questions?.length ?? 0,
           // `Idea.claims` holds ids, not claim objects; the blocking count has
           // to come from the store, or an `unsupported` claim reads as zero.
-          unresolved_claims: store.listClaims(idea.id).filter(blocksBrief).length,
+          unresolved_claims: store.listClaims(idea.id, PRINCIPAL.ownerId).filter(blocksBrief).length,
         }));
         // `off` is the user's own switch, not a failure: the list is empty and
         // `generated_at` stays, so a caller can still tell when it ran.
@@ -2225,12 +2260,25 @@ function failureOf(error: unknown): Failure {
   if (error instanceof ConstraintAnswerError) {
     return { code: "INVALID_ANSWER", message: error.message };
   }
+  if (error instanceof AdmissionError) {
+    return {
+      code: "HUMAN_REQUIRED",
+      message: error.message,
+      details: { policy_version: error.policy_version },
+      plain: "agent and service principals cannot disable the biosafety screen",
+    };
+  }
   if (error instanceof BiosafetyError) {
     // The category is the machine answer; the message never echoes the term.
     return {
       code: "BIOSAFETY_BLOCKED",
       message: error.message,
-      details: { category: error.verdict.category, bsl: error.verdict.bsl },
+      details: {
+        category: error.verdict.category,
+        bsl: error.verdict.bsl,
+        reason: error.verdict.reason,
+        policy_version: error.verdict.policy_version,
+      },
       plain: error.verdict.category,
     };
   }
@@ -2256,6 +2304,13 @@ function failureOf(error: unknown): Failure {
     return { code: "GATE_BLOCKED", message: `${error.code}: ${error.message}` };
   }
   if (error instanceof GateError) {
+    // `#166`: the CLI names the same code the API answers — a non-human hard-gate
+    // decision is `HUMAN_REQUIRED`, a waiver missing half its evidence is
+    // `APPROVAL_REQUIRED` — so a script can key on one string across both
+    // surfaces instead of parsing `GATE_BLOCKED: CODE:` out of prose.
+    if (error.code === "HUMAN_REQUIRED" || error.code === "APPROVAL_REQUIRED") {
+      return { code: error.code, message: error.message };
+    }
     return { code: "GATE_BLOCKED", message: `${error.code}: ${error.message}` };
   }
   if (error instanceof ApplicationNotFoundError) {

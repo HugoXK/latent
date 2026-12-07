@@ -404,7 +404,7 @@ test("a server cannot be built anonymously; the opt-out is one audited event", a
   const offStore = new Store(":memory:");
   const offApp = buildServer({ store: offStore, auth: "off", host: "127.0.0.1", port: 4311 });
   try {
-    const events = offStore.listEvents("auth");
+    const events = offStore.listEvents("local", "auth");
     assert.equal(events.length, 1);
     assert.equal(events[0]?.type, "auth.disabled");
     assert.deepEqual(events[0]?.data, { mode: "local-optout", host: "127.0.0.1", port: 4311 });
@@ -417,7 +417,7 @@ test("a server cannot be built anonymously; the opt-out is one audited event", a
   const tokenStore = new Store(":memory:");
   const tokenApp = buildServer({ store: tokenStore, auth: { token: token() } });
   try {
-    assert.equal(tokenStore.listEvents("auth").length, 0, "token mode is not an opt-out");
+    assert.equal(tokenStore.listEvents("local", "auth").length, 0, "token mode is not an opt-out");
   } finally {
     await tokenApp.close();
     tokenStore.close();

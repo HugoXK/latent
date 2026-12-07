@@ -1,3 +1,4 @@
+import { StoreCryptoError, generateDek, isSealed, loadKek, seal, unseal } from "./crypto.js";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, rmSync } from "node:fs";
@@ -13,6 +14,9 @@ import {
   newId,
   normaliseScopes,
 } from "@latent/core";
+
+export { KEK_BYTES, SEALED_PREFIX, StoreCryptoError, generateDek, isSealed, loadKek, seal, unseal } from "./crypto.js";
+export type { StoreCryptoCode } from "./crypto.js";
 import type {
   Brief,
   Claim,
@@ -176,7 +180,8 @@ function parse<T>(row: Row | undefined): T | null {
 }
 
 export interface ListEdgeOptions {
-  ownerId?: string;
+  /** Required: an edge belongs to one tenant, and a list without one is a bug. */
+  ownerId: string;
   node?: MemoryNodeRef;
   relation?: MemoryRelation;
   includeDeleted?: boolean;
@@ -234,8 +239,10 @@ export class SchemaVersionError extends Error {
 
 export class Store {
   readonly #db: DatabaseSync;
+  /** Non-null once this store has a key: every write seals, every read unseals. */
+  #cipher: { dek: Buffer; keyVersion: number } | null = null;
 
-  constructor(path = ":memory:") {
+  constructor(path = ":memory:", options: { kek?: Buffer | null } = {}) {
     this.#db = new DatabaseSync(path);
     let backup: string | null = null;
     if (path !== ":memory:") {
@@ -249,6 +256,136 @@ export class Store {
     this.#db.exec("PRAGMA foreign_keys = ON;");
     this.#db.exec("PRAGMA busy_timeout = 5000;");
     this.#migrate(path, backup);
+    this.#openEnvelope(options.kek === undefined ? loadKek(process.env) : options.kek);
+  }
+
+  /**
+   * `#168` AC1: a database with a keyring row (or any sealed row) will not open
+   * plaintext. A key on a plaintext database bootstraps the envelope; the old
+   * rows stay readable until they are rewritten, which is the migration path.
+   */
+  /**
+   * `#168`: a file whose keyring row was deleted still holds sealed rows. Opening
+   * it plaintext would hand `#decode` ciphertext and let the next write land
+   * unsealed, so the envelope refuses rather than downgrade.
+   */
+  #hasSealedRows(): boolean {
+    const probes: ReadonlyArray<readonly [string, string]> = [
+      ["fragments", "data"],
+      ["ideas", "data"],
+      ["idea_versions", "data"],
+      ["claims", "data"],
+      ["events", "data"],
+      ["outbox", "payload"],
+    ];
+    for (const [table, column] of probes) {
+      const exists = this.#db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table) as { ok?: number } | undefined;
+      if (exists === undefined) continue;
+      const sealed = this.#db
+        .prepare(`SELECT 1 AS ok FROM ${table} WHERE ${column} LIKE 'v1:%' LIMIT 1`)
+        .get() as { ok?: number } | undefined;
+      if (sealed !== undefined) return true;
+    }
+    return false;
+  }
+
+  #openEnvelope(kek: Buffer | null): void {
+    if (kek !== null && kek.length !== 32) {
+      throw new StoreCryptoError(
+        "ENC_KEY_INVALID",
+        `this store key is ${String(kek.length)} bytes; AES-256 needs 32`,
+      );
+    }
+    const ring = this.#db
+      .prepare("SELECT key_version, wrapped_dek FROM keyring WHERE id = 1")
+      .get() as { key_version: number; wrapped_dek: string } | undefined;
+    if (ring !== undefined) {
+      if (kek === null) {
+        throw new StoreCryptoError(
+          "ENC_KEY_MISSING",
+          "this database is encrypted; set LATENT_STORE_KEK or LATENT_STORE_KEK_FILE to open it",
+        );
+      }
+      let dek: Buffer;
+      try {
+        dek = Buffer.from(unseal(kek, ring.wrapped_dek), "base64");
+      } catch {
+        throw new StoreCryptoError(
+          "DECRYPT_FAILED",
+          "the store key does not unwrap this database's data key",
+        );
+      }
+      this.#cipher = { dek, keyVersion: Number(ring.key_version) };
+      return;
+    }
+    if (this.#hasSealedRows()) {
+      throw new StoreCryptoError(
+        "DECRYPT_FAILED",
+        "this database has sealed rows but no keyring row; its data key is gone",
+      );
+    }
+    if (kek === null) return;
+    const dek = generateDek();
+    this.#db
+      .prepare(
+        "INSERT INTO keyring (id, key_version, wrapped_dek, created_at) VALUES (1, 1, ?, ?)",
+      )
+      .run(seal(kek, dek.toString("base64")), new Date().toISOString());
+    this.#cipher = { dek, keyVersion: 1 };
+  }
+
+  /** The key version rows written from now on belong to; `null` when plaintext. */
+  keyVersion(): number | null {
+    return this.#cipher?.keyVersion ?? null;
+  }
+
+  /**
+   * `#168` AC4: re-wrap the same DEK under a new KEK and bump `key_version`.
+   * Data rows are untouched — that is the whole point of an envelope.
+   */
+  rotateKey(nextKek: Buffer): number {
+    if (nextKek.length !== 32) {
+      throw new StoreCryptoError(
+        "ENC_KEY_INVALID",
+        `the next store key is ${String(nextKek.length)} bytes; AES-256 needs 32`,
+      );
+    }
+    if (this.#cipher === null) {
+      throw new StoreCryptoError(
+        "ENC_KEY_MISSING",
+        "rotateKey needs an open key; set LATENT_STORE_KEK first",
+      );
+    }
+    const version = this.#cipher.keyVersion + 1;
+    this.#db
+      .prepare("UPDATE keyring SET key_version = ?, wrapped_dek = ? WHERE id = 1")
+      .run(version, seal(nextKek, this.#cipher.dek.toString("base64")));
+    this.#cipher = { dek: this.#cipher.dek, keyVersion: version };
+    return version;
+  }
+
+  #encode(value: unknown): string {
+    const json = JSON.stringify(value);
+    return this.#cipher === null ? json : seal(this.#cipher.dek, json);
+  }
+
+  #decode<T>(raw: string): T {
+    if (isSealed(raw)) {
+      if (this.#cipher === null) {
+        throw new StoreCryptoError(
+          "DECRYPT_FAILED",
+          "this row is sealed but the store opened without a key",
+        );
+      }
+      return JSON.parse(unseal(this.#cipher.dek, raw)) as T;
+    }
+    return JSON.parse(raw) as T;
+  }
+
+  #parseRow<T>(row: Row | undefined): T | null {
+    return row === undefined ? null : this.#decode<T>(row.data);
   }
 
   /**
@@ -311,6 +448,7 @@ export class Store {
   #migrate(path: string, backup: string | null): void {
     const current = this.#version();
     let backfill = false;
+    let ownerScoping = false;
     try {
       for (let index = current; index < MIGRATIONS.length; index += 1) {
         const sql = MIGRATIONS[index];
@@ -325,10 +463,14 @@ export class Store {
           throw error;
         }
         if (index === IDEA_VERSIONS_MIGRATION) backfill = true;
+        if (index === OWNER_MIGRATION) ownerScoping = true;
       }
       // The backfill is part of the migration, not an afterthought: it is the step
       // that reads the new column, so a failure there leaves the same half-state.
       if (backfill) this.#backfillIdeaVersions();
+      // Same contract as the backfill: applying the columns is part of the
+      // migration, so a failure there restores the pre-open bytes.
+      if (ownerScoping) this.#applyOwnerScoping();
     } catch (error) {
       // `ROLLBACK` undoes the SQL, not the bytes: SQLite keeps the file it grew into
       // and its `-wal`. Restore the verified copy so "byte-identical" is literal.
@@ -343,6 +485,20 @@ export class Store {
    * the memory migration only has `fragments`, and a raw `SELECT ... FROM ideas`
    * would abort the migration for a table that does not exist yet (#160).
    */
+  /**
+   * `#165`: a child row (claim, gate, brief, constraint) may only be written for
+   * an idea the writer owns. A missing head row is allowed — several callers
+   * write children inside the transaction that creates the idea.
+   */
+  #assertIdeaOwner(ideaId: string, ownerId: string): void {
+    const row = this.#db
+      .prepare("SELECT owner_id FROM ideas WHERE id = ?")
+      .get(ideaId) as { owner_id: string } | undefined;
+    if (row !== undefined && row.owner_id !== ownerId) {
+      throw ownerMismatch("idea", ideaId, ownerId);
+    }
+  }
+
   #backfillIdeaVersions(): void {
     const table = this.#db
       .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'ideas'")
@@ -352,6 +508,43 @@ export class Store {
       `INSERT OR IGNORE INTO idea_versions (idea_id, version, data)
        SELECT id, version, data FROM ideas;`,
     );
+  }
+
+  /**
+   * Add the tenant column to every table that exists and lacks it. Idempotent on
+   * purpose: a database rewound to the previous `user_version` (a test fixture, a
+   * restored backup from the same day) runs this migration again, and a second
+   * `ADD COLUMN` would abort with `duplicate column name`.
+   */
+  #applyOwnerScoping(): void {
+    const tables = [
+      "fragments",
+      "ideas",
+      "claims",
+      "gates",
+      "briefs",
+      "constraint_states",
+      "events",
+      "snapshots",
+      // `outcomes` carries free-text `notes` and `listOutcomes()` used to answer
+      // every owner's rows (#165): it is tenant content too, not a counter.
+      "outcomes",
+    ] as const;
+    for (const table of tables) {
+      const exists = this.#db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table) as { ok?: number } | undefined;
+      if (exists === undefined) continue;
+      const columns = this.#db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+        name: string;
+      }>;
+      if (!columns.some((column) => column.name === "owner_id")) {
+        this.#db.exec(
+          `ALTER TABLE ${table} ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local';`,
+        );
+      }
+      this.#db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_owner ON ${table}(owner_id);`);
+    }
   }
 
   schemaVersion(): number {
@@ -367,21 +560,27 @@ export class Store {
 
   // --- fragments -----------------------------------------------------------
 
-  putFragment(fragment: Fragment): void {
+  putFragment(fragment: Fragment, ownerId: string): void {
     assertValid("fragment", fragment);
-    this.#db
+    const owner = requireOwner(ownerId);
+    const write = this.#db
       .prepare(
-        `INSERT INTO fragments (id, captured_at, data) VALUES (?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+        `INSERT INTO fragments (id, captured_at, data, owner_id) VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data
+         WHERE fragments.owner_id = excluded.owner_id`,
       )
-      .run(fragment.id, fragment.captured_at, JSON.stringify(fragment));
+      .run(fragment.id, fragment.captured_at, this.#encode(fragment), owner);
+    if (Number(write.changes) === 0) throw ownerMismatch("fragment", fragment.id, owner);
   }
 
-  getFragment(id: string): Fragment | null {
+  getFragment(id: string, ownerId: string): Fragment | null {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT data FROM fragments WHERE id = ? AND deleted_at IS NULL")
-      .get(id) as Row | undefined;
-    return parse<Fragment>(row);
+      .prepare(
+        "SELECT data FROM fragments WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+      )
+      .get(id, owner) as Row | undefined;
+    return this.#parseRow<Fragment>(row);
   }
 
   /**
@@ -389,35 +588,37 @@ export class Store {
    * index can serve, and a caller that deletes the first row between pages must
    * not shift the second page up by one (#170).
    */
-  listFragments(limit = 200, cursor?: PageCursor): Fragment[] {
+  listFragments(ownerId: string, limit = 200, cursor?: PageCursor): Fragment[] {
+    const owner = requireOwner(ownerId);
     const rows = cursor
       ? (this.#db
           .prepare(
-            `SELECT data FROM fragments WHERE deleted_at IS NULL
+            `SELECT data FROM fragments WHERE owner_id = ? AND deleted_at IS NULL
                AND (captured_at < ? OR (captured_at = ? AND id < ?))
              ORDER BY captured_at DESC, id DESC LIMIT ?`,
           )
-          .all(cursor.created_at, cursor.created_at, cursor.id, limit) as Row[])
+          .all(owner, cursor.created_at, cursor.created_at, cursor.id, limit) as Row[])
       : (this.#db
           .prepare(
-            `SELECT data FROM fragments WHERE deleted_at IS NULL
+            `SELECT data FROM fragments WHERE owner_id = ? AND deleted_at IS NULL
              ORDER BY captured_at DESC, id DESC LIMIT ?`,
           )
-          .all(limit) as Row[]);
-    return rows.map((r) => JSON.parse(r.data) as Fragment);
+          .all(owner, limit) as Row[]);
+    return rows.map((r) => this.#decode<Fragment>(r.data));
   }
 
   // --- ideas ---------------------------------------------------------------
 
-  putIdea(idea: Idea): void {
+  putIdea(idea: Idea, ownerId: string): void {
     assertValid("idea", idea);
+    const owner = requireOwner(ownerId);
     const written = JSON.stringify(idea);
     // One transaction: a head row without its version row is exactly the
     // history loss this migration exists to stop. Joined, not nested, when the
     // caller already opened one (`application.develop` wraps several writes).
     this.#atomic(() => {
-      const existing = this.getIdeaVersion(idea.id, idea.version);
-      const head = this.getIdea(idea.id);
+      const existing = this.getIdeaVersion(idea.id, idea.version, owner);
+      const head = this.getIdea(idea.id, owner);
       if (existing !== null) {
         if (head !== null && head.version === idea.version) {
           // The head is not history yet: the brief compiler attaches `brief_ref`
@@ -428,7 +629,7 @@ export class Store {
             .prepare(
               `UPDATE idea_versions SET data = ? WHERE idea_id = ? AND version = ?`,
             )
-            .run(written, idea.id, idea.version);
+            .run(this.#encode(idea), idea.id, idea.version);
         } else if (JSON.stringify(existing) !== written) {
           // Anything behind the head is history: a later state may not overwrite
           // it, and a lower version may not come back as the head.
@@ -456,50 +657,60 @@ export class Store {
           .prepare(
             `INSERT INTO idea_versions (idea_id, version, data) VALUES (?, ?, ?)`,
           )
-          .run(idea.id, idea.version, written);
+          .run(idea.id, idea.version, this.#encode(idea));
       }
-      this.#db
+      const write = this.#db
         .prepare(
-          `INSERT INTO ideas (id, status, version, data) VALUES (?, ?, ?, ?)
+          `INSERT INTO ideas (id, status, version, data, owner_id) VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              status = excluded.status,
              version = excluded.version,
-             data = excluded.data`,
+             data = excluded.data
+           WHERE ideas.owner_id = excluded.owner_id`,
         )
-        .run(idea.id, idea.status, idea.version, written);
+        .run(idea.id, idea.status, idea.version, this.#encode(idea), owner);
+      if (Number(write.changes) === 0) throw ownerMismatch("idea", idea.id, owner);
     });
   }
 
-  getIdeaVersion(id: string, version: number): Idea | null {
+  getIdeaVersion(id: string, version: number, ownerId: string): Idea | null {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT data FROM idea_versions WHERE idea_id = ? AND version = ?")
-      .get(id, version) as Row | undefined;
-    return parse<Idea>(row);
+      .prepare(
+        `SELECT v.data FROM idea_versions v JOIN ideas i ON i.id = v.idea_id
+          WHERE v.idea_id = ? AND v.version = ? AND i.owner_id = ?`,
+      )
+      .get(id, version, owner) as Row | undefined;
+    return this.#parseRow<Idea>(row);
   }
 
-  listIdeaVersions(id: string): Idea[] {
+  listIdeaVersions(id: string, ownerId: string): Idea[] {
+    const owner = requireOwner(ownerId);
     const rows = this.#db
       .prepare(
-        "SELECT data FROM idea_versions WHERE idea_id = ? ORDER BY version ASC",
+        `SELECT v.data FROM idea_versions v JOIN ideas i ON i.id = v.idea_id
+          WHERE v.idea_id = ? AND i.owner_id = ? ORDER BY v.version ASC`,
       )
-      .all(id) as Row[];
-    return rows.map((r) => JSON.parse(r.data) as Idea);
+      .all(id, owner) as Row[];
+    return rows.map((r) => this.#decode<Idea>(r.data));
   }
 
   // --- outcomes (append-only) ---------------------------------------------
 
-  putOutcome(outcome: Outcome): void {
+  putOutcome(outcome: Outcome, ownerId: string): void {
     assertValid("outcome", outcome);
+    const owner = requireOwner(ownerId);
     try {
       this.#db
         .prepare(
-          `INSERT INTO outcomes (id, idea_id, decided_at, data) VALUES (?, ?, ?, ?)`,
+          `INSERT INTO outcomes (id, idea_id, decided_at, data, owner_id) VALUES (?, ?, ?, ?, ?)`,
         )
         .run(
           outcome.id,
           outcome.idea_id,
           outcome.decided_at,
           JSON.stringify(outcome),
+          owner,
         );
     } catch (error) {
       // The primary key is the guard: SQLite raises UNIQUE for the second
@@ -514,10 +725,11 @@ export class Store {
     }
   }
 
-  getOutcome(id: string): Outcome | null {
+  getOutcome(id: string, ownerId: string): Outcome | null {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT data FROM outcomes WHERE id = ?")
-      .get(id) as Row | undefined;
+      .prepare("SELECT data FROM outcomes WHERE id = ? AND owner_id = ?")
+      .get(id, owner) as Row | undefined;
     return parse<Outcome>(row);
   }
 
@@ -567,7 +779,13 @@ export class Store {
         // `#202` AC1: a reader of `events` has to be able to see the job the
         // queue accepted, not just the one a callback finished. Written in the
         // insert's transaction so a rolled-back submit does not announce itself.
-        this.appendEvent("job.queued", `job:${id}`, { job_id: id, kind: input.kind }, at);
+        this.appendEvent(
+          "job.queued",
+          `job:${id}`,
+          JOB_EVENT_OWNER,
+          { job_id: id, kind: input.kind },
+          at,
+        );
         const created = this.getJob(id);
         if (created) return created;
         throw new JobError(`job vanished after insert: ${id}`, "JOB_NOT_FOUND");
@@ -860,6 +1078,7 @@ export class Store {
     this.appendEvent(
       "job.started",
       `job:${row.id}`,
+      JOB_EVENT_OWNER,
       { job_id: row.id, attempt: row.attempts },
       at.toISOString(),
     );
@@ -897,6 +1116,7 @@ export class Store {
       this.appendEvent(
         "job.completed",
         `job:${id}`,
+        JOB_EVENT_OWNER,
         { job_id: id, nonce, ...meta },
         at.toISOString(),
       );
@@ -1038,6 +1258,7 @@ export class Store {
         this.appendEvent(
           "job.budget_exhausted",
           `job:${id}`,
+          JOB_EVENT_OWNER,
           { job_id: id, unit: budget.unit, limit: budget.limit, used, requested: delta },
           when,
         );
@@ -1119,6 +1340,7 @@ export class Store {
         this.appendEvent(
           "job.dead_letter",
           `job:${job.id}`,
+          JOB_EVENT_OWNER,
           { job_id: job.id, kind: job.kind, reason, attempts: job.attempts },
           at.toISOString(),
         );
@@ -1141,6 +1363,7 @@ export class Store {
       this.appendEvent(
         "job.retry_scheduled",
         `job:${job.id}`,
+        JOB_EVENT_OWNER,
         { job_id: job.id, reason, attempt: job.attempts, delay_ms: delay, not_before: notBefore },
         at.toISOString(),
       );
@@ -1203,6 +1426,7 @@ export class Store {
       this.appendEvent(
         "job.dead_letter_replayed",
         `job:${letter.job_id}`,
+        JOB_EVENT_OWNER,
         { dead_letter_id: id, job_id: letter.job_id, replayed_job_id: job.id, by: principal.id },
         at.toISOString(),
       );
@@ -1210,13 +1434,14 @@ export class Store {
     });
   }
 
-  readOutcomes(ideaId: string): Outcome[] {
+  readOutcomes(ideaId: string, ownerId: string): Outcome[] {
+    const owner = requireOwner(ownerId);
     const rows = this.#db
       .prepare(
-        `SELECT data FROM outcomes WHERE idea_id = ?
+        `SELECT data FROM outcomes WHERE idea_id = ? AND owner_id = ?
          ORDER BY decided_at ASC, id ASC`,
       )
-      .all(ideaId) as Row[];
+      .all(ideaId, owner) as Row[];
     return rows.map((r) => JSON.parse(r.data) as Outcome);
   }
 
@@ -1225,20 +1450,23 @@ export class Store {
    * recomputed deterministically. Read-only: the append-only writer above is
    * the only mutation path.
    */
-  listOutcomes(): Outcome[] {
+  listOutcomes(ownerId: string): Outcome[] {
+    const owner = requireOwner(ownerId);
     const rows = this.#db
       .prepare(
-        `SELECT data FROM outcomes ORDER BY idea_id ASC, decided_at ASC, id ASC`,
+        `SELECT data FROM outcomes WHERE owner_id = ?
+         ORDER BY idea_id ASC, decided_at ASC, id ASC`,
       )
-      .all() as Row[];
+      .all(owner) as Row[];
     return rows.map((r) => JSON.parse(r.data) as Outcome);
   }
 
-  getIdea(id: string): Idea | null {
+  getIdea(id: string, ownerId: string): Idea | null {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT data FROM ideas WHERE id = ?")
-      .get(id) as Row | undefined;
-    return parse<Idea>(row);
+      .prepare("SELECT data FROM ideas WHERE id = ? AND owner_id = ?")
+      .get(id, owner) as Row | undefined;
+    return this.#parseRow<Idea>(row);
   }
 
   /**
@@ -1260,27 +1488,44 @@ export class Store {
     return counts;
   }
 
-  listIdeas(status?: IdeaStatus, cursor?: PageCursor, limit = 200): Idea[] {
-    const created =
-      "COALESCE(json_extract(data, '$.updated_at'), json_extract(data, '$.created_at'), '')";
-    const clauses: string[] = [];
-    const params: (string | number)[] = [];
+  listIdeas(
+    ownerId: string,
+    status?: IdeaStatus,
+    cursor?: PageCursor,
+    limit = 200,
+  ): Idea[] {
+    const clauses: string[] = ["owner_id = ?"];
+    const params: (string | number)[] = [requireOwner(ownerId)];
     if (status !== undefined) {
       clauses.push("status = ?");
       params.push(status);
     }
-    if (cursor !== undefined) {
-      clauses.push(`(${created} < ? OR (${created} = ? AND id < ?))`);
-      params.push(cursor.created_at, cursor.created_at, cursor.id);
-    }
-    const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
-    params.push(limit);
     const rows = this.#db
-      .prepare(
-        `SELECT data FROM ideas${where} ORDER BY ${created} DESC, id DESC LIMIT ?`,
-      )
+      .prepare(`SELECT data FROM ideas WHERE ${clauses.join(" AND ")}`)
       .all(...params) as Row[];
-    return rows.map((r) => JSON.parse(r.data) as Idea);
+    // The page order used to be a SQL `json_extract` over `data`; that column is
+    // sealed now, so the order and the keyset cursor are applied after decode.
+    // The same (created_at DESC, id DESC) rule, just not readable by SQLite.
+    const created = (idea: Idea): string =>
+      typeof idea.updated_at === "string"
+        ? idea.updated_at
+        : typeof idea.created_at === "string"
+          ? idea.created_at
+          : "";
+    const ordered = rows
+      .map((r) => this.#decode<Idea>(r.data))
+      .sort((a, b) => {
+        const left = created(a);
+        const right = created(b);
+        return left === right ? (a.id < b.id ? 1 : -1) : left < right ? 1 : -1;
+      })
+      .filter(
+        (idea) =>
+          cursor === undefined ||
+          created(idea) < cursor.created_at ||
+          (created(idea) === cursor.created_at && idea.id < cursor.id),
+      );
+    return ordered.slice(0, limit);
   }
 
   // --- idempotency ---------------------------------------------------------
@@ -1335,67 +1580,83 @@ export class Store {
 
   // --- claims --------------------------------------------------------------
 
-  putClaims(ideaId: string, claims: Claim[]): void {
+  putClaims(ideaId: string, claims: Claim[], ownerId: string): void {
+    const owner = requireOwner(ownerId);
+    this.#assertIdeaOwner(ideaId, owner);
     for (const claim of claims) assertValid("claim", claim);
     const stmt = this.#db.prepare(
-      `INSERT INTO claims (id, idea_id, status, data) VALUES (?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data`,
+      `INSERT INTO claims (id, idea_id, status, data, owner_id) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data
+       WHERE claims.owner_id = excluded.owner_id`,
     );
     for (const claim of claims) {
-      stmt.run(claim.id, ideaId, claim.status, JSON.stringify(claim));
+      const write = stmt.run(claim.id, ideaId, claim.status, this.#encode(claim), owner);
+      if (Number(write.changes) === 0) throw ownerMismatch("claim", claim.id, owner);
     }
   }
 
-  listClaims(ideaId: string): Claim[] {
+  listClaims(ideaId: string, ownerId: string): Claim[] {
+    const owner = requireOwner(ownerId);
     const rows = this.#db
-      .prepare("SELECT data FROM claims WHERE idea_id = ? ORDER BY id")
-      .all(ideaId) as Row[];
-    return rows.map((r) => JSON.parse(r.data) as Claim);
+      .prepare("SELECT data FROM claims WHERE idea_id = ? AND owner_id = ? ORDER BY id")
+      .all(ideaId, owner) as Row[];
+    return rows.map((r) => this.#decode<Claim>(r.data));
   }
 
   // --- gates ---------------------------------------------------------------
 
-  putGates(ideaId: string, gates: Gate[]): void {
+  putGates(ideaId: string, gates: Gate[], ownerId: string): void {
+    const owner = requireOwner(ownerId);
+    this.#assertIdeaOwner(ideaId, owner);
     for (const gate of gates) assertValid("gate", gate);
     const stmt = this.#db.prepare(
-      `INSERT INTO gates (id, idea_id, status, data) VALUES (?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data`,
+      `INSERT INTO gates (id, idea_id, status, data, owner_id) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data
+       WHERE gates.owner_id = excluded.owner_id`,
     );
     for (const gate of gates) {
-      stmt.run(gate.id, ideaId, gate.status, JSON.stringify(gate));
+      const write = stmt.run(gate.id, ideaId, gate.status, JSON.stringify(gate), owner);
+      if (Number(write.changes) === 0) throw ownerMismatch("gate", gate.id, owner);
     }
   }
 
-  getGate(id: string): Gate | null {
+  getGate(id: string, ownerId: string): Gate | null {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT data FROM gates WHERE id = ?")
-      .get(id) as Row | undefined;
+      .prepare("SELECT data FROM gates WHERE id = ? AND owner_id = ?")
+      .get(id, owner) as Row | undefined;
     return parse<Gate>(row);
   }
 
-  listGates(ideaId: string): Gate[] {
+  listGates(ideaId: string, ownerId: string): Gate[] {
+    const owner = requireOwner(ownerId);
     const rows = this.#db
-      .prepare("SELECT data FROM gates WHERE idea_id = ? ORDER BY id")
-      .all(ideaId) as Row[];
+      .prepare("SELECT data FROM gates WHERE idea_id = ? AND owner_id = ? ORDER BY id")
+      .all(ideaId, owner) as Row[];
     return rows.map((r) => JSON.parse(r.data) as Gate);
   }
 
   // --- briefs --------------------------------------------------------------
 
-  putBrief(brief: Brief): void {
+  putBrief(brief: Brief, ownerId: string): void {
     assertValid("brief", brief);
-    this.#db
+    const owner = requireOwner(ownerId);
+    this.#assertIdeaOwner(brief.idea_id, owner);
+    const write = this.#db
       .prepare(
-        `INSERT INTO briefs (id, idea_id, data) VALUES (?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+        `INSERT INTO briefs (id, idea_id, data, owner_id) VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data
+         WHERE briefs.owner_id = excluded.owner_id`,
       )
-      .run(brief.id, brief.idea_id, JSON.stringify(brief));
+      .run(brief.id, brief.idea_id, JSON.stringify(brief), owner);
+    if (Number(write.changes) === 0) throw ownerMismatch("brief", brief.id, owner);
   }
 
-  getBrief(id: string): Brief | null {
+  getBrief(id: string, ownerId: string): Brief | null {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT data FROM briefs WHERE id = ?")
-      .get(id) as Row | undefined;
+      .prepare("SELECT data FROM briefs WHERE id = ? AND owner_id = ?")
+      .get(id, owner) as Row | undefined;
     return parse<Brief>(row);
   }
 
@@ -1408,8 +1669,10 @@ export class Store {
    * no way back, and the triggers refuse an `UPDATE` or `DELETE` even from SQL, so
    * "append-only" is a property of the file and not a promise about our own code.
    */
-  appendBriefVersion(brief: Brief): number {
+  appendBriefVersion(brief: Brief, ownerId: string): number {
     assertValid("brief", brief);
+    const owner = requireOwner(ownerId);
+    this.#assertIdeaOwner(brief.idea_id, owner);
     let version = 0;
     // `MAX(version)+1` and the insert are one `IMMEDIATE` transaction, and the
     // helper joins a caller's transaction instead of nesting: two concurrent
@@ -1439,22 +1702,29 @@ export class Store {
    * is the compile path's single write, joined to an already-open transaction when
    * the application has one (`compileBrief`).
    */
-  putBriefWithVersion(brief: Brief): number {
+  putBriefWithVersion(brief: Brief, ownerId: string): number {
     assertValid("brief", brief);
+    const owner = requireOwner(ownerId);
     let version = 0;
     this.#atomic(() => {
-      this.putBrief(brief);
-      version = this.appendBriefVersion(brief);
+      this.putBrief(brief, owner);
+      version = this.appendBriefVersion(brief, owner);
     });
     return version;
   }
 
-  getBriefVersions(ideaId: string): { version: number; at: string; brief: Brief }[] {
+  getBriefVersions(
+    ideaId: string,
+    ownerId: string,
+  ): { version: number; at: string; brief: Brief }[] {
+    const owner = requireOwner(ownerId);
     const rows = this.#db
       .prepare(
-        "SELECT version, body, created_at FROM brief_versions WHERE idea_id = ? ORDER BY version ASC",
+        `SELECT v.version, v.body, v.created_at FROM brief_versions v
+           JOIN ideas i ON i.id = v.idea_id
+          WHERE v.idea_id = ? AND i.owner_id = ? ORDER BY v.version ASC`,
       )
-      .all(ideaId) as { version: number; body: string; created_at: string }[];
+      .all(ideaId, owner) as { version: number; body: string; created_at: string }[];
     return rows.map((row) => ({
       version: row.version,
       at: row.created_at,
@@ -1462,10 +1732,14 @@ export class Store {
     }));
   }
 
-  getBriefVersion(ideaId: string, version: number): Brief | null {
+  getBriefVersion(ideaId: string, version: number, ownerId: string): Brief | null {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT body FROM brief_versions WHERE idea_id = ? AND version = ?")
-      .get(ideaId, version) as { body?: string } | undefined;
+      .prepare(
+        `SELECT v.body FROM brief_versions v JOIN ideas i ON i.id = v.idea_id
+          WHERE v.idea_id = ? AND v.version = ? AND i.owner_id = ?`,
+      )
+      .get(ideaId, version, owner) as { body?: string } | undefined;
     return row?.body === undefined ? null : (JSON.parse(row.body) as Brief);
   }
 
@@ -1475,22 +1749,28 @@ export class Store {
    * is no longer authoritative. A database migrated from before #191 has no
    * history yet, so fall back to its current row.
    */
-  getBriefByIdea(ideaId: string): Brief | null {
+  getBriefByIdea(ideaId: string, ownerId: string): Brief | null {
+    const owner = requireOwner(ownerId);
     const latest = this.#db
       .prepare(
-        "SELECT body FROM brief_versions WHERE idea_id = ? ORDER BY version DESC LIMIT 1",
+        `SELECT v.body FROM brief_versions v JOIN ideas i ON i.id = v.idea_id
+          WHERE v.idea_id = ? AND i.owner_id = ? ORDER BY v.version DESC LIMIT 1`,
       )
-      .get(ideaId) as { body?: string } | undefined;
+      .get(ideaId, owner) as { body?: string } | undefined;
     if (latest?.body !== undefined) return JSON.parse(latest.body) as Brief;
     const row = this.#db
-      .prepare("SELECT data FROM briefs WHERE idea_id = ? ORDER BY id DESC LIMIT 1")
-      .get(ideaId) as Row | undefined;
+      .prepare(
+        "SELECT data FROM briefs WHERE idea_id = ? AND owner_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get(ideaId, owner) as Row | undefined;
     return parse<Brief>(row);
   }
 
   /** `#191` AC1/AC4: a spec compile is appended, same shape as the brief history. */
-  appendSpecVersion(spec: Spec): number {
+  appendSpecVersion(spec: Spec, ownerId: string): number {
     assertValid("spec", spec);
+    const owner = requireOwner(ownerId);
+    this.#assertIdeaOwner(spec.idea_id, owner);
     let version = 0;
     // `MAX(version)+1` and the insert are one `IMMEDIATE` transaction: two
     // concurrent appenders must not read the same maximum and collide (#438).
@@ -1509,12 +1789,15 @@ export class Store {
     return version;
   }
 
-  getSpecVersions(ideaId: string): { version: number; at: string; spec: Spec }[] {
+  getSpecVersions(ideaId: string, ownerId: string): { version: number; at: string; spec: Spec }[] {
+    const owner = requireOwner(ownerId);
     const rows = this.#db
       .prepare(
-        "SELECT version, body, created_at FROM spec_versions WHERE idea_id = ? ORDER BY version ASC",
+        `SELECT v.version, v.body, v.created_at FROM spec_versions v
+           JOIN ideas i ON i.id = v.idea_id
+          WHERE v.idea_id = ? AND i.owner_id = ? ORDER BY v.version ASC`,
       )
-      .all(ideaId) as { version: number; body: string; created_at: string }[];
+      .all(ideaId, owner) as { version: number; body: string; created_at: string }[];
     return rows.map((row) => ({
       version: row.version,
       at: row.created_at,
@@ -1522,29 +1805,38 @@ export class Store {
     }));
   }
 
-  getSpecVersion(ideaId: string, version: number): Spec | null {
+  getSpecVersion(ideaId: string, version: number, ownerId: string): Spec | null {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT body FROM spec_versions WHERE idea_id = ? AND version = ?")
-      .get(ideaId, version) as { body?: string } | undefined;
+      .prepare(
+        `SELECT v.body FROM spec_versions v JOIN ideas i ON i.id = v.idea_id
+          WHERE v.idea_id = ? AND v.version = ? AND i.owner_id = ?`,
+      )
+      .get(ideaId, version, owner) as { body?: string } | undefined;
     return row?.body === undefined ? null : (JSON.parse(row.body) as Spec);
   }
 
   // --- constraints ---------------------------------------------------------
 
-  putConstraintState(ideaId: string, state: ConstraintState): void {
+  putConstraintState(ideaId: string, state: ConstraintState, ownerId: string): void {
     assertValid("constraint", state);
-    this.#db
+    const owner = requireOwner(ownerId);
+    this.#assertIdeaOwner(ideaId, owner);
+    const write = this.#db
       .prepare(
-        `INSERT INTO constraint_states (idea_id, data) VALUES (?, ?)
-         ON CONFLICT(idea_id) DO UPDATE SET data = excluded.data`,
+        `INSERT INTO constraint_states (idea_id, data, owner_id) VALUES (?, ?, ?)
+         ON CONFLICT(idea_id) DO UPDATE SET data = excluded.data
+         WHERE constraint_states.owner_id = excluded.owner_id`,
       )
-      .run(ideaId, JSON.stringify(state));
+      .run(ideaId, JSON.stringify(state), owner);
+    if (Number(write.changes) === 0) throw ownerMismatch("constraint", ideaId, owner);
   }
 
-  getConstraintState(ideaId: string): ConstraintState | null {
+  getConstraintState(ideaId: string, ownerId: string): ConstraintState | null {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT data FROM constraint_states WHERE idea_id = ?")
-      .get(ideaId) as Row | undefined;
+      .prepare("SELECT data FROM constraint_states WHERE idea_id = ? AND owner_id = ?")
+      .get(ideaId, owner) as Row | undefined;
     return parse<ConstraintState>(row);
   }
 
@@ -1555,7 +1847,7 @@ export class Store {
     // An id identifies one fact. Upserting a different edge over an existing id
     // would silently take over its row (#198), so a mismatch is rejected.
     let row = edge;
-    const existing = this.getEdge(edge.id);
+    const existing = this.getEdge(edge.id, edge.owner_id);
     if (existing) {
       const sameIdentity =
         existing.owner_id === edge.owner_id &&
@@ -1606,20 +1898,17 @@ export class Store {
       );
   }
 
-  getEdge(id: string): MemoryEdge | null {
+  getEdge(id: string, ownerId: string): MemoryEdge | null {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT data FROM edges WHERE id = ?")
-      .get(id) as Row | undefined;
+      .prepare("SELECT data FROM edges WHERE id = ? AND owner_id = ?")
+      .get(id, owner) as Row | undefined;
     return parse<MemoryEdge>(row);
   }
 
-  listEdges(options: ListEdgeOptions = {}): MemoryEdge[] {
-    const clauses: string[] = [];
-    const params: Array<string | number> = [];
-    if (options.ownerId !== undefined) {
-      clauses.push("owner_id = ?");
-      params.push(options.ownerId);
-    }
+  listEdges(options: ListEdgeOptions): MemoryEdge[] {
+    const clauses: string[] = ["owner_id = ?"];
+    const params: Array<string | number> = [requireOwner(options.ownerId)];
     if (options.node) {
       clauses.push(
         "((from_type = ? AND from_id = ?) OR (to_type = ? AND to_id = ?))",
@@ -1648,54 +1937,40 @@ export class Store {
   connectionExplanation(
     from: MemoryNodeRef,
     to: MemoryNodeRef,
-    options: { ownerId?: string; maxDepth?: number } = {},
+    ownerId: string,
+    maxDepth = 3,
   ): ReturnType<typeof explainConnection> {
-    const edges = this.listEdges({
-      ownerId: options.ownerId,
-      includeDeleted: false,
-    });
-    return explainConnection(edges, from, to, options.maxDepth ?? 3);
+    const edges = this.listEdges({ ownerId, includeDeleted: false });
+    return explainConnection(edges, from, to, maxDepth);
   }
 
+  /**
+   * `#165`: the rows carry their owner now, so the search scopes on the row
+   * itself. The old predicate walked `edges` because `fragments` and `ideas` had
+   * no owner column (#198) and answered nothing for a node whose edges were never
+   * written; that workaround is gone.
+   */
   searchMemory(
     query: string,
-    options: { ownerId?: string; limit?: number } = {},
+    ownerId: string,
+    options: { limit?: number } = {},
   ): MemorySearchHit[] {
     const term = query.trim().toLowerCase();
     if (term === "") return [];
+    const owner = requireOwner(ownerId);
     const limit = Math.max(1, Math.min(100, Math.trunc(options.limit ?? 20)));
-    // A node belongs to an owner when a live edge of that owner touches it:
-    // fragments and ideas carry no owner column yet (#198), so the graph is the
-    // scope. The predicate is pushed into SQL — a post-filter would still read
-    // every owner's rows, and the store's contract is that queries are scoped.
-    const ownerId = options.ownerId;
-    const fragmentSql =
-      ownerId === undefined
-        ? "SELECT data FROM fragments n WHERE n.deleted_at IS NULL ORDER BY n.id"
-        : `SELECT data FROM fragments n WHERE n.deleted_at IS NULL AND EXISTS (
-             SELECT 1 FROM edges e
-              WHERE e.owner_id = ? AND e.deleted_at IS NULL
-                AND ((e.from_type = 'fragment' AND e.from_id = n.id)
-                  OR (e.to_type = 'fragment' AND e.to_id = n.id))
-           ) ORDER BY n.id`;
-    const ideaSql =
-      ownerId === undefined
-        ? "SELECT data FROM ideas n ORDER BY n.id"
-        : `SELECT data FROM ideas n WHERE EXISTS (
-             SELECT 1 FROM edges e
-              WHERE e.owner_id = ? AND e.deleted_at IS NULL
-                AND ((e.from_type = 'idea' AND e.from_id = n.id)
-                  OR (e.to_type = 'idea' AND e.to_id = n.id))
-           ) ORDER BY n.id`;
-    const params = ownerId === undefined ? [] : [ownerId];
     const fragmentRows = this.#db
-      .prepare(fragmentSql)
-      .all(...params) as Row[];
-    const ideaRows = this.#db.prepare(ideaSql).all(...params) as Row[];
+      .prepare(
+        "SELECT data FROM fragments WHERE owner_id = ? AND deleted_at IS NULL ORDER BY id",
+      )
+      .all(owner) as Row[];
+    const ideaRows = this.#db
+      .prepare("SELECT data FROM ideas WHERE owner_id = ? ORDER BY id")
+      .all(owner) as Row[];
 
     const hits: MemorySearchHit[] = [
       ...fragmentRows
-        .map((row) => JSON.parse(row.data) as Fragment)
+        .map((row) => this.#decode<Fragment>(row.data))
         .filter((fragment) => fragment.content.toLowerCase().includes(term))
         .map((fragment) => ({
           type: "fragment" as const,
@@ -1703,7 +1978,7 @@ export class Store {
           label: fragment.content.slice(0, 80),
         })),
       ...ideaRows
-        .map((row) => JSON.parse(row.data) as Idea)
+        .map((row) => this.#decode<Idea>(row.data))
         .filter(
           (idea) =>
             idea.title.toLowerCase().includes(term) ||
@@ -1721,8 +1996,8 @@ export class Store {
     return hits.slice(0, limit);
   }
 
-  exportMemory(options: { ownerId?: string; now?: string } = {}): MemoryExport {
-    const ownerId = options.ownerId ?? "local";
+  exportMemory(options: { ownerId: string; now?: string }): MemoryExport {
+    const ownerId = requireOwner(options.ownerId);
     const edges = this.listEdges({ ownerId });
     const nodes = new Map<string, MemoryNodeRef>();
     for (const edge of edges) {
@@ -1743,20 +2018,18 @@ export class Store {
 
   deleteFragment(
     id: string,
-    options: {
-      policy?: "block" | "mark";
-      ownerId?: string;
-      now?: string;
-    } = {},
+    ownerId: string,
+    options: { policy?: "block" | "mark"; now?: string } = {},
   ): DeleteFragmentResult {
+    const owner = requireOwner(ownerId);
     const row = this.#db
-      .prepare("SELECT deleted_at FROM fragments WHERE id = ?")
-      .get(id) as { deleted_at: string | null } | undefined;
+      .prepare("SELECT deleted_at FROM fragments WHERE id = ? AND owner_id = ?")
+      .get(id, owner) as { deleted_at: string | null } | undefined;
     if (!row || row.deleted_at !== null) {
       return { deleted: false, reason: "not_found", orphanedIdeas: [] };
     }
 
-    const orphanedIdeas = this.listIdeas()
+    const orphanedIdeas = this.listIdeas(owner)
       .filter((idea) => idea.fragment_ids?.includes(id) === true)
       .map((idea) => idea.id)
       .sort();
@@ -1769,11 +2042,10 @@ export class Store {
     this.#db.exec("BEGIN");
     try {
       this.#db
-        .prepare("UPDATE fragments SET deleted_at = ? WHERE id = ?")
-        .run(now, id);
-      const ownerId = options.ownerId ?? "local";
+        .prepare("UPDATE fragments SET deleted_at = ? WHERE id = ? AND owner_id = ?")
+        .run(now, id, owner);
       for (const edge of this.listEdges({
-        ownerId,
+        ownerId: owner,
         node: { type: "fragment", id },
         includeDeleted: false,
       })) {
@@ -1782,6 +2054,7 @@ export class Store {
       this.appendEvent(
         "fragment.deleted",
         id,
+        owner,
         { orphaned_ideas: orphanedIdeas, policy: "mark" },
         now,
       );
@@ -1976,40 +2249,50 @@ export class Store {
   appendEvent(
     type: string,
     subject: string,
+    ownerId: string,
     data: unknown = {},
     at = new Date().toISOString(),
   ): string {
+    const owner = requireOwner(ownerId);
     const id = newId("evt");
     this.#db
-      .prepare("INSERT INTO events (id, at, type, subject, data) VALUES (?, ?, ?, ?, ?)")
-      .run(id, at, type, subject, JSON.stringify(data));
+      .prepare(
+        "INSERT INTO events (id, at, type, subject, data, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(id, at, type, subject, this.#encode(data), owner);
     return id;
   }
 
-  listEvents(subject?: string): Array<{
+  listEvents(
+    ownerId: string,
+    subject?: string,
+  ): Array<{
     id: string;
     at: string;
     type: string;
     subject: string;
     data: unknown;
   }> {
+    const owner = requireOwner(ownerId);
     const rows = (subject
       ? this.#db
-          .prepare("SELECT id, at, type, subject, data FROM events WHERE subject = ? ORDER BY at")
-          .all(subject)
+          .prepare(
+            "SELECT id, at, type, subject, data FROM events WHERE owner_id = ? AND subject = ? ORDER BY at",
+          )
+          .all(owner, subject)
       : this.#db
-          .prepare("SELECT id, at, type, subject, data FROM events ORDER BY at")
-          .all()) as Array<{
+          .prepare("SELECT id, at, type, subject, data FROM events WHERE owner_id = ? ORDER BY at")
+          .all(owner)) as Array<{
       id: string;
       at: string;
       type: string;
       subject: string;
       data: string;
     }>;
-    return rows.map((r) => ({ ...r, data: JSON.parse(r.data) as unknown }));
+    return rows.map((r) => ({ ...r, data: this.#decode<unknown>(r.data) }));
   }
 
-  counts(): {
+  counts(ownerId: string): {
     fragments: number;
     ideas: number;
     claims: number;
@@ -2017,17 +2300,20 @@ export class Store {
     briefs: number;
     constraints: number;
   } {
-    const one = (sql: string): number => {
-      const row = this.#db.prepare(sql).get() as { n: number } | undefined;
+    const owner = requireOwner(ownerId);
+    const one = (table: string): number => {
+      const row = this.#db
+        .prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE owner_id = ?`)
+        .get(owner) as { n: number } | undefined;
       return row?.n ?? 0;
     };
     return {
-      fragments: one("SELECT COUNT(*) AS n FROM fragments"),
-      ideas: one("SELECT COUNT(*) AS n FROM ideas"),
-      claims: one("SELECT COUNT(*) AS n FROM claims"),
-      gates: one("SELECT COUNT(*) AS n FROM gates"),
-      briefs: one("SELECT COUNT(*) AS n FROM briefs"),
-      constraints: one("SELECT COUNT(*) AS n FROM constraint_states"),
+      fragments: one("fragments"),
+      ideas: one("ideas"),
+      claims: one("claims"),
+      gates: one("gates"),
+      briefs: one("briefs"),
+      constraints: one("constraint_states"),
     };
   }
 
@@ -2076,16 +2362,20 @@ export class Store {
    * moments; an `at` it cannot parse yields NULL, which does not match `<`, so a
    * malformed timestamp is retained rather than purged (fail-closed).
    */
-  listPurgeable(options: { before: string; includeEvidence?: boolean }): AuditPurgeRow[] {
+  listPurgeable(
+    ownerId: string,
+    options: { before: string; includeEvidence?: boolean },
+  ): AuditPurgeRow[] {
+    const owner = requireOwner(ownerId);
     const types = purgeableTypes(options.includeEvidence === true);
     const placeholders = types.map(() => "?").join(", ");
     return this.#db
       .prepare(
         `SELECT id, at, type, subject FROM events
-         WHERE julianday(at) < julianday(?) AND type IN (${placeholders})
+         WHERE owner_id = ? AND julianday(at) < julianday(?) AND type IN (${placeholders})
          ORDER BY at, id`,
       )
-      .all(options.before, ...types) as unknown as AuditPurgeRow[];
+      .all(owner, options.before, ...types) as unknown as AuditPurgeRow[];
   }
 
   /**
@@ -2103,8 +2393,10 @@ export class Store {
    * daemon exists, so a window never expires by itself.
    */
   purgeAuditEvents(
+    ownerId: string,
     options: { windowDays?: number; dryRun?: boolean; includeEvidence?: boolean } = {},
   ): AuditPurgeReport {
+    const owner = requireOwner(ownerId);
     const windowDays = options.windowDays ?? AUDIT_RETENTION_DAYS_DEFAULT;
     const includeEvidence = options.includeEvidence === true;
     const dryRun = options.dryRun === true;
@@ -2112,11 +2404,13 @@ export class Store {
     const purgeable = purgeableTypes(includeEvidence);
     // Report the store as it is at call time, before any delete moves it.
     const present = (
-      this.#db.prepare("SELECT DISTINCT type FROM events ORDER BY type").all() as unknown as {
+      this.#db
+        .prepare("SELECT DISTINCT type FROM events WHERE owner_id = ? ORDER BY type")
+        .all(owner) as unknown as {
         type: string;
       }[]
     ).map((row) => row.type);
-    const rows = this.listPurgeable({ before: cutoff, includeEvidence });
+    const rows = this.listPurgeable(owner, { before: cutoff, includeEvidence });
     const byType: Record<string, number> = {};
     for (const row of rows) {
       byType[row.type] = (byType[row.type] ?? 0) + 1;
@@ -2171,7 +2465,7 @@ export class Store {
          VALUES (?, ?, ?, ?, ?, ?, NULL)
          ON CONFLICT(id) DO NOTHING`,
       )
-      .run(eventId, eventId, type, subject, JSON.stringify(payload), at);
+      .run(eventId, eventId, type, subject, this.#encode(payload), at);
     return eventId;
   }
 
@@ -2206,7 +2500,7 @@ export class Store {
       event_id: row.event_id,
       type: row.type,
       subject: row.subject,
-      payload: JSON.parse(row.payload) as unknown,
+      payload: this.#decode<unknown>(row.payload),
       created_at: row.created_at,
     }));
   }
@@ -2330,7 +2624,7 @@ export class Store {
    */
   putPrincipal(principal: Principal): void {
     assertPrincipalKind(principal.kind);
-    const scopes = normaliseScopes(principal.scopes);
+    const scopes = normaliseScopes(principal.scopes ?? []);
     this.#db
       .prepare(
         `INSERT INTO principals (id, kind, owner_id, scopes, created_at)
@@ -2345,7 +2639,7 @@ export class Store {
         principal.kind,
         principal.ownerId,
         JSON.stringify(scopes),
-        principal.createdAt,
+        principal.createdAt ?? new Date().toISOString(),
       );
   }
 
@@ -2930,7 +3224,9 @@ CREATE INDEX IF NOT EXISTS idx_api_tokens_prefix ON api_tokens(prefix);
 CREATE INDEX IF NOT EXISTS idx_api_tokens_principal ON api_tokens(principal_id);
 `;
 
-MIGRATIONS[MIGRATIONS.length] = PRINCIPAL_SCHEMA;
+const PRINCIPAL_MIGRATION = MIGRATIONS.length;
+MIGRATIONS[PRINCIPAL_MIGRATION] = PRINCIPAL_SCHEMA;
+export const PRINCIPAL_MIGRATION_VERSION = PRINCIPAL_MIGRATION;
 
 /**
  * The non-secret part of a token kept for indexed lookup. Twelve base64url
@@ -3076,6 +3372,36 @@ CREATE TABLE IF NOT EXISTS callback_nonces (
 );
 `;
 MIGRATIONS[MIGRATIONS.length] = CALLBACK_NONCE_SCHEMA;
+
+/**
+ * Owner scoping (#165). The columns are added in code, not in this SQL: a v1
+ * database need not have every table (`ideas` was introduced by the second
+ * migration), and `ALTER TABLE` on a table that does not exist aborts the whole
+ * migration for a file that is still a valid old Latent (#160). The SQL is a
+ * comment so the ordered runner still advances `user_version` in the same
+ * transaction as the work.
+ */
+const OWNER_SCHEMA = `
+-- owner scoping is applied in #applyOwnerScoping (#165)
+`;
+MIGRATIONS[MIGRATIONS.length] = OWNER_SCHEMA;
+const OWNER_MIGRATION = MIGRATIONS.length - 1;
+/** The `user_version` of a file written just before owner scoping (#165). */
+export const OWNER_MIGRATION_VERSION = OWNER_MIGRATION;
+
+/**
+ * Envelope metadata (#168): one row holds the DEK wrapped by the current KEK and
+ * the key version a rotation bumps. The DEK never leaves this row unwrapped.
+ */
+const KEYRING_SCHEMA = `
+CREATE TABLE IF NOT EXISTS keyring (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  key_version INTEGER NOT NULL,
+  wrapped_dek TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`;
+MIGRATIONS[MIGRATIONS.length] = KEYRING_SCHEMA;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only
@@ -3376,6 +3702,48 @@ function isThenable(value: unknown): boolean {
     (typeof value === "object" || typeof value === "function") &&
     value !== null &&
     typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+/**
+ * `#165`: an owner is an argument, not a default. A read that silently fell back
+ * to one tenant would answer for every tenant, which is the defect this closes.
+ */
+export type OwnerScopeCode = "OWNER_REQUIRED" | "OWNER_MISMATCH";
+
+/**
+ * `#165`: the refusal a scoped call gets when it names no owner, or when a write
+ * would move a row from one owner to another. The code is part of the message so
+ * an operator reading stderr sees it without a class check.
+ */
+export class OwnerScopeError extends Error {
+  readonly code: OwnerScopeCode;
+  constructor(code: OwnerScopeCode, message: string) {
+    super(`${code}: ${message}`);
+    this.name = "OwnerScopeError";
+    this.code = code;
+  }
+}
+
+/** Job-queue events are infrastructure, not memory rows: they belong to the
+ * one local owner a deployment has until jobs are owner-scoped themselves. */
+const JOB_EVENT_OWNER = "local";
+
+function requireOwner(ownerId: string | undefined): string {
+  const owner = (ownerId ?? "").trim();
+  if (owner === "") {
+    throw new OwnerScopeError(
+      "OWNER_REQUIRED",
+      "this operation needs an owner: pass principal.ownerId",
+    );
+  }
+  return owner;
+}
+
+function ownerMismatch(kind: string, id: string, ownerId: string): OwnerScopeError {
+  return new OwnerScopeError(
+    "OWNER_MISMATCH",
+    `${kind} ${id} belongs to another owner; ${ownerId} cannot take it over`,
   );
 }
 

@@ -33,7 +33,13 @@ export function traceAwareStore(store: Store): Store {
     get(target, property, receiver) {
       const value = Reflect.get(target, property, receiver) as unknown;
       if (property === "appendEvent" && typeof value === "function") {
-        return (type: string, subject: string, data?: unknown, at?: string): string => {
+        return (
+          type: string,
+          subject: string,
+          ownerId: string,
+          data?: unknown,
+          at?: string,
+        ): string => {
           const traceId = currentTraceId();
           const shaped =
             traceId === undefined
@@ -46,6 +52,7 @@ export function traceAwareStore(store: Store): Store {
             target,
             type,
             subject,
+            ownerId,
             shaped,
             at,
           );

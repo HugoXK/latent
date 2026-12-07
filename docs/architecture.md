@@ -224,7 +224,7 @@ constraint values through the biosafety classifier on the shared path. Every
 vertical goes through it — there is no opt-out flag — and a refusal raises a typed
 `BiosafetyError` (`BIOSAFETY_BLOCKED`) before the reconstructor is called, so a
 model never sees the direction. The refusal is recorded as a content-free
-`biosafety.refused` event and surfaced as CLI exit `1` / API `422`; no model or
+`biosafety.refused` event and surfaced as CLI exit `3` / API `422`; no model or
 automatic path can override it (ADR 0020).
 
 ### Incubator

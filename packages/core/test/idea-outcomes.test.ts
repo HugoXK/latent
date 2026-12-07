@@ -56,7 +56,7 @@ function idea(status: IdeaStatus): Idea {
 function setup(status: IdeaStatus = "developed") {
   const store = new Store(":memory:");
   const row = idea(status);
-  store.putIdea(row);
+  store.putIdea(row, "local");
   const app = createApplication({ store, reconstructor, vertical, clock: () => NOW });
   return { store, app, row };
 }
@@ -64,17 +64,17 @@ function setup(status: IdeaStatus = "developed") {
 test("park then revive returns to the previous state", () => {
   const { store, app } = setup("developed");
   app.parkIdea("idea_outcome1", { reason: "no budget this quarter", principal: HUMAN });
-  assert.equal(store.getIdea("idea_outcome1")?.status, "parked");
+  assert.equal(store.getIdea("idea_outcome1", "local")?.status, "parked");
   app.reviveIdea("idea_outcome1", { principal: HUMAN });
-  assert.equal(store.getIdea("idea_outcome1")?.status, "developed");
+  assert.equal(store.getIdea("idea_outcome1", "local")?.status, "developed");
   app.parkIdea("idea_outcome1", { reason: "again", principal: HUMAN });
-  assert.equal(store.getIdea("idea_outcome1")?.status, "parked");
+  assert.equal(store.getIdea("idea_outcome1", "local")?.status, "parked");
 });
 
 test("a killed idea cannot be parked or revived", () => {
   const { store, app } = setup("verifying");
   app.killIdea("idea_outcome1", { reason: "the premise failed", principal: HUMAN });
-  assert.equal(store.getIdea("idea_outcome1")?.status, "killed");
+  assert.equal(store.getIdea("idea_outcome1", "local")?.status, "killed");
   for (const move of [
     () => app.parkIdea("idea_outcome1", { reason: "x", principal: HUMAN }),
     () => app.reviveIdea("idea_outcome1", { principal: HUMAN }),
@@ -86,7 +86,7 @@ test("a killed idea cannot be parked or revived", () => {
       return true;
     });
   }
-  assert.equal(store.getIdea("idea_outcome1")?.status, "killed");
+  assert.equal(store.getIdea("idea_outcome1", "local")?.status, "killed");
 });
 
 test("parking a fragment is the same 409, not a 500", () => {
@@ -104,7 +104,7 @@ test("each move writes one audit event with who, why and from/to", () => {
   app.reviveIdea("idea_outcome1", { principal: HUMAN });
   app.killIdea("idea_outcome1", { reason: "premise failed", principal: HUMAN });
 
-  const events = store.listEvents("idea_outcome1");
+  const events = store.listEvents("local", "idea_outcome1");
   assert.deepEqual(
     events.map((event) => event.type),
     ["idea.parked", "idea.revived", "idea.killed"],
@@ -145,10 +145,10 @@ test("revive returns to every status an idea can be parked from (#203 finding 2)
   for (const status of ["developed", "incubating", "verifying", "viable"] as const) {
     const { store, app } = setup(status);
     app.parkIdea("idea_outcome1", { reason: `pause ${status}`, principal: HUMAN });
-    assert.equal(store.getIdea("idea_outcome1")?.status, "parked");
+    assert.equal(store.getIdea("idea_outcome1", "local")?.status, "parked");
     app.reviveIdea("idea_outcome1", { principal: HUMAN });
     assert.equal(
-      store.getIdea("idea_outcome1")?.status,
+      store.getIdea("idea_outcome1", "local")?.status,
       status,
       `parked from ${status} revives back to it`,
     );
