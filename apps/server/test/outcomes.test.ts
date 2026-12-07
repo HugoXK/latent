@@ -16,7 +16,7 @@ type App = ReturnType<typeof buildServer>;
 
 async function server(): Promise<{ app: App; store: Store }> {
   const store = new Store(":memory:");
-  return { app: buildServer({ store }), store };
+  return { app: buildServer({ auth: "off", store }), store };
 }
 
 async function newIdea(app: App): Promise<string> {

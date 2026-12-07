@@ -11,7 +11,7 @@ const ROOT_PACKAGE = fileURLToPath(new URL("../../../package.json", import.meta.
 // literal in the server. A literal equals `package.json` only until the next
 // bump, and then this test is red — which is the point.
 test("/healthz serves the version the root package ships", async () => {
-  const app = buildServer({ store: new Store(":memory:") });
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
   try {
     const res = await app.inject({ method: "GET", url: "/healthz" });
     assert.equal(res.statusCode, 200);

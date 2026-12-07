@@ -47,7 +47,7 @@ async function ideaView(app: App, id: string): Promise<any> {
 
 test("API: readiness names the compile blockers and clears as they are resolved", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const { idea, gates } = await develop(app);
 
@@ -154,7 +154,7 @@ test("API: readiness names the compile blockers and clears as they are resolved"
 
 test("readiness mirrors the ledger, claim and diversity refusals", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const { idea, claims } = await develop(app);
     const view = await ideaView(app, idea.id);

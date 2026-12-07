@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { Store } from "@latent/store";
 import { signJobCallback } from "@latent/adapters";
 import { buildServer } from "../src/index.js";
@@ -15,6 +16,10 @@ const SECRET = "callback-secret-for-the-route-tests-0";
 // The signer derives a job secret for this key id by default; the header has to
 // name the same one, since the key id is inside the signed string.
 const KID = "v1";
+// The merge keeps #164's bearer boundary on, so these cases also prove the
+// callback is reachable *because it carries its own signature*, not because the
+// server was built with the gate disabled.
+const TOKEN = randomBytes(32).toString("base64url");
 
 function makeJob(store: Store) {
   const job = store.submitJob({ kind: "incubate", key: "idea-cb-1" });
@@ -49,10 +54,15 @@ function signedHeaders(input: {
 
 test("a signed callback finishes the job exactly once", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, callbackSecret: SECRET });
+  const app = buildServer({ auth: { token: TOKEN }, store, callbackSecret: SECRET });
   try {
     const job = makeJob(store);
     const body = JSON.stringify({ job_id: job.id, status: "done" });
+
+    // The bearer gate is on (the merge kept #164); an ordinary `/v1` route
+    // refuses this caller, so the callback's 200 below is the signature working.
+    const gated = await app.inject({ method: "GET", url: "/v1/fragments" });
+    assert.equal(gated.statusCode, 401, gated.body);
 
     const first = await app.inject({
       method: "POST",
@@ -83,7 +93,7 @@ test("a signed callback finishes the job exactly once", async () => {
 
 test("a callback with a bad signature is refused and changes nothing", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, callbackSecret: SECRET });
+  const app = buildServer({ auth: { token: TOKEN }, store, callbackSecret: SECRET });
   try {
     const job = makeJob(store);
     const body = JSON.stringify({ job_id: job.id, status: "done" });
@@ -101,7 +111,7 @@ test("a callback with a bad signature is refused and changes nothing", async () 
 
 test("a callback for another job's signature is refused", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, callbackSecret: SECRET });
+  const app = buildServer({ auth: { token: TOKEN }, store, callbackSecret: SECRET });
   try {
     const job = makeJob(store);
     const other = store.submitJob({ kind: "incubate", key: "idea-cb-2" });
@@ -121,7 +131,7 @@ test("a callback for another job's signature is refused", async () => {
 
 test("the route refuses to run without a secret instead of accepting anything", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: { token: TOKEN }, store });
   try {
     const job = makeJob(store);
     const body = JSON.stringify({ job_id: job.id, status: "done" });
@@ -141,7 +151,7 @@ test("the route refuses to run without a secret instead of accepting anything", 
 
 test("a refused transition does not spend the nonce", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, callbackSecret: SECRET });
+  const app = buildServer({ auth: { token: TOKEN }, store, callbackSecret: SECRET });
   try {
     // Queued, not running: the transition will refuse. If the nonce were spent
     // first, the retry a runtime makes after a 409 would be told it replayed.
@@ -165,7 +175,7 @@ test("a refused transition does not spend the nonce", async () => {
 
 test("a key id this server does not know is refused", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, callbackSecret: SECRET });
+  const app = buildServer({ auth: { token: TOKEN }, store, callbackSecret: SECRET });
   try {
     const job = makeJob(store);
     const body = JSON.stringify({ job_id: job.id, status: "done" });
@@ -186,6 +196,7 @@ test("a key id this server does not know is refused", async () => {
 test("a client that floods the route is refused and the window reopens", async () => {
   const store = new Store(":memory:");
   const app = buildServer({
+    auth: { token: TOKEN },
     store,
     callbackSecret: SECRET,
     // A short window so the test can wait it out: the plugin owns the clock, and

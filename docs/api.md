@@ -21,9 +21,9 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   writing a second row. See `## Idempotency` below.
 - Pagination: `?limit=50&cursor=...` on the two list routes; see `## Pagination`
   below.
-- Rate limits: the unauthenticated routes are limited per client address; see
-  `## Rate limits` below. The per-caller budgets of a hosted install are under
-  `## Quotas`.
+- Rate limits: the public routes are limited per client address, and `/v1` counts
+  failed authentications; see `## Rate limits` below. The per-caller budgets of a
+  hosted install are under `## Quotas`.
 - Errors: a JSON body `{ "error": { "code", "message", "details" } }` with a stable
   `code`. The **transport** table below is the contract for refusals the server
   makes before or around a handler; refusals a handler makes on purpose are listed
@@ -35,10 +35,13 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   | 400 | `INVALID_INPUT` | a field has the wrong type, with `details` naming each path |
   | 400 | `INVALID_QUERY` | a query parameter is outside its documented set |
   | 400 | `INVALID_IDEMPOTENCY_KEY` | more than one `Idempotency-Key` header was sent |
+  | 401 | `AUTH_REQUIRED` | no bearer token, or one the store does not recognise; the reply carries `WWW-Authenticate: Bearer realm="latent"` |
+  | 403 | `SCOPE_DENIED` | the principal does not hold the route's required scope |
   | 404 | `NOT_FOUND` | the fragment or idea does not exist |
   | 408 | `REQUEST_TIMEOUT` | the handler did not finish within its deadline |
   | 413 | `PAYLOAD_TOO_LARGE` | the body exceeds the limit |
   | 415 | `UNSUPPORTED_MEDIA_TYPE` | the `Content-Type` is not JSON |
+  | 429 | `RATE_LIMITED` | more than 120 failed authentications from one address in a minute; `Retry-After` says when the window resets |
   | 500 | `INTERNAL` | anything unclassified; the message is exactly `internal error` |
 
   A 4xx a handler throws with a `statusCode` keeps its status and its message, so
@@ -56,7 +59,7 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 
   `FRAGMENT_IN_USE` is not in this table: only the CLI produces it, on
   `latent delete` of a fragment an idea still cites (exit `1`), and no HTTP route
-  answers it. `#164` will add the auth codes.
+  answers it.
 
   Five seconds of silence from a client closes the connection, and a keep-alive
   socket serves at most 1000 requests. `SIGTERM` and `SIGINT` close the listener,
@@ -115,20 +118,47 @@ The OpenAPI document does not describe `cursor` yet (`#262`).
 
 ## Rate limits
 
-The unauthenticated routes — `/healthz`, `/readyz`, `/`, `/index.html`, `/ui*`,
+The public routes — `/healthz`, `/readyz`, `/metrics`, `/`, `/index.html`, `/ui*`,
 `/assets/*` — allow 60 requests a minute per client address; the 61st is
 `429 RATE_LIMITED` with `Retry-After` in whole seconds. The window is fixed and
-per address, and the map is swept past 1024 entries. `/v1/*` is not throttled
-here; its budgets belong to the caller identity in `#164`.
+per address, and the map is swept past 1024 entries.
+
+`/v1/*` has a separate budget for failed authentication: 120 failures from one
+address in a minute, then `429 RATE_LIMITED` with `Retry-After`. A successful
+token resets nothing, and the count is in memory, so a restart clears it. The
+per-caller budget of a hosted install is under `## Quotas`.
 
 ## Auth
 
-- **Local**: a bearer token stored in the OS keychain, or a loopback-only session
-  cookie for the web UI.
-- **Hosted**: session cookie plus CSRF for browser forms; bearer token for the CLI
-  and integrations.
-- Scopes: `fragments:read`, `fragments:write`, `ideas:read`, `ideas:write`,
-  `gates:run`, `briefs:compile`, `memory:read`, `admin`.
+Every `/v1` route requires a bearer token. The server resolves the token to a
+`Principal` and the principal's scopes decide the answer; the route's scope is
+in `x-latent-scope` in the OpenAPI document and in `ROUTE_SCOPES`
+(`apps/server/src/auth.ts`).
+
+- **Token sources**, in order: `LATENT_AUTH_TOKEN`, `LATENT_AUTH_TOKEN_FILE`, then
+  `data/runtime/auth-token`. A missing default file is created with 32 random bytes
+  and mode `0600`. The token must be at least 43 characters and pass the entropy
+  floor (`AUTH_TOKEN_WEAK` otherwise).
+- **Storage**: only a salted SHA-256 verifier and a non-secret prefix are stored;
+  the plaintext token is never in the database.
+- **Rotation and revocation**: `rotateToken` revokes every active token for the
+  principal and issues one replacement in the same transaction; `revokeToken` keeps
+  the row so the audit trail can name it.
+- **Owner CLI**: `latent token list [--owner <id>]` prints each row's id, owner,
+  kind, creation time, last use and revocation time, never the token or its hash.
+  `latent token revoke <id>` retires one row by that id; the owner's other tokens
+  keep working, and an unknown id exits `2` (`NOT_FOUND`).
+- **Opt-out**: `LATENT_AUTH=off` (or `auth: "off"`) is the explicit local opt-out.
+  It writes one `auth.disabled` audit event with the host and port, and a server
+  built without either a token or the opt-out refuses to start
+  (`AUTH_NOT_CONFIGURED`).
+- **Scopes**: `*`, `resource:*`, `resource:action`, where a resource is one of
+  `fragments`, `ideas`, `gates`, `briefs`, `audit`, `priors`, `calibration`,
+  `outcomes`, `retrieval` and an action is `read` or `write`. Matching is
+  exact-segment; there is no implicit prefix match.
+
+Public routes are unchanged: `/healthz`, `/readyz`, `/metrics` and the UI assets
+answer without a token.
 
 ## Resources
 
@@ -505,6 +535,8 @@ latent memory search <query> [--owner <id>]
 latent memory connect <from-id> <to-id> [--depth N]
 latent memory export [--owner <id>]
 latent memory delete <fragment-id> [--mark]
+latent token list [--owner <id>] [--json]   # token ids, owner, kind and timestamps; never the secret
+latent token revoke <id> [--owner <id>] [--json]   # retire one token by id; other tokens keep working
 latent help
 ```
 
@@ -638,6 +670,8 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent digest [--json]` | `data: {items, generated_at}` | each item is a `rankResurfacing()` recommendation; `off` returns `items: []`, exit `0`, and an unknown frequency is `INVALID_FREQUENCY`, exit `1` |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
+| `latent token list [--owner <id>] --json` | `data: {owner_id, tokens}`, where a token is `{id, principalId, ownerId, kind, createdAt, lastUsedAt, revokedAt}` | never carries the token, its prefix or its verifier; `--owner` narrows the list to one owner |
+| `latent token revoke <id> [--owner <id>] --json` | `data: {id, revoked, revoked_at}`; `revoked` is `false` when the row was already revoked | an unknown id, or one outside `--owner`, is `NOT_FOUND`, exit `2`, empty stdout |
 | `latent ops slo [--url <base-url>] [--json]` | `data: {window: {scraped_at}, requests, availability, error_rate, p95_ms, cost_cny, targets}` | one envelope with or without `--json`; `availability` and `error_rate` are `null` when nothing was served, `p95_ms` is `null` past the last bucket, and a dead endpoint is `UNREACHABLE`, exit `1`, empty stdout |
 | any command, missing id | — | exit `2`, empty stdout, `NOT_FOUND: idea not found: <id>` / `NOT_FOUND: fragment not found: <id>` on stderr |
 
@@ -686,7 +720,9 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:647` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts:150` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:118` |
-| authentication, sessions and token handling | planned #164 | — |
+| authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
+| an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
+| `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
 | encryption at rest for fragments, blobs and provider keys | planned #168 | — |
 | owner scoping on every read and write | planned #165 | — |
 | idempotency keys on the HTTP API | implemented | `apps/server/test/idempotency.test.ts` |
@@ -708,7 +744,7 @@ reader can tell a missing feature from an undocumented one.
 | `latent export <idea-id> --out <dir>` | write an idea as a portable directory | #187 |
 | `latent job list [--status running]` | list incubation and research jobs | #187 |
 | `latent list`, `latent status`, `latent verify` | finish the loop outside `show` | #187 |
-| `latent` with an auth token | a `--token` flag once the server authenticates | #164 |
+| `latent` with an auth token | a `--token` flag that forwards the server's bearer token; the server side landed in `#164` | #187 |
 
 ## Jobs and callbacks
 

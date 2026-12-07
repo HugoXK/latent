@@ -9,6 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { Store } from "@latent/store";
 import { HttpAgentRuntime, signJobCallback } from "@latent/adapters";
@@ -28,7 +29,10 @@ import { buildServer } from "../src/index.js";
 
 const SECRET = "callback-secret-for-the-local-runtime-e2e-0";
 const KID = "v1";
+// The runtime's outbound token is unrelated to the API bearer gate; the e2e
+// server keeps #164's gate on and answers the callback through its HMAC.
 const TOKEN = "runtime-token-for-the-e2e-0";
+const API_TOKEN = randomBytes(32).toString("base64url");
 
 type SeenJob = { id: string; kind: string; callbackUrl: string };
 
@@ -74,7 +78,7 @@ async function waitFor<T>(check: () => T | undefined, what: string): Promise<T> 
 
 test("a job submitted through the runtime ends done through the callback", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, callbackSecret: SECRET });
+  const app = buildServer({ auth: { token: API_TOKEN }, store, callbackSecret: SECRET });
   await app.listen({ port: 0, host: "127.0.0.1" });
   const { port } = app.server.address() as AddressInfo;
   const callbackUrl = `http://127.0.0.1:${port}/v1/jobs/callback`;
@@ -176,7 +180,7 @@ test("a job submitted through the runtime ends done through the callback", async
 
 test("a runtime that answers 5xx leaves the job unstarted, not finished", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, callbackSecret: SECRET });
+  const app = buildServer({ auth: { token: API_TOKEN }, store, callbackSecret: SECRET });
   await app.listen({ port: 0, host: "127.0.0.1" });
   const { port } = app.server.address() as AddressInfo;
 
