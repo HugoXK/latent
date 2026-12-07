@@ -1734,7 +1734,7 @@ async function main(): Promise<number> {
           if (!ideaId || !claimId) {
             throw new CliError("latent claim verify <idea-id> <claim-id>");
           }
-          emit(await app.verifyClaim(ideaId, claimId));
+          emit(await app.rejudgeClaim(ideaId, claimId));
           return 0;
         }
         throw new CliError(

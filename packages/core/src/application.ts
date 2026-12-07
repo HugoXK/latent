@@ -303,7 +303,7 @@ export interface Application {
     input: AttachSourceInput,
   ): Promise<AttachSourceResult>;
   /** Re-judge a claim over the sources it already holds (#26). */
-  verifyClaim(ideaId: string, claimId: string): Promise<VerifySourcesResult>;
+  rejudgeClaim(ideaId: string, claimId: string): Promise<VerifySourcesResult>;
   /** Append a stored version as the new current brief; history keeps both (#191). */
   undoBrief(ideaId: string, to?: number): { from: number; to: number; version: number };
   /**
@@ -829,7 +829,7 @@ export function createApplication(options: ApplicationOptions): Application {
       return result;
     },
 
-    async verifyClaim(
+    async rejudgeClaim(
       ideaId: string,
       claimId: string,
     ): Promise<VerifySourcesResult> {

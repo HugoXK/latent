@@ -1061,7 +1061,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     { schema: { body: { type: ["object", "null"] } } },
     async (req) => {
       const { id, claimId } = req.params as { id: string; claimId: string };
-      return service.verifyClaim(id, claimId);
+      return service.rejudgeClaim(id, claimId);
     },
   );
 
