@@ -237,6 +237,12 @@ It is a **proposal** engine: it writes a `connection` suggestion, never a silent
 edit. It is implemented on the runtime port (for example, FlyBot schedules), but
 the core defines the contract.
 
+The contract is exercised end to end without a network service: a `node:http`
+fake on port 0 takes a job through `HttpAgentRuntime` and answers by signing a
+callback, so `apps/server/test/local-runtime-e2e.test.ts` covers the same dialect a real
+runtime speaks. A hosted run is not a criterion — it cannot run in CI. See
+`#202`.
+
 ### Retrieval
 
 A hybrid retrieval layer over the vertical's corpus and the user's memory:

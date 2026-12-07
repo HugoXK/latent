@@ -191,6 +191,19 @@ export function requiredScope(method: string, route: string): string | null | un
   return ROUTE_SCOPES[`${readMethod} ${route}`] ?? null;
 }
 
+/**
+ * `/v1` routes that carry their own credential instead of a bearer token.
+ *
+ * `#183`: the job callback is signed with an HMAC over the raw body, and the
+ * signature, key id, timestamp and durable nonce are the credential. It is not
+ * given a scope because the runtime that calls back holds the callback secret,
+ * not the owner's API token; making it take a bearer token as well would put
+ * the owner credential in a second place for no added check.
+ */
+export const SIGNATURE_AUTHENTICATED_ROUTES: ReadonlySet<string> = new Set([
+  "POST /v1/jobs/callback",
+]);
+
 /** One entry per registered `/v1` route; a read and a write are distinct. */
 export const ROUTE_SCOPES: Readonly<Record<string, string>> = {
   "GET /v1/fragments": "fragments:read",
@@ -257,6 +270,7 @@ export function installAuth(
     // a 401/403. Public routes (`/healthz`, `/readyz`, `/`, the UI) are not
     // `/v1` and are skipped by the same test.
     if (route === undefined || !route.startsWith("/v1/")) return;
+    if (SIGNATURE_AUTHENTICATED_ROUTES.has(`${req.method.toUpperCase()} ${route}`)) return;
     const required = requiredScope(req.method, route);
 
     const retry = retryAfter(req.ip);
