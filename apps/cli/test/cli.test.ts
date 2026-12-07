@@ -632,6 +632,44 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     dataOf(purge.stdout, "audit purge");
     pinEnvelope("audit purge");
 
+    // `token list`/`revoke` are owner-facing handles: the listing never carries
+    // the secret, and revocation works from the id alone. Seed a row directly so
+    // the envelope probe does not need the server's hashing path.
+    const identity = new DatabaseSync(dbPath);
+    try {
+      identity
+        .prepare(
+          "INSERT INTO principals (id, kind, owner_id, scopes, created_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run("prn_envelope", "service", "local", '["*"]', "2026-12-07T02:00:00.000Z");
+      identity
+        .prepare(
+          `INSERT INTO api_tokens
+             (id, principal_id, prefix, salt, hash, created_at, last_used_at, revoked_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+        )
+        .run(
+          "tok_envelope",
+          "prn_envelope",
+          "prefix123456",
+          "salt",
+          "hash",
+          "2026-12-07T02:00:00.000Z",
+        );
+    } finally {
+      identity.close();
+    }
+
+    const tokenList = run(["token", "list", "--json"]);
+    assert.equal(tokenList.status, 0, tokenList.stderr);
+    dataOf<{ tokens: Array<{ id: string }> }>(tokenList.stdout, "token list");
+    pinEnvelope("token list");
+
+    const tokenRevoke = run(["token", "revoke", "tok_envelope", "--json"]);
+    assert.equal(tokenRevoke.status, 0, tokenRevoke.stderr);
+    dataOf<{ id: string; revoked: boolean }>(tokenRevoke.stdout, "token revoke");
+    pinEnvelope("token revoke");
+
     const validate = run([
       "eval",
       "validate",
@@ -911,6 +949,7 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
     "memory",
     "novelty",
     "ops",
+    "token",
     "help",
   ]);
   const commands = keys.filter((name) => !groups.has(name));

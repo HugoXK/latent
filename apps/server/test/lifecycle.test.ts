@@ -14,7 +14,7 @@ import { Store } from "@latent/store";
 test("a handler that never returns becomes a 408 the caller can read", async () => {
   // 10 s is the shipped ceiling and is pinned by the knobs test below; a shorter
   // one here only keeps this test from taking ten seconds.
-  const app = buildServer({ store: new Store(":memory:"), timeouts: { requestTimeout: 250 } });
+  const app = buildServer({ auth: "off", store: new Store(":memory:"), timeouts: { requestTimeout: 250 } });
   // The hanging route is test-only by construction: it is added to the built
   // instance, after `buildServer`, so no production path can reach it.
   app.get("/__hang", async () => new Promise(() => {}));
@@ -48,7 +48,7 @@ test("a handler that never returns becomes a 408 the caller can read", async () 
 });
 
 test("the socket knobs are the documented ones", async () => {
-  const app = buildServer({ store: new Store(":memory:") });
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
   try {
     await app.ready();
     assert.equal(app.server.requestTimeout, 10_000);

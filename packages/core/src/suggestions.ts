@@ -1,4 +1,5 @@
 import { newId } from "./ids.js";
+import type { PrincipalKind } from "./principal.js";
 
 /**
  * Suggestions are the data structure behind "a model proposes, a human decides"
@@ -6,13 +7,15 @@ import { newId } from "./ids.js";
  * "suggestion" packages` returned nothing, so nothing stopped a model principal
  * from accepting its own proposal and nothing recorded who decided what.
  *
- * `Principal` is declared here because `#166` (the API's principal model) is not
- * merged yet; it is the same shape, and this local declaration collapses into
- * that one when it lands. See `docs/decisions/0061-suggestion-state-machine.md`.
+ * `PrincipalRef` is the narrow part of the API's `Principal` (`#164`) that the
+ * suggestion state machine needs: an id and a kind. A full `Principal` is
+ * assignable to it, so the local shape did collapse into the identity model when
+ * it landed, as `docs/decisions/0061-suggestion-state-machine.md` said it would.
+ * See `docs/decisions/0076-local-api-principal.md`.
  */
-export interface Principal {
+export interface PrincipalRef {
   id: string;
-  kind: "human" | "model";
+  kind: PrincipalKind;
 }
 
 export type SuggestionStatus = "proposed" | "accepted" | "rejected" | "withdrawn";
@@ -54,7 +57,7 @@ export interface SuggestionAuditEvent {
   suggestion_id: string;
   idea_id: string;
   principal_id: string;
-  principal_kind: Principal["kind"];
+  principal_kind: PrincipalRef["kind"];
   at: string;
   edit_diff?: SuggestionDiff;
 }
@@ -63,7 +66,8 @@ export type SuggestionErrorCode =
   | "HUMAN_REQUIRED"
   | "SUGGESTION_INVALID_TRANSITION"
   | "SUGGESTION_NOT_FOUND"
-  | "SUGGESTION_NO_CHANGE";
+  | "SUGGESTION_NO_CHANGE"
+  | "NOT_PROPOSAL_AUTHOR";
 
 export class SuggestionError extends Error {
   readonly code: SuggestionErrorCode;
@@ -152,7 +156,7 @@ export class SuggestionBook {
   #emit(
     type: SuggestionEventType,
     suggestion: Suggestion,
-    principal: Principal,
+    principal: PrincipalRef,
     at: string,
     editDiff?: SuggestionDiff,
   ): void {
@@ -173,7 +177,7 @@ export class SuggestionBook {
     idea_id: string;
     kind: string;
     payload: Record<string, unknown>;
-    principal: Principal;
+    principal: PrincipalRef;
   }): Suggestion {
     const at = this.#at();
     const suggestion: Suggestion = {
@@ -204,7 +208,7 @@ export class SuggestionBook {
   decide(
     id: string,
     decision: SuggestionDecision,
-    principal: Principal,
+    principal: PrincipalRef,
   ): Suggestion {
     const suggestion = this.#require(id);
     if (HUMAN_DECISIONS.has(decision) && principal.kind !== "human") {
@@ -251,13 +255,26 @@ export class SuggestionBook {
   edit(
     id: string,
     payload: Record<string, unknown>,
-    principal: Principal,
+    principal: PrincipalRef,
   ): Suggestion {
     const suggestion = this.#require(id);
     if (SUGGESTION_TRANSITIONS[suggestion.status].length === 0 || suggestion.status !== "proposed") {
       throw new SuggestionError(
         "SUGGESTION_INVALID_TRANSITION",
         `a ${suggestion.status} suggestion cannot be edited`,
+      );
+    }
+    // A model may edit only what it proposed: a human body rewritten by a model
+    // and then accepted reads like consent to text the human never wrote (#480).
+    // Humans keep editing model drafts — that is a normal pre-decision act — and
+    // a human may also edit another human's body: `Suggestion` stores no author
+    // kind, so refusing that row would refuse the draft case too. Ids are
+    // compared verbatim; `propose()` copies `principal.id` unchanged and there
+    // is no normalisation layer, so an id that differs in case is another id.
+    if (principal.kind !== "human" && suggestion.proposed_by !== principal.id) {
+      throw new SuggestionError(
+        "NOT_PROPOSAL_AUTHOR",
+        `${principal.kind} ${principal.id} may not edit a proposal written by ${suggestion.proposed_by}`,
       );
     }
     const diff: SuggestionDiff = {};

@@ -35,7 +35,7 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
-| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local, the server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1407`), and a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:217`) |
+| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local, the server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1410`), and a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:217`) |
 | `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:284` and `packages/adapters/src/index.ts:309`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:200`) |
@@ -94,7 +94,7 @@ exist in this repository yet, whatever a README says.
 
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
-| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1407`: the server binds `127.0.0.1` and serves one local store, and every `/v1` call needs the local token |
+| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1410`: the server binds `127.0.0.1` and serves one local store, and every `/v1` call needs the local token |
 | hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | authentication exists for the local caller (`#164`); tenant isolation and encryption are not implemented (`#165`, `#168`), and nothing in `apps/server` reads a tenant |
 
 ## Abuse cases

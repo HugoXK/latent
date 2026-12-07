@@ -585,6 +585,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   app.get("/assets/lib/render.js", async (_req, reply) =>
     serveStatic(reply, "assets/lib/render.js"),
   );
+  app.get("/assets/lib/outcomes.js", async (_req, reply) =>
+    serveStatic(reply, "assets/lib/outcomes.js"),
+  );
   app.get("/assets/style.css", async (_req, reply) =>
     serveStatic(reply, "assets/style.css"),
   );

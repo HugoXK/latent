@@ -15,7 +15,7 @@ import { Store } from "@latent/store";
 
 async function twenty() {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   for (let i = 0; i < 20; i += 1) {
     const res = await app.inject({
       method: "POST",

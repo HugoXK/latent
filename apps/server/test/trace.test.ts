@@ -21,7 +21,7 @@ async function develop(
 
 test("one develop writes every event under the request's trace id", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const captured = await app.inject({
       method: "POST",
@@ -51,7 +51,7 @@ test("one develop writes every event under the request's trace id", async () => 
 
 test("a second request carries a different trace, and a bad header is replaced", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const first = await app.inject({
       method: "POST",
@@ -86,7 +86,7 @@ test("capture and answer carry the trace id too, not only develop", async () => 
   // wrapped itself". The develop-only test above passed while two write paths
   // were writing trace_id: null, so this one drives both of them.
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const captured = await app.inject({
       method: "POST",
