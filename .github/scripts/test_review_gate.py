@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import os
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import review_gate
@@ -286,7 +288,11 @@ class PublishTests(unittest.TestCase):
         }
         with patch.object(review_gate, "latest_check", return_value=current):
             with patch.object(review_gate, "api", fake_api):
-                review_gate.publish_check(pull(), False, "REQUEST_CHANGES at aaaaaaa")
+                # The double models a write as `{}`; the id contract itself is
+                # covered by test_a_write_without_an_id_fails_the_run.
+                review_gate.publish_check(
+                    pull(), False, "REQUEST_CHANGES at aaaaaaa", require_id=False
+                )
         self.assertTrue(
             any(
                 method == "PATCH" and path == "/check-runs/99"
@@ -311,6 +317,24 @@ class PublishTests(unittest.TestCase):
             with patch.object(review_gate, "api", fake_api):
                 review_gate.publish_check(pull(), False, "same reason")
         self.assertEqual(calls, [])
+
+
+    def test_a_write_without_an_id_fails_the_run(self) -> None:
+        calls = []
+
+        def fake_api(path, method="GET", data=None):
+            calls.append((path, method, data))
+            return {}
+
+        out = io.StringIO()
+        with patch.object(review_gate, "latest_check", return_value=None):
+            with patch.object(review_gate, "api", fake_api):
+                with redirect_stdout(out):
+                    with self.assertRaises(SystemExit) as raised:
+                        review_gate.publish_check(pull(), True, "PASS at aaaaaaa")
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("no check id", out.getvalue())
+        self.assertNotIn("::warning", out.getvalue())
 
 
 class StrangerTests(unittest.TestCase):

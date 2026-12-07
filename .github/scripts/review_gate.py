@@ -738,7 +738,12 @@ def latest_check(head: str) -> dict[str, Any] | None:
 
 
 def publish_check(
-    pull: dict[str, Any], ok: bool, detail: str, fingerprint: str | None = None
+    pull: dict[str, Any],
+    ok: bool,
+    detail: str,
+    fingerprint: str | None = None,
+    *,
+    require_id: bool = True,
 ) -> None:
     head = str(pull["head"]["sha"])
     conclusion = "success" if ok else "failure"
@@ -774,7 +779,7 @@ def publish_check(
             method="PATCH",
             data={"output": output},
         )
-        verify_posted(head, conclusion, patched)
+        verify_posted(head, conclusion, patched, require_id=require_id)
         print(f"review-gate: {head[:7]} refreshed — {detail}")
         return
     posted = api(
@@ -788,29 +793,35 @@ def publish_check(
             "output": output,
         },
     )
-    verify_posted(head, conclusion, posted)
+    verify_posted(head, conclusion, posted, require_id=require_id)
     print(f"review-gate: {head[:7]} {conclusion} — {detail}")
 
 
 def verify_posted(
-    head: str, conclusion: str, response: object = None
+    head: str,
+    conclusion: str,
+    response: object = None,
+    *,
+    require_id: bool = True,
 ) -> None:
     """`#215`: a POST that the API accepted is not a check the head carries.
 
     Re-read the head and fail the run when the conclusion this run decided is
     not the one the head now shows. Before this, a dispatch could exit 0 having
     posted nothing, and the only way to tell was to query the API by hand.
+
+    A write response without an `id` cannot name what it wrote, so nothing below
+    can verify it; the run is red instead of reporting a success it did not
+    check. `require_id` is the only way past that, and it exists for a test
+    double that models a write as `{}`: no production caller passes it, so a
+    live dispatch cannot reach a success-without-verification branch.
     """
-    # A response without an `id` is a client that cannot name what it wrote --
-    # the real API always returns one on 201. Refusing to verify there would
-    # fail every test double that models a write with `{}`, so say so instead of
-    # exiting 0 quietly, and keep the fail-closed path for real responses.
-    if not isinstance(response, dict) or not response.get("id"):
+    if require_id and (not isinstance(response, dict) or not response.get("id")):
         print(
-            "::warning title=review-gate::cannot verify the posted check "
-            f"for {head}: the write returned no check id"
+            f"::error title=review-gate::the write for {head} returned no check id, "
+            "so the run cannot verify what it posted"
         )
-        return
+        sys.exit(1)
     posted = latest_check(head)
     if posted is None or posted.get("conclusion") != conclusion:
         found = "none" if posted is None else str(posted.get("conclusion"))
