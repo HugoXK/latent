@@ -28,7 +28,7 @@ Two invariants were prose, not contract, at `2f424378`:
 
 The same claim rules also existed a second time in code:
 `validateClaim` (`packages/core/src/ledger.ts:9-60`) hand-wrote five checks, and
-`compiler.ts:45` / `spec.ts:87` called it while the store never did. Two copies
+`packages/core/src/compiler.ts` / `packages/core/src/spec.ts` called it while the store never did. Two copies
 of one rule is the drift AGENTS.md rule 3 forbids; the store is already the
 enforcement point for every primitive (`assertValid` on every write), so the
 schema is where the rule belongs.
@@ -60,7 +60,8 @@ derived from it rather than deleted.**
   `CONTRADICTION_WITHOUT_SOURCE`, `3` → `NUMERIC_WITHOUT_UNIT`,
   `#/properties/confidence/` → `CONFIDENCE_OUT_OF_RANGE`). A schema error with no
   row does not become a `ClaimIssue` — the `id` pattern is a store rule, not a
-  ledger diagnostic, which keeps `compiler.ts:122-130`'s code sets untouched.
+  ledger diagnostic, which keeps the `citationCodes` / `numericCodes` sets at
+  `packages/core/src/compiler.ts:134-141` untouched (`citationCodes` at `:134`).
 - The gate rule has no code twin, so no runtime file changes for it: the store,
   the CLI and the server inherit it from `assertValid`.
 - **Read old, refuse new.** Stored rows are not rewritten and no
@@ -74,7 +75,7 @@ derived from it rather than deleted.**
    is two implementations again, and the moment they disagree the store and the
    compiler disagree about the same claim.
 2. **Delete `validateClaim` and let the store be the only check.** Rejected: the
-   five codes are load-bearing. `compiler.ts:122-130` builds the `citation` and
+   five codes are load-bearing. `packages/core/src/compiler.ts:146-160` builds the `citation` and
    `numeric` brief validators from exactly those codes, and `ledger.test.ts`,
    `contradiction.test.ts` and `units.test.ts` assert them; the compiler and the
    spec also run on claims that never went through a store.
@@ -126,8 +127,8 @@ derived from it rather than deleted.**
   frozen surfaces — `data/schemas/gate.schema.json` and
   `data/schemas/claim.schema.json` (the `allOf` if/then entries), and
   `packages/core/src/ledger.ts`, which is the frozen ledger that the gate and
-  claim judgement reaches (`validateClaim` → `validateLedger` → `blocksBrief` →
-  `compiler.ts:57` / `spec.ts:100`). A T3 change merges only on green CI, a PASS
+  claim judgement reaches: `blocksBrief` at `packages/core/src/ledger.ts:57-59`,
+  surfaced by `UNSUPPORTED_CLAIMS` at `packages/core/src/compiler.ts:57` and `packages/core/src/spec.ts:97`. A T3 change merges only on green CI, a PASS
   at the tip and a recorded owner approval at the same head, and the approval is
   written at the head that merges rather than cited here: a comment id in this
   file would be a new commit, which moves the head and voids the approval it

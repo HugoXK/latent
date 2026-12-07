@@ -7,6 +7,7 @@
     "docs/decisions/0033-verifier-numeric-parity.md",
     "docs/decisions/0029-close-record-fence-opener-column.md",
     "docs/decisions/0042-existence-cache.md",
-    "docs/decisions/0081-claim-source-attach.md"
+    "docs/decisions/0081-claim-source-attach.md",
+    "docs/decisions/0037-hard-gate-and-verified-span.md"
   ]
 }
