@@ -12,7 +12,7 @@ import { Store } from "@latent/store";
  */
 
 function app() {
-  return buildServer({ store: new Store(":memory:") });
+  return buildServer({ auth: "off", store: new Store(":memory:") });
 }
 
 test("the sixty-first public request in a minute is refused, with a retry hint", async () => {

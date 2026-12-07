@@ -5,7 +5,7 @@ import { Store } from "@latent/store";
 
 test("UI: static document, assets and a real 404", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const index = await app.inject({ method: "GET", url: "/" });
     assert.equal(index.statusCode, 200);
@@ -49,7 +49,7 @@ test("UI: static document, assets and a real 404", async () => {
 
 test("UI: fragments and ideas are listable for the contact sheet", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const first = await app.inject({
       method: "POST",

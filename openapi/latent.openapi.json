@@ -3,7 +3,7 @@
   "info": {
     "title": "Latent local API",
     "version": "0.2.0",
-    "description": "The local, loopback-only API, describing the twenty operations this server serves today. It has no authentication yet: token scopes, bearer auth and the 401/403 responses are a target tracked in #164. The priors stack's priors, calibration, outcome capture and outcome listing landed with #262; `constraints/undo` still has no write path and stays tracked there. The canonical object schemas live in data/schemas/ and are referenced below.",
+    "description": "The local API and the twenty operations this server serves today. Every `/v1` operation requires a bearer token (`#164`): `401` when the token is missing, unknown or revoked, `403` when its principal does not hold the operation's `x-latent-scope`, and `429` after 120 failed authentications from one address in a minute. `/healthz`, `/readyz`, `/metrics` and the UI are public. The priors stack's priors, calibration, outcome capture and outcome listing landed with `#262`; `constraints/undo` still has no write path and stays tracked there. The canonical object schemas live in data/schemas/ and are referenced below.",
     "license": {
       "name": "Apache-2.0"
     }
@@ -362,25 +362,59 @@
           }
         }
       },
-      "Outcome": { "$ref": "../data/schemas/outcome.schema.json" },
+      "Outcome": {
+        "$ref": "../data/schemas/outcome.schema.json"
+      },
       "QuestionPrior": {
         "type": "object",
-        "required": ["id","variable","sample_count","source","options"],
+        "required": [
+          "id",
+          "variable",
+          "sample_count",
+          "source",
+          "options"
+        ],
         "properties": {
-          "id": {"type":"string"},
-          "variable": {"type":"string"},
-          "sample_count": {"type":"integer","minimum":0},
-          "source": {"enum":["empirical","uniform"]},
+          "id": {
+            "type": "string"
+          },
+          "variable": {
+            "type": "string"
+          },
+          "sample_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source": {
+            "enum": [
+              "empirical",
+              "uniform"
+            ]
+          },
           "options": {
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["value","label","prior","samples"],
+              "required": [
+                "value",
+                "label",
+                "prior",
+                "samples"
+              ],
               "properties": {
                 "value": {},
-                "label": {"type":"string"},
-                "prior": {"type":"number","minimum":0,"maximum":1},
-                "samples": {"type":"integer","minimum":0}
+                "label": {
+                  "type": "string"
+                },
+                "prior": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "samples": {
+                  "type": "integer",
+                  "minimum": 0
+                }
               }
             }
           }
@@ -388,28 +422,70 @@
       },
       "CalibrationReport": {
         "type": "object",
-        "required": ["n","excluded_backdated","excluded_unlabelled","brier","bins"],
+        "required": [
+          "n",
+          "excluded_backdated",
+          "excluded_unlabelled",
+          "brier",
+          "bins"
+        ],
         "properties": {
-          "n": {"type":"integer","minimum":0},
-          "excluded_backdated": {"type":"integer","minimum":0},
-          "excluded_unlabelled": {"type":"integer","minimum":0},
-          "brier": {"type":"number","minimum":0,"maximum":1},
+          "n": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "excluded_backdated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "excluded_unlabelled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "brier": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
           "bins": {
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["confidence","observed","n","ci","low_sample"],
+              "required": [
+                "confidence",
+                "observed",
+                "n",
+                "ci",
+                "low_sample"
+              ],
               "properties": {
-                "confidence": {"type":"number","minimum":0,"maximum":1},
-                "observed": {"type":"number","minimum":0,"maximum":1},
-                "n": {"type":"integer","minimum":0},
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "observed": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "n": {
+                  "type": "integer",
+                  "minimum": 0
+                },
                 "ci": {
                   "type": "array",
                   "minItems": 2,
                   "maxItems": 2,
-                  "items": {"type":"number","minimum":0,"maximum":1}
+                  "items": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
                 },
-                "low_sample": {"type":"boolean"}
+                "low_sample": {
+                  "type": "boolean"
+                }
               }
             }
           }
@@ -476,6 +552,53 @@
             }
           }
         }
+      },
+      "Unauthorized": {
+        "description": "No bearer token, or a token the store does not recognise",
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            },
+            "description": "Always `Bearer realm=\"latent\"`"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The principal does not hold the operation's scope",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RateLimitedAuth": {
+        "description": "Too many failed authentications from this address",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Whole seconds until the failure window resets"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     },
     "parameters": {
@@ -502,6 +625,14 @@
         "schema": {
           "type": "string"
         }
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "opaque",
+        "description": "A token resolved by the server to a principal and its scopes."
       }
     }
   },
@@ -621,8 +752,18 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "fragments:read"
       },
       "post": {
         "tags": [
@@ -672,8 +813,18 @@
           },
           "413": {
             "$ref": "#/components/responses/TooLarge"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "fragments:write"
       }
     },
     "/v1/fragments/{id}": {
@@ -701,8 +852,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "fragments:read"
       }
     },
     "/v1/ideas": {
@@ -775,8 +936,18 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:read"
       },
       "post": {
         "tags": [
@@ -843,8 +1014,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/ideas/{id}": {
@@ -919,8 +1100,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:read"
       }
     },
     "/v1/ideas/{id}/constraints": {
@@ -967,8 +1158,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:read"
       }
     },
     "/v1/ideas/{id}/constraints/answer": {
@@ -1043,8 +1244,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/ideas/{id}/assumptions/{assumptionId}/decide": {
@@ -1099,8 +1310,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "ideas:write"
       }
     },
     "/v1/ideas/{id}/gates/{gateId}/decide": {
@@ -1166,8 +1387,18 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "gates:write"
       }
     },
     "/v1/ideas/{id}/brief": {
@@ -1201,8 +1432,18 @@
           },
           "422": {
             "$ref": "#/components/responses/Unprocessable"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "briefs:write"
       },
       "get": {
         "tags": [
@@ -1228,8 +1469,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "briefs:read"
       }
     },
     "/v1/ideas/{id}/audit": {
@@ -1257,8 +1508,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "audit:read"
       }
     },
     "/v1/retrieval/search": {
@@ -1307,8 +1568,18 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "retrieval:read"
       }
     },
     "/metrics": {
@@ -1362,8 +1633,18 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "priors:read"
       }
     },
     "/v1/calibration": {
@@ -1399,8 +1680,18 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "calibration:read"
       }
     },
     "/v1/ideas/{id}/outcome": {
@@ -1439,8 +1730,18 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "outcomes:read"
       },
       "post": {
         "tags": [
@@ -1472,7 +1773,11 @@
                       "abandoned"
                     ]
                   },
-                  "decided_at": { "type": "string", "format": "date-time", "description": "Defaults to the server's clock" },
+                  "decided_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "Defaults to the server's clock"
+                  },
                   "realised_success": {
                     "type": "boolean"
                   },
@@ -1508,10 +1813,25 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
           }
-        }
+        },
+        "x-latent-scope": "outcomes:write"
       }
     }
   },
-  "x-latent-note": "The canonical object schemas are referenced from data/schemas; a client must bundle them or treat them as external refs."
+  "x-latent-note": "The canonical object schemas are referenced from data/schemas; a client must bundle them or treat them as external refs.",
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ]
 }

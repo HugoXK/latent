@@ -39,7 +39,7 @@ const nearCopies: Reconstructor = {
 
 test("near-copy variants answer 422 and store no idea (#195)", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, reconstructor: nearCopies });
+  const app = buildServer({ auth: "off", store, reconstructor: nearCopies });
   try {
     const fragmentRes = await app.inject({
       method: "POST",
@@ -107,7 +107,7 @@ const legacyIdea: Idea = {
 
 test("compiling the brief of a row stored before the gate answers 422 (#444 F2)", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store, reconstructor: nearCopies });
+  const app = buildServer({ auth: "off", store, reconstructor: nearCopies });
   try {
     store.putIdea(legacyIdea);
     const res = await app.inject({

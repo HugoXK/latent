@@ -39,6 +39,8 @@ import type { LocalRetrievalIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import type { Reconstructor } from "@latent/core";
 import { classifyError } from "./errors.js";
+import { AuthError, resolveAuthFromEnv, installAuth } from "./auth.js";
+import type { AuthOption } from "./auth.js";
 import { createMetrics } from "./metrics.js";
 import type { Metrics } from "./metrics.js";
 import { runWithTrace, traceAwareStore, traceIdFrom } from "./trace.js";
@@ -56,6 +58,14 @@ export interface ServerOptions {
   modelProvider?: string;
   /** Test seam: collect the log lines this server writes. */
   logStream?: LogSink;
+  /**
+   * `#164`: identity before permission. Omitted is a refusal, `"off"` is the
+   * explicit audited local opt-out, and a token config installs the gate.
+   */
+  auth?: AuthOption;
+  /** Recorded in the `auth.disabled` audit event; the entry point knows them. */
+  host?: string;
+  port?: number;
   /**
    * Test seam for the socket ceilings. The shipped values are the defaults in
    * `buildServer`; a test that wants to see the 408 does not need to wait ten
@@ -354,6 +364,14 @@ function statusFrom(raw: unknown): IdeaStatus | undefined {
 }
 
 export function buildServer(options: ServerOptions): FastifyInstance {
+  // #164 AC7: no token and no opt-out is not a warning in a log line. The
+  // process must not build a server it would then listen on anonymously.
+  if (options.auth === undefined) {
+    throw new AuthError(
+      "AUTH_NOT_CONFIGURED",
+      "no bearer token configured: set LATENT_AUTH_TOKEN, LATENT_AUTH_TOKEN_FILE or LATENT_AUTH=off",
+    );
+  }
   // #205 AC4: resolved even when logging is off, so a typo in
   // LATENT_LOG_LEVEL fails at startup instead of at the first log line.
   const logLevel = resolveLogLevel(process.env.LATENT_LOG_LEVEL);
@@ -514,6 +532,19 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         },
       });
   });
+
+  // #164: the gate is installed after the public throttle and before the first
+  // route. A public route is skipped inside `installAuth`; an unmatched path is
+  // left to Fastify's 404; a disabled server writes one audited opt-out event.
+  if (options.auth === "off") {
+    store.appendEvent("auth.disabled", "auth", {
+      mode: "local-optout",
+      host: options.host ?? "127.0.0.1",
+      port: options.port ?? Number(process.env.LATENT_PORT ?? 4310),
+    });
+  } else {
+    installAuth(app, store, options.auth);
+  }
 
   app.get("/healthz", async () => ({ status: "ok", version: VERSION }));
   // #170 AC4: a probe loop asks once a second, and eight `COUNT`s per probe were
@@ -1367,20 +1398,31 @@ if (isMain) {
     mkdirSync(dirname(resolve(dbPath)), { recursive: true });
   }
   const store = new Store(dbPath);
+  const host = "127.0.0.1";
+  const port = Number(process.env.LATENT_PORT ?? 4310);
+  // #164 AC3/AC7: resolve the token (or the explicit opt-out) before a server
+  // exists. A weak token or a missing configuration stops here, before listen.
+  const resolved = resolveAuthFromEnv();
+  const auth: AuthOption =
+    resolved.mode === "off"
+      ? "off"
+      : { token: resolved.token, source: resolved.source };
   const app = buildServer({
     store,
     logger: true,
+    auth,
+    host,
+    port,
     reconstructor: reconstructorFromEnv(process.env, {
       meter: store,
       events: store,
       budget: store,
     }),
   });
-  const port = Number(process.env.LATENT_PORT ?? 4310);
   app
-    .listen({ port, host: "127.0.0.1" })
+    .listen({ port, host })
     .then(() => {
-      console.error(`latent listening on http://127.0.0.1:${port}`);
+      console.error(`latent listening on http://${host}:${port}`);
     })
     .catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));
