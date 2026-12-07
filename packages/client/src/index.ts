@@ -28,6 +28,88 @@ export interface ConstraintResponse {
   constraint: ConstraintState;
   blocking: string[];
   next_question: Question | null;
+  questions?: Question[];
+  priors?: QuestionPrior[];
+}
+
+/** One selectable pack, as `GET /v1/verticals` reports it. */
+export interface VerticalSummary {
+  id: string;
+  name: string;
+  description: string | null;
+  evidence_scale: string[];
+  rules: { version: string; checked_at: string } | null;
+  variables: number;
+  questions: number;
+  gates: number;
+  brief_template: string;
+}
+
+export interface VerticalsResponse {
+  items: VerticalSummary[];
+}
+
+export interface IgemComponentInput {
+  id?: string;
+  name: string;
+  source: string;
+  grade: "A" | "B" | "C";
+  host?: string;
+  function?: string;
+  length_bp?: number;
+  needs?: string[];
+}
+
+export interface IgemComponentAssessment {
+  component: IgemComponentInput & { id: string };
+  decision: "reuse" | "recharacterise" | "build";
+  rationale: string;
+  estimated_weeks: number;
+  estimated_cost_usd: number;
+}
+
+export interface IgemComponentResponse {
+  table: {
+    rows: IgemComponentAssessment[];
+    reuse: number;
+    recharacterise: number;
+    build: number;
+    total_weeks: number;
+    max_weeks: number;
+    total_cost_usd: number;
+  };
+  markdown: string;
+}
+
+export interface IdeaPlan {
+  idea_id: string;
+  vertical: string;
+  pack: {
+    id: string;
+    name: string;
+    description: string | null;
+    evidence_scale: string[];
+    rules: { version: string; checked_at: string } | null;
+  };
+  answers: Array<{
+    variable: string;
+    prompt: string;
+    value: unknown;
+    confidence: number | null;
+  }>;
+  unanswered: Array<{ variable: string; prompt: string; blocking: boolean }>;
+  blocking: string[];
+  next_question: Question | null;
+  timeline: {
+    runs: number;
+    available_weeks: number;
+    p50_weeks: number;
+    p90_weeks: number;
+    probability_within_8_weeks: number;
+    probability_within_available: number;
+    bottleneck_tasks: string[];
+  } | null;
+  illustrative: boolean;
 }
 
 export interface IdeaBundle {
@@ -180,12 +262,15 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   // #205: text, not JSON — listed so the spec/client parity test keeps both
   // sides honest, and read with `text()` rather than the JSON helper.
   { operationId: "metrics", method: "get", path: "/metrics" },
+  { operationId: "listVerticals", method: "get", path: "/v1/verticals" },
+  { operationId: "assessIgemComponents", method: "post", path: "/v1/verticals/igem/components" },
   { operationId: "listFragments", method: "get", path: "/v1/fragments" },
   { operationId: "captureFragment", method: "post", path: "/v1/fragments" },
   { operationId: "getFragment", method: "get", path: "/v1/fragments/{id}" },
   { operationId: "listIdeas", method: "get", path: "/v1/ideas" },
   { operationId: "developIdea", method: "post", path: "/v1/ideas" },
   { operationId: "getIdea", method: "get", path: "/v1/ideas/{id}" },
+  { operationId: "getIdeaPlan", method: "get", path: "/v1/ideas/{id}/plan" },
   { operationId: "getConstraints", method: "get", path: "/v1/ideas/{id}/constraints" },
   { operationId: "answerConstraint", method: "post", path: "/v1/ideas/{id}/constraints/answer" },
   { operationId: "decideAssumption", method: "post", path: "/v1/ideas/{id}/assumptions/{assumptionId}/decide" },
@@ -265,6 +350,27 @@ export class LatentClient {
   listFragments(input: { limit?: number } = {}): Promise<ListResponse<Fragment>> {
     const query = input.limit === undefined ? "" : `?limit=${encodeURIComponent(String(input.limit))}`;
     return this.#request<ListResponse<Fragment>>("GET", `/v1/fragments${query}`);
+  }
+
+  listVerticals(): Promise<VerticalsResponse> {
+    return this.#request<VerticalsResponse>("GET", "/v1/verticals");
+  }
+
+  getIdeaPlan(id: string): Promise<IdeaPlan> {
+    return this.#request<IdeaPlan>(
+      "GET",
+      `/v1/ideas/${encodeURIComponent(id)}/plan`,
+    );
+  }
+
+  assessIgemComponents(
+    components: IgemComponentInput[],
+  ): Promise<IgemComponentResponse> {
+    return this.#request<IgemComponentResponse>(
+      "POST",
+      "/v1/verticals/igem/components",
+      { components },
+    );
   }
 
   capture(input: {

@@ -56,6 +56,28 @@ test("UI: every served asset keeps its content type and an unknown one is a 404"
   }
 });
 
+test("UI: the console exposes the four packs, Interview and Plan", async () => {
+  const app = buildServer({ store: new Store(":memory:") });
+  try {
+    const page = await app.inject({ method: "GET", url: "/ui" });
+    assert.equal(page.statusCode, 200);
+    for (const id of ["igem", "research", "startup", "grant"]) {
+      assert.match(page.body, new RegExp(`<option value="${id}"`), id);
+    }
+    assert.match(page.body, /data-tab="interview"/);
+    assert.match(page.body, /data-tab="plan"/);
+    assert.match(page.body, /id="pack-line"/);
+
+    const script = await app.inject({ method: "GET", url: "/assets/app.js" });
+    assert.equal(script.statusCode, 200);
+    assert.match(script.body, /\/v1\/verticals/);
+    assert.match(script.body, /\/v1\/ideas\/\$\{id\}\/plan/);
+    assert.match(script.body, /\/v1\/verticals\/igem\/components/);
+  } finally {
+    app.close();
+  }
+});
+
 test("UI: the two list reads answer as GET through the same service", async () => {
   const store = new Store(":memory:");
   const app = buildServer({ auth: "off", store });
