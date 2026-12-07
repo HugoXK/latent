@@ -12,6 +12,7 @@ export type IdPrefix =
   | "edg"
   | "job"
   | "sug"
+  | "dlq"
   | "tok"
   | "prn";
 
