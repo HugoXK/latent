@@ -19,7 +19,7 @@ const ASSETS: Array<{ path: string; type: RegExp }> = [
 ];
 
 test("UI: the document aliases answer with the CSP header", async () => {
-  const app = buildServer({ store: new Store(":memory:") });
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
   try {
     for (const path of ALIASES) {
       const res = await app.inject({ method: "GET", url: path });
@@ -38,7 +38,7 @@ test("UI: the document aliases answer with the CSP header", async () => {
 });
 
 test("UI: every served asset keeps its content type and an unknown one is a 404", async () => {
-  const app = buildServer({ store: new Store(":memory:") });
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
   try {
     for (const asset of ASSETS) {
       const res = await app.inject({ method: "GET", url: asset.path });
@@ -58,7 +58,7 @@ test("UI: every served asset keeps its content type and an unknown one is a 404"
 
 test("UI: the two list reads answer as GET through the same service", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const capture = await app.inject({
       method: "POST",

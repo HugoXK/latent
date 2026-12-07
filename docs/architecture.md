@@ -221,7 +221,7 @@ constraint values through the biosafety classifier on the shared path. Every
 vertical goes through it — there is no pack flag — and a refusal raises a typed
 `BiosafetyError` (`BIOSAFETY_BLOCKED`) before the reconstructor is called, so a
 model never sees the direction. The refusal is recorded as a content-free
-`biosafety.refused` event and surfaced as CLI exit `1` / API `422`; no model or
+`biosafety.refused` event and surfaced as CLI exit `3` / API `422`; no model or
 automatic path can override it (ADR 0020).
 
 ### Incubator
@@ -236,6 +236,12 @@ A scheduled, background process. It connects a fragment or idea to:
 It is a **proposal** engine: it writes a `connection` suggestion, never a silent
 edit. It is implemented on the runtime port (for example, FlyBot schedules), but
 the core defines the contract.
+
+The contract is exercised end to end without a network service: a `node:http`
+fake on port 0 takes a job through `HttpAgentRuntime` and answers by signing a
+callback, so `apps/server/test/local-runtime-e2e.test.ts` covers the same dialect a real
+runtime speaks. A hosted run is not a criterion — it cannot run in CI. See
+`#202`.
 
 ### Retrieval
 

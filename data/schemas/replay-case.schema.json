@@ -67,7 +67,9 @@
         "temporal_cutoff": { "type": "string", "format": "date" },
         "created_at": { "type": "string", "format": "date-time" },
         "owner": { "type": "string", "minLength": 1 },
-        "license": { "type": ["string", "null"] }
+        "license": { "type": ["string", "null"] },
+        "url": { "type": "string", "format": "uri" },
+        "source_grade": { "enum": ["registry", "team-wiki", "publication"] }
       },
       "additionalProperties": false
     },

@@ -5,7 +5,7 @@ import { Store } from "@latent/store";
 
 test("API: fragment -> idea -> decide -> brief", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const fragmentRes = await app.inject({
       method: "POST",
@@ -131,7 +131,7 @@ test("API: fragment -> idea -> decide -> brief", async () => {
 
 test("API: a contradicted claim blocks the brief with its own code", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const fragmentRes = await app.inject({
       method: "POST",
@@ -226,7 +226,7 @@ test("API: a contradicted claim blocks the brief with its own code", async () =>
 // the application layer could only write text; that layer now takes one.
 test("API: POST /v1/fragments stores the kind, media, language and source it is given", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const media = "b".repeat(64);
     const voice = await app.inject({
@@ -307,7 +307,7 @@ test("API: POST /v1/fragments stores the kind, media, language and source it is 
 
 test("API: POST /v1/fragments still stores text with and without kind", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const absent = await app.inject({
       method: "POST",
@@ -339,7 +339,7 @@ test("API: POST /v1/fragments still stores text with and without kind", async ()
 
 test("API: POST /v1/fragments refuses media that is not a sha256 (#190)", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     for (const media of ["not-a-hash", "../../../etc/passwd", "A".repeat(64), 7]) {
       const response = await app.inject({

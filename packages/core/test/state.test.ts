@@ -55,6 +55,14 @@ test("illegal transitions throw", () => {
   );
 });
 
+test("every state an idea can be parked from can be revived into", () => {
+  // #201 R1 2: revive replays where the idea was parked from; every such walk back is legal.
+  for (const status of ["developed", "incubating", "verifying", "viable"] as const) {
+    assert.equal(canTransition(status, "parked"), true);
+    assert.equal(canTransition("parked", status), true);
+  }
+});
+
 test("viable -> briefed is allowed", () => {
   const next = transition(idea({ status: "viable" }), "briefed");
   assert.equal(next.status, "briefed");

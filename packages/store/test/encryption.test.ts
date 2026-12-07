@@ -219,3 +219,65 @@ test("a plaintext database stays readable, and new writes are sealed", () => {
   assert.equal(bytes.split(oldMarker).length - 1, 1, "the old plaintext row is still there");
   assert.equal(bytes.split(newMarker).length - 1, 0, "the new row must be sealed");
 });
+
+test("the outbox copy of an event is sealed, and drainOutbox opens it", () => {
+  const path = join(dir, "outbox.sqlite");
+  const marker = `LATENT_OUTBOX_MARKER_${randomUUID()}`;
+  const store = new Store(path, { kek: key1 });
+  const eventId = store.appendEvent("idea.developed", "idea_outbox0001", "local", { note: marker });
+  store.enqueueOutbox(eventId, "idea.developed", "idea_outbox0001", { note: marker });
+  store.close();
+
+  const raw = new DatabaseSync(path);
+  try {
+    const row = raw.prepare("SELECT payload FROM outbox WHERE id = ?").get(eventId) as {
+      payload: string;
+    };
+    assert.equal(row.payload.startsWith("v1:"), true, "the outbox payload is not sealed");
+    assert.equal(row.payload.includes(marker), false, "the outbox payload is plaintext");
+  } finally {
+    raw.close();
+  }
+  assert.equal(
+    readFileSync(path, "latin1").includes(marker),
+    false,
+    "the marker leaked into the copied database file",
+  );
+
+  const reopened = new Store(path, { kek: key1 });
+  try {
+    assert.deepEqual(reopened.drainOutbox()[0]?.payload, { note: marker });
+  } finally {
+    reopened.close();
+  }
+});
+
+test("deleting the keyring row refuses to open instead of downgrading to plaintext", () => {
+  const path = join(dir, "no-keyring.sqlite");
+  const store = new Store(path, { kek: key1 });
+  store.putFragment(fragment("frg_enc0000007", "sealed content"), "local");
+  store.close();
+
+  const raw = new DatabaseSync(path);
+  try {
+    raw.exec("DELETE FROM keyring");
+  } finally {
+    raw.close();
+  }
+
+  assert.throws(() => new Store(path, { kek: null }), isCryptoError("DECRYPT_FAILED"));
+  assert.throws(() => new Store(path, { kek: key1 }), isCryptoError("DECRYPT_FAILED"));
+
+  // Neither failed open wrote a plaintext fragment, and the sealed row is intact.
+  const after = new DatabaseSync(path);
+  try {
+    const row = after.prepare("SELECT data FROM fragments WHERE id = ?").get("frg_enc0000007") as {
+      data: string;
+    };
+    assert.equal(row.data.startsWith("v1:"), true, "the sealed row was rewritten plaintext");
+    const count = after.prepare("SELECT COUNT(*) AS n FROM fragments").get() as { n: number };
+    assert.equal(count.n, 1, "a failed open appended a fragment");
+  } finally {
+    after.close();
+  }
+});

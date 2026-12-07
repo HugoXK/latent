@@ -59,7 +59,7 @@ export interface CalibrationBin {
 }
 
 export interface CalibrationReport {
-  /** Distinct ideas that count: duplicates collapsed, backdated excluded. */
+  /** Observations that count: one per (idea, answered variable), duplicates collapsed, backdated excluded. */
   n: number;
   /** Records dropped because a timestamp was missing, unparseable or backdated. */
   excluded_backdated: number;

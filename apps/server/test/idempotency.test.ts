@@ -19,7 +19,7 @@ type Injected = Awaited<ReturnType<App["inject"]>>;
 
 async function server(): Promise<App> {
   const store = new Store(":memory:");
-  return buildServer({ store });
+  return buildServer({ auth: "off", store });
 }
 
 async function post(app: App, payload: Record<string, unknown>, key?: string): Promise<Injected> {
@@ -126,7 +126,7 @@ test("two concurrent retries on one key develop the idea once", async () => {
       return template.reconstruct(input);
     },
   };
-  const app = buildServer({ store, reconstructor: slow });
+  const app = buildServer({ auth: "off", store, reconstructor: slow });
   const fragment = await app.inject({
     method: "POST",
     url: "/v1/fragments",
@@ -195,7 +195,7 @@ test("a failed capture releases the key so the retry is a 201, not a 409", async
     if (attempts === 1) throw new Error("transient write failure");
     putFragment(fragment, ownerId);
   };
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   const payload = { content: "a capture that fails once" };
 
   const first = await post(app, payload, "key-retry");
@@ -222,7 +222,7 @@ test("a failed capture releases the key so the retry is a 201, not a 409", async
  */
 test("two Idempotency-Key headers are 400, not one joined key", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   await app.listen({ port: 0, host: "127.0.0.1" });
   try {
     const address = app.server.address();

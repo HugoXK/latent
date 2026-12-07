@@ -11,7 +11,7 @@ import { Store } from "@latent/store";
  */
 async function fixture() {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   const fragmentRes = await app.inject({
     method: "POST",
     url: "/v1/fragments",

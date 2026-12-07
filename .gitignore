@@ -48,3 +48,6 @@ venv/
 
 # Local agent scratch
 .agents/local/
+
+# Local TMPDIR used by `pnpm check` when the suite must not write to /tmp.
+.tmpdir/

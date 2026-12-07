@@ -84,11 +84,11 @@ test("listPurgeable selects only allowlisted types unless evidence is asked for"
     const oldUnknown = store.appendEvent("budget.exceeded", "budget_old", "local", {}, daysAgo(400));
     const fresh = store.appendEvent("fragment.captured", "frg_fresh", "local", {}, daysAgo(2));
 
-    const byDefault = store.listPurgeable({ before: cutoff }).map((row) => row.id);
+    const byDefault = store.listPurgeable("local", { before: cutoff }).map((row) => row.id);
     assert.deepEqual(byDefault, [oldIdea, oldFragment].sort());
 
     const withEvidence = store
-      .listPurgeable({ before: cutoff, includeEvidence: true })
+      .listPurgeable("local", { before: cutoff, includeEvidence: true })
       .map((row) => row.id);
     assert.deepEqual(withEvidence, [oldGate, oldIdea, oldFragment].sort());
 
@@ -107,7 +107,7 @@ test("an event exactly at the cutoff is not past the window", () => {
   const store = new Store(":memory:");
   try {
     const edge = store.appendEvent("fragment.captured", "frg_edge", "local", {}, "2026-09-03T00:00:00.000Z");
-    assert.deepEqual(store.listPurgeable({ before: auditCutoff(90, NOW) }), []);
+    assert.deepEqual(store.listPurgeable("local", { before: auditCutoff(90, NOW) }), []);
     const events = store.listEvents("local");
     assert.equal(events.length, 1);
     assert.equal(events.at(0)?.id, edge);

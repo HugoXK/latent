@@ -784,7 +784,7 @@ test("a purge takes each purged event's outbox row with it and leaves no orphan 
     const before = purgeCounts(path);
     assert.equal(before.events, 2);
     assert.equal(before.outbox, 2, "the fixture enqueued one delivery row per event");
-    const report = store.purgeAuditEvents({ windowDays: 1 });
+    const report = store.purgeAuditEvents("local", { windowDays: 1 });
     assert.equal(report.deleted, 2, "both aged events are past a one-day window");
     const after = purgeCounts(path);
     assert.equal(after.events, 0);
@@ -817,7 +817,7 @@ test("a purge deletes an acked outbox row exactly like a pending one (#283)", ()
       [second],
       "only the unacked row is pending",
     );
-    assert.equal(store.purgeAuditEvents({ windowDays: 1 }).deleted, 2);
+    assert.equal(store.purgeAuditEvents("local", { windowDays: 1 }).deleted, 2);
     const after = purgeCounts(path);
     assert.equal(after.outbox, 0, "the acked row was deleted with its event, not retained");
     assert.equal(after.orphans, 0);
@@ -834,14 +834,14 @@ test("a dry run reports the same selection and deletes no event and no outbox ro
   const { store } = purgeFixture(path);
   try {
     const before = purgeCounts(path);
-    const report = store.purgeAuditEvents({ windowDays: 1, dryRun: true });
+    const report = store.purgeAuditEvents("local", { windowDays: 1, dryRun: true });
     assert.equal(report.dry_run, true);
     assert.equal(report.would_delete, 2);
     assert.equal(report.deleted, 0);
     assert.deepEqual(purgeCounts(path), before, "a dry run changed a row count");
     assert.equal(store.drainOutbox().length, 2, "a dry run acked a delivery row");
     // The selection is the same one a real purge makes, not an empty one.
-    assert.equal(store.purgeAuditEvents({ windowDays: 1 }).deleted, 2);
+    assert.equal(store.purgeAuditEvents("local", { windowDays: 1 }).deleted, 2);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -867,7 +867,7 @@ test("a purge that throws inside its transaction rolls back and does not drain t
     } finally {
       trigger.close();
     }
-    assert.throws(() => store.purgeAuditEvents({ windowDays: 1 }), /injected/);
+    assert.throws(() => store.purgeAuditEvents("local", { windowDays: 1 }), /injected/);
     const after = purgeCounts(path);
     assert.deepEqual(after, before, "the rolled-back purge drained a delivery row");
     assert.equal(after.outbox, 2, "both outbox rows came back with their events");
@@ -889,7 +889,7 @@ test("a purge that throws inside its transaction rolls back and does not drain t
       drop.close();
     }
     assert.equal(
-      store.purgeAuditEvents({ windowDays: 1 }).deleted,
+      store.purgeAuditEvents("local", { windowDays: 1 }).deleted,
       2,
       "the two aged events are still purgeable after the rollback",
     );

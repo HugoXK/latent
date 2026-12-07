@@ -5,7 +5,7 @@ import { Store } from "@latent/store";
 
 test("a select agent is refused at capture, before any fragment exists", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const fragmentRes = await app.inject({
       method: "POST",
@@ -36,7 +36,7 @@ test("a select agent is refused at capture, before any fragment exists", async (
 
 test("an unanswered BSL refuses BSL-2 pathogen work before an idea exists", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const fragmentRes = await app.inject({
       method: "POST",

@@ -173,7 +173,7 @@ test("the gate.decided event carries the principal, the approval and the reason"
 
 test("the API answers an agent hard-gate pass with 403", async () => {
   const { store, ideaId, gates } = await seeded();
-  const app = buildServer({ store, principal: AGENT });
+  const app = buildServer({ auth: "off", store, principal: AGENT });
   try {
     const res = await app.inject({
       method: "POST",
@@ -193,7 +193,7 @@ test("the API answers an agent hard-gate pass with 403", async () => {
 
 test("the API refuses a waiver with no approval id and accepts one with it", async () => {
   const { store, ideaId, gates } = await seeded();
-  const app = buildServer({ store, principal: ANALYST });
+  const app = buildServer({ auth: "off", store, principal: ANALYST });
   try {
     const refused = await app.inject({
       method: "POST",

@@ -288,3 +288,48 @@ test("outcomes are tenant rows too: `listOutcomes` no longer returns every owner
     store.close();
   }
 });
+
+test("getBriefByIdea answers another owner with null instead of throwing", () => {
+  const store = new Store(join(dir, "brief-owner.sqlite"));
+  try {
+    const aliceIdea = idea("idea_brief00001", []);
+    store.putIdea(aliceIdea, ALICE);
+    // The getter used to call the write-side owner assertion, so a cross-owner
+    // read threw OWNER_MISMATCH while every other getter answered null.
+    assert.equal(store.getBriefByIdea(aliceIdea.id, BOB), null);
+    assert.equal(store.getBriefByIdea(aliceIdea.id, ALICE), null);
+  } finally {
+    store.close();
+  }
+});
+
+test("audit purge takes an owner and cannot delete another owner's events", () => {
+  const store = new Store(join(dir, "purge-owner.sqlite"));
+  try {
+    const old = new Date(Date.now() - 400 * 24 * 60 * 60 * 1000).toISOString();
+    const alice = store.appendEvent("fragment.captured", "frg_alice", ALICE, { secret: "a" }, old);
+    const bob = store.appendEvent("fragment.captured", "frg_bob", BOB, { secret: "b" }, old);
+
+    const report = store.purgeAuditEvents(ALICE, { windowDays: 90 });
+    assert.equal(report.deleted, 1, "the purge deleted more than the owner's event");
+    assert.equal(store.listEvents(ALICE).some((event) => event.id === alice), false);
+    assert.deepEqual(
+      store.listEvents(BOB).map((event) => event.id),
+      [bob],
+      "another owner's audit event was deleted",
+    );
+
+    assert.throws(
+      // A purge without an owner used to delete every tenant.
+      () => store.purgeAuditEvents(undefined as unknown as string, { windowDays: 90 }),
+      isOwnerError("OWNER_REQUIRED"),
+    );
+    assert.throws(
+      // The read half must refuse an ownerless selection too.
+      () => store.listPurgeable(undefined as unknown as string, { before: old }),
+      isOwnerError("OWNER_REQUIRED"),
+    );
+  } finally {
+    store.close();
+  }
+});

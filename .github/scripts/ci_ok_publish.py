@@ -27,12 +27,13 @@ TOKEN = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
 CHECK_NAME = "ci-ok-published"
 REQUIRED_JOBS = ("spec", "node", "gate-tests")
 # #271: `ci-ok` also aggregates `codeql-required`, and so must the publisher.
-# The tuple stays separate because `test-integrity.sh` freezes the base copy of
-# `test_ci_ok_publish.py`, whose `test_the_exact_success_set_passes` pins a
-# three-job success set: folding the fourth job into `REQUIRED_JOBS` turns that
-# frozen test red, which no PR is allowed to do. `evaluate_run` therefore judges
-# the run against ALL_REQUIRED_JOBS; a follow-up card must update the frozen test
-# and fold the two tuples back together.
+# `REQUIRED_JOBS` is the three-job default the frozen base copy of
+# `test_ci_ok_publish.py` pins (`test_the_exact_success_set_passes`), and
+# `ALL_REQUIRED_JOBS` is the set the publisher judges the run against
+# (`test_ci_ok_publish_published_jobs.py` keeps both equal to `ci-ok.needs`).
+# Folding the fourth job into `REQUIRED_JOBS` turns the frozen three-job success
+# set red, and changing a frozen base test needs a corrections registration and an
+# ADR — a T2 change, not a T1 card. The split is therefore the settled shape.
 ALL_REQUIRED_JOBS = REQUIRED_JOBS + ("codeql-required",)
 TRUSTED_WORKFLOW_PATH = ".github/workflows/ci.yml"
 

@@ -19,7 +19,7 @@ import { Store } from "@latent/store";
 // in-memory store makes the leak cheap today, and this helper is the obvious
 // thing to copy when someone points it at a file.
 function app(): { server: ReturnType<typeof buildServer>; close: () => Promise<void> } {
-  const server = buildServer({ store: new Store(":memory:") });
+  const server = buildServer({ auth: "off", store: new Store(":memory:") });
   return { server, close: () => server.close() };
 }
 
@@ -75,7 +75,7 @@ test("an unexpected exception is INTERNAL and does not echo its message", async 
   store.putFragment = () => {
     throw new Error("SQLITE_BUSY: /home/someone/data/runtime/latent.sqlite");
   };
-  const server = buildServer({ store });
+  const server = buildServer({ auth: "off", store });
   const res = await server.inject({
     method: "POST",
     url: "/v1/fragments",
@@ -142,7 +142,7 @@ test("the refusal table names the status each code really answers", async () => 
   // handler from drifting apart silently.
   const doc = readFileSync(new URL("../../../docs/api.md", import.meta.url), "utf8");
   const documented = documentedRefusals(doc);
-  const server = buildServer({ store: new Store(":memory:") });
+  const server = buildServer({ auth: "off", store: new Store(":memory:") });
   try {
     const missing = await server.inject({ method: "GET", url: "/v1/fragments/frg_missing" });
     const badGate = await server.inject({
@@ -181,12 +181,14 @@ test("every code in the refusal table exists in the source", async () => {
   const sources = [
     "../src/index.ts",
     "../src/errors.ts",
+    "../src/auth.ts",
     "../../../packages/core/src/state.ts",
     "../../../packages/core/src/gates.ts",
     "../../../packages/core/src/constraints.ts",
     "../../../packages/core/src/application.ts",
     "../../../packages/core/src/compiler.ts",
     "../../../packages/core/src/biosafety.ts",
+    "../../../packages/core/src/diversity.ts",
     "../../../packages/adapters/src/model-reconstructor.ts",
   ].map((path) => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n");
   const phantom = [...documentedRefusals(doc).keys()].filter((code) => !sources.includes(`"${code}"`));

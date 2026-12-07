@@ -27,7 +27,7 @@ function scrape(text: string, name: string, labels: Record<string, string> = {})
 }
 
 test("GET /metrics reports the request that was just served", async () => {
-  const app = buildServer({ store: new Store(":memory:") });
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
   try {
     await app.inject({ method: "GET", url: "/healthz" });
     const res = await app.inject({ method: "GET", url: "/metrics" });
@@ -45,14 +45,17 @@ test("GET /metrics reports the request that was just served", async () => {
 
 test("a 4xx is counted under its own status and no fragment content leaks", async () => {
   const store = new Store(":memory:");
-  store.putFragment({
-    id: "frg_metrics0001",
-    captured_at: "2026-12-04T00:00:00.000Z",
-    kind: "text",
-    content: "SECRET-FRAGMENT-BODY-9f2c",
-    privacy: "private",
-  }, "local");
-  const app = buildServer({ store });
+  store.putFragment(
+    {
+      id: "frg_metrics0001",
+      captured_at: "2026-12-04T00:00:00.000Z",
+      kind: "text",
+      content: "SECRET-FRAGMENT-BODY-9f2c",
+      privacy: "private",
+    },
+    "local",
+  );
+  const app = buildServer({ auth: "off", store });
   try {
     await app.inject({ method: "GET", url: "/v1/fragments/does-not-exist" });
     const body = (await app.inject({ method: "GET", url: "/metrics" })).body;

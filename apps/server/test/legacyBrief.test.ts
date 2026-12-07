@@ -36,7 +36,7 @@ test("a legacy row the schema refuses answers 422, never 500", async () => {
     insertLegacyClaim(dbPath, seeded.ideaId, legacy);
 
     store = new Store(dbPath);
-    app = buildServer({ store });
+    app = buildServer({ auth: "off", store });
     const refused = await app.inject({
       method: "POST",
       url: `/v1/ideas/${seeded.ideaId}/brief`,

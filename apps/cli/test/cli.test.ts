@@ -607,6 +607,44 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     dataOf(purge.stdout, "audit purge");
     pinEnvelope("audit purge");
 
+    // `token list`/`revoke` are owner-facing handles: the listing never carries
+    // the secret, and revocation works from the id alone. Seed a row directly so
+    // the envelope probe does not need the server's hashing path.
+    const identity = new DatabaseSync(dbPath);
+    try {
+      identity
+        .prepare(
+          "INSERT INTO principals (id, kind, owner_id, scopes, created_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run("prn_envelope", "service", "local", '["*"]', "2026-12-07T02:00:00.000Z");
+      identity
+        .prepare(
+          `INSERT INTO api_tokens
+             (id, principal_id, prefix, salt, hash, created_at, last_used_at, revoked_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+        )
+        .run(
+          "tok_envelope",
+          "prn_envelope",
+          "prefix123456",
+          "salt",
+          "hash",
+          "2026-12-07T02:00:00.000Z",
+        );
+    } finally {
+      identity.close();
+    }
+
+    const tokenList = run(["token", "list", "--json"]);
+    assert.equal(tokenList.status, 0, tokenList.stderr);
+    dataOf<{ tokens: Array<{ id: string }> }>(tokenList.stdout, "token list");
+    pinEnvelope("token list");
+
+    const tokenRevoke = run(["token", "revoke", "tok_envelope", "--json"]);
+    assert.equal(tokenRevoke.status, 0, tokenRevoke.stderr);
+    dataOf<{ id: string; revoked: boolean }>(tokenRevoke.stdout, "token revoke");
+    pinEnvelope("token revoke");
+
     const validate = run([
       "eval",
       "validate",
@@ -639,7 +677,7 @@ test("every command answers the same envelope, and a refusal is one too", () => 
       wilson: { point: number; low: number; high: number };
       disagreements: unknown[];
     }>(report.stdout, "eval report");
-    assert.equal(reportData.cases, 4);
+    assert.equal(reportData.cases, 20);
     assert.equal(reportData.agreement, 1);
     assert.equal(reportData.wilson.point, 1);
     assert.ok(reportData.wilson.low < 1);
@@ -807,6 +845,36 @@ test("the command list states `eval calibration`'s role, not only its name in th
 // AC5 of #186: the envelope test must cover every command `HELP` lists, not the
 // subset someone happened to run. `HELP` minus `help` must equal the pinned set
 // exactly; a new command that ships without a pin fails here.
+test("followup add records a note and list reports it when due (#203)", () => {
+  const captured = run(["capture", "A follow-up point on the barn collar", "--json"]);
+  assert.equal(captured.status, 0, captured.stderr);
+  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+  const developed = run(["develop", fragmentId, "--json"]);
+  assert.equal(developed.status, 0, developed.stderr);
+  const ideaId = dataOf<{ id: string }>(developed.stdout, "develop").id;
+
+  const added = run([
+    "followup",
+    "add",
+    ideaId,
+    "--due",
+    "2026-05-01T00:00:00.000Z",
+    "--note",
+    "revisit the assumption ledger",
+    "--json",
+  ]);
+  assert.equal(added.status, 0, added.stderr);
+  const recorded = dataOf<{ id: string; note: string }>(added.stdout, "followup add");
+  assert.match(recorded.id, /^fu_/);
+  pinEnvelope("followup add");
+
+  const due = run(["followup", "list", "--now", "2026-05-01T00:00:00.000Z", "--json"]);
+  assert.equal(due.status, 0, due.stderr);
+  const listed = dataOf<Array<{ id: string }>>(due.stdout, "followup list");
+  assert.equal(listed[0]?.id, recorded.id);
+  pinEnvelope("followup list");
+});
+
 test("envelope: every command in HELP is covered", () => {
   const help = run(["help"]);
   assert.equal(help.status, 0, help.stderr);
@@ -851,10 +919,12 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
   const groups = new Set([
     "audit",
     "eval",
+    "followup",
     "ledger",
     "memory",
     "novelty",
     "ops",
+    "token",
     "help",
   ]);
   const commands = keys.filter((name) => !groups.has(name));
@@ -1390,6 +1460,25 @@ test("develop --preview applies the same --bsl bar as the write path", () => {
     const write = run(["develop", fragmentId]);
     assert.equal(write.status, 3, write.stdout);
     assert.match(write.stderr, /BIOSAFETY_BLOCKED: pathogen/);
+    // `#167`: the refusal is recorded once, and the event carries only the
+    // category and BSL — never the matched text.
+    const db = new DatabaseSync(dbPath);
+    try {
+      const events = db
+        .prepare(
+          "SELECT data FROM events WHERE type = 'biosafety.refused' AND subject = ?",
+        )
+        .all(fragmentId) as Array<{ data: string }>;
+      assert.equal(events.length, 1, "a refused develop records exactly one audit event");
+      const data = JSON.parse(events[0]!.data) as Record<string, unknown>;
+      assert.deepEqual(
+        Object.keys(data).sort(),
+        ["bsl", "category"],
+        "the refusal event is content-free",
+      );
+    } finally {
+      db.close();
+    }
     // The preview is the same decision: bytes a send would carry are bytes the
     // screen has already cleared, and the default bar is the same on both.
     const preview = run(["develop", fragmentId, "--preview"]);

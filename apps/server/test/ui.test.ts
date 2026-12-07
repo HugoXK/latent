@@ -5,7 +5,7 @@ import { Store } from "@latent/store";
 
 test("UI: static document, assets and a real 404", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const index = await app.inject({ method: "GET", url: "/" });
     assert.equal(index.statusCode, 200);
@@ -30,7 +30,14 @@ test("UI: static document, assets and a real 404", async () => {
     assert.equal(render.statusCode, 200);
     assert.match(String(render.headers["content-type"]), /javascript/);
     assert.match(render.body, /createRenderers/);
+    assert.match(render.body, /briefStaleness/);
     assert.match(index.body, /id="ledger-counts"/);
+    assert.match(index.body, /id="readiness"/);
+
+    // `style-src 'self'` blocks a style attribute, so the console must not set
+    // one. The confidence bar keys its width on `data-fill` instead.
+    assert.doesNotMatch(js.body, /\bstyle\s*:/);
+    assert.match(js.body, /dataset:\s*\{\s*fill:/);
 
     const css = await app.inject({ method: "GET", url: "/assets/style.css" });
     assert.equal(css.statusCode, 200);
@@ -49,7 +56,7 @@ test("UI: static document, assets and a real 404", async () => {
 
 test("UI: fragments and ideas are listable for the contact sheet", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const first = await app.inject({
       method: "POST",

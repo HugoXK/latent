@@ -69,7 +69,7 @@ async function withServer(
   run: (app: ReturnType<typeof buildServer>, store: Store) => Promise<void>,
 ): Promise<void> {
   const store = new Store(":memory:");
-  const app = buildServer({ store, principal });
+  const app = buildServer({ auth: "off", store, principal });
   try {
     await run(app, store);
   } finally {

@@ -38,7 +38,7 @@ function seeded(): Store {
 
 test("zero-overlap query answers none, not an arbitrary document", async () => {
   const store = seeded();
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({
       method: "POST",
@@ -59,7 +59,7 @@ test("zero-overlap query answers none, not an arbitrary document", async () => {
 
 test("a sub-floor match is weak evidence, not a hit", async () => {
   const store = seeded();
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({
       method: "POST",
@@ -82,7 +82,7 @@ test("a sub-floor match is weak evidence, not a hit", async () => {
 
 test("an empty corpus answers none and is not a 5xx", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({
       method: "POST",
@@ -103,7 +103,7 @@ test("an empty corpus answers none and is not a 5xx", async () => {
 
 test("a matching query is sufficient and names the document", async () => {
   const store = seeded();
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({
       method: "POST",
@@ -124,7 +124,7 @@ test("a matching query is sufficient and names the document", async () => {
 
 test("minScore outside [0, 1] is a refusal, not a silently clamped floor", async () => {
   const store = seeded();
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     // JSON cannot carry NaN; a string or a boolean is the shape a loose
     // parser would coerce, so those are refused too rather than coerced.
@@ -146,7 +146,7 @@ test("minScore outside [0, 1] is a refusal, not a silently clamped floor", async
 
 test("a missing or empty query is INVALID_QUERY", async () => {
   const store = seeded();
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     for (const payload of [{}, { query: "" }, { query: "   " }, { query: 42 }]) {
       const res = await app.inject({
@@ -186,7 +186,7 @@ test("a corpus of 201 declares the cut and does not lose the answer quietly", as
   const store = new Store(":memory:");
   // The arsenic fragment is the oldest, so it is the row the cap drops.
   fill(store, STORE_CORPUS_LIMIT + 1, 0);
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({
       method: "POST",
@@ -211,7 +211,7 @@ test("a corpus of 201 declares the cut and does not lose the answer quietly", as
 test("a corpus of exactly 200 is complete and still finds the oldest", async () => {
   const store = new Store(":memory:");
   fill(store, STORE_CORPUS_LIMIT, 0);
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({
       method: "POST",
@@ -231,7 +231,7 @@ test("a corpus of exactly 200 is complete and still finds the oldest", async () 
 
 test("an empty answer is not frozen: a fragment captured later is found", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const empty = await app.inject({
       method: "POST",
@@ -280,7 +280,7 @@ test("a 201st fragment that is the newest is still found, and the cut is declare
   const store = new Store(":memory:");
   // The arsenic fragment is the newest, so the cap keeps it.
   fill(store, STORE_CORPUS_LIMIT + 1, STORE_CORPUS_LIMIT);
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({
       method: "POST",
@@ -310,7 +310,7 @@ test("a 201st fragment that is the newest is still found, and the cut is declare
 test("a cached index is reused for a cut corpus, so the answer does not drift", async () => {
   const store = new Store(":memory:");
   fill(store, STORE_CORPUS_LIMIT + 1, STORE_CORPUS_LIMIT);
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const first = await app.inject({
       method: "POST",

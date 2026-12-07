@@ -34,11 +34,11 @@ test("purge removes the outbox copy of every event it deletes, acked or not", ()
     store.enqueueOutbox(fresh, "fragment.captured", "frg_fresh", { secret: "c" }, daysAgo(2));
     assert.equal(store.ackOutbox([oldAcked]), 1, "one purged row is acked, the other is still pending");
 
-    const dry = store.purgeAuditEvents({ windowDays: 90, dryRun: true });
+    const dry = store.purgeAuditEvents("local", { windowDays: 90, dryRun: true });
     assert.equal(dry.deleted, 0, "a dry run deletes no event");
     assert.equal(dry.would_delete, 2);
 
-    const report = store.purgeAuditEvents({ windowDays: 90 });
+    const report = store.purgeAuditEvents("local", { windowDays: 90 });
     assert.equal(report.deleted, 2);
     const ids = store.listEvents("local").map((event) => event.id);
     assert.ok(!ids.includes(oldAcked), "the acked old event was deleted");
@@ -101,7 +101,7 @@ test("a fresh event written with a UTC offset survives a 90-day purge", () => {
     const cutoff = Date.parse(auditCutoff(90));
     const at = inOffset(new Date(cutoff + 60 * 60 * 1000), -5);
     const id = store.appendEvent("fragment.captured", "frg_offset", "local", { secret: "o" }, at);
-    const report = store.purgeAuditEvents({ windowDays: 90 });
+    const report = store.purgeAuditEvents("local", { windowDays: 90 });
     assert.equal(report.deleted, 0, `an event one hour inside the window was deleted: ${at}`);
     assert.ok(
       store.listEvents("local", "frg_offset").some((event) => event.id === id),
@@ -146,7 +146,7 @@ test("an event at exactly the cutoff is not selected, and a second earlier is", 
       "2026-09-02T23:59:59Z",
     );
     const selected = store
-      .listPurgeable({ before: cutoff })
+      .listPurgeable("local", { before: cutoff })
       .map((row) => row.id);
     assert.ok(
       !selected.includes(sameInstant),
@@ -174,7 +174,7 @@ test("the purge keeps evidence-bearing types unless includeEvidence is set", () 
     const refused = store.appendEvent("biosafety.refused", "idea_evd", "local", {}, old);
     const normal = store.appendEvent("fragment.captured", "frg_evd", "local", {}, old);
 
-    const plain = store.purgeAuditEvents({ windowDays: 90 });
+    const plain = store.purgeAuditEvents("local", { windowDays: 90 });
     assert.equal(plain.would_delete, 1, "default purge selects only the non-evidence event");
     assert.equal(plain.deleted, 1);
     const kept = store.listEvents("local").map((event) => event.id);
@@ -182,7 +182,7 @@ test("the purge keeps evidence-bearing types unless includeEvidence is set", () 
     assert.ok(kept.includes(refused), "biosafety.refused is retained by default");
     assert.ok(!kept.includes(normal), "the non-evidence event was purged");
 
-    const withEvidence = store.purgeAuditEvents({ windowDays: 90, includeEvidence: true });
+    const withEvidence = store.purgeAuditEvents("local", { windowDays: 90, includeEvidence: true });
     assert.equal(withEvidence.deleted, 2, "includeEvidence deletes both evidence rows");
     assert.deepEqual(store.listEvents("local"), []);
     store.close();
@@ -213,7 +213,7 @@ test("purge deletes a delivery row by event_id even when the row's id differs", 
     }
     const reopening = new Store(path);
     try {
-      assert.equal(reopening.purgeAuditEvents({ windowDays: 90 }).deleted, 1);
+      assert.equal(reopening.purgeAuditEvents("local", { windowDays: 90 }).deleted, 1);
     } finally {
       reopening.close();
     }

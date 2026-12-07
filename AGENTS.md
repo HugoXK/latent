@@ -82,9 +82,11 @@ Core paths:
 - `ci-ok`, `pr-lint` and `review-gate` pass at the head SHA; and
 - `HugoXK-bot` posted a PASS at that SHA.
 
-A PASS is an `APPROVED` review, a `Verdict: PASS` review body, a PR comment that
-contains the head SHA, or a commit comment on the head. A new commit voids it. The
-author of the tip may not PASS it. The reviewer is read from
+A PASS is an `APPROVED` review whose body names the head it read, a
+`Verdict: PASS` review body, a PR comment that contains the head SHA, or a commit
+comment on the head. The review's `commit_id` is never evidence of what it covers:
+GitHub moves that field to the new head when the branch moves (#429). A new commit
+voids the PASS. The author of the tip may not PASS it. The reviewer is read from
 [`.github/agent/review-policy.json`](.github/agent/review-policy.json) on the base
 branch; the gate checks out the base ref, so a pull request cannot weaken its own
 gate. See [docs/review.md](docs/review.md).
