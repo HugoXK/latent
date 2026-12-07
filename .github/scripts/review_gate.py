@@ -50,6 +50,13 @@ APPROVAL_SHA_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 FENCE_RE = re.compile(r"^(?P<marker>`{3,}|~{3,})")
+# An inline code span is still prose to GitHub's line filter, but it is an
+# example, not a claim about the tree the reviewer read. `references_head` strips
+# these before looking for a sha, so `I read `<head>`` cannot bind a bare verdict
+# (#481).
+INLINE_CODE_RE = re.compile(
+    r"(?P<ticks>`+)(?P<code>.+?)(?P=ticks)", re.DOTALL
+)
 # A list item marker and the spaces after it. The content column is where the
 # item's own content starts, which is what a fence inside the item is measured
 # from (#240).
@@ -405,20 +412,34 @@ def names_head(sha: str, head: str) -> bool:
     return head.lower().startswith(sha.lower())
 
 
+def without_code_spans(text: str) -> str:
+    """Drop inline code spans from prose text (#481).
+
+    `prose_lines` has already removed fenced and quoted lines; a backtick pair
+    inside a surviving line is still code to GitHub. The head mentioned in
+    `I read `<sha>`` is an example, not the tree the reviewer read, so it must
+    not satisfy `references_head`. Running the stripper over the joined prose
+    lines also handles a span that wraps across a line break.
+    """
+    return INLINE_CODE_RE.sub("", text)
+
+
 def references_head(body: str, head: str) -> bool:
     """The head, or the seven-character prefix that names it, on a prose line.
 
     `prose_lines` decides which lines count, exactly as it does for a verdict:
     a sha inside a fence, a blockquote or an indented block is quoted content,
-    not a head reference (#481). A bare `Verdict: PASS` above a quoted sha
+    not a head reference (#481). Inline code spans are removed from the surviving
+    prose for the same reason: ``I read `<sha>` `` is an example, not a claim
+    about this tree. A bare `Verdict: PASS` above a quoted or backticked sha
     therefore names no head on either PASS channel.
     """
     lowered = head.lower()
     prefix = lowered[:7]
-    return any(
-        lowered in line.lower() or prefix in line.lower()
-        for _, line in prose_lines(body)
-    )
+    prose = without_code_spans(
+        "\n".join(line for _, line in prose_lines(body))
+    ).lower()
+    return lowered in prose or prefix in prose
 
 
 def event() -> dict[str, Any]:
@@ -602,14 +623,24 @@ def newest_verdict(
         elif state == "COMMENTED":
             body = str(review.get("body") or "")
             # #481: channel 2 binds to the head like the PR-comment channel
-            # below. A `Verdict: PASS` that names no sha, or an older one, is not
-            # a verdict on this tree.
-            if not references_head(body, head):
-                continue
+            # below. If the PASS line names a sha, that sha is the tree the
+            # reviewer read, so a head mentioned elsewhere in prose cannot make
+            # an older tree current. A bare PASS still needs a prose head
+            # reference of its own.
             verdict = parse_verdict(body)
-            if verdict:
-                verdicts.append((stamp, verdict, "review comment"))
-                bodies[stamp] = body
+            if not verdict:
+                continue
+            if verdict == "PASS":
+                named = approval_sha(body)
+                if named is not None:
+                    if not names_head(named, head):
+                        continue
+                elif not references_head(body, head):
+                    continue
+            elif not references_head(body, head):
+                continue
+            verdicts.append((stamp, verdict, "review comment"))
+            bodies[stamp] = body
 
     comments = api(f"/issues/{number}/comments?per_page=100")
     # A dismissal is a record from a person, so every comment is read for one,

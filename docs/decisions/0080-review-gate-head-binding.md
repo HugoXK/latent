@@ -28,10 +28,13 @@ A verdict is read from exactly one place: the first unquoted, unfenced prose lin
 that starts with `Verdict:` or `## Review —`, with the withdrawal rule unchanged.
 `parse_verdict` and `approval_sha` both consume that record set.
 
-1. **Channel 2 (`COMMENTED`)** additionally requires the body to name the head.
-   `references_head` walks `prose_lines`, the same machinery `parse_verdict` and
-   `approval_sha` use, and accepts the head or its seven-character prefix only on
-   a prose line. A sha inside a fence, a blockquote or an indented block is quoted
+1. **Channel 2 (`COMMENTED`)** binds a PASS to the sha its verdict line names.
+   When `approval_sha` finds one, that sha must name the head; a prose mention of
+   the head elsewhere cannot make `Verdict: PASS at <stale>` current. A PASS that
+   names no sha falls back to `references_head`, which walks `prose_lines`, the
+   same machinery `parse_verdict` and `approval_sha` use, and accepts the head or
+   its seven-character prefix only on a prose line. A sha inside a fence, a
+   blockquote, an indented block or an inline code span is quoted or example
    content, so a bare `Verdict: PASS` above one names no head; a pass with no sha,
    or one naming an older tree, is not a verdict at this head either.
 2. **`approval_sha`** reads the sha from the verdict line, never from a whole-body
@@ -51,8 +54,9 @@ intentional, not a collision.
 
 - Every refused fixture in `.github/scripts/test_review_gate_head_binding.py`
   fails on the unfixed tip and passes after the change: no-sha `COMMENTED`,
-  old-sha `COMMENTED`/`APPROVED`, a fenced or quoted head with a bare prose
-  `Verdict: PASS` on `COMMENTED`, and a fenced `APPROVED` pass at the head.
+  old-sha `COMMENTED`/`APPROVED`, a stale verdict sha with the head mentioned
+  elsewhere on `COMMENTED`, a fenced, quoted or inline-code head with a bare
+  prose `Verdict: PASS` on `COMMENTED`, and a fenced `APPROVED` pass at the head.
 - `docs/review.md` states the rule under "Channel 2 and `approval_sha`".
 - No change to the reviewer allowlist, `review-policy.json`, or the block
   retirement rule in ADR 0074.
