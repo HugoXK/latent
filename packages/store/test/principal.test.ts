@@ -190,7 +190,7 @@ test("a principal with an unknown scope or a weak token is refused at the store"
 
 test("the identity migration upgrades the previous schema, keeps rows and is idempotent", () => {
   const dir = mkdtempSync(join(tmpdir(), "latent-principal-migration-"));
-  const path = join(dir, "v13.sqlite");
+  const path = join(dir, "pre-identity.sqlite");
   try {
     const seed = new Store(path);
     seed.putFragment(fragment);
@@ -199,7 +199,10 @@ test("the identity migration upgrades the previous schema, keeps rows and is ide
 
     // Rewind to the shape a build before this change leaves behind: the identity
     // tables do not exist and user_version is the previous migration's position.
-    const previous = SCHEMA_VERSION - 1;
+    // #197 and #183 appended the job budget, retry/dead-letter and callback-nonce
+    // migrations after identity, so skip those as well; rewinding only one step
+    // would leave user_version inside the identity migration and never re-run it.
+    const previous = SCHEMA_VERSION - 4;
     const raw = new DatabaseSync(path);
     raw.exec("DROP TABLE api_tokens");
     raw.exec("DROP TABLE principals");

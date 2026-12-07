@@ -32,8 +32,9 @@ import {
   BudgetExceededError,
   TemplateReconstructor,
   reconstructorFromEnv,
+  verifyJobCallback,
 } from "@latent/adapters";
-import { Store } from "@latent/store";
+import { JobError, Store } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
@@ -47,6 +48,26 @@ import { runWithTrace, traceAwareStore, traceIdFrom } from "./trace.js";
 import { loggerOptions, resolveLogLevel } from "./logging.js";
 import type { LogSink } from "./logging.js";
 import type { FastifyServerOptions } from "fastify";
+import rateLimit from "@fastify/rate-limit";
+
+/**
+ * `#183`: `@fastify/rate-limit` throws whatever `errorResponseBuilder` returns, so
+ * the refusal has to be a real error that the app's handler can recognise. A plain
+ * `{error: {...}}` object became `500 INTERNAL` -- the test caught it as a 500 where
+ * a 429 belonged.
+ */
+class CallbackRateLimitedError extends Error {
+  readonly statusCode = 429;
+  readonly code = "CALLBACK_RATE_LIMITED";
+
+  constructor(
+    message: string,
+    readonly retryAfterSeconds: number,
+  ) {
+    super(message);
+    this.name = "CallbackRateLimitedError";
+  }
+}
 
 export interface ServerOptions {
   store: Store;
@@ -58,6 +79,28 @@ export interface ServerOptions {
   modelProvider?: string;
   /** Test seam: collect the log lines this server writes. */
   logStream?: LogSink;
+  /**
+   * `#183`: the root secret a callback is signed with. Read from
+   * `LATENT_CALLBACK_SECRET` when a test does not pass one. Absent is a 503, not
+   * an unverified accept: a route that cannot check a signature must not act on
+   * one, and a default secret would be the same as no signature at all.
+   */
+  callbackSecret?: string;
+  /**
+   * `#183`: the key ids a callback may name. The root secret derives one job
+   * secret per key id, so an unknown id is a typo'd signer, not a new key: it is
+   * refused rather than quietly derived. Rotation adds ids here.
+   */
+  callbackKeyIds?: readonly string[];
+  /**
+   * `#183`: the callback route is reachable without credentials, so it is also
+   * the cheapest place to make the server do HMAC work. CodeQL flagged the first
+   * version (`js/missing-rate-limiting`, high) and it was right: the window is
+   * per client, enforced by `@fastify/rate-limit` so the window is a plugin
+   * concern rather than a bespoke map, and the test shortens the window instead of
+   * sleeping a minute.
+   */
+  callbackRateLimit?: { max: number; windowMs: number };
   /**
    * `#164`: identity before permission. Omitted is a refusal, `"off"` is the
    * explicit audited local opt-out, and a token config installs the gate.
@@ -1087,6 +1130,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (error instanceof GateError) {
       return reply.code(409).send({ error: { code: error.code, message: error.message } });
     }
+    if (error instanceof CallbackRateLimitedError) {
+      // Thrown by `@fastify/rate-limit`'s builder, so it arrives here rather than in
+      // the route: the header has to be set on the way out.
+      return reply
+        .code(429)
+        .header("retry-after", String(error.retryAfterSeconds))
+        .send({ error: { code: error.code, message: error.message } });
+    }
     // #494 R1: a client field that reached the canonical schema and failed it is
     // the caller's mistake. Without this branch the store's refusal surfaced as
     // 500 INTERNAL on a route whose spec documents 400.
@@ -1301,6 +1352,163 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
     },
   );
+  // #183 AC1: the signature covers the raw bytes, so this route needs them
+  // verbatim -- a JSON parser that returns an object cannot reproduce them. The
+  // parser is added inside a scope so the routes above keep the shared one;
+  // `parseAs: "buffer"` is what makes the exact bytes available, and the limit is
+  // the same 64 KiB ceiling the signer enforces (`MAX_PAYLOAD_BYTES`, adapters).
+  const callbackSecret = options.callbackSecret ?? process.env.LATENT_CALLBACK_SECRET;
+  void app.register(rateLimit, { global: false });
+  void app.register(async (scope) => {
+    // `#183`: the route is reachable without credentials and compares an HMAC per
+    // request, so it is rate-limited. `@fastify/rate-limit` is registered at the
+    // root with `global: false` and opted in per route: registering it inside this
+    // scope looked right and did nothing (a nested `fp` plugin adds its hook to a
+    // scope that the route then escapes), which the test below caught as a 401
+    // where a 429 belonged. CodeQL's `js/missing-rate-limiting` does not model a
+    // hand-written counter -- it kept flagging mine as a high -- and it does model
+    // this plugin.
+    scope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_req, body, done) => {
+      done(null, body);
+    });
+    scope.post(
+      "/v1/jobs/callback",
+      {
+        bodyLimit: 65_536,
+        config: {
+          rateLimit: {
+            max: options.callbackRateLimit?.max ?? 30,
+            timeWindow: options.callbackRateLimit?.windowMs ?? 60_000,
+            keyGenerator: (request: { ip: string }) => request.ip,
+            errorResponseBuilder: (
+              _request: unknown,
+              context: { max: number; after: string },
+            ) =>
+              new CallbackRateLimitedError(
+                `${context.max} callbacks per ${context.after} from one client`,
+                Number.parseInt(context.after, 10) || 1,
+              ),
+          },
+        },
+      },
+      async (req, reply) => {
+      if (!callbackSecret) {
+        return reply.code(503).send({
+          error: {
+            code: "CALLBACK_SECRET_MISSING",
+            message:
+              "this server has no LATENT_CALLBACK_SECRET, so it cannot verify a callback and will not act on one",
+          },
+        });
+      }
+      const header = (name: string): string | null => {
+        const value = req.headers[name];
+        return typeof value === "string" && value !== "" ? value : null;
+      };
+      const signature = header("x-latent-signature");
+      const kid = header("x-latent-kid");
+      const nonce = header("x-latent-nonce");
+      const timestamp = header("x-latent-timestamp");
+      if (!signature || !kid || !nonce || !timestamp) {
+        return reply.code(400).send({
+          error: {
+            code: "CALLBACK_HEADERS_MISSING",
+            message:
+              "a callback needs x-latent-signature, x-latent-kid, x-latent-nonce and x-latent-timestamp",
+          },
+        });
+      }
+      const keyIds = options.callbackKeyIds ?? ["v1"];
+      if (!keyIds.includes(kid)) {
+        return reply.code(401).send({
+          error: {
+            code: "CALLBACK_KID_UNKNOWN",
+            message: `key id ${JSON.stringify(kid)} is not configured; this server accepts ${keyIds.join(", ")}`,
+          },
+        });
+      }
+      if (!Buffer.isBuffer(req.body)) {
+        return reply.code(415).send({
+          error: {
+            code: "CALLBACK_BODY_NOT_RAW",
+            message: "the callback route needs a raw application/json body",
+          },
+        });
+      }
+      const body = req.body.toString("utf8");
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        return reply.code(400).send({
+          error: { code: "CALLBACK_BODY_INVALID", message: "the callback body is not JSON" },
+        });
+      }
+      const record =
+        typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+      const jobId = typeof record.job_id === "string" ? record.job_id : "";
+      if (jobId === "") {
+        return reply.code(400).send({
+          error: { code: "CALLBACK_JOB_ID_MISSING", message: "the callback body needs a job_id" },
+        });
+      }
+      // The verifier requires a Set; a fresh one leaves the decision to the table
+      // below. A process-local Set would accept the second delivery after a
+      // restart, and two instances would each accept the same nonce.
+      const accepted = verifyJobCallback({
+        secret: callbackSecret,
+        jobId,
+        timestamp,
+        nonce,
+        body,
+        keyId: kid,
+        signature,
+        seenNonces: new Set<string>(),
+      });
+      if (!accepted) {
+        return reply.code(401).send({
+          error: {
+            code: "CALLBACK_SIGNATURE_INVALID",
+            message: "the callback signature does not verify for this job",
+          },
+        });
+      }
+      if (record.status !== undefined && record.status !== "done") {
+        return reply.code(400).send({
+          error: {
+            code: "CALLBACK_STATUS_UNSUPPORTED",
+            message: `a callback may only report "done", got ${JSON.stringify(record.status)}`,
+          },
+        });
+      }
+      try {
+        // One transaction: the nonce is spent only if the transition commits, so
+        // a retry of a delivery that hit a 409 still finds its nonce available.
+        const completed = store.completeJobOnce(jobId, nonce, { kid });
+        return reply.code(200).send({ job_id: jobId, status: completed.status });
+      } catch (error) {
+        if (error instanceof JobError && error.code === "CALLBACK_REPLAYED") {
+          // The nonce was already spent by a delivery that committed. 409 rather
+          // than 200: a runtime that retries learns it was a duplicate instead of
+          // believing it succeeded twice.
+          return reply.code(409).send({
+            error: { code: "CALLBACK_REPLAYED", message: error.message },
+          });
+        }
+        if (error instanceof JobError && error.code === "JOB_NOT_RUNNING") {
+          return reply.code(409).send({
+            error: { code: "CALLBACK_JOB_NOT_RUNNING", message: error.message },
+          });
+        }
+        if (error instanceof JobError && error.code === "JOB_NOT_FOUND") {
+          return reply.code(404).send({
+            error: { code: "CALLBACK_JOB_NOT_FOUND", message: error.message },
+          });
+        }
+        throw error;
+      }
+    });
+  });
 
   return app;
 }
