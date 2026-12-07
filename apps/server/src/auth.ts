@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import { assertStrongToken, scopeAllows } from "@latent/core";
 import type { Principal, PrincipalKind } from "@latent/core";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -25,7 +25,12 @@ export const FAILED_AUTH_WINDOW_MS = 60_000;
 export const BOOTSTRAP_PRINCIPAL_ID = "prn_local";
 export const BOOTSTRAP_OWNER_ID = "local";
 
-export type AuthErrorCode = "AUTH_NOT_CONFIGURED" | "AUTH_REQUIRED" | "SCOPE_DENIED" | "RATE_LIMITED";
+export type AuthErrorCode =
+  | "AUTH_NOT_CONFIGURED"
+  | "AUTH_REQUIRED"
+  | "SCOPE_DENIED"
+  | "RATE_LIMITED"
+  | "AUTH_TOKEN_FILE_OUTSIDE_ROOT";
 
 export class AuthError extends Error {
   constructor(
@@ -78,7 +83,7 @@ export type ResolvedAuth =
  */
 export function resolveAuthFromEnv(
   env: NodeJS.ProcessEnv = process.env,
-  options: { cwd?: string; generate?: boolean } = {},
+  options: { cwd?: string; root?: string; generate?: boolean } = {},
 ): ResolvedAuth {
   if ((env.LATENT_AUTH ?? "").trim().toLowerCase() === "off") return { mode: "off" };
 
@@ -101,6 +106,19 @@ export function resolveAuthFromEnv(
   }
 
   const path = resolve(cwd, DEFAULT_TOKEN_PATH);
+  // `#539`: `resolve()` normalises a path, it does not contain one. The
+  // generated token is the one branch that *writes*, so it is the one branch
+  // that checks where it landed: a `cwd` an operator did not choose must not
+  // turn into a credential file and its directories somewhere else. The
+  // configured read above is deliberately not guarded -- a token mounted at
+  // `/run/secrets/...` is a working deployment.
+  const root = options.root ?? cwd;
+  if (path !== root && !path.startsWith(root + sep)) {
+    throw new AuthError(
+      "AUTH_TOKEN_FILE_OUTSIDE_ROOT",
+      `refusing to create ${DEFAULT_TOKEN_PATH} outside ${root}: ${path}`,
+    );
+  }
   if (readTokenFileIfPresent(path) === null) {
     if (options.generate === false) {
       throw new AuthError(
