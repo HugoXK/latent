@@ -24,3 +24,4 @@
 # registering a correction declares a weakening, it does not clear one.
 .github/scripts/test_close_record_fence_indent.py docs/decisions/0029-close-record-fence-opener-column.md 270
 .github/scripts/test_review_gate.py docs/decisions/0050-gate-verdict-quality.md 386
+.github/scripts/test_review_gate.py docs/decisions/0062-review-gate-body-sha.md 429

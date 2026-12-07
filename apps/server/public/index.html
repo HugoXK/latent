@@ -105,6 +105,7 @@
       <h1 id="idea-title"></h1>
       <p class="one-liner" id="idea-one-liner"></p>
       <div class="idea-meta" id="idea-meta"></div>
+      <section class="readiness" id="readiness" aria-live="polite"></section>
     </header>
 
     <div class="stage-grid">
@@ -126,12 +127,14 @@
       <button type="button" data-tab="ledger" aria-current="page">Ledger</button>
       <button type="button" data-tab="gates">Gates</button>
       <button type="button" data-tab="brief">Brief</button>
+      <button type="button" data-tab="audit">Audit</button>
     </nav>
 
     <section class="tab-panel" id="tab-ledger" aria-label="Claim ledger"></section>
     <p class="claim-counts" id="ledger-counts" aria-live="polite"></p>
     <section class="tab-panel" id="tab-gates" aria-label="Gate board" hidden></section>
     <section class="tab-panel" id="tab-brief" aria-label="Brief" hidden></section>
+    <section class="tab-panel" id="tab-audit" aria-label="Audit" hidden></section>
   </article>
 </main>
 

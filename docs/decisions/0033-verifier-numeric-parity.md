@@ -109,10 +109,13 @@ citation is a release blocker, so both gaps are defects, not polish.
   claims. A quantity-free span is silent, and the claim is decided by spans that
   do state a quantity (B2).
 - **Skip comparison for `°C`/`%`/`cfu` instead of vetoing across unit strings.**
-  Rejected: "cannot compare" must not read as support. The deliberate trade is a
-  **false negative** (`30 °C` versus a legitimate `303.15 K` is unsupported) over
-  a **false positive** (a wrong value passing because the units could not be
-  read). The same reasoning is why `°C↔°F↔K` is left to a later card.
+  Rejected: "cannot compare" must not read as support. With both quantities
+  parsed and no unparsed numeral on either side, `30 °C` against a legitimate
+  `303.15 K` is `CONTRADICTED_BY_SPAN: UNIT_NOT_COMPARABLE` — the span
+  **vetoes**, so the trade is a **false rejection** (a true equivalence is
+  rejected) over a **false positive** (a wrong value passing because the units
+  could not be read). The same reasoning is why `°C↔°F↔K` is left to a later
+  card.
 - **Fall back to the old word overlap when units are uncomparable.** Rejected;
   that is exactly the fallback A5b forbids, and it would make `UNIT_NOT_COMPARABLE`
   decorative.

@@ -52,7 +52,7 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE` | the route or the use case that read the argument |
   | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
   | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `HUMAN_REQUIRED`, `REASON_REQUIRED`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the gate engine, the model budget, the idempotency key |
-  | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED` | the biosafety verdict, the brief compiler |
+  | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED`, `DIVERSITY_TOO_LOW`, `DUPLICATE_VARIANTS` | the biosafety verdict, the brief compiler, the diversity gate |
 
   `FRAGMENT_IN_USE` is not in this table: only the CLI produces it, on
   `latent delete` of a fragment an idea still cites (exit `1`), and no HTTP route
@@ -141,6 +141,10 @@ here; its budgets belong to the caller identity in `#164`.
 | Claim | `/v1/ideas/{id}` | Claims come back in the idea view; there is no separate claims route |
 | Gate | `/v1/ideas/{id}` | Produced by `POST /v1/ideas` and returned in the idea view; decide or waive at `POST /v1/ideas/{id}/gates/{gateId}/decide` |
 | Brief | `/v1/ideas/{id}/brief` | Compile `POST`, get `GET` |
+| Audit | `/v1/ideas/{id}/audit` | Read-only `GET`: the event log verbatim, and the claims with a derived span hash |
+| Outcome | `/v1/ideas/{id}/outcome` | Record `POST` (append-only; a correction names `supersedes`), list `GET` |
+| Priors | `/v1/priors` | Read `GET`: pooled priors per vertical question, from realised outcomes |
+| Calibration | `/v1/calibration` | Read `GET`: Brier score, bins and Wilson intervals; `?bins=2..20` |
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
 
@@ -226,6 +230,51 @@ POST /v1/ideas
 }
 ```
 
+### Read an idea and its readiness
+
+```http
+GET /v1/ideas/{id}
+```
+
+The response carries the idea, `claims`, `gates`, the compiled `brief` (or
+`null`), the recorded constraint state, the `blocking` variables, the
+`next_question`, and a read-only `readiness` projection:
+
+```json
+{
+  "readiness": {
+    "ready": false,
+    "blockers": [
+      {
+        "code": "BLOCKING_CONSTRAINT",
+        "message": "What BSL level can the team work at?",
+        "target": "margin",
+        "ref": "lab.bsl"
+      },
+      {
+        "code": "BLOCKING_GATE",
+        "message": "measurable readout is unknown",
+        "target": "gates",
+        "ref": "gat_01h..."
+      }
+    ],
+    "blocking_questions": [
+      { "variable": "lab.bsl", "prompt": "What BSL level can the team work at?" }
+    ]
+  }
+}
+```
+
+`readiness` names the reasons `POST /v1/ideas/{id}/brief` would refuse, using the
+same predicates as the compiler: blocking constraints, high-risk unconfirmed
+assumptions, ledger issues, unsupported or contradicted claims, hard gates that
+are `fail`/`unknown`, and a collapsed set of readings. `target` is a presentation
+hint (`margin`, `ledger`, `gates`, `exposures`), never a decision.
+
+It projects the recorded rows; it is not the verdict. Compiling re-verifies the
+claims, and that refusal is the authority. Nothing in this read writes, changes a
+state or decides a gate.
+
 ### Read the constraints
 
 ```http
@@ -282,6 +331,22 @@ The response returns the updated state, the remaining blocking variables and the
 next question. A string value that matches an option value or label is normalised
 to the option's typed value.
 
+### Record an outcome
+
+`POST /v1/ideas/{id}/outcome` takes `decision`, optional `realised_success` and `notes`,
+and an `Idempotency-Key` (the request shape is in `openapi/latent.openapi.json`). The id
+(`out_…`) is minted server-side, and `decided_at` defaults to the server's clock when
+omitted; when sent it must be ISO 8601, or the route answers `400`. The table is append-only:
+a correction is a new outcome whose `supersedes` names an earlier one of the same idea, and
+`GET` returns the history oldest first. A row without `realised_success` is
+stored but never used as evidence, so it moves no prior.
+
+`GET /v1/priors` pools realised outcomes into one prior per vertical question; `source` is
+`uniform` under the minimum sample count. `GET /v1/calibration` scores the confidence each
+answered variable published against what happened: a Brier score, `bins` buckets
+(`?bins=2..20`, default 5) with Wilson 95 % intervals, and the counts it excluded rather
+than guessed. Both read the store and change nothing.
+
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
@@ -305,6 +370,9 @@ A hard gate cannot be decided by a model. The `decided_by` field is `human` for 
 gate that changes scope, spend or safety.
 
 ### Compile a brief
+
+The idea view's `readiness.blockers` names the same refusals before the call. It
+is a projection of the recorded rows, not a passed check.
 
 ```http
 POST /v1/ideas/{id}/brief
@@ -334,6 +402,35 @@ The compiler refuses to write if any of the four validators fails:
   }
 }
 ```
+
+### Read the audit view
+
+```http
+GET /v1/ideas/{id}/audit
+```
+
+The answer is what the store already recorded, not a summary: `transitions`
+carries every event row for the idea (`id`, `at`, `type`, `data` — `data` is
+returned verbatim, so a recorded reason stays readable), and `claims` carries
+each claim's `verifier`, `verified_at` and per-source `span_sha256`. The span
+hash is derived from the stored `span` at read time; it is not persisted.
+
+```json
+{
+  "idea_id": "idea_01h...",
+  "transitions": [
+    { "id": "evt_01h...", "at": "2026-01-02T00:00:00Z", "type": "gate.decided",
+      "data": { "gate_id": "gat_01h...", "status": "pass", "decided_by": "human" } }
+  ],
+  "claims": [
+    { "id": "clm_01h...", "status": "verified", "verifier": "deterministic-span-v1",
+      "verified_at": "2026-01-03T10:00:00Z",
+      "sources": [{ "kind": "paper", "url": "https://example.org/x", "span_sha256": "9f2c..." }] }
+  ]
+}
+```
+
+An unknown idea answers `404 NOT_FOUND`.
 
 ### Search retrieval evidence
 
@@ -390,6 +487,8 @@ latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "...
 latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent brief undo <idea-id> [--to <version>]     # appends an earlier version; --to <current> is refused
 latent spec <idea-id> [--format md|json]
+latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due; a bare --due date is UTC midnight
+latent followup list [--now <iso>] [--json]   # follow-ups whose due date has passed, oldest first
 latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
@@ -449,7 +548,7 @@ Exit codes:
 | `0` | Success | — |
 | `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
-| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, or a brief/spec that does not compile | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED` |
+| `3` | Blocked: a hard gate is `fail` or `unknown`, a blocking constraint, a brief/spec that does not compile, or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `DIVERSITY_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
 | `5` | Provider or runtime error — not produced today (planned #179) | — |
 
@@ -465,9 +564,12 @@ The code → exit mapping lives in one table in `apps/cli/src/index.ts`
 table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `INVALID_REPLAY_CASE`,
 `BIOSAFETY_BLOCKED`, `FRAGMENT_IN_USE` and `UNREACHABLE`, exit `2` for
-`NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED` and `SPEC_BLOCKED`.
+`NOT_FOUND`, and exit `3` for `CONSTRAINT_BLOCKED`, `SPEC_BLOCKED` and
+`DIVERSITY_BLOCKED`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
-`MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`. `INVALID_JSON`,
+`MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`, and
+`apps/cli/test/diversity-brief.test.ts` pins `DIVERSITY_BLOCKED` at exit `3` with
+`details.diversity_code`, `details.score` and `details.floor`. `INVALID_JSON`,
 `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
 are not driven by any test, so those rows rest on a read of `failureOf` and
 `EXIT_BY_CODE` rather than on a check: an edit that flipped one would keep
@@ -508,6 +610,8 @@ the `orphanedIdeas` of a refused fragment delete).
 |---|---|---|
 | `latent capture <text> --json` | `data: {id, status}` | — |
 | `latent develop <fragment-id> --json` | `data: {id, status, hypotheses, assumptions, questions, blocking, first_question, gates}`, `--bsl <1-4>` sets the team level | — |
+| `latent followup add <idea-id> --due <iso> --note <text> --json` | `data: {id, idea_id, due_at, note, recorded_at}` | the same note for the same idea and due date is one row; a second call returns it. A bare `--due` date is UTC midnight |
+| `latent followup list [--now <iso>] --json` | `data: [{id, idea_id, due_at, note, recorded_at}]` | oldest due first; `--now` is the clock, so the boundary is exact |
 | `latent confirm <idea-id> --all [--refute] --json` | `data: {id, assumptions}` | a human decision; the audit event records it |
 | `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"` | a human decision; `decided_by` is `human` |
 | `latent ask <idea-id> --json` | `data: {idea_id, ready, blocking, question, priors}`; `priors` is one `QuestionPrior` per vertical question (`id`, `variable`, `sample_count`, `source`, `options[].{value,label,prior,samples}`) | the prior is outcome-backed and global across ideas; an idea without a realised outcome is not evidence, and below five samples it stays uniform (`#28`) |
@@ -573,6 +677,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:685` |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/interview.ts:120` |
 | `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:994` |
+| `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:1` |
 | `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:987` |
 | `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:810` |
 | `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:856` |
@@ -655,6 +760,14 @@ that is not listed 404s.
 | `/assets/favicon.svg` | `favicon.svg` | `image/svg+xml` |
 
 `lib/render.js` exports `createRenderers(doc)`, which returns `el`, `clear`,
-`safeUrl`, `num`, `renderLedger` and `renderBrief`. The document is a parameter so
+`safeUrl`, `num`, `renderLedger` and `renderBrief`; `createAuditCache()` for the
+audit read, and `briefStaleness()` for the warning on a compiled brief that a
+later decision made older than the record. The document is a parameter so
 `apps/server/test/render.test.ts` can pass a fake one; `lib/render.d.ts` types the
 import for `tsc` and is not served.
+
+The idea header and the brief tab render `readiness` from the idea view. Each
+blocker is a button to its `target`, so the console explains a refusal instead of
+waiting for the `409`. The bar widths are keyed on `data-fill`, not a `style`
+attribute: the page is served under `style-src 'self'`, which blocks inline
+styles.

@@ -321,6 +321,13 @@ would collapse the most uncertainty. Answers are written back through the
 constraint route, so the sheet is a record of what was decided, not a dashboard
 of what exists.
 
+Before Compile, the page names the refusal the compiler would give — unanswered
+blocking questions, high-risk unconfirmed assumptions, unsupported or
+contradicted claims, hard gates that are still open, and readings that collapsed
+— and links each one to the place that can clear it. A compiled brief warns when
+a later idea version, gate decision or claim verification made it older than the
+record.
+
 Every request goes to the documented `/v1` routes — `fragments`, `ideas` and the
 idea bundle including `brief` and `next_question`. The page sets
 `default-src 'self'`, loads no fonts or scripts from anywhere else, is

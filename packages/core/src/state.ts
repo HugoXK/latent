@@ -8,7 +8,7 @@ const ALLOWED: Record<IdeaStatus, readonly IdeaStatus[]> = {
   viable: ["briefed", "parked", "killed"],
   briefed: ["learned"],
   learned: [],
-  parked: ["developed", "verifying", "killed"],
+  parked: ["developed", "incubating", "verifying", "viable", "killed"],
   killed: [],
 };
 

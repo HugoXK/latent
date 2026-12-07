@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -20,6 +20,7 @@ import {
   BriefValidationError,
   ConstraintAnswerError,
   ConstraintError,
+  DiversityError,
   SpecValidationError,
   GateError,
   TransitionError,
@@ -118,6 +119,7 @@ type CliCode =
   | "INVALID_FREQUENCY"
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
+  | "DIVERSITY_BLOCKED"
   | "FRAGMENT_IN_USE"
   | "NOT_FOUND"
   | "GATE_BLOCKED"
@@ -142,6 +144,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_FREQUENCY: 1,
   INTERNAL: 1,
   BIOSAFETY_BLOCKED: 1,
+  DIVERSITY_BLOCKED: 3,
   FRAGMENT_IN_USE: 1,
   NOT_FOUND: 2,
   GATE_BLOCKED: 3,
@@ -174,6 +177,9 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   brief: ["format", "verify", "to"],
   spec: ["format"],
   ledger: [],
+  followup: [],
+  "followup add": ["due", "note"],
+  "followup list": ["now"],
   "ledger export": ["format"],
   show: [],
   search: ["min-score"],
@@ -201,6 +207,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 };
 
 const GROUPED_COMMANDS = new Set([
+  "followup",
   "memory",
   "eval",
   "ledger",
@@ -250,6 +257,9 @@ const VALUE_FLAGS = new Set([
   "language",
   "privacy",
   "source",
+  "due",
+  "note",
+  "now",
 ]);
 
 interface Parsed {
@@ -648,6 +658,8 @@ Usage:
   latent confirm <idea-id> --all [--refute]   confirm/refute every assumption (human)
   latent decide <idea-id> --all <status>      decide every gate (human)
   latent decide <idea-id> <gate-id> <status>  decide one gate (human)
+  latent followup add <idea-id> --due <iso> --note <text>  record a follow-up (a bare date is UTC midnight)
+  latent followup list [--now <iso>]           follow-ups that are due
   latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked);
                                                   'brief undo <idea-id> [--to <version>]' appends a stored version
   latent spec <idea-id> [--format md|json]            compile an implementation spec
@@ -944,6 +956,44 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "followup": {
+        const sub = positionals[0];
+        if (sub === "add") {
+          const ideaId = positionals[1];
+          if (!ideaId) {
+            throw new CliError("latent followup add <idea-id> --due <iso> --note <text>");
+          }
+          const due = typeof flags.due === "string" ? flags.due : null;
+          if (due === null) {
+            throw new CliError("--due is required: latent followup add <idea-id> --due <iso> --note <text>");
+          }
+          const dueAt = new Date(due);
+          if (Number.isNaN(dueAt.getTime())) throw new CliError(`--due is not a date: ${due}`);
+          const note = typeof flags.note === "string" ? flags.note : null;
+          if (note === null || note.trim() === "") {
+            throw new CliError("--note is required: latent followup add <idea-id> --due <iso> --note <text>");
+          }
+          requireIdea(store, ideaId);
+          emit(
+            store.recordFollowUp({
+              id: `fu_${randomUUID()}`,
+              idea_id: ideaId,
+              due_at: dueAt.toISOString(),
+              note,
+            }),
+          );
+          return 0;
+        }
+        if (sub === "list") {
+          const raw = typeof flags.now === "string" ? flags.now : new Date().toISOString();
+          const now = new Date(raw);
+          if (Number.isNaN(now.getTime())) throw new CliError(`--now is not a date: ${raw}`);
+          emit(store.dueFollowUps(now));
+          return 0;
+        }
+        throw new CliError("latent followup list | latent followup add <idea-id> --due <iso> --note <text>");
+      }
+
       case "decide": {
         const ideaId = positionals[0];
         if (!ideaId) throw new CliError("missing idea id");
@@ -1168,7 +1218,7 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval calibration [--format json|md]";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json]";
         if (sub === "reconstruction") {
           // `latent eval reconstruction [--days 7] [--json]` (#194). It reads the
           // event log, not a file: a hand-built file would be a second source of
@@ -1210,7 +1260,6 @@ async function main(): Promise<number> {
               `--format must be one of md, json, got "${format}"`,
             );
           }
-          const store = openStore();
           const states = new Map<
             string,
             { variables: Record<string, { confidence: number; updated_at?: string | null }>; updated_at?: string | null }
@@ -2030,6 +2079,21 @@ function failureOf(error: unknown): Failure {
       message: error.message,
       details: { category: error.verdict.category, bsl: error.verdict.bsl },
       plain: error.verdict.category,
+    };
+  }
+  if (error instanceof DiversityError) {
+    // #444 F2: a row stored before the gate existed is legal old data; compiling
+    // its brief is refused by name instead of surfacing as an internal error.
+    // `diversity_code` keeps `DIVERSITY_TOO_LOW` and `DUPLICATE_VARIANTS`
+    // machine-distinguishable without parsing prose.
+    return {
+      code: "DIVERSITY_BLOCKED",
+      message: error.message,
+      details: {
+        diversity_code: error.code,
+        score: error.score,
+        floor: error.floor,
+      },
     };
   }
   if (error instanceof TransitionError) {

@@ -4,6 +4,10 @@ The body is read through the GitHub API; no pull request code is executed. The
 rules mirror the repository's PULL_REQUEST_TEMPLATE.md and stay deliberately
 small: a linked issue (or an explicit no-issue line), one risk tier, an evidence
 block, and a changelog fragment when code or a schema changes.
+
+A sprint-sized pull request may carry up to four cards; its body names them with
+`Bundle: #a, #b`. `Bundle:` links, `Fixes` closes: the bundle line is a fourth
+way to satisfy the linked-issue rule and it closes nothing by itself.
 """
 
 from __future__ import annotations
@@ -22,10 +26,26 @@ TOKEN = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
 PR = os.environ.get("PR", "")
 SKIP_AUTHORS = {"dependabot[bot]", "github-actions[bot]"}
 LINK_RE = re.compile(r"(?im)^\s*(?:Fixes|Part of|Refs)\s+#\d+\b")
+BUNDLE_LINE_RE = re.compile(r"(?im)^\s*Bundle\s*:(?P<rest>[^\n]*)$")
+BUNDLE_ITEM_RE = re.compile(r"^#\d+$")
 NO_ISSUE_RE = re.compile(r"(?im)^\s*(?:No-issue|Investigates)\s*:")
-TIER_RE = re.compile(r"(?m)^\s*-\s*\[[xX]\]\s*T[0-3]\b")
+TIER_RE = re.compile(r"(?m)^\s*-\s*\[[xX]\]\s*(T[0-3])\b")
+ADR_LINE_RE = re.compile(
+    r"(?im)^\s*-\s*ADR:\s*(docs/decisions/\d{4}-[A-Za-z0-9._-]+\.md)\s*$"
+)
+OWNER_APPROVAL_RE = re.compile(
+    r"(?im)^\s*-\s*Owner approval:\s*(\d+)\s+at\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\s*$"
+)
 CODE_PREFIXES = ("packages/", "apps/", "data/schemas/")
 CHANGELOG_RE = re.compile(r"^changelog\.d/[^/]+\.(added|changed|deprecated|removed|fixed|security)\.md$")
+
+
+class NotFound(RuntimeError):
+    """The API answered 404; the object is absent, which is an answer.
+
+    Every other HTTP status is a failure of the check, not a verdict, and is left
+    to propagate so a rate limit cannot read as a missing ADR.
+    """
 
 
 def api(path: str) -> Any:
@@ -45,7 +65,10 @@ def api(path: str) -> Any:
             return json.loads(response.read().decode())
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors="replace")[:300]
-        raise RuntimeError(f"GitHub API {exc.code} {path}: {body}") from exc
+        message = f"GitHub API {exc.code} {path}: {body}"
+        if exc.code == 404:
+            raise NotFound(message) from exc
+        raise RuntimeError(message) from exc
 
 
 def all_files(number: int, expected: int) -> list[dict[str, Any]]:
@@ -58,6 +81,60 @@ def all_files(number: int, expected: int) -> list[dict[str, Any]]:
         files.extend(batch)
         page += 1
     return files
+
+
+def exists_on_base(path: str, base: str) -> bool:
+    """True when the file exists at the pull request's base commit.
+
+    The ADR may be added by this pull request or already exist on the base; a
+    path in neither is a dangling reference, which is the case A1 rejects. A 404
+    is an answer, not an error, so only the request failure is caught.
+    """
+    try:
+        api(f"/contents/{path}?ref={base}")
+        return True
+    except NotFound:
+        return False
+
+
+def bundle_error(body: str) -> str | None:
+    """Every `Bundle:` line lists two to four distinct `#N`, comma separated.
+
+    `Bundle:` links the cards a pull request carries; it closes nothing, so the
+    closing keyword stays `Fixes` (#478). A malformed line is reported as its own
+    error instead of passing as a linked issue, and every bundle line is checked:
+    validating only the first one let a second line carry any number of cards
+    past the 2-4 cap (#485).
+    """
+    items: list[str] = []
+    for match in BUNDLE_LINE_RE.finditer(body):
+        parts = [part.strip() for part in match.group("rest").split(",")]
+        if not 2 <= len(parts) <= 4:
+            return 'a "Bundle:" line links 2-4 issues, separated by commas'
+        if any(BUNDLE_ITEM_RE.match(part) is None for part in parts):
+            return 'a "Bundle:" line wants "#N" entries, like "Bundle: #12, #13"'
+        items.extend(parts)
+    if len(set(items)) != len(items):
+        return 'a "Bundle:" line repeats an issue'
+    if len(items) > 4:
+        return 'a "Bundle:" line links 2-4 issues, separated by commas'
+    return None
+
+
+def link_error(body: str) -> str | None:
+    """The linked-issue rule: `Fixes`/`Part of`/`Refs`, a bundle line, or no-issue.
+
+    Returns the message to report, or None when the body is acceptable.
+    """
+    problem = bundle_error(body)
+    if problem is not None:
+        return problem
+    if LINK_RE.search(body) or NO_ISSUE_RE.search(body) or BUNDLE_LINE_RE.search(body):
+        return None
+    return (
+        'add "Fixes #N", "Part of #N", "Refs #N", "Bundle: #N, #N", '
+        '"No-issue:" or "Investigates:"'
+    )
 
 
 def main() -> None:
@@ -74,11 +151,12 @@ def main() -> None:
     body = str(pull.get("body") or "")
     errors: list[str] = []
 
-    if not LINK_RE.search(body) and not NO_ISSUE_RE.search(body):
-        errors.append(
-            'add "Fixes #N", "Part of #N", "Refs #N", "No-issue:" or "Investigates:"'
-        )
-    if not TIER_RE.search(body):
+    link_problem = link_error(body)
+    if link_problem is not None:
+        errors.append(link_problem)
+    tiers = TIER_RE.findall(body)
+    tier_match = tiers[0] if tiers else None
+    if len(set(tiers)) != 1:
         errors.append("check exactly one risk tier (T0–T3)")
     if "Ran:" not in body or "Not run:" not in body:
         errors.append("include the evidence block with both 'Ran:' and 'Not run:'")
@@ -98,6 +176,23 @@ def main() -> None:
         errors.append(
             "a code or schema change needs a changelog.d fragment or 'Changelog-not-needed:'"
         )
+
+    tier = tier_match if len(set(tiers)) == 1 else None
+    adr_match = ADR_LINE_RE.search(body)
+    if tier in ("T2", "T3"):
+        if adr_match is None:
+            errors.append("a T2 or T3 pull request needs an ADR line")
+        else:
+            adr_path = adr_match.group(1)
+            in_pull = any(file.get("filename") == adr_path for file in files)
+            if not in_pull and not exists_on_base(
+                adr_path, str(pull.get("base", {}).get("sha", ""))
+            ):
+                errors.append(
+                    "the ADR file is not on the base branch and not in this pull request"
+                )
+    if tier == "T3" and OWNER_APPROVAL_RE.search(body) is None:
+        errors.append("a T3 pull request needs an owner approval line")
 
     if errors:
         print("pr-lint: FAIL")

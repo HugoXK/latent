@@ -684,6 +684,96 @@ export class Store {
     return Number(row.n);
   }
 
+  /**
+   * `#203` AC3. The clock is an argument, not `Date.now()`: a follow-up is
+   * "due" against a time the caller chose, which is what makes the 30/90-day
+   * boundaries testable without waiting.
+   */
+  recordFollowUp(input: {
+    id: string;
+    idea_id: string;
+    due_at: string;
+    note: string;
+    at?: Date;
+  }): FollowUpRecord {
+    // Idempotent on (idea_id, due_at, note): a second identical call is the same
+    // reminder and returns the row that already exists, including its original
+    // `recorded_at` and id.
+    this.#db
+      .prepare(
+        `INSERT INTO idea_followups (id, idea_id, due_at, note, recorded_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
+      )
+      .run(input.id, input.idea_id, input.due_at, input.note, (input.at ?? new Date()).toISOString());
+    const row = this.#db
+      .prepare(
+        "SELECT * FROM idea_followups WHERE idea_id = ? AND due_at = ? AND note = ?",
+      )
+      .get(input.idea_id, input.due_at, input.note) as unknown as FollowUpRecord | undefined;
+    return { ...(row as FollowUpRecord) };
+  }
+
+  /** Oldest due first: the thing that has been waiting longest is read first. */
+  dueFollowUps(now: Date): FollowUpRecord[] {
+    const rows = this.#db
+      .prepare("SELECT * FROM idea_followups WHERE due_at <= ? ORDER BY due_at ASC, id ASC")
+      .all(now.toISOString()) as unknown as FollowUpRecord[];
+    return rows.map((row) => ({ ...row }));
+  }
+
+  /**
+   * Write a suggestion row as the core book produced it (#201). The store does
+   * not validate the transition: `SuggestionBook` owns that, and a second
+   * opinion here would be a second rule that can disagree.
+   */
+  putSuggestion(suggestion: SuggestionRecord): void {
+    this.#db
+      .prepare(
+        `INSERT INTO suggestions
+           (id, idea_id, kind, payload, status, proposed_by, decided_by, decided_at, edit_diff, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           kind = excluded.kind, payload = excluded.payload, status = excluded.status,
+           decided_by = excluded.decided_by, decided_at = excluded.decided_at,
+           edit_diff = excluded.edit_diff, updated_at = excluded.updated_at`,
+      )
+      .run(
+        suggestion.id,
+        suggestion.idea_id,
+        suggestion.kind,
+        JSON.stringify(suggestion.payload),
+        suggestion.status,
+        suggestion.proposed_by,
+        suggestion.decided_by,
+        suggestion.decided_at,
+        suggestion.edit_diff === undefined ? null : JSON.stringify(suggestion.edit_diff),
+        suggestion.created_at,
+        suggestion.updated_at,
+      );
+  }
+
+  getSuggestion(id: string): SuggestionRecord | null {
+    const row = this.#db
+      .prepare("SELECT * FROM suggestions WHERE id = ?")
+      .get(id) as unknown as SuggestionRow | undefined;
+    return row ? rowToSuggestion(row) : null;
+  }
+
+  /** Newest first, because a list of suggestions is read as a feed. */
+  listSuggestions(ideaId?: string): SuggestionRecord[] {
+    const rows = (
+      ideaId === undefined
+        ? this.#db.prepare("SELECT * FROM suggestions ORDER BY created_at DESC, id ASC").all()
+        : this.#db
+            .prepare(
+              "SELECT * FROM suggestions WHERE idea_id = ? ORDER BY created_at DESC, id ASC",
+            )
+            .all(ideaId)
+    ) as unknown as SuggestionRow[];
+    return rows.map(rowToSuggestion);
+  }
+
   /** Resume a paused job from its checkpoint (#184 AC2). */
   resumeJob(id: string, at?: Date): Job {
     const job = this.getJob(id);
@@ -2031,6 +2121,32 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, updated_at);
 
 MIGRATIONS[MIGRATIONS.length] = JOBS_SCHEMA;
 
+
+/**
+ * Suggestions (#201). The row is the durable form of `SuggestionBook`'s state
+ * machine; the table stores what the core module decided, it does not decide.
+ * `edit_diff` keeps the last edit as JSON so the audit event and the row agree.
+ *
+ * Migration 9 -> 10.
+ */
+const SUGGESTIONS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS suggestions (
+  id TEXT PRIMARY KEY,
+  idea_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL,
+  proposed_by TEXT NOT NULL,
+  decided_by TEXT,
+  decided_at TEXT,
+  edit_diff TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_suggestions_idea ON suggestions(idea_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_suggestions_status ON suggestions(status, updated_at);
+`;
+
 /**
  * `#170`, migration 9 -> 10: appended after `#184`'s jobs migration so a database
  * already at version 9 applies this table instead of replaying jobs.
@@ -2095,6 +2211,38 @@ CREATE TRIGGER IF NOT EXISTS spec_versions_no_replace
 MIGRATIONS[MIGRATIONS.length] = VERSION_HISTORY_SCHEMA;
 
 /**
+ * `#201`, appended last so a database already at the previous version applies
+ * this table instead of replaying the migrations it already ran. A migration is
+ * never inserted in the middle: `SCHEMA_VERSION` is `MIGRATIONS.length` and the
+ * runner applies by position, so an insert silently skips the new DDL on every
+ * database that upgraded from that version.
+ */
+MIGRATIONS[MIGRATIONS.length] = SUGGESTIONS_SCHEMA;
+
+/**
+ * `#203` follow-ups: a note with a due date, so "revisit this in 30 days" is a
+ * row rather than a message someone has to remember. Appended last for the same
+ * reason as the suggestions migration above.
+ */
+const FOLLOWUPS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS idea_followups (
+  id TEXT PRIMARY KEY,
+  idea_id TEXT NOT NULL,
+  due_at TEXT NOT NULL,
+  note TEXT NOT NULL,
+  recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_idea_followups_due ON idea_followups(due_at, id);
+-- The same note for the same idea with the same due date is one follow-up, not
+-- two reminders: recordFollowUp inserts with ON CONFLICT DO NOTHING.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_idea_followups_unique
+  ON idea_followups(idea_id, due_at, note);
+`;
+
+MIGRATIONS[MIGRATIONS.length] = FOLLOWUPS_SCHEMA;
+
+
+/**
  * The `PRAGMA user_version` this build writes. Exported so a test that only
  * means "the shipped version" does not have to hard-code a number that every
  * migration changes (#160).
@@ -2141,6 +2289,63 @@ function rowToJob(row: JobRow): Job {
     updated_at: row.updated_at,
     error: row.error ?? null,
   };
+}
+
+/** One row of the `idea_followups` table (#203). */
+export interface FollowUpRecord {
+  id: string;
+  idea_id: string;
+  due_at: string;
+  note: string;
+  recorded_at: string;
+}
+
+/** The row is the durable form of the core `Suggestion`, so the shapes match. */
+export interface SuggestionRecord {
+  id: string;
+  idea_id: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  status: string;
+  proposed_by: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  edit_diff?: Record<string, { from: unknown; to: unknown }>;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SuggestionRow {
+  id: string;
+  idea_id: string;
+  kind: string;
+  payload: string;
+  status: string;
+  proposed_by: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  edit_diff: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function rowToSuggestion(row: SuggestionRow): SuggestionRecord {
+  const record: SuggestionRecord = {
+    id: row.id,
+    idea_id: row.idea_id,
+    kind: row.kind,
+    payload: JSON.parse(row.payload) as Record<string, unknown>,
+    status: row.status,
+    proposed_by: row.proposed_by,
+    decided_by: row.decided_by ?? null,
+    decided_at: row.decided_at ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+  if (row.edit_diff) {
+    record.edit_diff = JSON.parse(row.edit_diff) as Record<string, { from: unknown; to: unknown }>;
+  }
+  return record;
 }
 
 /** Every legal edge. A terminal state has no outgoing edge. */
