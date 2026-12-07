@@ -9,8 +9,8 @@
   sprint authority recorded in the PR's `Owner approval — <head sha>` comment;
   the author does not sign it.
 - Risk tier: **T3**. The card was triaged `risk:T2`, and
-  `docs/code-standards.md:63` lists the verifier under T2, but `:64` makes "a
-  frozen path" T3, `:93` freezes the verifiers, and `AGENTS.md:58-60` requires
+  `docs/code-standards.md:63-64` lists the verifier under `T2`, but makes "a
+  frozen path" T3, `docs/code-standards.md:93` freezes the `verifiers`, and `AGENTS.md:58-60` requires
   owner approval for a change to one. This change adds a veto path inside
   `packages/core/src/verifier.ts`, so the conservative reading — the one ADR
   `0030` took for the same file — is T3. Nothing in the diff changes the tier
@@ -22,7 +22,7 @@
 ## Context
 
 `DeterministicClaimVerifier` judged support from words alone. `tokens()`
-(`packages/core/src/verifier.ts:93-100` before this change) drops every token
+(`tokens`, `packages/core/src/verifier.ts:118-126` before this change) drops every token
 shorter than three characters, so `10`, `ng`, `ml`, `mg` and `ug` never reached
 the comparison. A claim that said `10 ng/mL` and a span that said `1000 ng/mL`
 shared `{culture, reached}`, cleared the overlap threshold and were recorded as
@@ -128,7 +128,7 @@ citation is a release blocker, so both gaps are defects, not polish.
   still vetoes.
   The comparison is narrower than "every parsed pair": a pair counts only when
   `normalizeQuantity` resolves its unit to the same base unit as the claim's
-  (`comparable()` at `packages/core/src/verifier-quantities.ts:91-105`, kept in
+  (`comparable` at `packages/core/src/verifier-quantities.ts:91-105`, kept in
   `normalized` at `:129-133`); a counted pair whose value differs vetoes as
   `NUMERIC_MISMATCH` or `UNIT_MISMATCH`, and a pair that resolves to a different
   base unit is not counted either — it is only reached by the literal same-unit
@@ -144,7 +144,7 @@ citation is a release blocker, so both gaps are defects, not polish.
   `UNIT_NOT_COMPARABLE` (`:150-163`). The compact form's
   `UNIT_NOT_COMPARABLE` for a `20 ng/mL` claim is a different check: the
   leftover bare `10` fails the span closed in the unparsed-numeral branch
-  (`packages/core/src/verifier.ts:243-250`, Decision 4's ordering), and a
+  (`packages/core/src/verifier.ts:247-272`, `UNIT_NOT_COMPARABLE`, Decision 4's ordering), and a
   `fail` is not a veto. Spelled-out `10 ng/mL to 20 ng/mL` parses both
   endpoints, so one of them contradicts a claim at either endpoint. The rule
   is therefore neither "ranges fail closed" nor "one endpoint is read":
@@ -189,13 +189,13 @@ citation is a release blocker, so both gaps are defects, not polish.
 ## Risk and rollback
 
 **Frozen path.** This change touches `packages/core/src/verifier.ts`, a frozen
-path (`AGENTS.md:58-60`, `docs/code-standards.md:93`), because a span can now
+path (`AGENTS.md:58-60`, `docs/code-standards.md:93`, `verifiers`), because a span can now
 veto a claim that words alone used to support. It therefore requires the
 repository owner's approval in addition to the PASS at the tip
-(`docs/code-standards.md:64`, `:124-127`); that approval is recorded as an
+(`docs/code-standards.md:64`, the `owner approval` rule); that approval is recorded as an
 `Owner approval — <head sha> — by <signer> (delegated)` comment at the PR tip,
 and no author or reviewer signs it. The `It is not a frozen path …` sentence on
-`docs/code-standards.md:121` does not apply and is deliberately not used: the
+`docs/code-standards.md` does not apply and is deliberately not used: the
 file is the verifier. It does not touch the ledger, the gate engine or the
 promotion rule, and it cannot manufacture support — no new acceptance invents a
 span, and every veto cites the span hash it read.
