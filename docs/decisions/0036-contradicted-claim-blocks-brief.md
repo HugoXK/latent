@@ -17,21 +17,21 @@
 
 At `47b92922` the blocking judgement honoured exactly one status:
 
-- `blocksBrief` (`packages/core/src/ledger.ts:70-72`) returned
+- `blocksBrief` (`packages/core/src/ledger.ts:57-59`) returned
   `claim.status === "unsupported"`.
-- `contradictedClaims` (`packages/core/src/ledger.ts:74-76`) had no caller:
+- `contradictedClaims` (`packages/core/src/ledger.ts:61-63`) had no caller:
   `grep -rn "contradictedClaims" packages apps` printed one line, its own
   definition.
-- `compileBrief` (`packages/core/src/compiler.ts:49-52`) and `compileSpec`
-  (`packages/core/src/spec.ts:91`) both filtered with `blocksBrief`, so a
-  rebutted claim was not an issue; `compiler.ts:86-94` downgraded it to a
+- `compileBrief` (`packages/core/src/compiler.ts:46-48`) and `compileSpec`
+  (`packages/core/src/spec.ts`) both filtered with `blocksBrief`, so a
+  rebutted claim was not an issue; `packages/core/src/compiler.ts` downgraded it to a
   `BriefRisk` row and the brief compiled. The application service verified the
-  claims before compiling them (`application.ts:525-528`) but the verifier only
+  claims before compiling them (`verifyEvidence`, `packages/core/src/application.ts:934`) but the verifier only
   produces `verified`/`unsupported`, and no contradiction provider runs there.
 - The laundering path was open in the other direction: `applyVerification`
-  returns a claim unchanged unless it is `verified` (`verifier.ts:489-500`),
+  returns a claim unchanged unless it is `verified` (`packages/core/src/verifier.ts:512-521`),
   while `applyContradictions` sets `contradicted` unconditionally
-  (`contradiction.ts:18-31`). A claim the verifier had demoted to `unsupported`
+  (`packages/core/src/contradiction.ts`). A claim the verifier had demoted to `unsupported`
   could be re-marked `contradicted` and become compilable again, because
   `contradicted` was not a blocking status.
 
@@ -45,7 +45,7 @@ brief compiled from one contradicted claim with no evidence, the only trace a
 is reported under its own code, `CONTRADICTED_CLAIMS: <ids>`.**
 
 - `blocksBrief` returns true for `unsupported` and for `contradicted`
-  (`ledger.ts:70-72`). `unsupported` keeps its meaning; nothing is merged into
+  (`packages/core/src/ledger.ts:57-59`). `unsupported` keeps its meaning; nothing is merged into
   that code.
 - `compileBrief` and `compileSpec` assemble `UNSUPPORTED_CLAIMS: <ids>` from
   `status === "unsupported"` and `CONTRADICTED_CLAIMS: <ids>` from
@@ -59,9 +59,8 @@ is reported under its own code, `CONTRADICTED_CLAIMS: <ids>`.**
   code; the risk table no longer needs to carry it.
 - No new parameter, flag or `apps/` source change. The CLI and the server already
   call `application.compileBrief`; they inherit the judgement and report it
-  themselves: exit `3` with `brief blocked:` + issues
-  (`apps/cli/src/index.ts:558-563`), and `422 BRIEF_VALIDATION_FAILED` with
-  `details: error.issues` (`apps/server/src/index.ts:308-316`).
+  themselves: exit `3` with `brief blocked` (`apps/cli/src/index.ts:2061`) + issues, and `422 BRIEF_VALIDATION_FAILED` with
+  `details: error.issues` (`apps/server/src/index.ts:1320`).
 
 ## Alternatives
 
@@ -89,7 +88,7 @@ is reported under its own code, `CONTRADICTED_CLAIMS: <ids>`.**
   deliberately harder than editing a risk row.
 - The CLI and the server report the failure without a code change: exit `3` and
   `422` respectively, both carrying `CONTRADICTED_CLAIMS: <ids>`.
-- `packages/core/src/replay-runner.ts:260` counts `blocksBrief` into the
+- `packages/core/src/replay-runner.ts:265` counts `blocksBrief` into the
   `unsupported` field. The reconstruct-output schema admits only `inferred` and
   `unknown` for a reconstructed claim (`data/schemas/reconstruct-output.schema.json`,
   `$defs.claim.status`), so a contradicted claim cannot reach that counter and
@@ -113,7 +112,7 @@ is reported under its own code, `CONTRADICTED_CLAIMS: <ids>`.**
   table names the ledger under T2 and the dispatch carried `risk:T2`; the ruling
   overrides the label, so the gate is a PASS at the tip by a reviewer who is not
   the author *plus* the recorded approval.
-- Frozen path: yes — the ledger (`packages/core/src/ledger.ts:70-72`, where
+- Frozen path: yes — the ledger (`packages/core/src/ledger.ts`, where
   `blocksBrief` widens) is a frozen path under `AGENTS.md` rule 5, so this change
   requires owner approval beyond the ADR review, and that approval is recorded in
   comment `7322845572`.
