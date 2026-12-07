@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DEFAULT_TOKEN_PATH, resolveAuthFromEnv } from "../src/auth.js";
 
 /**
@@ -88,5 +88,51 @@ test("#539 an existing in-root token file is returned unchanged", () => {
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The containment rule guards a *write*, not a start: a deployment whose `cwd`
+// is outside `root` but which already has a token at the default path must keep
+// running. Refusing there would be an outage in the situation the guard exists
+// to protect, and the file is read with no side effect.
+test("#539 an existing default-path token outside root is read, not refused", () => {
+  const outside = mkdtempSync(join(tmpdir(), "latent-auth-preexisting-"));
+  const root = mkdtempSync(join(tmpdir(), "latent-auth-root3-"));
+  try {
+    const path = join(outside, DEFAULT_TOKEN_PATH);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${strong}\n`, { mode: 0o600 });
+    const before = statSync(path);
+    const resolved = resolveAuthFromEnv({}, { cwd: outside, root });
+    assert.equal(resolved.mode, "token");
+    if (resolved.mode === "token") {
+      assert.equal(resolved.token, strong);
+      assert.equal(resolved.source, "generated");
+      assert.equal(resolved.path, path);
+    }
+    assert.equal(readFileSync(path, "utf8"), `${strong}\n`, "the token must be read, not rewritten");
+    assert.equal(statSync(path).mtimeMs, before.mtimeMs, "a read must not touch the file");
+    assert.deepEqual(readdirSync(join(outside, "data")), ["runtime"], "a read must create nothing");
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// `root` reaches us from configuration, so a trailing separator is normal input,
+// not a different directory. Comparing raw strings would refuse a path that is
+// inside the root.
+test("#539 a root with a trailing separator still contains the default path", () => {
+  const root = mkdtempSync(join(tmpdir(), "latent-auth-slash-"));
+  try {
+    const cwd = join(root, "nested");
+    const resolved = resolveAuthFromEnv({}, { cwd, root: `${root}/` });
+    assert.equal(resolved.mode, "token");
+    if (resolved.mode === "token") {
+      assert.equal(resolved.path, join(cwd, DEFAULT_TOKEN_PATH));
+      assert.equal(resolved.token, readFileSync(resolved.path, "utf8").trim());
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
