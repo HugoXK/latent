@@ -460,8 +460,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   };
 
   // #205 AC1: aggregates only — no fragment, claim or key ever reaches this
-  // body, so the endpoint needs no auth. `onResponse` skips it: a scrape that
-  // counts itself makes every reading depend on how often it is read.
+  // body, so the endpoint needs no auth. It is still a public route, so the
+  // sixty-a-minute budget below covers it (`docs/api.md`). `onResponse` skips
+  // it: a scrape that counts itself makes every reading depend on how often it
+  // is read.
   app.get("/metrics", async (_req, reply) =>
     reply.type("text/plain; version=0.0.4; charset=utf-8").send(metrics.render()),
   );
@@ -496,7 +498,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const PUBLIC_PREFIXES = ["/healthz", "/readyz", "/assets/", "/ui"];
 
   function publicRoute(url: string): boolean {
-    if (url === "/" || url === "/index.html") return true;
+    // `/metrics` is exact, unlike the prefix entries: `/metricsfoo` is not a
+    // route and must not inherit the public budget.
+    if (url === "/" || url === "/index.html" || url === "/metrics") return true;
     return PUBLIC_PREFIXES.some((prefix) => url.startsWith(prefix));
   }
 

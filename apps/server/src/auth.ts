@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { assertStrongToken, scopeAllows } from "@latent/core";
 import type { Principal, PrincipalKind } from "@latent/core";
@@ -82,7 +82,10 @@ export function resolveAuthFromEnv(
 ): ResolvedAuth {
   if ((env.LATENT_AUTH ?? "").trim().toLowerCase() === "off") return { mode: "off" };
 
-  const direct = env.LATENT_AUTH_TOKEN;
+  // Trim the direct value the same way `readTokenFile` trims a file: a secret
+  // manager that appends a newline must produce the token an HTTP client can
+  // send, not a longer string the `bearerToken` regex would refuse.
+  const direct = env.LATENT_AUTH_TOKEN?.trim();
   if (direct !== undefined && direct !== "") {
     assertToken(direct);
     return { mode: "token", token: direct, source: "env" };
@@ -98,7 +101,7 @@ export function resolveAuthFromEnv(
   }
 
   const path = resolve(cwd, DEFAULT_TOKEN_PATH);
-  if (!existsSync(path)) {
+  if (readTokenFileIfPresent(path) === null) {
     if (options.generate === false) {
       throw new AuthError(
         "AUTH_NOT_CONFIGURED",
@@ -108,8 +111,8 @@ export function resolveAuthFromEnv(
     mkdirSync(dirname(path), { recursive: true });
     const generated = randomBytes(32).toString("base64url");
     try {
-      // `wx` means a concurrent first start loses the race and the existing file
-      // wins; reading below is what this process actually authenticates with.
+      // `wx` makes a concurrent first start lose the race and the existing file
+      // win; the read below is what this process actually authenticates with.
       writeFileSync(path, generated, { mode: 0o600, flag: "wx" });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -120,11 +123,26 @@ export function resolveAuthFromEnv(
   return { mode: "token", token, source: "generated", path };
 }
 
+/**
+ * Read a token file, or `null` when it does not exist. The check is the read:
+ * `existsSync` followed by `readFileSync` is a check-then-use race, and a file
+ * created or removed between the two would decide the wrong token.
+ */
+function readTokenFileIfPresent(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8").trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 function readTokenFile(path: string): string {
-  if (!existsSync(path)) {
+  const token = readTokenFileIfPresent(path);
+  if (token === null) {
     throw new AuthError("AUTH_NOT_CONFIGURED", `token file ${path} does not exist`);
   }
-  return readFileSync(path, "utf8").trim();
+  return token;
 }
 
 function assertToken(token: string): void {
@@ -165,7 +183,12 @@ export function ensureBootstrapPrincipal(
  */
 export function requiredScope(method: string, route: string): string | null | undefined {
   if (!route.startsWith("/v1/")) return undefined;
-  return ROUTE_SCOPES[`${method.toUpperCase()} ${route}`] ?? null;
+  // Fastify auto-registers a HEAD beside every GET. It carries the same handler
+  // and the same result, so it must carry the same scope; keying only the exact
+  // method made `HEAD /v1/fragments` a 403 for a valid `fragments:read` token.
+  const upper = method.toUpperCase();
+  const readMethod = upper === "HEAD" ? "GET" : upper;
+  return ROUTE_SCOPES[`${readMethod} ${route}`] ?? null;
 }
 
 /** One entry per registered `/v1` route; a read and a write are distinct. */

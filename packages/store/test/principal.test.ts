@@ -14,6 +14,7 @@ import type { Fragment, Principal } from "@latent/core";
  */
 
 const AT = "2026-12-07T02:00:00.000Z";
+const LATER = "2026-12-07T03:00:00.000Z";
 
 const fragment: Fragment = {
   id: "frg_principal0001",
@@ -97,6 +98,69 @@ test("rotation revokes the old token; revocation makes the new one unusable", ()
     assert.equal(store.revokeToken(replacement.id, AT), true);
     assert.equal(store.findToken(newToken), null);
     assert.equal(store.revokeToken(replacement.id, AT), false, "revocation is one-way and idempotent");
+  } finally {
+    store.close();
+  }
+});
+
+test("listTokens names the owner and never carries the secret; revokeTokenById is the owner handle", () => {
+  const store = new Store(":memory:");
+  const oldSecret = strongToken();
+  const keptSecret = strongToken();
+  try {
+    store.putPrincipal(principal({ id: "prn_owner_alice", ownerId: "alice" }));
+    store.putPrincipal(principal({ id: "prn_owner_bob", ownerId: "bob" }));
+    const old = store.putToken({
+      principalId: "prn_owner_alice",
+      token: oldSecret,
+      at: AT,
+    });
+    const kept = store.putToken({
+      principalId: "prn_owner_bob",
+      token: keptSecret,
+      at: LATER,
+    });
+
+    const all = store.listTokens();
+    assert.deepEqual(
+      all.map((row) => row.id),
+      [old.id, kept.id],
+      "the listing is ordered by creation, oldest first",
+    );
+    assert.deepEqual(
+      all.map((row) => row.ownerId),
+      ["alice", "bob"],
+    );
+    assert.deepEqual(
+      all.map((row) => row.kind),
+      ["agent", "agent"],
+    );
+    assert.equal(all[0]?.createdAt, AT);
+    assert.equal(all[0]?.lastUsedAt, null);
+    assert.equal(all[0]?.revokedAt, null);
+
+    // A listing must be safe to print or paste. Neither the plaintext token nor
+    // the verifier material can appear, and the row does not carry them at all.
+    const printed = JSON.stringify(all);
+    for (const secret of [oldSecret, keptSecret]) {
+      assert.equal(printed.includes(secret), false, "a listing printed the plaintext token");
+    }
+    for (const absent of ["token", "prefix", "salt", "hash"]) {
+      assert.equal(absent in (all[0] ?? {}), false, `a listing carried ${absent}`);
+    }
+
+    assert.deepEqual(
+      store.listTokens("alice").map((row) => row.id),
+      [old.id],
+    );
+    assert.deepEqual(store.listTokens("nobody"), []);
+
+    assert.equal(store.revokeTokenById(old.id, LATER), true);
+    assert.equal(store.findToken(oldSecret), null, "the revoked secret still authenticates");
+    assert.equal(store.findToken(keptSecret)?.token.id, kept.id, "the other token was revoked too");
+    assert.equal(store.listTokens("alice")[0]?.revokedAt, LATER);
+    assert.equal(store.revokeTokenById(old.id, LATER), false, "revocation is one-way");
+    assert.equal(store.revokeTokenById("tok_missing", LATER), false);
   } finally {
     store.close();
   }

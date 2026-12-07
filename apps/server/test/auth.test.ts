@@ -9,6 +9,7 @@ import { buildServer } from "../src/index.js";
 import {
   DEFAULT_TOKEN_PATH,
   FAILED_AUTH_LIMIT,
+  ROUTE_SCOPES,
   resolveAuthFromEnv,
 } from "../src/auth.js";
 import type { AuthOption } from "../src/auth.js";
@@ -53,6 +54,19 @@ test("token resolution follows env, then file, then the generated 0600 default",
       assert.equal(direct.source, "env");
     }
 
+    // A secret manager's trailing newline is not part of the credential: the
+    // direct value is trimmed exactly like the file below, or the token the
+    // process uses is one no HTTP client can send.
+    const withNewline = resolveAuthFromEnv(
+      { LATENT_AUTH_TOKEN: `${strong}\n` },
+      { cwd: dir },
+    );
+    if (withNewline.mode === "token") {
+      assert.equal(withNewline.token, strong);
+    } else {
+      assert.fail("the env token was not read");
+    }
+
     const file = join(dir, "file-token");
     writeFileSync(file, `${strong}\n`);
     const fromFile = resolveAuthFromEnv({ LATENT_AUTH_TOKEN_FILE: file }, { cwd: dir });
@@ -67,7 +81,11 @@ test("token resolution follows env, then file, then the generated 0600 default",
     const path = join(dir, DEFAULT_TOKEN_PATH);
     const onDisk = readFileSync(path, "utf8").trim();
     assert.equal(onDisk.length, 43);
-    assert.equal(statSync(path).mode & 0o777, 0o600);
+    // Windows reports the synthesized `0666` for a file created with `0600`;
+    // the POSIX mode is only meaningful on the platforms CI runs besides it.
+    if (process.platform !== "win32") {
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+    }
     if (generated.mode === "token") {
       assert.equal(generated.token, onDisk);
       assert.equal(generated.source, "generated");
@@ -167,6 +185,148 @@ test("a read scope cannot write, a wildcard can, and an unknown route stays 404"
       headers: bearer(agentToken),
     });
     assert.equal(absent.statusCode, 404, "an unknown path must not become a 403");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+/** Fill a Fastify route pattern with ids that match no row. */
+function concrete(route: string): string {
+  return route
+    .replace(":id", "idea_missing")
+    .replace(":assumptionId", "asm_missing")
+    .replace(":gateId", "gat_missing");
+}
+
+test("HEAD answers like GET on every scoped read route, and never carries a body", async () => {
+  const store = new Store(":memory:");
+  const bootstrap = token();
+  const readOnly = token();
+  const otherScope = token();
+  store.putPrincipal({
+    id: "prn_reader",
+    kind: "agent",
+    ownerId: "local",
+    scopes: ["fragments:read"],
+    createdAt: AT,
+  });
+  store.putPrincipal({
+    id: "prn_other",
+    kind: "agent",
+    ownerId: "local",
+    scopes: ["ideas:read"],
+    createdAt: AT,
+  });
+  store.putToken({ principalId: "prn_reader", token: readOnly, at: AT });
+  store.putToken({ principalId: "prn_other", token: otherScope, at: AT });
+  const { app } = server({ token: bootstrap }, store);
+  try {
+    // Fastify auto-registers a HEAD beside every GET, so every read route is
+    // exercised at its own path, including the ones without a row to return.
+    const readRoutes = Object.keys(ROUTE_SCOPES)
+      .filter((key) => key.startsWith("GET "))
+      .map((key) => key.slice("GET ".length));
+    for (const route of readRoutes) {
+      const url = concrete(route);
+      const get = await app.inject({ method: "GET", url, headers: bearer(bootstrap) });
+      const head = await app.inject({ method: "HEAD", url, headers: bearer(bootstrap) });
+      assert.equal(head.statusCode, get.statusCode, `${route}: HEAD must answer like GET`);
+      assert.equal(head.body, "", `${route}: HEAD must not carry a body`);
+    }
+
+    // The regression this pins: a read token was 403 on HEAD because only the
+    // exact `GET` method had a scope entry.
+    const allowed = await app.inject({
+      method: "HEAD",
+      url: "/v1/fragments",
+      headers: bearer(readOnly),
+    });
+    assert.equal(allowed.statusCode, 200);
+    assert.equal(allowed.body, "");
+
+    // A token without the read scope is refused on both methods, identically.
+    const deniedGet = await app.inject({
+      method: "GET",
+      url: "/v1/fragments",
+      headers: bearer(otherScope),
+    });
+    const deniedHead = await app.inject({
+      method: "HEAD",
+      url: "/v1/fragments",
+      headers: bearer(otherScope),
+    });
+    assert.equal(deniedGet.statusCode, 403);
+    assert.equal(deniedHead.statusCode, 403);
+    assert.equal(deniedHead.body, "");
+
+    // And no token is a 401 on both.
+    assert.equal((await app.inject({ method: "GET", url: "/v1/fragments" })).statusCode, 401);
+    const anonymous = await app.inject({ method: "HEAD", url: "/v1/fragments" });
+    assert.equal(anonymous.statusCode, 401);
+    assert.equal(anonymous.body, "");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("an owner can list and revoke one token by id; the other keeps working", async () => {
+  const store = new Store(":memory:");
+  const leaked = token();
+  const kept = token();
+  store.putPrincipal({
+    id: "prn_owner",
+    kind: "service",
+    ownerId: "alice",
+    scopes: ["fragments:read"],
+    createdAt: AT,
+  });
+  const leakedRow = store.putToken({ principalId: "prn_owner", token: leaked, at: AT });
+  const keptRow = store.putToken({
+    principalId: "prn_owner",
+    token: kept,
+    at: "2026-12-07T03:00:00.000Z",
+  });
+  const { app } = server({ token: token() }, store);
+  try {
+    assert.equal(
+      (await app.inject({ method: "GET", url: "/v1/fragments", headers: bearer(leaked) }))
+        .statusCode,
+      200,
+    );
+    assert.equal(
+      (await app.inject({ method: "GET", url: "/v1/fragments", headers: bearer(kept) }))
+        .statusCode,
+      200,
+    );
+
+    // The owner enumerates without ever holding the secrets, then retires the
+    // leaked row by the id the listing gave them.
+    const listed = store.listTokens("alice");
+    assert.deepEqual(
+      listed.map((row) => row.id),
+      [leakedRow.id, keptRow.id],
+    );
+    assert.equal(JSON.stringify(listed).includes(leaked), false);
+    assert.equal(store.revokeTokenById(leakedRow.id, AT), true);
+
+    const refused = await app.inject({
+      method: "GET",
+      url: "/v1/fragments",
+      headers: bearer(leaked),
+    });
+    assert.equal(refused.statusCode, 401);
+    assert.equal(
+      (refused.json() as { error: { code: string } }).error.code,
+      "AUTH_REQUIRED",
+    );
+    assert.equal(
+      (await app.inject({ method: "GET", url: "/v1/fragments", headers: bearer(kept) }))
+        .statusCode,
+      200,
+      "revoking one token must not revoke its sibling",
+    );
   } finally {
     await app.close();
     store.close();

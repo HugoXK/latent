@@ -97,7 +97,8 @@ way to keep running without any of it.
 - `packages/core` gains `principal.ts` (grammar, entropy floor, principal type).
   `packages/store` gains `principals` and `api_tokens` plus
   `putPrincipal`/`getPrincipal`/`putToken`/`findToken`/`markTokenUsed`/
-  `revokeToken`/`rotateToken`. The store applies the grammar too, so a direct
+  `revokeToken`/`revokeTokenById`/`listTokens`/`rotateToken`. The store applies
+  the grammar too, so a direct
   caller cannot write the principal or token the API would refuse.
 - The local `Principal` in `packages/core/src/suggestions.ts` collapses into the
   shared kind: the suggestion state machine now uses `PrincipalRef`, and a
@@ -105,8 +106,11 @@ way to keep running without any of it.
   still take `principal_id` from the body until `#166`.
 - Every existing `buildServer` test call passes `auth: "off"` and keeps its old
   behaviour; the new `apps/server/test/auth.test.ts` owns the authenticated paths.
-- The CLI has no `--token` flag yet; `docs/api.md` keeps that as a follow-up so a
-  reader does not look for it in this change.
+- The owner can enumerate and revoke credentials with
+  `latent token list [--owner <id>]` and `latent token revoke <id>`; the listing
+  carries ids, owners, kinds and timestamps, never the token or its verifier. A
+  `--token` flag that forwards a bearer token to the server is still a follow-up
+  (`docs/api.md`), so a reader does not look for it in this change.
 
 ## Migration
 

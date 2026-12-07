@@ -48,6 +48,17 @@ test("the budget is per address, not per server", async () => {
   assert.equal(same.statusCode, 429);
 });
 
+test("/metrics is public and shares the sixty-a-minute budget", async () => {
+  const server = app();
+  for (let i = 0; i < 60; i += 1) {
+    const res = await server.inject({ method: "GET", url: "/metrics" });
+    assert.equal(res.statusCode, 200, `scrape ${String(i + 1)}`);
+  }
+  const refused = await server.inject({ method: "GET", url: "/metrics" });
+  assert.equal(refused.statusCode, 429);
+  assert.equal((refused.json() as { error: { code: string } }).error.code, "RATE_LIMITED");
+});
+
 test("/v1 keeps its own budgets and is not throttled here", async () => {
   const server = app();
   for (let i = 0; i < 61; i += 1) {

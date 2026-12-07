@@ -2033,10 +2033,50 @@ export class Store {
 
   /** Revoke one token. The row is kept so the audit trail can name it. */
   revokeToken(id: string, at = new Date().toISOString()): boolean {
+    return this.revokeTokenById(id, at);
+  }
+
+  /**
+   * Revoke one token by its row id. This is the owner-facing handle: the id is
+   * what `listTokens` returns, so a leaked credential can be retired without
+   * ever handling the secret again.
+   */
+  revokeTokenById(id: string, at = new Date().toISOString()): boolean {
     const result = this.#db
       .prepare("UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
       .run(at, id);
     return Number(result.changes) === 1;
+  }
+
+  /**
+   * List token rows, optionally for one owner. The row names the principal, its
+   * owner and kind, and the timestamps; it never carries the token, its prefix,
+   * `salt` or `hash`, so a listing is safe to print, log or paste into a report.
+   * Revoked rows are included, which is what makes revocation auditable.
+   */
+  listTokens(ownerId?: string): ApiTokenListEntry[] {
+    const select = `SELECT t.id, t.principal_id, t.created_at, t.last_used_at, t.revoked_at,
+                           p.owner_id, p.kind
+                      FROM api_tokens t
+                      JOIN principals p ON p.id = t.principal_id`;
+    const order = "ORDER BY t.created_at ASC, t.id ASC";
+    const rows = (
+      ownerId === undefined
+        ? this.#db.prepare(`${select} ${order}`).all()
+        : this.#db.prepare(`${select} WHERE p.owner_id = ? ${order}`).all(ownerId)
+    ) as unknown as ApiTokenListRow[];
+    return rows.map((row) => {
+      assertPrincipalKind(row.kind);
+      return {
+        id: row.id,
+        principalId: row.principal_id,
+        ownerId: row.owner_id,
+        kind: row.kind,
+        createdAt: row.created_at,
+        lastUsedAt: row.last_used_at,
+        revokedAt: row.revoked_at,
+      };
+    });
   }
 }
 
@@ -2451,6 +2491,17 @@ interface PrincipalRow {
   created_at: string;
 }
 
+/** A token joined to its principal for `listTokens`; no verifier is selected. */
+interface ApiTokenListRow {
+  id: string;
+  principal_id: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  owner_id: string;
+  kind: string;
+}
+
 function rowToPrincipal(row: PrincipalRow): Principal {
   assertPrincipalKind(row.kind);
   return {
@@ -2481,6 +2532,21 @@ export interface ApiTokenRecord {
 export interface ApiTokenIssued {
   id: string;
   prefix: string;
+}
+
+/**
+ * One row of `listTokens`. It deliberately omits `prefix`, `salt`, `hash` and
+ * the token itself: an owner can enumerate and retire credentials without the
+ * listing ever holding a secret.
+ */
+export interface ApiTokenListEntry {
+  id: string;
+  principalId: string;
+  ownerId: string;
+  kind: PrincipalKind;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
 }
 
 /** A resolved bearer token: the row that matched and the principal it names. */

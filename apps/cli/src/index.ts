@@ -203,6 +203,9 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   digest: [],
   "audit retention": [],
   "audit purge": ["dry-run", "yes", "include-evidence"],
+  token: [],
+  "token list": ["owner"],
+  "token revoke": ["owner"],
   help: [],
 };
 
@@ -212,6 +215,7 @@ const GROUPED_COMMANDS = new Set([
   "eval",
   "ledger",
   "audit",
+  "token",
   "novelty",
   "ops",
 ]);
@@ -679,6 +683,8 @@ Usage:
   latent audit retention [--json]             report the audit-event retention window (JSON output)
   latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]
                                               delete events past the window and their outbox rows
+  latent token list [--owner <id>] [--json]   token rows: id, owner, kind and timestamps (never the secret)
+  latent token revoke <id> [--owner <id>] [--json]  revoke one token by id; other tokens keep working
   latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
@@ -1834,6 +1840,63 @@ async function main(): Promise<number> {
         }
         throw new CliError(
           "latent audit retention [--json] | latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]",
+        );
+      }
+
+      case "token": {
+        const sub = positionals[0];
+        // A row id is the handle the owner gets from `list`; `--owner` narrows
+        // both commands, so a caller cannot retire another owner's token by
+        // guessing an id.
+        const owner = typeof flags.owner === "string" ? flags.owner : undefined;
+        if (sub === "list") {
+          const usage = "latent token list [--owner <id>] [--json]";
+          if (positionals.length > 1) {
+            throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
+          }
+          const tokens = store.listTokens(owner);
+          if (jsonOutput) {
+            emit({ owner_id: owner ?? null, tokens });
+            return 0;
+          }
+          if (tokens.length === 0) {
+            console.log("no tokens");
+            return 0;
+          }
+          for (const token of tokens) {
+            const state =
+              token.revokedAt === null ? "active" : `revoked ${token.revokedAt}`;
+            console.log(
+              `${token.id}  ${token.ownerId}  ${token.kind}  ` +
+                `created ${token.createdAt}  last used ${token.lastUsedAt ?? "never"}  ${state}`,
+            );
+          }
+          return 0;
+        }
+        if (sub === "revoke") {
+          const id = positionals[1];
+          const usage = "latent token revoke <id> [--owner <id>] [--json]";
+          if (!id) throw new CliError(usage);
+          if (positionals.length > 2) {
+            throw new CliError(`${usage}\nunexpected argument: ${positionals[2]}`);
+          }
+          const token = store.listTokens(owner).find((row) => row.id === id);
+          if (token === undefined) {
+            throw new CliError(`token not found: ${id}`, "NOT_FOUND");
+          }
+          // Revoking twice is not an error: the second call reports that the
+          // credential was already retired instead of pretending it did work.
+          const at = new Date().toISOString();
+          const revoked = token.revokedAt === null && store.revokeTokenById(id, at);
+          emit({
+            id,
+            revoked,
+            revoked_at: token.revokedAt ?? (revoked ? at : null),
+          });
+          return 0;
+        }
+        throw new CliError(
+          "latent token list [--owner <id>] [--json] | latent token revoke <id> [--owner <id>] [--json]",
         );
       }
 

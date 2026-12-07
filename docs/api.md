@@ -144,6 +144,10 @@ in `x-latent-scope` in the OpenAPI document and in `ROUTE_SCOPES`
 - **Rotation and revocation**: `rotateToken` revokes every active token for the
   principal and issues one replacement in the same transaction; `revokeToken` keeps
   the row so the audit trail can name it.
+- **Owner CLI**: `latent token list [--owner <id>]` prints each row's id, owner,
+  kind, creation time, last use and revocation time, never the token or its hash.
+  `latent token revoke <id>` retires one row by that id; the owner's other tokens
+  keep working, and an unknown id exits `2` (`NOT_FOUND`).
 - **Opt-out**: `LATENT_AUTH=off` (or `auth: "off"`) is the explicit local opt-out.
   It writes one `auth.disabled` audit event with the host and port, and a server
   built without either a token or the opt-out refuses to start
@@ -531,6 +535,8 @@ latent memory search <query> [--owner <id>]
 latent memory connect <from-id> <to-id> [--depth N]
 latent memory export [--owner <id>]
 latent memory delete <fragment-id> [--mark]
+latent token list [--owner <id>] [--json]   # token ids, owner, kind and timestamps; never the secret
+latent token revoke <id> [--owner <id>] [--json]   # retire one token by id; other tokens keep working
 latent help
 ```
 
@@ -664,6 +670,8 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent digest [--json]` | `data: {items, generated_at}` | each item is a `rankResurfacing()` recommendation; `off` returns `items: []`, exit `0`, and an unknown frequency is `INVALID_FREQUENCY`, exit `1` |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
+| `latent token list [--owner <id>] --json` | `data: {owner_id, tokens}`, where a token is `{id, principalId, ownerId, kind, createdAt, lastUsedAt, revokedAt}` | never carries the token, its prefix or its verifier; `--owner` narrows the list to one owner |
+| `latent token revoke <id> [--owner <id>] --json` | `data: {id, revoked, revoked_at}`; `revoked` is `false` when the row was already revoked | an unknown id, or one outside `--owner`, is `NOT_FOUND`, exit `2`, empty stdout |
 | `latent ops slo [--url <base-url>] [--json]` | `data: {window: {scraped_at}, requests, availability, error_rate, p95_ms, cost_cny, targets}` | one envelope with or without `--json`; `availability` and `error_rate` are `null` when nothing was served, `p95_ms` is `null` past the last bucket, and a dead endpoint is `UNREACHABLE`, exit `1`, empty stdout |
 | any command, missing id | — | exit `2`, empty stdout, `NOT_FOUND: idea not found: <id>` / `NOT_FOUND: fragment not found: <id>` on stderr |
 
@@ -713,6 +721,8 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts:150` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:118` |
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
+| an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
+| `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
 | encryption at rest for fragments, blobs and provider keys | planned #168 | — |
 | owner scoping on every read and write | planned #165 | — |
 | idempotency keys on the HTTP API | implemented | `apps/server/test/idempotency.test.ts` |
