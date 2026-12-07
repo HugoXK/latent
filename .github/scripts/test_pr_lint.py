@@ -121,7 +121,13 @@ class RejectedBodies(unittest.TestCase):
     def test_t3_without_an_owner_approval_line_fails(self) -> None:
         code, out = run(body("T3", adr=ADR), files=[ADR_FILE])
         self.assertEqual(code, 1)
-        self.assertIn("a T3 pull request needs an owner approval line", out)
+        self.assertIn(
+            "a T3 pull request needs an owner approval line written by a human", out
+        )
+        # The rule is not satisfiable by the PR author: a bot that writes the line
+        # is authorising its own merge, which is what ADR 0070 was written to stop.
+        self.assertIn("a bot may not write it", out)
+        self.assertIn("0070-review-gate-t3-seats.md", out)
 
     def test_an_adr_missing_from_base_and_the_pull_request_fails(self) -> None:
         code, out = run(
