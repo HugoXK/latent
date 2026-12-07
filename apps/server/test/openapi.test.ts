@@ -296,9 +296,9 @@ test("the /verify 200 body validates against the response schema", async () => {
     assert.equal(developed.statusCode, 201);
     const ideaId = (developed.json() as { idea: { id: string } }).idea.id;
 
-    const held = store.listClaims(ideaId)[0]!;
+    const held = store.listClaims(ideaId, "local")[0]!;
     const claim = { ...held, confidence_basis: "B" as const };
-    store.putClaims(ideaId, [claim]);
+    store.putClaims(ideaId, [claim], "local");
 
     const attached = await app.inject({
       method: "POST",

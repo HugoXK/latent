@@ -624,7 +624,7 @@ export function createApplication(options: ApplicationOptions): Application {
   }
 
   function requireClaim(idea: Idea, claimId: string): Claim {
-    const claim = store.listClaims(idea.id).find((item) => item.id === claimId);
+    const claim = store.listClaims(idea.id, principal.ownerId).find((item) => item.id === claimId);
     if (!claim) throw new ApplicationNotFoundError("claim", claimId);
     return claim;
   }
@@ -1065,10 +1065,11 @@ export function createApplication(options: ApplicationOptions): Application {
         verifier: new DeterministicClaimVerifier(),
       });
       store.transaction(() => {
-        store.putClaims(idea.id, [result.claim]);
+        store.putClaims(idea.id, [result.claim], principal.ownerId);
         const added = store.appendEvent(
           "claim.source_added",
           idea.id,
+          principal.ownerId,
           {
             claim_id: claim.id,
             ...sourceEventPayload(result.source, result.verification),
@@ -1083,6 +1084,7 @@ export function createApplication(options: ApplicationOptions): Application {
           const changed = store.appendEvent(
             type,
             idea.id,
+            principal.ownerId,
             {
               claim_id: claim.id,
               from: claim.status,
@@ -1111,11 +1113,12 @@ export function createApplication(options: ApplicationOptions): Application {
       });
       if (result.promotion.status === claim.status) return result;
       store.transaction(() => {
-        store.putClaims(idea.id, [result.claim]);
+        store.putClaims(idea.id, [result.claim], principal.ownerId);
         const type = `claim.${result.promotion.outcome}`;
         const changed = store.appendEvent(
           type,
           idea.id,
+          principal.ownerId,
           {
             claim_id: claim.id,
             from: claim.status,

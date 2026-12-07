@@ -25,17 +25,17 @@ async function fixture() {
   };
   // The template claim is grade C, which the schema forbids verifying. Move it
   // to grade B so the test exercises the promotion path, not the C refusal.
-  const stored = store.listClaims(idea.idea.id);
+  const stored = store.listClaims(idea.idea.id, "local");
   const first = stored[0]!;
   const claim = { ...first, confidence_basis: "B" as const };
-  store.putClaims(idea.idea.id, [claim]);
+  store.putClaims(idea.idea.id, [claim], "local");
   return { store, app, idea, claim };
 }
 
 test("a supporting span over HTTP promotes the claim and writes two events", async () => {
   const { store, app, idea, claim } = await fixture();
   try {
-    const before = store.listEvents(idea.idea.id).map((event) => event.type);
+    const before = store.listEvents("local", idea.idea.id).map((event) => event.type);
     assert.equal(before.includes("claim.source_added"), false);
 
     const res = await app.inject({
@@ -59,7 +59,7 @@ test("a supporting span over HTTP promotes the claim and writes two events", asy
     assert.equal(body.claim.verifier, "deterministic-span-v1");
     assert.equal(body.snapshot_basis, "span");
 
-    const types = store.listEvents(idea.idea.id).map((event) => event.type);
+    const types = store.listEvents("local", idea.idea.id).map((event) => event.type);
     assert.equal(types.filter((type) => type === "claim.source_added").length, 1);
     assert.equal(types.filter((type) => type === "claim.verified").length, 1);
 
@@ -155,7 +155,7 @@ test("re-judging a held span that vetoes is a 200 with that source listed", asyn
     });
     assert.equal(attached.statusCode, 200, attached.body);
 
-    const held = store.listClaims(idea.idea.id).find((item) => item.id === claim.id)!;
+    const held = store.listClaims(idea.idea.id, "local").find((item) => item.id === claim.id)!;
     const source = held.sources[0]!;
     // Simulate #26: the held page changed, so the span now vetoes the claim.
     store.putClaims(idea.idea.id, [
@@ -165,7 +165,7 @@ test("re-judging a held span that vetoes is a 200 with that source listed", asyn
           { ...source, span: "the readout, host and sample matrix are confirmed" },
         ],
       },
-    ]);
+    ], "local");
 
     const res = await app.inject({
       method: "POST",
@@ -244,7 +244,7 @@ test("verify re-judges the sources a claim already holds", async () => {
     assert.equal(body.claim.status, "verified");
     // A re-verification that changes nothing writes no state-change event.
     const verified = store
-      .listEvents(idea.idea.id)
+      .listEvents("local", idea.idea.id)
       .filter((event) => event.type === "claim.verified");
     assert.equal(verified.length, 1);
   } finally {
