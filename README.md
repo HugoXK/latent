@@ -370,7 +370,9 @@ sends it as a bearer token.
 
 The deployment is deliberately **single-tenant**: one shared token, one store, no
 accounts and no encryption at rest (#164, #168, #454). Treat it as an invite-only
-workbench for non-sensitive material until those land.
+workbench for non-sensitive material until those land. The bind default and the
+token gate are recorded in
+[ADR 0081](docs/decisions/0081-server-exposure.md).
 
 ## Design principles
 

@@ -12,6 +12,7 @@
     }
   },
   "dependencies": {
+    "@fastify/rate-limit": "11.3.0",
     "@latent/adapters": "workspace:*",
     "@latent/core": "workspace:*",
     "@latent/retrieval": "workspace:*",
