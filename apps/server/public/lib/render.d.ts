@@ -7,6 +7,7 @@ export interface Renderers {
   clear(node: any): any;
   safeUrl(value: unknown): string | null;
   num(value: unknown, digits?: number): string;
+  renderAudit(audit: any, box: any): void;
   renderLedger(claims: any[], brief?: any): void;
   renderBrief(brief: any, box: any, actions?: Record<string, any>): void;
   renderQuestion(
@@ -16,5 +17,12 @@ export interface Renderers {
     actions?: Record<string, any>,
   ): void;
 }
+
+export interface AuditCache {
+  invalidate(): void;
+  read(ideaId: string, load: (ideaId: string) => Promise<any>, onPending?: (ideaId: string) => void): Promise<any>;
+}
+
+export function createAuditCache(): AuditCache;
 
 export function createRenderers(doc?: any): Renderers;

@@ -386,5 +386,89 @@ export function createRenderers(doc = globalThis.document) {
     }
   }
 
-  return { el, clear, safeUrl, num, renderLedger, renderBrief, renderQuestion };
+  /* ------------------------------------------------------------------ audit */
+
+  // #360: the audit view is a read surface. Transitions are shown as the event
+  // log records them (type and time), and a claim's span hash is the one the
+  // server derived at read time; an absent value is an em dash, never the words
+  // `undefined` or `null`.
+  function renderAudit(audit, box) {
+    clear(box);
+    const transitions = Array.isArray(audit?.transitions) ? audit.transitions : [];
+    const claims = Array.isArray(audit?.claims) ? audit.claims : [];
+    box.append(
+      el("p", {
+        class: "kicker",
+        text: `audit · ${transitions.length} transitions · ${claims.length} claims`,
+      }),
+    );
+
+    const transitionList = el("ol", { class: "audit-transitions" });
+    for (const transition of transitions) {
+      transitionList.append(
+        el("li", { class: "audit-transition" },
+          field("type", transition?.type),
+          field("at", transition?.at),
+        ),
+      );
+    }
+    box.append(
+      el("h3", { text: "Transitions" }),
+      transitions.length
+        ? transitionList
+        : el("p", { class: "hint", text: "No transition recorded." }),
+    );
+
+    const claimList = el("ul", { class: "audit-claims" });
+    for (const claim of claims) {
+      const sources = Array.isArray(claim?.sources) ? claim.sources : [];
+      claimList.append(
+        el("li", { class: "audit-claim" },
+          el("p", { class: "claim-field" },
+            el("span", { class: "claim-label", text: "claim" }),
+            el("span", { text: claim?.id ?? DASH }),
+          ),
+          field("status", claim?.status),
+          field("verifier", claim?.verifier),
+          field("verified at", claim?.verified_at),
+          ...sources.map((source) => field("span sha256", source?.span_sha256)),
+        ),
+      );
+    }
+    box.append(
+      el("h3", { text: "Claims" }),
+      claims.length
+        ? claimList
+        : el("p", { class: "hint", text: "No claim recorded." }),
+    );
+  }
+
+  return { el, clear, safeUrl, num, renderLedger, renderBrief, renderQuestion, renderAudit };
+}
+
+/**
+ * #360: the console reads an idea's audit trail once and keeps it while no
+ * write lands. A write from the console (`decideGate`, an assumption decision,
+ * a constraint answer) appends an event, so `refresh()` calls `invalidate()`
+ * and the next `renderAuditTab` re-reads instead of re-rendering the stale
+ * trail — the bug was that the tab was keyed on the idea id alone, so the row
+ * just written never appeared until a reload.
+ *
+ * This lives in the renderer module rather than in `app.js` so `node --test`
+ * can prove the invalidation without a DOM.
+ */
+export function createAuditCache() {
+  let entry = null;
+  return {
+    invalidate() {
+      entry = null;
+    },
+    async read(ideaId, load, onPending) {
+      if (!entry || entry.idea_id !== ideaId) {
+        if (onPending) onPending(ideaId);
+        entry = await load(ideaId);
+      }
+      return entry;
+    },
+  };
 }

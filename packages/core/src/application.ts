@@ -833,10 +833,10 @@ export function createApplication(options: ApplicationOptions): Application {
     /**
      * `#194`: one explicit decision, one event.
      *
-     * The variant must exist on the idea, because an event naming a variant that
-     * was never shown would enter the denominator of nothing and the numerator of
-     * a rate. `diff_size` is only meaningful for an edit and is refused elsewhere
-     * rather than stored and ignored.
+     * The variant must be one of the idea's hypotheses: an event naming any other
+     * variant would enter the denominator of nothing and the numerator of a rate.
+     * `diff_size` is only meaningful for an edit and is refused elsewhere rather
+     * than stored and ignored.
      */
     recordReconstructionDecision(
       ideaId: string,

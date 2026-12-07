@@ -191,6 +191,7 @@ test("every code in the refusal table exists in the source", async () => {
     "../../../packages/core/src/application.ts",
     "../../../packages/core/src/compiler.ts",
     "../../../packages/core/src/biosafety.ts",
+    "../../../packages/core/src/diversity.ts",
     "../../../packages/adapters/src/model-reconstructor.ts",
   ].map((path) => readFileSync(new URL(path, import.meta.url), "utf8")).join("\n");
   const phantom = [...documentedRefusals(doc).keys()].filter((code) => !sources.includes(`"${code}"`));

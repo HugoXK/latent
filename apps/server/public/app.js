@@ -1,11 +1,12 @@
-import { createRenderers } from "./lib/render.js";
+import { createAuditCache, createRenderers } from "./lib/render.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
 // The DOM writers and the ledger/brief renderers live in `lib/render.js` so
 // `node --test` can call them with a fake document; this page passes the real one.
 const renderers = createRenderers(document);
-const { el, clear, num, renderLedger, renderBrief } = renderers;
+const auditCache = createAuditCache();
+const { el, clear, num, renderLedger, renderBrief, renderAudit } = renderers;
 
 /* ------------------------------------------------------------------ state */
 
@@ -398,6 +399,7 @@ function renderIdea() {
   renderLedger(claims, state.brief);
   renderGates(gates);
   renderBriefTab();
+  renderAuditTab();
 }
 
 function renderAssumptions(idea, constraint) {
@@ -592,6 +594,32 @@ function renderBriefTab() {
   });
 }
 
+/* ------------------------------------------------------------------ audit */
+
+// The audit view is read once per idea and kept until a write lands: a silent
+// refresh of an untouched idea must not re-fetch, while every write from the
+// console invalidates the cache in `refresh()` so the next render shows the row
+// it just recorded. `createAuditCache` (lib/render.js) owns that contract, so
+// `node --test` proves it without a DOM.
+async function renderAuditTab() {
+  const box = clear($("#tab-audit"));
+  const id = state.data?.idea?.id;
+  if (!id) return;
+  let audit;
+  try {
+    audit = await auditCache.read(
+      id,
+      (ideaId) => api(`/v1/ideas/${ideaId}/audit`),
+      () => box.append(el("p", { class: "hint", text: "Reading the audit trail…" })),
+    );
+  } catch (error) {
+    box.append(el("p", { class: "hint", text: error.message }));
+    return;
+  }
+  if (state.data?.idea?.id !== id) return;
+  renderAudit(audit, box);
+}
+
 function briefMarkdown(brief) {
   const lines = [`# ${brief.one_liner}`, "", "## Problem", brief.problem.text, "", "## Approach", brief.approach.text, ""];
   if (brief.evidence.length) lines.push("## Evidence", ...brief.evidence.map((item) => `- ${item}`), "");
@@ -639,6 +667,13 @@ async function compileBrief() {
     state.brief = brief;
     selectTab("brief");
     renderBriefTab();
+    // The POST appended `claims.verified` and `brief.compiled`, so the cached
+    // trail is missing the rows it just wrote. `selectTab` only toggles panels and
+    // never repaints one, so dropping the cache is not enough on its own: the
+    // audit panel has to be written again here, because nothing else runs before
+    // the person switches tabs.
+    auditCache.invalidate();
+    await renderAuditTab();
     stageNote("Brief compiled.");
   } catch (error) {
     if (error.status === 409 && error.payload?.error?.details) {
@@ -671,6 +706,8 @@ for (const button of document.querySelectorAll(".tabs button[data-tab]")) {
 async function refresh() {
   if (!state.data) return;
   const id = state.data.idea.id;
+  // A write just landed, so the cached trail is missing its newest row.
+  auditCache.invalidate();
   await Promise.all([loadIdea(id, { silent: true }), loadSheet()]);
 }
 

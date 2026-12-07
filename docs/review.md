@@ -50,6 +50,18 @@ blocked like any other.
 The gate also requires that the PR author is not `HugoXK-bot`. A reviewer cannot
 approve its own tip.
 
+### Only a live object at the head counts
+
+A dismissal kills the review object, and the gate believes the event over the
+list: GitHub can still answer `state: APPROVED` for an object it killed seconds
+earlier, so the id in the `review_dismissed` payload is subtracted before any
+verdict is scored (`#499`). An `APPROVED` object the list reports as `DISMISSED`
+does not pass either. The same run rewrites the head's `review-gate` row, because
+the row is rewritten when the set of objects scored changes, not only when the
+conclusion does. A green `review-gate` row, a status row or the merge button is
+not verdict evidence: green means the gate last read a verdict, never that a live
+one exists now.
+
 ### What makes that PASS checkable
 
 A verdict is a claim, so the gate reads the body behind it — the same rule the
@@ -164,7 +176,7 @@ place.
 | What | Where |
 |---|---|
 | head | `842b4e599b4f2180df6236a695eaa1f6e3f27b94` |
-| verdict | PR review `APPROVED` by `HugoXK-bot`, `commit_id == head`, review `6149241756` (channel 1) |
+| verdict | PR review `APPROVED` by `HugoXK-bot` whose body names the head (`Verdict: PASS at 842b4e5…`), review `6149241756` (channel 1) |
 | `ci-ok` | [run 46862949221](https://github.com/HugoXK/latent/actions/runs/46862949221/job/143397600200) |
 | `pr-lint` | [run 46863115154](https://github.com/HugoXK/latent/actions/runs/46863115154/job/143397316899) |
 | `review-gate` | [run 143401196492](https://github.com/HugoXK/latent/runs/143401196492) |
