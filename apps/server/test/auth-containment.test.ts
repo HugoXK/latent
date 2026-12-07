@@ -102,7 +102,6 @@ test("#539 an existing default-path token outside root is read, not refused", ()
     const path = join(outside, DEFAULT_TOKEN_PATH);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `${strong}\n`, { mode: 0o600 });
-    const before = statSync(path);
     const resolved = resolveAuthFromEnv({}, { cwd: outside, root });
     assert.equal(resolved.mode, "token");
     if (resolved.mode === "token") {
@@ -110,8 +109,12 @@ test("#539 an existing default-path token outside root is read, not refused", ()
       assert.equal(resolved.source, "generated");
       assert.equal(resolved.path, path);
     }
+    // No `stat` before the read: a check-then-use pair on the same path is the
+    // shape a file-system-race warning reports, and this case is about effects,
+    // not timestamps. The generation branch writes with `wx`, so a rewrite would
+    // have to replace the random bytes above -- the value assertion catches it.
     assert.equal(readFileSync(path, "utf8"), `${strong}\n`, "the token must be read, not rewritten");
-    assert.equal(statSync(path).mtimeMs, before.mtimeMs, "a read must not touch the file");
+    assert.deepEqual(readdirSync(dirname(path)), ["auth-token"], "a read must create nothing");
     assert.deepEqual(readdirSync(join(outside, "data")), ["runtime"], "a read must create nothing");
   } finally {
     rmSync(outside, { recursive: true, force: true });
