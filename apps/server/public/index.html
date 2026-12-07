@@ -24,8 +24,8 @@
 </header>
 
 <section class="access" id="access" hidden aria-labelledby="access-title">
-  <h2 id="access-title">Local access</h2>
-  <p>The API may require a bearer token. Same-origin deployments inject it; local use needs one paste. It is kept in this tab and never written into the page.</p>
+  <h2 id="access-title">Access</h2>
+  <p>A public deployment requires a bearer token; a loopback tool does not. Paste the token the operator gave you. It stays in this tab (or on this device when <strong>Remember</strong> is checked), is sent as an <code>Authorization</code> header, and is never rendered into the page.</p>
   <form id="token-form">
     <label for="token">Bearer token</label>
     <div class="row">
@@ -44,6 +44,14 @@
     <label class="sr-only" for="fragment-text">Fragment</label>
     <textarea id="fragment-text" rows="3" placeholder="soil microbial biosensor for heavy metals in urban gardens" spellcheck="true"></textarea>
     <div class="capture-row">
+      <label>scenario
+        <select id="vertical">
+          <option value="igem">iGEM season</option>
+          <option value="research">Research study</option>
+          <option value="startup">Startup validation</option>
+          <option value="grant">Grant proposal</option>
+        </select>
+      </label>
       <label>privacy
         <select id="privacy">
           <option value="private">private</option>
@@ -51,7 +59,7 @@
           <option value="public">public</option>
         </select>
       </label>
-      <label>team BSL
+      <label id="bsl-field">team BSL
         <select id="bsl">
           <option value="">unspecified</option>
           <option value="1">1</option>
@@ -62,6 +70,7 @@
       </label>
       <button type="submit" class="primary" id="develop">Develop</button>
     </div>
+    <p class="pack-line" id="pack-line"></p>
     <p class="note" id="capture-note" role="status" aria-live="polite"></p>
   </form>
 </section>
@@ -70,9 +79,10 @@
   <ol class="frames" id="frames"></ol>
   <p class="sheet-empty" id="sheet-empty" hidden>
     No frames yet. A fragment is the first exposure; select one and press Develop.
-    Try <button type="button" class="example" data-example="soil microbial biosensor for heavy metals in urban gardens">a biosensor</button>,
-    <button type="button" class="example" data-example="a low-cost air quality network run by a school">a school network</button>, or
-    <button type="button" class="example" data-example="an open protocol for sharing negative lab results">an open protocol</button>.
+    Try <button type="button" class="example" data-example="soil microbial biosensor for heavy metals in urban gardens" data-vertical="igem">a biosensor</button>,
+    <button type="button" class="example" data-example="does a bilingual retrieval prompt change recall for low-resource languages" data-vertical="research">a research question</button>,
+    <button type="button" class="example" data-example="a low-cost air quality network run by a school" data-vertical="startup">a school network</button>, or
+    <button type="button" class="example" data-example="an open protocol for sharing negative lab results" data-vertical="grant">an open protocol</button>.
   </p>
 </nav>
 
@@ -118,12 +128,16 @@
     </div>
 
     <nav class="tabs" aria-label="Idea detail">
+      <button type="button" data-tab="interview">Interview</button>
+      <button type="button" data-tab="plan">Plan</button>
       <button type="button" data-tab="ledger" aria-current="page">Ledger</button>
       <button type="button" data-tab="gates">Gates</button>
       <button type="button" data-tab="brief">Brief</button>
       <button type="button" data-tab="audit">Audit</button>
     </nav>
 
+    <section class="tab-panel" id="tab-interview" aria-label="Interview" hidden></section>
+    <section class="tab-panel" id="tab-plan" aria-label="Plan" hidden></section>
     <section class="tab-panel" id="tab-ledger" aria-label="Claim ledger"></section>
     <p class="claim-counts" id="ledger-counts" aria-live="polite"></p>
     <section class="tab-panel" id="tab-gates" aria-label="Gate board" hidden></section>

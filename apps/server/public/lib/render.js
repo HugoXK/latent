@@ -179,6 +179,20 @@ export function createRenderers(doc = globalThis.document) {
       el("section", {}, el("h3", { text: "Problem" }), el("p", { text: brief.problem.text })),
       el("section", {}, el("h3", { text: "Approach" }), el("p", { text: brief.approach.text })),
     );
+    for (const section of brief.sections || []) {
+      const lines = String(section.text)
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      const bulleted = lines.length > 0 && lines.every((line) => line.startsWith("- "));
+      article.append(
+        el("section", {}, el("h3", { text: section.title }),
+          bulleted
+            ? el("ul", {}, ...lines.map((line) => el("li", { text: line.slice(2) })))
+            : el("p", { text: lines.join(" ") }),
+        ),
+      );
+    }
     if (brief.evidence.length) {
       article.append(
         el("section", {}, el("h3", { text: "Evidence" }),
@@ -211,6 +225,13 @@ export function createRenderers(doc = globalThis.document) {
         ),
       );
     }
+    if (brief.collision_check) {
+      article.append(
+        el("section", {}, el("h3", { text: "Novelty and collisions" }),
+          el("p", { class: "collision-note", text: `${brief.collision_check.status} — ${brief.collision_check.note}` }),
+        ),
+      );
+    }
     if (brief.next_steps.length) {
       article.append(
         el("section", {}, el("h3", { text: "Next steps" }),
@@ -224,6 +245,7 @@ export function createRenderers(doc = globalThis.document) {
         validators.append(el("span", {
           class: "validator",
           dataset: { status: validator.status },
+          title: validator.detail || "",
           text: `${validator.name} ${validator.status}`,
         }));
       }

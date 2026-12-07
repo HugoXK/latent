@@ -19,6 +19,11 @@ const state = {
   selection: null,
   data: null,
   brief: null,
+  verticals: [],
+  constraintView: null,
+  plan: null,
+  components: [],
+  componentResult: null,
   tab: "ledger",
   loadSeq: 0,
 };
@@ -97,8 +102,9 @@ async function api(path, options = {}) {
 
 /* ------------------------------------------------------------------ format */
 
-const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-const stampFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const docLocale = document.documentElement.lang || "en";
+const dateFmt = new Intl.DateTimeFormat(docLocale, { dateStyle: "medium" });
+const stampFmt = new Intl.DateTimeFormat(docLocale, { dateStyle: "medium", timeStyle: "short" });
 const pct = (value) => (typeof value === "number" ? `${(value * 100).toFixed(0)}%` : "—");
 
 function date(value) {
@@ -153,6 +159,59 @@ $("#token-clear").addEventListener("click", () => {
 
 /* ----------------------------------------------------------------- capture */
 
+const verticalSelect = $("#vertical");
+const packLine = $("#pack-line");
+
+function packById(id) {
+  return state.verticals.find((pack) => pack.id === id) || null;
+}
+
+function describePack() {
+  const pack = packById(verticalSelect.value);
+  // The team BSL is an iGEM lab-safety input. Showing it for a grant or a
+  // startup fragment would invent a question the pack never asks.
+  const bslField = $("#bsl-field");
+  if (bslField) bslField.hidden = verticalSelect.value !== "igem";
+  if (!pack) {
+    packLine.textContent = "";
+    return;
+  }
+  const bits = [
+    pack.description,
+    `${pack.questions} questions`,
+    `${pack.gates} gates`,
+  ].filter(Boolean);
+  packLine.textContent = bits.join(" · ");
+}
+
+async function loadVerticals() {
+  try {
+    const data = await api("/v1/verticals");
+    state.verticals = data.items || [];
+    const current = verticalSelect.value;
+    const known = new Set([...verticalSelect.options].map((option) => option.value));
+    for (const pack of state.verticals) {
+      if (known.has(pack.id)) continue;
+      const option = document.createElement("option");
+      option.value = pack.id;
+      option.textContent = pack.name;
+      verticalSelect.append(option);
+    }
+    for (const option of [...verticalSelect.options]) {
+      const pack = packById(option.value);
+      if (pack) option.textContent = pack.name;
+    }
+    if (state.verticals.some((pack) => pack.id === current)) {
+      verticalSelect.value = current;
+    }
+    describePack();
+  } catch (error) {
+    packLine.textContent = "The scenario list could not be read; iGEM stays the default.";
+  }
+}
+
+verticalSelect.addEventListener("change", describePack);
+
 $("#capture-toggle").addEventListener("click", () => {
   const open = $("#capture").hidden;
   $("#capture").hidden = !open;
@@ -169,7 +228,13 @@ function openCapture(text = "") {
 }
 
 for (const button of document.querySelectorAll(".example")) {
-  button.addEventListener("click", () => openCapture(button.dataset.example));
+  button.addEventListener("click", () => {
+    openCapture(button.dataset.example);
+    if (button.dataset.vertical) {
+      verticalSelect.value = button.dataset.vertical;
+      describePack();
+    }
+  });
 }
 
 async function developFragment(fragment, button) {
@@ -178,8 +243,8 @@ async function developFragment(fragment, button) {
   button.textContent = "Developing…";
   note(captureNote, "Reading the fragment and writing the assumptions…");
   try {
-    const body = { fragment_id: fragment.id };
-    const bsl = $("#bsl").value;
+    const body = { fragment_id: fragment.id, vertical: verticalSelect.value };
+    const bsl = verticalSelect.value === "igem" ? $("#bsl").value : "";
     if (bsl) body.bsl = Number(bsl);
     const result = await api("/v1/ideas", { method: "POST", body });
     note(captureNote, `Developed ${result.idea.title}.`);
@@ -280,7 +345,7 @@ function renderFrames() {
       frame.kind === "idea" ? frame.item.title : frame.item.content;
     const foot =
       frame.kind === "idea"
-        ? `${frame.item.status} · v${frame.item.version}`
+        ? `${packById(frame.item.vertical || "igem")?.name || frame.item.vertical || "igem"} · ${frame.item.status} · v${frame.item.version}`
         : `fragment · ${date(frame.item.captured_at)}`;
     const button = el(
       "button",
@@ -349,13 +414,25 @@ async function loadIdea(id, { silent = false } = {}) {
   const seq = ++state.loadSeq;
   if (!silent) stageNote("Reading the frame…");
   try {
-    const data = await api(`/v1/ideas/${id}`);
+    const [data, constraintView, plan] = await Promise.all([
+      api(`/v1/ideas/${id}`),
+      api(`/v1/ideas/${id}/constraints`).catch(() => null),
+      api(`/v1/ideas/${id}/plan`).catch(() => null),
+    ]);
     if (seq !== state.loadSeq) return;
     state.data = data;
     state.brief = data.brief || null;
+    state.constraintView = constraintView;
+    state.plan = plan;
+    state.components = loadComponents(id);
+    state.componentResult = null;
     setSelection("idea", id);
     showStage("idea");
     renderIdea();
+    // A failed hash (or a deleted idea) leaves its message in the live region.
+    // A later successful load must not keep accusing a frame that did load;
+    // keep a plain action message such as "Recorded field." intact.
+    if (statusNode.dataset.error === "true") note(statusNode, "");
     if (!silent) stageNote(`${frameCode(id)} · ${data.idea.status} · ${data.claims.length} claims · ${data.gates.length} gates`);
   } catch (error) {
     if (seq !== state.loadSeq) return;
@@ -436,8 +513,9 @@ function renderIdea() {
   $("#idea-one-liner").textContent = idea.one_liner || "";
 
   const meta = clear($("#idea-meta"));
+  const pack = packById(idea.vertical || "igem");
   for (const [label, value] of [
-    ["vertical", idea.vertical || "—"],
+    ["vertical", pack?.name ?? (idea.vertical || "—")],
     ["hypotheses", String(idea.hypotheses.length)],
     ["assumptions", `${idea.assumptions.filter((a) => a.status === "unconfirmed").length} open`],
     ["updated", date(idea.updated_at)],
@@ -466,6 +544,8 @@ function renderIdea() {
 
   renderAssumptions(idea, constraint);
   renderers.renderQuestion($("#question"), next_question, blocking || [], { answer, stageNote });
+  renderInterview();
+  renderPlan();
   renderLedger(claims, state.brief);
   renderGates(gates);
   renderBriefTab();
@@ -571,7 +651,457 @@ async function decideAssumption(assumptionId, status) {
   }
 }
 
-/* ------------------------------------------------------------------ ledger */
+/* --------------------------------------------------------------- interview */
+
+function currentAnswer(variable) {
+  return state.constraintView?.constraint?.variables?.[variable]?.value;
+}
+
+function recordControl(question, { compact = false } = {}) {
+  const kind =
+    question.kind || (question.freeText ? "text" : "single");
+  const wrap = el("div", { class: compact ? "answer answer--compact" : "answer" });
+
+  if (kind === "boolean") {
+    for (const entry of [
+      { label: "Yes", value: true },
+      { label: "No", value: false },
+    ]) {
+      wrap.append(el("button", {
+        type: "button",
+        class: "option",
+        "aria-pressed": String(currentAnswer(question.variable) === entry.value),
+        text: entry.label,
+        onclick: (event) => answer(question.variable, entry.value, event.currentTarget),
+      }));
+    }
+    return wrap;
+  }
+
+  if (kind === "number" || kind === "text") {
+    const input = el("input", {
+      type: kind === "number" ? "number" : "text",
+      "aria-label": question.prompt,
+      placeholder: kind === "number" ? "a number" : "your answer",
+      value: currentAnswer(question.variable) ?? "",
+    });
+    if (kind === "number") {
+      if (question.min !== undefined) input.min = String(question.min);
+      if (question.max !== undefined) input.max = String(question.max);
+    }
+    const submit = el("button", {
+      type: "button",
+      text: "Record",
+      onclick: (event) => {
+        const raw = input.value.trim();
+        if (!raw) return input.focus();
+        const value = kind === "number" ? Number(raw) : raw;
+        if (kind === "number" && !Number.isFinite(value)) {
+          stageNote("Answer must be a number.", { error: true });
+          return input.focus();
+        }
+        answer(question.variable, value, event.currentTarget);
+      },
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") submit.click();
+    });
+    wrap.append(input, submit);
+    return wrap;
+  }
+
+  if (kind === "multi") {
+    const chosen = new Set(
+      Array.isArray(currentAnswer(question.variable))
+        ? currentAnswer(question.variable)
+        : [],
+    );
+    for (const option of question.options || []) {
+      const button = el("button", {
+        type: "button",
+        class: "option",
+        text: option.label,
+        "aria-pressed": String(chosen.has(option.value)),
+      });
+      button.addEventListener("click", () => {
+        if (chosen.has(option.value)) chosen.delete(option.value);
+        else chosen.add(option.value);
+        button.setAttribute("aria-pressed", String(chosen.has(option.value)));
+      });
+      wrap.append(button);
+    }
+    wrap.append(el("button", {
+      type: "button",
+      class: "option option--record",
+      text: "Record answer",
+      onclick: (event) => {
+        if (chosen.size === 0) return stageNote("Choose at least one option.", { error: true });
+        answer(question.variable, [...chosen], event.currentTarget);
+      },
+    }));
+    return wrap;
+  }
+
+  for (const option of question.options || []) {
+    wrap.append(el("button", {
+      type: "button",
+      class: "option",
+      "aria-pressed": String(currentAnswer(question.variable) === option.value),
+      text: option.label,
+      onclick: (event) => answer(question.variable, option.value, event.currentTarget),
+    }));
+  }
+  if (question.allowOther !== false) {
+    const input = el("input", {
+      type: "text",
+      "aria-label": `Other answer for ${question.variable}`,
+      placeholder: "other",
+    });
+    wrap.append(
+      input,
+      el("button", {
+        type: "button",
+        text: "Record",
+        onclick: (event) => {
+          const value = input.value.trim();
+          if (!value) return input.focus();
+          answer(question.variable, value, event.currentTarget);
+        },
+      }),
+    );
+  }
+  return wrap;
+}
+
+function renderInterview() {
+  const box = clear($("#tab-interview"));
+  const questions = state.constraintView?.questions || [];
+  if (!questions.length) {
+    box.append(el("p", { class: "hint", text: "The interview for this pack could not be read." }));
+    return;
+  }
+  const answers = state.constraintView?.constraint?.variables || {};
+  const blocking = new Set(state.constraintView?.blocking || []);
+  const answered = questions.filter((question) => answers[question.variable] !== undefined);
+  const open = questions.filter((question) => answers[question.variable] === undefined);
+  const openBlocking = open.filter((question) => question.blocking === true);
+
+  box.append(
+    el("div", { class: "interview-head" },
+      el("p", { class: "kicker", text: "the margin, in full" }),
+      el("h3", { text: `${answered.length} of ${questions.length} answered` }),
+      el("p", { class: "hint", text: openBlocking.length
+        ? `${openBlocking.length} blocking question${openBlocking.length === 1 ? "" : "s"} still open. A brief cannot compile until they are answered.`
+        : "No blocking question is open. The compiler still re-checks the evidence." }),
+    ),
+  );
+
+  for (const question of open) {
+    const isBlocking = blocking.has(question.variable) || question.blocking === true;
+    box.append(
+      el("article", { class: "interview-item", dataset: { blocking: String(isBlocking) } },
+        el("div", { class: "interview-prompt" },
+          el("span", { class: "status-pill", dataset: { status: isBlocking ? "blocking" : "open" }, text: isBlocking ? "blocking" : "open" }),
+          el("span", { text: question.prompt }),
+        ),
+        recordControl(question),
+      ),
+    );
+  }
+
+  if (answered.length) {
+    const details = el("details", { class: "answered-group" },
+      el("summary", { text: `Recorded answers (${answered.length})` }),
+    );
+    for (const question of answered) {
+      const value = answers[question.variable];
+      details.append(
+        el("article", { class: "interview-item interview-item--answered" },
+          el("div", { class: "interview-prompt" },
+            el("span", { class: "status-pill", dataset: { status: "answered" }, text: "answered" }),
+            el("span", { text: question.prompt }),
+            el("strong", { class: "interview-value", text: summarize(value?.value) }),
+          ),
+          recordControl(question, { compact: true }),
+        ),
+      );
+    }
+    box.append(details);
+  }
+}
+
+/* ------------------------------------------------------------------- plan */
+
+function componentKey(id) {
+  return `latent.components.${id}`;
+}
+
+function blankComponent() {
+  return { name: "", source: "", grade: "B", length_bp: "" };
+}
+
+function loadComponents(id) {
+  try {
+    const raw = localStorage.getItem(componentKey(id));
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!Array.isArray(parsed)) return [blankComponent()];
+    return parsed.map((item) => ({
+      name: String(item?.name ?? ""),
+      source: String(item?.source ?? ""),
+      grade: ["A", "B", "C"].includes(item?.grade) ? item.grade : "B",
+      length_bp:
+        item?.length_bp === null || item?.length_bp === undefined
+          ? ""
+          : String(item.length_bp),
+    }));
+  } catch {
+    return [blankComponent()];
+  }
+}
+
+function saveComponents() {
+  const id = state.data?.idea?.id;
+  if (!id) return;
+  try {
+    localStorage.setItem(componentKey(id), JSON.stringify(state.components));
+  } catch {
+    /* storage is a convenience here, not the record */
+  }
+}
+
+function componentResultTable(result) {
+  const table = el("table", { class: "brief-table component-table" });
+  table.append(
+    el("thead", {}, el("tr", {},
+      el("th", { text: "component" }),
+      el("th", { text: "source" }),
+      el("th", { text: "grade" }),
+      el("th", { text: "decision" }),
+      el("th", { text: "weeks" }),
+      el("th", { text: "cost (USD)" }),
+    )),
+  );
+  const body = el("tbody");
+  for (const row of result.table.rows) {
+    body.append(el("tr", {},
+      el("td", { text: row.component.name }),
+      el("td", { text: row.component.source }),
+      el("td", { text: row.component.grade }),
+      el("td", {}, el("span", { class: "status-pill", dataset: { status: row.decision }, text: row.decision })),
+      el("td", { text: String(row.estimated_weeks) }),
+      el("td", { text: String(row.estimated_cost_usd) }),
+    ));
+  }
+  table.append(body);
+  return el("div", {},
+    table,
+    el("p", { class: "hint", text: `Reuse ${result.table.reuse} · re-characterise ${result.table.recharacterise} · build ${result.table.build} · total ${result.table.total_weeks} weeks · critical path ${result.table.max_weeks} weeks · ${result.table.total_cost_usd} USD` }),
+  );
+}
+
+function renderComponentPlanner(box) {
+  const section = el("section", { class: "component-planner" },
+    el("p", { class: "kicker", text: "component planner · iGEM" }),
+    el("p", { class: "hint", text: "Grade the evidence, not your hope. A: peer-reviewed characterisation. B: Registry/wiki only. C: sequence only. The planner is the same rule the CLI uses; the table stays in this browser." }),
+  );
+
+  state.components.forEach((component, index) => {
+    const row = el("div", { class: "component-row" });
+    row.append(
+      el("input", {
+        type: "text",
+        "aria-label": `Component ${index + 1} name`,
+        placeholder: "name",
+        value: component.name,
+        oninput: (event) => {
+          component.name = event.target.value;
+          saveComponents();
+        },
+      }),
+      el("input", {
+        type: "text",
+        "aria-label": `Component ${index + 1} source`,
+        placeholder: "paper / Registry / sequence",
+        value: component.source,
+        oninput: (event) => {
+          component.source = event.target.value;
+          saveComponents();
+        },
+      }),
+    );
+    const grade = el("select", { "aria-label": `Component ${index + 1} evidence grade` });
+    for (const value of ["A", "B", "C"]) {
+      grade.append(el("option", { value, text: value, selected: component.grade === value }));
+    }
+    grade.addEventListener("change", () => {
+      component.grade = grade.value;
+      saveComponents();
+    });
+    row.append(
+      grade,
+      el("input", {
+        type: "number",
+        min: "0",
+        "aria-label": `Component ${index + 1} length in base pairs`,
+        placeholder: "bp (C only)",
+        value: component.length_bp,
+        oninput: (event) => {
+          component.length_bp = event.target.value;
+          saveComponents();
+        },
+      }),
+      el("button", {
+        type: "button",
+        class: "quiet",
+        text: "remove",
+        onclick: () => {
+          state.components.splice(index, 1);
+          if (state.components.length === 0) state.components.push(blankComponent());
+          saveComponents();
+          renderPlan();
+        },
+      }),
+    );
+    section.append(row);
+  });
+
+  section.append(
+    el("div", { class: "component-actions" },
+      el("button", {
+        type: "button",
+        text: "add component",
+        onclick: () => {
+          state.components.push(blankComponent());
+          saveComponents();
+          renderPlan();
+        },
+      }),
+      el("button", {
+        type: "button",
+        class: "primary",
+        text: "Assess table",
+        onclick: async (event) => {
+          const button = event.currentTarget;
+          const components = state.components
+            .filter((component) => component.name.trim() && component.source.trim())
+            .map((component, index) => ({
+              id: `component_${index + 1}`,
+              name: component.name.trim(),
+              source: component.source.trim(),
+              grade: component.grade,
+              ...(component.length_bp === ""
+                ? {}
+                : { length_bp: Number(component.length_bp) }),
+            }));
+          if (components.length === 0) {
+            stageNote("A component needs a name and a source.", { error: true });
+            return;
+          }
+          button.disabled = true;
+          stageNote("Assessing the component table…");
+          try {
+            state.componentResult = await api("/v1/verticals/igem/components", {
+              method: "POST",
+              body: { components },
+            });
+            renderPlan();
+            stageNote("Component table assessed.");
+          } catch (error) {
+            stageNote(error.message, { error: true });
+          } finally {
+            button.disabled = false;
+          }
+        },
+      }),
+    ),
+  );
+
+  if (state.componentResult) section.append(componentResultTable(state.componentResult));
+  box.append(section);
+}
+
+function renderPlan() {
+  const box = clear($("#tab-plan"));
+  const plan = state.plan;
+  if (!plan) {
+    box.append(el("p", { class: "hint", text: "The plan for this idea could not be read." }));
+    return;
+  }
+  const pack = plan.pack || {};
+  box.append(
+    el("div", { class: "plan-head" },
+      el("p", { class: "kicker", text: "scenario plan" }),
+      el("h3", { text: pack.name || plan.vertical }),
+      pack.description ? el("p", { class: "hint", text: pack.description }) : null,
+      el("div", { class: "plan-stats" },
+        el("span", {}, el("strong", { text: String(plan.answers?.length ?? 0) }), " answers"),
+        el("span", {}, el("strong", { text: String(plan.unanswered?.length ?? 0) }), " open"),
+        el("span", {}, el("strong", { text: String(plan.blocking?.length ?? 0) }), " blocking"),
+        pack.rules ? el("span", {}, "rules ", el("strong", { text: pack.rules.version })) : null,
+      ),
+    ),
+  );
+
+  if (plan.timeline) {
+    const t = plan.timeline;
+    box.append(
+      el("section", { class: "timeline-card", dataset: { illustrative: "true" } },
+        el("p", { class: "kicker", text: "season timeline · template" }),
+        el("div", { class: "timeline-stats" },
+          el("div", {}, el("strong", { text: `${num(t.p50_weeks, 1)}w` }), el("span", { text: "p50" })),
+          el("div", {}, el("strong", { text: `${num(t.p90_weeks, 1)}w` }), el("span", { text: "p90" })),
+          el("div", {}, el("strong", { text: pct(t.probability_within_available) }), el("span", { text: "within the calendar" })),
+          el("div", {}, el("strong", { text: pct(t.probability_within_8_weeks) }), el("span", { text: "within 8 weeks" })),
+        ),
+        el("p", { class: "hint", text: "Build → characterise → real sample, simulated from the team's calendar answer. It is a planning baseline, not a forecast for a named project." }),
+        t.bottleneck_tasks?.length
+          ? el("p", { class: "hint", text: `Bottleneck: ${t.bottleneck_tasks.join(", ")}` })
+          : null,
+      ),
+    );
+  }
+
+  if (pack.evidence_scale?.length) {
+    box.append(
+      el("section", {},
+        el("p", { class: "kicker", text: "evidence scale" }),
+        el("ul", { class: "evidence-scale" }, ...pack.evidence_scale.map((item) => el("li", { text: item }))),
+      ),
+    );
+  }
+
+  box.append(
+    el("section", {},
+      el("p", { class: "kicker", text: "recorded answers" }),
+      plan.answers?.length
+        ? el("dl", { class: "plan-answers" },
+            ...plan.answers.map((entry) =>
+              el("div", {},
+                el("dt", { text: entry.prompt }),
+                el("dd", { text: summarize(entry.value) }),
+              ),
+            ),
+          )
+        : el("p", { class: "hint", text: "Nothing answered yet. The interview is where the plan gets its inputs." }),
+    ),
+    el("section", {},
+      el("p", { class: "kicker", text: "what still has to be decided" }),
+      plan.unanswered?.length
+        ? el("ul", { class: "open-list" },
+            ...plan.unanswered.map((entry) =>
+              el("li", { dataset: { blocking: String(entry.blocking) } },
+                entry.blocking ? el("span", { class: "status-pill", dataset: { status: "blocking" }, text: "blocking" }) : null,
+                el("span", { text: entry.prompt }),
+              ),
+            ),
+          )
+        : el("p", { class: "hint", text: "No question in this pack is open." }),
+    ),
+  );
+
+  if (plan.vertical === "igem") renderComponentPlanner(box);
+}
+
 
 /* ------------------------------------------------------------------ gates */
 
@@ -713,10 +1243,20 @@ async function renderAuditTab() {
 
 function briefMarkdown(brief) {
   const lines = [`# ${brief.one_liner}`, "", "## Problem", brief.problem.text, "", "## Approach", brief.approach.text, ""];
+  for (const section of brief.sections || []) {
+    lines.push(`## ${section.title}`, "", section.text, "");
+  }
   if (brief.evidence.length) lines.push("## Evidence", ...brief.evidence.map((item) => `- ${item}`), "");
   if (brief.risks.length) {
     lines.push("## Risks");
     for (const risk of brief.risks) lines.push(`- **${risk.risk}** — trigger: ${risk.trigger}; fallback: ${risk.fallback}`);
+    lines.push("");
+  }
+  const collision = brief.collision_check;
+  if (collision) lines.push("## Novelty and collisions", "", `Status: **${collision.status}** — ${collision.note}`, "");
+  if (brief.collisions?.length) {
+    lines.push("| Kind | Prior | Severity | Note |", "|---|---|---|---|");
+    for (const item of brief.collisions) lines.push(`| ${item.kind} | ${item.prior_label} | ${item.severity} | ${item.note} |`);
     lines.push("");
   }
   if (brief.unknowns.length) lines.push("## Unknowns", ...brief.unknowns.map((item) => `- ${item}`), "");
@@ -809,6 +1349,7 @@ function fromHash() {
 
 async function boot() {
   $("#sheet-empty").hidden = true;
+  await loadVerticals();
   await loadSheet();
   const hash = fromHash();
   if (hash?.kind === "idea" && state.frames.some((frame) => frame.kind === "idea" && frame.id === hash.id)) {
