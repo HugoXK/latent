@@ -1,7 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildServer } from "../src/index.js";
+import { buildServer, VERTICAL_PACKS } from "../src/index.js";
 import { Store } from "@latent/store";
+import {
+  createTranslator,
+  localizeGate,
+  localizePack,
+  localizeQuestion,
+  messageKeys,
+  PACK_ZH,
+} from "../public/lib/i18n.js";
 
 /**
  * The UI surface that `#289` added must survive every rewrite of
@@ -16,7 +24,22 @@ const ASSETS: Array<{ path: string; type: RegExp }> = [
   { path: "/assets/app.js", type: /javascript/ },
   { path: "/assets/style.css", type: /text\/css/ },
   { path: "/assets/favicon.svg", type: /image\/svg\+xml/ },
+  { path: "/assets/boot.js", type: /javascript/ },
+  { path: "/assets/lib/i18n.js", type: /javascript/ },
+  { path: "/assets/lib/render.js", type: /javascript/ },
 ];
+
+/* Keys whose Chinese copy is deliberately identical to English: a token label
+   and two percentile names. Everything else must change, so an untranslated
+   sentence cannot hide behind the silent English fallback. */
+const SAME_IN_BOTH = new Set([
+  "access.tokenLabel",
+  "plan.p50",
+  "plan.p90",
+  "brief.markdown",
+  "brief.json",
+  "question.blocking",
+]);
 
 test("UI: the document aliases answer with the CSP header", async () => {
   const app = buildServer({ auth: "off", store: new Store(":memory:") });
@@ -51,6 +74,28 @@ test("UI: every served asset keeps its content type and an unknown one is a 404"
       (missing.json() as { statusCode: number }).statusCode,
       404,
     );
+  } finally {
+    app.close();
+  }
+});
+
+test("UI: the console exposes the four packs, Interview and Plan", async () => {
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
+  try {
+    const page = await app.inject({ method: "GET", url: "/ui" });
+    assert.equal(page.statusCode, 200);
+    for (const id of ["igem", "research", "startup", "grant"]) {
+      assert.match(page.body, new RegExp(`<option value="${id}"`), id);
+    }
+    assert.match(page.body, /data-tab="interview"/);
+    assert.match(page.body, /data-tab="plan"/);
+    assert.match(page.body, /id="pack-line"/);
+
+    const script = await app.inject({ method: "GET", url: "/assets/app.js" });
+    assert.equal(script.statusCode, 200);
+    assert.match(script.body, /\/v1\/verticals/);
+    assert.match(script.body, /\/v1\/ideas\/\$\{id\}\/plan/);
+    assert.match(script.body, /\/v1\/verticals\/igem\/components/);
   } finally {
     app.close();
   }
@@ -98,6 +143,119 @@ test("UI: the two list reads answer as GET through the same service", async () =
 
     const limited = await app.inject({ method: "GET", url: "/v1/fragments?limit=1" });
     assert.equal((limited.json() as { items: unknown[] }).items.length, 1);
+  } finally {
+    app.close();
+  }
+});
+
+test("UI: boot, language and theme are part of the served shell", async () => {
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
+  try {
+    const page = await app.inject({ method: "GET", url: "/ui" });
+    assert.equal(page.statusCode, 200);
+    assert.match(page.body, /<script src="\/assets\/boot\.js"><\/script>/);
+    assert.match(page.body, /data-theme="system"/);
+    assert.match(page.body, /data-locale="en"/);
+    assert.match(page.body, /data-lang="zh"/);
+    assert.match(page.body, /data-lang="en"/);
+    assert.match(page.body, /data-theme-choice="light"/);
+    assert.match(page.body, /data-theme-choice="dark"/);
+    // CSP is `script-src 'self'`; an inline boot script would be blocked.
+    assert.doesNotMatch(page.body, /<script(?![^>]*\bsrc=)[^>]*>/);
+
+    const boot = await app.inject({ method: "GET", url: "/assets/boot.js" });
+    assert.equal(boot.statusCode, 200);
+    assert.match(boot.body, /latent\.lang/);
+    assert.match(boot.body, /latent\.theme/);
+    assert.match(boot.body, /dataset\.theme/);
+    assert.match(boot.body, /dataset\.locale/);
+    assert.match(boot.body, /root\.lang/);
+  } finally {
+    app.close();
+  }
+});
+
+test("UI: every literal translation key exists in English and Chinese", async () => {
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
+  try {
+    const page = await app.inject({ method: "GET", url: "/ui" });
+    const script = await app.inject({ method: "GET", url: "/assets/app.js" });
+    const render = await app.inject({ method: "GET", url: "/assets/lib/render.js" });
+    const keys = new Set<string>();
+    for (const source of [page.body, script.body, render.body]) {
+      for (const match of source.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)) {
+        keys.add(match[1]!);
+      }
+      for (const match of source.matchAll(/\b(?:t|tr)\("([^"]+)"/g)) {
+        keys.add(match[1]!);
+      }
+    }
+    assert.ok(keys.size > 100, `expected the shell's copy, saw ${keys.size} keys`);
+
+    const en = new Set(messageKeys("en"));
+    const zh = new Set(messageKeys("zh"));
+    const translateEn = createTranslator("en");
+    const translateZh = createTranslator("zh");
+    for (const key of keys) {
+      assert.ok(en.has(key), `${key} is missing from the English dictionary`);
+      assert.ok(zh.has(key), `${key} is missing from the Chinese dictionary`);
+      if (!SAME_IN_BOTH.has(key)) {
+        assert.notEqual(
+          translateZh(key),
+          translateEn(key),
+          `${key} still renders English copy in Chinese`,
+        );
+      }
+    }
+  } finally {
+    app.close();
+  }
+});
+
+test("UI: every shipped pack has a complete Chinese overlay", async () => {
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
+  try {
+    for (const pack of VERTICAL_PACKS) {
+      const localized = localizePack(pack, "zh");
+      assert.notEqual(localized.name, pack.name, `${pack.id} name is still English`);
+
+      for (const question of pack.questions) {
+        const translated = localizeQuestion(pack.id, question, "zh");
+        assert.notEqual(
+          translated.prompt,
+          question.prompt,
+          `${pack.id}/${question.variable} prompt is still English`,
+        );
+        for (const option of question.options ?? []) {
+          const label = PACK_ZH[pack.id]?.questions?.[question.variable]?.options?.[
+            String(option.value)
+          ];
+          assert.ok(
+            label,
+            `${pack.id}/${question.variable} option ${option.value} has no Chinese label`,
+          );
+        }
+      }
+
+      for (const gate of pack.gates) {
+        const translated = localizeGate(pack.id, gate, "zh");
+        assert.notEqual(
+          translated.name,
+          gate.name,
+          `${pack.id}/${gate.name} gate is still English`,
+        );
+        assert.notEqual(
+          translated.criteria,
+          gate.criteria,
+          `${pack.id}/${gate.name} criteria is still English`,
+        );
+        assert.notEqual(
+          translated.falsifier,
+          gate.falsifier,
+          `${pack.id}/${gate.name} falsifier is still English`,
+        );
+      }
+    }
   } finally {
     app.close();
   }

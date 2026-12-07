@@ -3,3 +3,11 @@ node_modules
 **/.tmp
 .sprint
 .git
+.gitignore
+.env
+.env.*
+!.env.example
+data/runtime
+coverage
+*.tgz
+.DS_Store

@@ -35,8 +35,8 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
-| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local, the server binds loopback (`127.0.0.1`, `apps/server/src/index.ts:1868`), and a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:237`) |
-| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:284` and `packages/adapters/src/index.ts:309`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
+| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback by default (`127.0.0.1`, `apps/server/src/index.ts:1696`); the image sets `LATENT_HOST=0.0.0.0` (`Dockerfile:19`), and `publicExposureProblem` then refuses to start without a token and `LATENT_ALLOWED_HOSTS` (`apps/server/src/index.ts:1892`), with a foreign `Host` answered `421` `HOST_NOT_ALLOWED` (`apps/server/src/index.ts:624`); a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:254`) |
+| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:467` and `packages/adapters/src/index.ts:491`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:200`) |
 | `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered (`status: "unsupported"`, `packages/core/src/verifier.ts:527`) |
@@ -65,9 +65,9 @@ with a `path:line`, otherwise it names the issue that will land it.
 
 | Class | Boundary / asset | Observable consequence | Control and status |
 | --- | --- | --- | --- |
-| **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:237`), except the signed job callback (`/v1/jobs/callback`, `apps/server/src/index.ts:1629`), which proves itself with an HMAC over the raw body and spends its nonce in `callback_nonces`; the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:2424`) |
+| **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:254`), except the signed job callback (`/v1/jobs/callback`, `apps/server/src/index.ts:1436`), which proves itself with an HMAC over the raw body and spends its nonce in `callback_nonces`; the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:2424`) |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:22` `isHard` |
-| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` (the field, `packages/core/src/gates.ts:46`; the `GateDecider` enum, `packages/core/src/types.ts:97`) and writes an audit event (`appendEvent("gate.decided"`, `packages/core/src/application.ts:867`). Suggestion and outcome decisions record the same `principal_kind`/`principal_id`, stated by the caller and unverified until `#166` — the **S** row covers the spoofing, and this row does not claim identity |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role, not the person: every decision records `decided_by` as `rule`/`model`/`human` (the field, `packages/core/src/gates.ts:46`; the `GateDecider` enum, `packages/core/src/types.ts:97`) and writes an audit event (`appendEvent("gate.decided"`, `packages/core/src/application.ts:908`). Suggestion and outcome decisions record the same `principal_kind`/`principal_id`, stated by the caller and unverified until `#166` — the **S** row covers the spoofing, and this row does not claim identity |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | planned #178 |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented `packages/core/src/gates.ts:22` `isHard` |
@@ -85,7 +85,7 @@ exist in this repository yet, whatever a README says.
 
 | T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
-| auth | **S** — Spoofing, and the cross-tenant abuse case | implemented for the local API: a bearer token resolves to a principal, the route's scope is enforced, failed attempts are rate-limited, and an unconfigured server refuses to start (`installAuth`, `apps/server/src/auth.ts:237`); the callback route is deliberately outside that gate and carries an HMAC instead (`verifyJobCallback`, `packages/adapters/src/index.ts`) |
+| auth | **S** — Spoofing, and the cross-tenant abuse case | implemented for the local API: a bearer token resolves to a principal, the route's scope is enforced, failed attempts are rate-limited, and an unconfigured server refuses to start (`installAuth`, `apps/server/src/auth.ts:261`); the callback route is deliberately outside that gate and carries an HMAC instead (`verifyJobCallback`, `packages/adapters/src/index.ts`) |
 | encryption | **I** — Information disclosure | not implemented; `planned #168`. No encryption code exists under `packages/**` or `apps/**` |
 | promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`isHard`, `packages/core/src/gates.ts:22`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
 | frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`. A change needs an ADR and owner approval |
@@ -94,7 +94,7 @@ exist in this repository yet, whatever a README says.
 
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
-| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1868`: the server binds `127.0.0.1` and serves one local store, and every `/v1` call needs the local token |
+| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:1892`: the server binds `127.0.0.1` and serves one local store, and every `/v1` call needs the local token |
 | hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | authentication exists for the local caller (`#164`); tenant isolation and encryption are not implemented (`#165`, `#168`), and nothing in `apps/server` reads a tenant |
 
 ## Abuse cases

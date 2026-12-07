@@ -21,6 +21,7 @@ import {
   createApplication,
   observationsFromOutcomes,
   questionPriors,
+  questionApplies,
   spanHash,
 } from "@latent/core";
 import type {
@@ -43,9 +44,18 @@ import { JobError, Store } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
-import type { Reconstructor } from "@latent/core";
+import {
+  componentTable,
+  renderComponentTableMarkdown,
+  simulateTimeline,
+} from "@latent/vertical-igem";
+import type { ComponentInput } from "@latent/vertical-igem";
+import { research } from "@latent/vertical-research";
+import { startup } from "@latent/vertical-startup";
+import { grant } from "@latent/vertical-grant";
+import type { Reconstructor, VerticalPack } from "@latent/core";
 import { classifyError } from "./errors.js";
-import { AuthError, resolveAuthFromEnv, installAuth } from "./auth.js";
+import { AuthError, configuredAuthToken, resolveAuthFromEnv, installAuth } from "./auth.js";
 import type { AuthOption } from "./auth.js";
 import { createMetrics } from "./metrics.js";
 import type { Metrics } from "./metrics.js";
@@ -82,6 +92,20 @@ export interface ServerOptions {
   metrics?: Metrics;
   /** Label for `model_calls_total`; the reconstructor does not expose one. */
   modelProvider?: string;
+  /** Every selectable vertical pack. The iGEM pack is the default. */
+  verticals?: VerticalPack[];
+  /**
+   * Hostnames a public deployment answers to, in addition to loopback. The
+   * check is on the `Host` header, so a DNS-rebinding request that arrives at
+   * the loopback address with a foreign host is refused even when no proxy is
+   * in front. Empty means loopback only.
+   */
+  allowedHosts?: string[];
+  /**
+   * Trust `X-Forwarded-For` for rate limiting. Only enable behind a proxy that
+   * overwrites the header; otherwise a caller can choose its own bucket.
+   */
+  trustProxy?: boolean;
   /** Test seam: collect the log lines this server writes. */
   logStream?: LogSink;
   /**
@@ -135,17 +159,30 @@ const VERSION = (
 ).version;
 
 const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "public");
+/** The packs a fresh server serves. iGEM stays first because it is the default. */
+export const VERTICAL_PACKS: VerticalPack[] = [igem, research, startup, grant];
 const WEB_CSP =
   "default-src 'self'; connect-src 'self'; img-src 'self' data:; " +
   "style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'";
 const STATIC_ROUTES: Record<string, { file: string; type: string }> = {
   "index.html": { file: "index.html", type: "text/html; charset=utf-8" },
+  "assets/boot.js": { file: "boot.js", type: "text/javascript; charset=utf-8" },
   "assets/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
   "assets/lib/render.js": { file: "lib/render.js", type: "text/javascript; charset=utf-8" },
+  "assets/lib/i18n.js": { file: "lib/i18n.js", type: "text/javascript; charset=utf-8" },
   "assets/lib/outcomes.js": { file: "lib/outcomes.js", type: "text/javascript; charset=utf-8" },
   "assets/style.css": { file: "style.css", type: "text/css; charset=utf-8" },
   "assets/favicon.svg": { file: "favicon.svg", type: "image/svg+xml" },
 };
+function hostnameOf(host: string | undefined): string | null {
+  if (!host) return null;
+  if (host.startsWith("[")) {
+    const end = host.indexOf("]");
+    return end > 0 ? host.slice(1, end) : null;
+  }
+  return host.split(":")[0] ?? null;
+}
+
 const IDEA_STATUSES: IdeaStatus[] = [
   "fragment",
   "developed",
@@ -439,6 +476,12 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // caller correlate the id its gateway already assigned.
   const app = Fastify({
     logger,
+    // Behind a reverse proxy `X-Forwarded-For` is the only honest client
+    // address. It is opt-in because an untrusted caller can set the header and
+    // choose its own rate-limit bucket.
+    trustProxy:
+      options.trustProxy ??
+      ((process.env.LATENT_TRUST_PROXY ?? "").toLowerCase() === "true"),
     ajv: { customOptions: { coerceTypes: false } },
     requestTimeout: options.timeouts?.requestTimeout ?? 10_000,
     connectionTimeout: options.timeouts?.connectionTimeout ?? 5_000,
@@ -483,10 +526,21 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
     },
   };
+  // One registry for every caller in this server: the application, the
+  // public metadata route, develop validation and the plan projection must
+  // agree on what a vertical id means. iGEM is always present because it is
+  // the application default.
+  const registry = new Map<string, VerticalPack>();
+  for (const pack of [igem, ...(options.verticals ?? VERTICAL_PACKS)]) {
+    registry.set(pack.id, pack);
+  }
+  const verticalPacks = [...registry.values()];
+
   const service = createApplication({
     store: traceAwareStore(store),
     reconstructor,
     vertical: igem,
+    verticals: verticalPacks,
   });
 
   // #201: the state machine lives in core; the server only translates HTTP into
@@ -645,6 +699,35 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
   });
 
+  // A public deployment names the hosts it answers to. The check is deliberately
+  // on the `Host` header, not on the bind address: a reverse proxy terminates TLS
+  // and forwards to loopback, and a DNS-rebinding request also arrives at
+  // loopback while carrying a foreign Host. Loopback is always allowed so local
+  // development and the existing tests keep working.
+  const configuredHosts = (
+    options.allowedHosts ??
+    (process.env.LATENT_ALLOWED_HOSTS ?? "").split(",")
+  )
+    .map((host) => host.trim().toLowerCase())
+    .filter((host) => host.length > 0);
+  const allowedHosts = new Set([
+    "127.0.0.1",
+    "localhost",
+    "::1",
+    ...configuredHosts,
+  ]);
+  app.addHook("onRequest", async (req, reply) => {
+    const name = hostnameOf(req.headers.host);
+    if (name === null || allowedHosts.has(name.toLowerCase())) return;
+    return reply.code(421).send({
+      error: {
+        code: "HOST_NOT_ALLOWED",
+        message:
+          "this server does not answer to that host; set LATENT_ALLOWED_HOSTS or use the configured origin",
+      },
+    });
+  });
+
   // #164: the gate is installed after the public throttle and before the first
   // route. A public route is skipped inside `installAuth`; an unmatched path is
   // left to Fastify's 404; a disabled server writes one audited opt-out event.
@@ -689,8 +772,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   app.get("/ui/", async (_req, reply) => serveStatic(reply, "index.html"));
   app.get("/ui/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
   app.get("/assets/app.js", async (_req, reply) => serveStatic(reply, "assets/app.js"));
+  app.get("/assets/boot.js", async (_req, reply) =>
+    serveStatic(reply, "assets/boot.js"),
+  );
   app.get("/assets/lib/render.js", async (_req, reply) =>
     serveStatic(reply, "assets/lib/render.js"),
+  );
+  app.get("/assets/lib/i18n.js", async (_req, reply) =>
+    serveStatic(reply, "assets/lib/i18n.js"),
   );
   app.get("/assets/lib/outcomes.js", async (_req, reply) =>
     serveStatic(reply, "assets/lib/outcomes.js"),
@@ -700,6 +789,87 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   );
   app.get("/assets/favicon.svg", async (_req, reply) =>
     serveStatic(reply, "assets/favicon.svg"),
+  );
+
+  app.get("/v1/verticals", async () => {
+    const packs = verticalPacks;
+    return {
+      items: packs.map((pack) => ({
+        id: pack.id,
+        name: pack.name,
+        description: pack.description ?? null,
+        evidence_scale: pack.evidenceScale ?? [],
+        rules: pack.rules ?? null,
+        variables: pack.variables.length,
+        questions: pack.questions.length,
+        gates: pack.gates.length,
+        brief_template: pack.briefTemplate,
+      })),
+    };
+  });
+
+  // The iGEM component planner is a pure calculation over a caller-supplied
+  // table. It writes nothing and refuses an empty table, so a console worksheet
+  // and the CLI get the same decision for the same evidence grade.
+  app.post(
+    "/v1/verticals/igem/components",
+    { schema: { body: { type: "object", required: ["components"] } } },
+    async (req, reply) => {
+      const body = req.body as { components?: unknown } | null;
+      if (!Array.isArray(body?.components) || body.components.length === 0) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_COMPONENTS",
+            message: "components must be a non-empty array",
+          },
+        });
+      }
+      const components: ComponentInput[] = [];
+      for (const [index, raw] of body.components.entries()) {
+        const item = raw as Partial<ComponentInput> | null;
+        if (
+          !item ||
+          typeof item.name !== "string" ||
+          item.name.trim() === "" ||
+          typeof item.source !== "string" ||
+          item.source.trim() === ""
+        ) {
+          return reply.code(400).send({
+            error: {
+              code: "INVALID_COMPONENT",
+              message: `components[${index}] needs a name and a source`,
+            },
+          });
+        }
+        if (item.grade !== "A" && item.grade !== "B" && item.grade !== "C") {
+          return reply.code(400).send({
+            error: {
+              code: "INVALID_COMPONENT_GRADE",
+              message: `components[${index}].grade must be A, B or C`,
+            },
+          });
+        }
+        components.push({
+          id:
+            typeof item.id === "string" && item.id.trim() !== ""
+              ? item.id
+              : `component_${index + 1}`,
+          name: item.name.trim(),
+          source: item.source.trim(),
+          grade: item.grade,
+          ...(typeof item.host === "string" ? { host: item.host } : {}),
+          ...(typeof item.function === "string" ? { function: item.function } : {}),
+          ...(typeof item.length_bp === "number" && Number.isFinite(item.length_bp)
+            ? { length_bp: item.length_bp }
+            : {}),
+          ...(Array.isArray(item.needs)
+            ? { needs: item.needs.filter((need): need is string => typeof need === "string") }
+            : {}),
+        });
+      }
+      const table = componentTable(components);
+      return { table, markdown: renderComponentTableMarkdown(table) };
+    },
   );
 
   app.get("/v1/fragments", async (req, reply) => {
@@ -921,9 +1091,13 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       });
     }
     const vertical = body.vertical ?? igem.id;
-    if (vertical !== igem.id) {
+    const packs = verticalPacks;
+    if (!packs.some((pack) => pack.id === vertical)) {
       return reply.code(400).send({
-        error: { code: "UNKNOWN_VERTICAL", message: `unknown vertical: ${vertical}` },
+        error: {
+          code: "UNKNOWN_VERTICAL",
+          message: `unknown vertical: ${vertical}; known: ${packs.map((pack) => pack.id).join(", ")}`,
+        },
       });
     }
     const fragmentId = body.fragment_id;
@@ -950,6 +1124,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     try {
       const result = await service.develop(fragmentId, {
         teamBsl: body.bsl,
+        vertical,
       });
       const payload = { idea: result.idea, claims: result.claims, gates: result.gates };
       if (scoped !== null) {
@@ -1007,6 +1182,94 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       constraint: view.state,
       blocking: view.blocking,
       next_question: view.question,
+      questions: view.questions,
+      priors: view.priors,
+    };
+  });
+
+  // A vertical-aware planning projection. It is read-only and explicitly
+  // illustrative: the iGEM timeline is a template simulated with the team's
+  // calendar answer, not a forecast derived from a real season. Everything else
+  // (answers, unanswered prompts, pack rules) is the recorded state.
+  app.get("/v1/ideas/:id/plan", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const view = service.getIdeaView(id);
+    const pack = verticalPacks.find(
+      (candidate) => candidate.id === (view.idea.vertical ?? igem.id),
+    );
+    if (!pack) {
+      return reply.code(404).send({
+        error: {
+          code: "UNKNOWN_VERTICAL",
+          message: `the idea names a pack this server does not serve: ${view.idea.vertical ?? "unknown"}`,
+        },
+      });
+    }
+    const answered = pack.questions
+      .filter((question) => view.constraint.variables[question.variable] !== undefined)
+      .map((question) => ({
+        variable: question.variable,
+        prompt: question.prompt,
+        value: view.constraint.variables[question.variable]?.value ?? null,
+        confidence: view.constraint.variables[question.variable]?.confidence ?? null,
+      }));
+    const answeredVariables = new Set(answered.map((entry) => entry.variable));
+    const unanswered = pack.questions
+      .filter(
+        (question) =>
+          !answeredVariables.has(question.variable) &&
+          questionApplies(question, view.constraint),
+      )
+      .map((question) => ({
+        variable: question.variable,
+        prompt: question.prompt,
+        blocking: question.blocking === true,
+      }));
+
+    let timeline: ReturnType<typeof simulateTimeline> | null = null;
+    if (pack.id === "igem") {
+      const summer = view.constraint.variables["time.summer_weeks"]?.value;
+      const summerWeeks =
+        typeof summer === "number" && Number.isFinite(summer) && summer > 0
+          ? summer
+          : 8;
+      try {
+        timeline = simulateTimeline({
+          // The template from `verticals/igem/brief.md`: build, characterise,
+          // real sample. It is a planning baseline, not an estimate for a
+          // named project.
+          tasks: [
+            { id: "build", name: "Build", min_weeks: 1, likely_weeks: 2, max_weeks: 3 },
+            { id: "characterise", name: "Characterise", min_weeks: 2, likely_weeks: 3, max_weeks: 5, depends_on: ["build"] },
+            { id: "sample", name: "Real sample", min_weeks: 2, likely_weeks: 3, max_weeks: 5, depends_on: ["characterise"] },
+          ],
+          calendar: { summer_full_weeks: summerWeeks },
+          runs: 2000,
+          seed: 1,
+        });
+      } catch {
+        timeline = null;
+      }
+    }
+
+    return {
+      idea_id: id,
+      vertical: pack.id,
+      pack: {
+        id: pack.id,
+        name: pack.name,
+        description: pack.description ?? null,
+        evidence_scale: pack.evidenceScale ?? [],
+        rules: pack.rules ?? null,
+      },
+      answers: answered,
+      unanswered,
+      blocking: view.blocking,
+      readiness: view.readiness,
+      next_question: view.next_question,
+      timeline,
+      // A plan derived from a template is never a claim about a real project.
+      illustrative: timeline !== null,
     };
   });
 
@@ -1855,18 +2118,66 @@ export function installShutdownHandlers(
   process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
+/**
+ * A bind that is not loopback is a public exposure. The product has no account
+ * system yet (one writer, one store), so a public bind without a bearer token or
+ * a Host allowlist would be an open endpoint. Refuse to start rather than trust
+ * an operator to remember two environment variables (#164, #454).
+ */
+export function publicExposureProblem(
+  host: string,
+  authToken: string,
+  allowedHosts: string,
+): string | null {
+  const normalized = host.trim().toLowerCase();
+  if (normalized === "127.0.0.1" || normalized === "::1" || normalized === "localhost") {
+    return null;
+  }
+  if (authToken.trim().length < 16) {
+    return "a non-loopback bind requires LATENT_AUTH_TOKEN (at least 16 characters)";
+  }
+  if (
+    allowedHosts
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0).length === 0
+  ) {
+    return "a non-loopback bind requires LATENT_ALLOWED_HOSTS (comma-separated public hosts)";
+  }
+  return null;
+}
+
 const isMain =
   process.argv[1] !== undefined &&
   import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isMain) {
+  // A local tool binds loopback by default. A container or a reverse-proxied
+  // deployment sets `LATENT_HOST=0.0.0.0`; the Host allowlist and the bearer
+  // token are what keep that from becoming an open endpoint.
+  const host = process.env.LATENT_HOST ?? "127.0.0.1";
+  const port = Number(process.env.LATENT_PORT ?? 4310);
+  // A non-loopback bind is also a Host boundary: name the public hosts so a
+  // DNS-rebinding request cannot borrow this process through a foreign Host.
+  // Run this against what the operator configured *before* resolving a token:
+  // `resolveAuthFromEnv` creates `data/runtime/auth-token` when none is set,
+  // and a token this process generated for itself must not satisfy the guard
+  // (#510). `LATENT_AUTH=off` is not a configured token either, so a public
+  // bind still refuses it.
+  const exposure = publicExposureProblem(
+    host,
+    configuredAuthToken(process.env) ?? "",
+    process.env.LATENT_ALLOWED_HOSTS ?? "",
+  );
+  if (exposure !== null) {
+    console.error(`latent refuses to start: ${exposure}`);
+    process.exit(1);
+  }
   const dbPath = process.env.LATENT_DB_PATH ?? "data/runtime/latent.sqlite";
   if (dbPath !== ":memory:") {
     mkdirSync(dirname(resolve(dbPath)), { recursive: true });
   }
   const store = new Store(dbPath);
-  const host = "127.0.0.1";
-  const port = Number(process.env.LATENT_PORT ?? 4310);
   // #164 AC3/AC7: resolve the token (or the explicit opt-out) before a server
   // exists. A weak token or a missing configuration stops here, before listen.
   const resolved = resolveAuthFromEnv();

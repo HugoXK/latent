@@ -2,12 +2,17 @@
    `node --test` can call them with a fake document. Nothing here touches
    `window`, `fetch`, storage or timers: the caller injects the document and, for
    the brief actions, the four things a browser can really do (download, print,
-   recompile, serialise). `app.js` calls `createRenderers(document)` once, so the
-   page behaves exactly as before. */
+   recompile, serialise). `app.js` calls `createRenderers(document, t)` once, so
+   the page behaves exactly as before. */
+
+import { createTranslator, plural } from "./i18n.js";
 
 const DASH = "—";
+const DEFAULT_T = createTranslator("en");
 
-export function createRenderers(doc = globalThis.document) {
+export function createRenderers(doc = globalThis.document, translate = DEFAULT_T) {
+  const tr = typeof translate === "function" ? translate : DEFAULT_T;
+
   function el(tag, attrs = {}, ...children) {
     const node = doc.createElement(tag);
     for (const [key, value] of Object.entries(attrs || {})) {
@@ -45,12 +50,19 @@ export function createRenderers(doc = globalThis.document) {
   const num = (value, digits = 2) =>
     typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : DASH;
 
+  function statusText(value) {
+    if (value === null || value === undefined) return DASH;
+    const key = `status.${value}`;
+    const label = tr(key);
+    return label === key ? String(value) : label;
+  }
+
   // A missing field is shown as an em dash: the page must never print `undefined`
   // or `null` where a source was supposed to be.
-  function field(label, value) {
+  function field(labelKey, value) {
     const text = value === null || value === undefined || value === "" ? DASH : String(value);
     return el("p", { class: "claim-field" },
-      el("span", { class: "claim-label", text: label }),
+      el("span", { class: "claim-label", text: tr(labelKey) }),
       el("span", { text }),
     );
   }
@@ -60,7 +72,7 @@ export function createRenderers(doc = globalThis.document) {
   function blockedLabel(source) {
     const raw = String(source.url ?? DASH);
     return /^[a-z][a-z0-9+.-]*:/i.test(raw)
-      ? el("span", { class: "claim-link-blocked", text: `link blocked · ${raw}` })
+      ? el("span", { class: "claim-link-blocked", text: tr("ledger.linkBlocked", { url: raw }) })
       : el("span", { text: `${source.kind} · ${raw}` });
   }
 
@@ -72,11 +84,11 @@ export function createRenderers(doc = globalThis.document) {
           ? el("a", { href, target: "_blank", rel: "noreferrer noopener", text: String(source.url) })
           : blockedLabel(source),
       ),
-      field("title", source.title),
-      field("span", source.span),
-      field("snapshot", source.snapshot_hash),
-      field("kind", source.kind),
-      field("accessed", source.accessed_at),
+      field("ledger.title", source.title),
+      field("ledger.span", source.span),
+      field("ledger.snapshot", source.snapshot_hash),
+      field("ledger.kind", source.kind),
+      field("ledger.accessed", source.accessed_at),
     );
   }
 
@@ -98,26 +110,28 @@ export function createRenderers(doc = globalThis.document) {
         box.append(el("span", { text: `${source.kind} · ${source.url}` }));
       }
     }
-    if (sources.length === 0) box.append(el("span", { text: "no source" }));
+    if (sources.length === 0) box.append(el("span", { text: tr("ledger.noSource") }));
     return box;
   }
 
   function evidence(claim) {
     const sources = Array.isArray(claim.sources) ? claim.sources : [];
     const contradictions = Array.isArray(claim.contradictions) ? claim.contradictions : [];
-    const block = el("details", { class: "claim-evidence" }, el("summary", { text: "Evidence" }));
+    const block = el("details", { class: "claim-evidence" },
+      el("summary", { text: tr("ledger.evidence") }),
+    );
     block.append(
       el("div", { class: "claim-verified" },
-        field("verified at", claim.verified_at),
-        field("verifier", claim.verifier),
+        field("ledger.verifiedAt", claim.verified_at),
+        field("ledger.verifier", claim.verifier),
       ),
       sources.length
         ? el("div", { class: "claim-source-list" }, ...sources.map(sourceBlock))
-        : el("p", { class: "hint", text: "No source recorded for this claim." }),
+        : el("p", { class: "hint", text: tr("ledger.noSourceRecorded") }),
     );
     if (contradictions.length) {
       block.append(
-        el("p", { class: "claim-contradictions-title", text: `${contradictions.length} contradiction(s)` }),
+        el("p", { class: "claim-contradictions-title", text: plural(tr, contradictions.length, "ledger.contradictions") }),
         el("div", { class: "claim-source-list" }, ...contradictions.map(sourceBlock)),
       );
     }
@@ -131,19 +145,17 @@ export function createRenderers(doc = globalThis.document) {
     const unknowns = Array.isArray(brief?.unknowns) ? brief.unknowns : [];
     const counts = doc.querySelector("#ledger-counts");
     if (counts) {
-      const n = claims.length === 1 ? "claim" : "claims";
-      const m = unknowns.length === 1 ? "unknown" : "unknowns";
-      counts.textContent = `${claims.length} ${n} · ${unknowns.length} ${m}`;
+      counts.textContent = `${plural(tr, claims.length, "ledger.claim")} · ${plural(tr, unknowns.length, "ledger.unknown")}`;
     }
     if (!claims.length) {
-      box.append(el("p", { class: "hint", text: "No claim recorded. A claim without a source would be a guess; it is shown in the margin instead." }));
+      box.append(el("p", { class: "hint", text: tr("ledger.empty") }));
       box.append(unknownsSection(unknowns, brief));
       return;
     }
     for (const claim of claims) {
       box.append(
         el("div", { class: "claim" },
-          el("span", { class: "claim-status", dataset: { status: claim.status }, text: claim.status }),
+          el("span", { class: "claim-status", dataset: { status: claim.status }, text: statusText(claim.status) }),
           el("div", {},
             el("p", { text: claim.text }),
             sourcesSummary(claim),
@@ -157,13 +169,15 @@ export function createRenderers(doc = globalThis.document) {
   }
 
   function unknownsSection(unknowns, brief) {
-    const section = el("section", { class: "claim-unknowns" }, el("h3", { class: "kicker", text: "Unknowns" }));
+    const section = el("section", { class: "claim-unknowns" },
+      el("h3", { class: "kicker", text: tr("ledger.unknownsTitle") }),
+    );
     if (!brief) {
-      section.append(el("p", { class: "hint", text: "The brief is not compiled yet, so its unknowns are not computed." }));
+      section.append(el("p", { class: "hint", text: tr("ledger.briefMissing") }));
       return section;
     }
     if (!unknowns.length) {
-      section.append(el("p", { class: "hint", text: "The compiled brief records no unknown." }));
+      section.append(el("p", { class: "hint", text: tr("ledger.noUnknown") }));
       return section;
     }
     section.append(el("ul", {}, ...unknowns.map((item) => el("li", { text: item }))));
@@ -176,12 +190,26 @@ export function createRenderers(doc = globalThis.document) {
     const article = el("div", { class: "brief" });
     article.append(el("p", { class: "brief-one-liner", text: brief.one_liner }));
     article.append(
-      el("section", {}, el("h3", { text: "Problem" }), el("p", { text: brief.problem.text })),
-      el("section", {}, el("h3", { text: "Approach" }), el("p", { text: brief.approach.text })),
+      el("section", {}, el("h3", { text: tr("brief.problem") }), el("p", { text: brief.problem.text })),
+      el("section", {}, el("h3", { text: tr("brief.approach") }), el("p", { text: brief.approach.text })),
     );
+    for (const section of brief.sections || []) {
+      const lines = String(section.text)
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      const bulleted = lines.length > 0 && lines.every((line) => line.startsWith("- "));
+      article.append(
+        el("section", {}, el("h3", { text: section.title }),
+          bulleted
+            ? el("ul", {}, ...lines.map((line) => el("li", { text: line.slice(2) })))
+            : el("p", { text: lines.join(" ") }),
+        ),
+      );
+    }
     if (brief.evidence.length) {
       article.append(
-        el("section", {}, el("h3", { text: "Evidence" }),
+        el("section", {}, el("h3", { text: tr("brief.evidence") }),
           el("ul", {}, ...brief.evidence.map((item) => el("li", { text: item }))),
         ),
       );
@@ -189,9 +217,9 @@ export function createRenderers(doc = globalThis.document) {
     if (brief.risks.length) {
       const table = el("table", { class: "brief-table" });
       table.append(el("thead", {}, el("tr", {},
-        el("th", { text: "risk" }),
-        el("th", { text: "trigger" }),
-        el("th", { text: "fallback" }),
+        el("th", { text: tr("brief.risk") }),
+        el("th", { text: tr("brief.trigger") }),
+        el("th", { text: tr("brief.fallback") }),
       )));
       const body = el("tbody");
       for (const risk of brief.risks) {
@@ -202,18 +230,25 @@ export function createRenderers(doc = globalThis.document) {
         ));
       }
       table.append(body);
-      article.append(el("section", {}, el("h3", { text: "Risks" }), table));
+      article.append(el("section", {}, el("h3", { text: tr("brief.risks") }), table));
     }
     if (brief.unknowns.length) {
       article.append(
-        el("section", {}, el("h3", { text: "Unknowns" }),
+        el("section", {}, el("h3", { text: tr("brief.unknowns") }),
           el("ul", {}, ...brief.unknowns.map((item) => el("li", { text: item }))),
+        ),
+      );
+    }
+    if (brief.collision_check) {
+      article.append(
+        el("section", {}, el("h3", { text: tr("brief.novelty") }),
+          el("p", { class: "collision-note", text: `${brief.collision_check.status} — ${brief.collision_check.note}` }),
         ),
       );
     }
     if (brief.next_steps.length) {
       article.append(
-        el("section", {}, el("h3", { text: "Next steps" }),
+        el("section", {}, el("h3", { text: tr("brief.nextSteps") }),
           el("ul", {}, ...brief.next_steps.map((item) => el("li", { text: item }))),
         ),
       );
@@ -224,22 +259,23 @@ export function createRenderers(doc = globalThis.document) {
         validators.append(el("span", {
           class: "validator",
           dataset: { status: validator.status },
-          text: `${validator.name} ${validator.status}`,
+          title: validator.detail || "",
+          text: `${validator.name} ${statusText(validator.status)}`,
         }));
       }
-      article.append(el("section", {}, el("h3", { text: "Validators" }), validators));
+      article.append(el("section", {}, el("h3", { text: tr("brief.validators") }), validators));
     }
 
     const markdown = actions.markdown ? actions.markdown(brief) : "";
     const buttons = el("div", { class: "brief-actions" });
     if (actions.download) {
       buttons.append(
-        el("button", { type: "button", class: "primary", text: "Markdown", onclick: () => actions.download(`${actions.slug(brief.one_liner)}.md`, markdown, "text/markdown") }),
-        el("button", { type: "button", text: "JSON", onclick: () => actions.download(`${actions.slug(brief.one_liner)}.json`, JSON.stringify(brief, null, 2), "application/json") }),
+        el("button", { type: "button", class: "primary", text: tr("brief.markdown"), onclick: () => actions.download(`${actions.slug(brief.one_liner)}.md`, markdown, "text/markdown") }),
+        el("button", { type: "button", text: tr("brief.json"), onclick: () => actions.download(`${actions.slug(brief.one_liner)}.json`, JSON.stringify(brief, null, 2), "application/json") }),
       );
     }
-    if (actions.print) buttons.append(el("button", { type: "button", text: "Print", onclick: () => actions.print() }));
-    if (actions.recompile) buttons.append(el("button", { type: "button", text: "Recompile", onclick: () => actions.recompile() }));
+    if (actions.print) buttons.append(el("button", { type: "button", text: tr("brief.print"), onclick: () => actions.print() }));
+    if (actions.recompile) buttons.append(el("button", { type: "button", text: tr("brief.recompile"), onclick: () => actions.recompile() }));
     article.append(buttons);
     box.append(article);
   }
@@ -249,22 +285,22 @@ export function createRenderers(doc = globalThis.document) {
     clear(box);
     if (!question) {
       box.append(
-        el("p", { class: "kicker", text: "next question" }),
-        el("p", { class: "question-done", text: "No question is blocking. Decide the gates, then compile the brief." }),
+        el("p", { class: "kicker", text: tr("question.next") }),
+        el("p", { class: "question-done", text: tr("question.done") }),
       );
       return;
     }
     const kind = question.kind || (question.freeText ? "text" : "single");
     box.append(
-      el("p", { class: "kicker", text: blocking.length ? `blocking · ${blocking.join(", ")}` : "next question" }),
+      el("p", { class: "kicker", text: blocking.length ? tr("question.blocking", { list: blocking.join(", ") }) : tr("question.next") }),
       el("p", { class: "question-prompt", text: question.prompt }),
     );
 
     if (kind === "text") {
-      const input = el("input", { type: "text", "aria-label": question.prompt, placeholder: "your answer" });
+      const input = el("input", { type: "text", "aria-label": question.prompt, placeholder: tr("question.yourAnswer") });
       const submit = el("button", {
         type: "button",
-        text: "Record",
+        text: tr("question.record"),
         onclick: () => {
           const value = input.value.trim();
           if (!value) return input.focus();
@@ -281,8 +317,8 @@ export function createRenderers(doc = globalThis.document) {
     if (kind === "boolean") {
       const options = el("div", { class: "options" });
       for (const entry of [
-        { label: "Yes", value: true },
-        { label: "No", value: false },
+        { label: tr("question.yes"), value: true },
+        { label: tr("question.no"), value: false },
       ]) {
         options.append(el("button", {
           type: "button",
@@ -296,28 +332,28 @@ export function createRenderers(doc = globalThis.document) {
     }
 
     if (kind === "number") {
-      const input = el("input", { type: "number", "aria-label": question.prompt, placeholder: "a number" });
+      const input = el("input", { type: "number", "aria-label": question.prompt, placeholder: tr("question.aNumber") });
       // Mirror the server bounds so the browser refuses an out-of-range value
       // before the round trip; the server still validates it.
       if (question.min !== undefined) input.min = String(question.min);
       if (question.max !== undefined) input.max = String(question.max);
       const submit = el("button", {
         type: "button",
-        text: "Record",
+        text: tr("question.record"),
         onclick: () => {
           const raw = input.value.trim();
           if (!raw) return input.focus();
           const value = Number(raw);
           if (!Number.isFinite(value)) {
-            stageNote("Answer must be a number.", { error: true });
+            stageNote(tr("question.numberOnly"), { error: true });
             return input.focus();
           }
           if (question.min !== undefined && value < question.min) {
-            stageNote(`Answer must be at least ${question.min}.`, { error: true });
+            stageNote(tr("question.atLeast", { min: question.min }), { error: true });
             return input.focus();
           }
           if (question.max !== undefined && value > question.max) {
-            stageNote(`Answer must be at most ${question.max}.`, { error: true });
+            stageNote(tr("question.atMost", { max: question.max }), { error: true });
             return input.focus();
           }
           answer(question.variable, value, submit);
@@ -350,13 +386,13 @@ export function createRenderers(doc = globalThis.document) {
       const submit = el("button", {
         type: "button",
         class: "option",
-        text: "Record answer",
+        text: tr("question.recordAnswer"),
         onclick: () => {
           if (chosen.size === 0) return inputFallback.focus();
           answer(question.variable, [...chosen], submit);
         },
       });
-      const inputFallback = el("input", { type: "text", "aria-label": "Other answer", placeholder: "other" });
+      const inputFallback = el("input", { type: "text", "aria-label": tr("question.otherAnswer"), placeholder: tr("question.other") });
       box.append(options, el("div", { class: "answer-text" }, inputFallback, submit));
       return;
     }
@@ -372,10 +408,10 @@ export function createRenderers(doc = globalThis.document) {
     }
     box.append(options);
     if (question.allowOther !== false) {
-      const input = el("input", { type: "text", "aria-label": "Other answer", placeholder: "other" });
+      const input = el("input", { type: "text", "aria-label": tr("question.otherAnswer"), placeholder: tr("question.other") });
       const submit = el("button", {
         type: "button",
-        text: "Record",
+        text: tr("question.record"),
         onclick: () => {
           const value = input.value.trim();
           if (!value) return input.focus();
@@ -399,7 +435,10 @@ export function createRenderers(doc = globalThis.document) {
     box.append(
       el("p", {
         class: "kicker",
-        text: `audit · ${transitions.length} transitions · ${claims.length} claims`,
+        text: tr("audit.kicker", {
+          transitions: plural(tr, transitions.length, "audit.transition"),
+          claims: plural(tr, claims.length, "ledger.claim"),
+        }),
       }),
     );
 
@@ -407,16 +446,16 @@ export function createRenderers(doc = globalThis.document) {
     for (const transition of transitions) {
       transitionList.append(
         el("li", { class: "audit-transition" },
-          field("type", transition?.type),
-          field("at", transition?.at),
+          field("audit.type", transition?.type),
+          field("audit.at", transition?.at),
         ),
       );
     }
     box.append(
-      el("h3", { text: "Transitions" }),
+      el("h3", { text: tr("audit.transitions") }),
       transitions.length
         ? transitionList
-        : el("p", { class: "hint", text: "No transition recorded." }),
+        : el("p", { class: "hint", text: tr("audit.none") }),
     );
 
     const claimList = el("ul", { class: "audit-claims" });
@@ -425,21 +464,21 @@ export function createRenderers(doc = globalThis.document) {
       claimList.append(
         el("li", { class: "audit-claim" },
           el("p", { class: "claim-field" },
-            el("span", { class: "claim-label", text: "claim" }),
+            el("span", { class: "claim-label", text: tr("audit.claim") }),
             el("span", { text: claim?.id ?? DASH }),
           ),
-          field("status", claim?.status),
-          field("verifier", claim?.verifier),
-          field("verified at", claim?.verified_at),
-          ...sources.map((source) => field("span sha256", source?.span_sha256)),
+          field("audit.status", statusText(claim?.status)),
+          field("audit.verifier", claim?.verifier),
+          field("audit.verifiedAt", claim?.verified_at),
+          ...sources.map((source) => field("audit.spanSha", source?.span_sha256)),
         ),
       );
     }
     box.append(
-      el("h3", { text: "Claims" }),
+      el("h3", { text: tr("audit.claims") }),
       claims.length
         ? claimList
-        : el("p", { class: "hint", text: "No claim recorded." }),
+        : el("p", { class: "hint", text: tr("audit.noClaims") }),
     );
   }
 
@@ -465,12 +504,13 @@ export function createRenderers(doc = globalThis.document) {
  * version; a later gate decision or claim verification does not, so compare the
  * timestamps too. Presentation only: the stored brief is never rewritten.
  */
-export function briefStaleness({ idea, brief, gates = [], claims = [] }) {
+export function briefStaleness({ idea, brief, gates = [], claims = [] }, translate = DEFAULT_T) {
+  const tr = typeof translate === "function" ? translate : DEFAULT_T;
   if (!brief) return null;
   if (idea && idea.version > brief.idea_version) {
     return {
       kind: "version",
-      detail: `The idea is now version ${idea.version}; the brief was compiled from version ${brief.idea_version}.`,
+      detail: tr("stale.version", { version: idea.version, compiled: brief.idea_version }),
     };
   }
   const compiled = Date.parse(brief.compiled_at ?? "");
@@ -480,10 +520,10 @@ export function briefStaleness({ idea, brief, gates = [], claims = [] }) {
     return Number.isFinite(at) && at > compiled;
   };
   if (gates.some((gate) => later(gate.decided_at))) {
-    return { kind: "gate", detail: "A gate was decided after this brief was compiled." };
+    return { kind: "gate", detail: tr("stale.gate") };
   }
   if (claims.some((claim) => later(claim.verified_at))) {
-    return { kind: "claim", detail: "A claim was re-verified after this brief was compiled." };
+    return { kind: "claim", detail: tr("stale.claim") };
   }
   return null;
 }
