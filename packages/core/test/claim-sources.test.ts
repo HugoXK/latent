@@ -4,6 +4,7 @@ import {
   DeterministicClaimVerifier,
   SOURCE_KINDS,
   ClaimSourceError,
+  assertValid,
   attachClaimSource,
   sourceEventPayload,
   verifyClaimSources,
@@ -137,6 +138,37 @@ test("re-verifying a claim whose span disappeared demotes it to unsupported", as
   const result = await verifyClaimSources(stripped, { verifier: verifier() });
   assert.equal(result.promotion.outcome, "unsupported");
   assert.equal(result.claim.status, "unsupported");
+});
+
+test("re-judging a held span that vetoes lists the source that supplied it", async () => {
+  const promoted = await attachClaimSource(
+    claim(),
+    {
+      kind: "paper",
+      url: "https://example.org/paper",
+      span: "the limit of detection was 10 ng/mL",
+      accessed_at: NOW,
+    },
+    { verifier: verifier() },
+  );
+  assert.equal(promoted.claim.status, "verified");
+  const held = promoted.claim.sources[0]!;
+
+  const changed: Claim = {
+    ...promoted.claim,
+    sources: [
+      { ...held, span: "the limit of detection is not 10 ng/mL" },
+    ],
+  };
+  const result = await verifyClaimSources(changed, { verifier: verifier() });
+
+  assert.equal(result.promotion.outcome, "contradicted");
+  assert.equal(result.claim.status, "contradicted");
+  assert.equal(result.claim.contradictions?.length, 1);
+  assert.equal(result.claim.contradictions?.[0]?.url, held.url);
+  // The contradiction row must be a row the claim schema accepts; `source:
+  // null` used to write `contradicted` with an empty list and fail at the store.
+  assert.doesNotThrow(() => assertValid("claim", result.claim));
 });
 
 test("an invalid kind is refused by name", async () => {

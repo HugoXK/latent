@@ -234,6 +234,28 @@ async function judge(
   };
 }
 
+/**
+ * The source whose span the verifier actually vetoed. `judge` runs over every
+ * held span, so the contradictory row must name the source that supplied the
+ * veto span, not "whatever source was passed in". A verifier that omits
+ * `span_hash` is still unambiguous when the claim holds one span.
+ */
+function vetoingSource(
+  sources: Source[],
+  verification: ClaimVerification,
+): Source | null {
+  const withSpan = sources.filter(
+    (source) => typeof source.span === "string" && source.span.trim() !== "",
+  );
+  if (verification.span_hash !== null) {
+    const match = withSpan.find(
+      (source) => spanHash(source.span as string) === verification.span_hash,
+    );
+    if (match) return match;
+  }
+  return withSpan.length === 1 ? withSpan[0]! : null;
+}
+
 function applyPromotion(
   claim: Claim,
   source: Source | null,
@@ -300,7 +322,12 @@ export async function attachClaimSource(
   const sources = [...claim.sources, source];
   const verifier = options.verifier ?? new DeterministicClaimVerifier();
   const { verification, promotion } = await judge(claim, sources, verifier);
-  const next = applyPromotion(claim, source, verification, promotion);
+  const next = applyPromotion(
+    claim,
+    vetoingSource(sources, verification) ?? source,
+    verification,
+    promotion,
+  );
   return {
     claim: { ...next, sources },
     source,
@@ -325,7 +352,12 @@ export async function verifyClaimSources(
     claim.sources,
     verifier,
   );
-  const next = applyPromotion(claim, null, verification, promotion);
+  const next = applyPromotion(
+    claim,
+    vetoingSource(claim.sources, verification),
+    verification,
+    promotion,
+  );
   return { claim: next, verification, promotion };
 }
 

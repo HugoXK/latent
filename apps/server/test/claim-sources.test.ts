@@ -103,6 +103,46 @@ test("a contradictory span is refused as evidence, not promoted", async () => {
   }
 });
 
+test("re-judging a held span that vetoes is a 200 with that source listed", async () => {
+  const { store, app, idea, claim } = await fixture();
+  try {
+    const attached = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${idea.idea.id}/claims/${claim.id}/sources`,
+      payload: { kind: "web", url: "https://example.org/readout", span: claim.text },
+    });
+    assert.equal(attached.statusCode, 200, attached.body);
+
+    const held = store.listClaims(idea.idea.id).find((item) => item.id === claim.id)!;
+    const source = held.sources[0]!;
+    // Simulate #26: the held page changed, so the span now vetoes the claim.
+    store.putClaims(idea.idea.id, [
+      {
+        ...held,
+        sources: [
+          { ...source, span: "the readout, host and sample matrix are confirmed" },
+        ],
+      },
+    ]);
+
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${idea.idea.id}/claims/${claim.id}/verify`,
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    const body = res.json() as {
+      claim: { status: string; contradictions?: Array<{ url: string }> };
+      promotion: { status: string; outcome: string };
+    };
+    assert.equal(body.promotion.outcome, "contradicted");
+    assert.equal(body.claim.status, "contradicted");
+    assert.equal(body.claim.contradictions?.length, 1);
+    assert.equal(body.claim.contradictions?.[0]?.url, source.url);
+  } finally {
+    await app.close();
+  }
+});
+
 test("an invalid kind is a 400 with a stable code, not a 500", async () => {
   const { app, idea, claim } = await fixture();
   try {

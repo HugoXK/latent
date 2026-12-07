@@ -20,5 +20,8 @@
     "@latent/vertical-igem": "workspace:*",
     "fastify": "^5.2.0"
   },
+  "devDependencies": {
+    "ajv": "^8.17.1"
+  },
   "types": "./dist/index.d.ts"
 }

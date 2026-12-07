@@ -608,6 +608,54 @@
             ]
           }
         }
+      },
+      "ClaimVerifyResult": {
+        "type": "object",
+        "required": [
+          "claim",
+          "verification",
+          "promotion"
+        ],
+        "properties": {
+          "claim": {
+            "$ref": "#/components/schemas/Claim"
+          },
+          "verification": {
+            "type": "object"
+          },
+          "promotion": {
+            "type": "object",
+            "required": [
+              "status",
+              "outcome",
+              "reason"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "inferred",
+                  "unsupported",
+                  "unknown",
+                  "contradicted"
+                ]
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "contradicted",
+                  "unsupported",
+                  "unchanged"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
       }
     },
     "responses": {
@@ -2029,7 +2077,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClaimSourceResult"
+                  "$ref": "#/components/schemas/ClaimVerifyResult"
                 }
               }
             }

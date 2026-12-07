@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import Ajv2020 from "ajv/dist/2020.js";
 import { buildServer } from "../src/index.js";
 import { ROUTE_SCOPES } from "../src/auth.js";
 import { Store } from "@latent/store";
@@ -107,6 +108,36 @@ function localRefs(value: unknown): string[] {
   };
   walk(value);
   return refs;
+}
+
+/**
+ * Compile one OpenAPI response schema against the document's own components and
+ * the canonical `data/schemas` files. The spec's external refs are relative to
+ * the document (`../data/schemas/...`); the schemas are registered under that
+ * resolved base so a real response can be judged, not only route coverage.
+ */
+function responseValidator(document: Spec, ref: string) {
+  const ajv = new Ajv2020({
+    strict: false,
+    allErrors: true,
+    validateFormats: false,
+  });
+  const schemaDir = join(ROOT, "data/schemas");
+  for (const file of readdirSync(schemaDir)) {
+    if (!file.endsWith(".schema.json")) continue;
+    const parsed = JSON.parse(
+      readFileSync(join(schemaDir, file), "utf8"),
+    ) as Record<string, unknown>;
+    ajv.addSchema({
+      ...parsed,
+      $id: `https://latent.dev/data/schemas/${file}`,
+    });
+  }
+  return ajv.compile({
+    $id: "https://latent.dev/openapi.json",
+    ...document,
+    $ref: ref,
+  });
 }
 
 // The spec's `info.version` is what a client reports as the server's version, so it
@@ -232,6 +263,60 @@ test("the OpenAPI 3.1 spec matches the Fastify routes", async () => {
         assert.ok(existsSync(path), `missing schema ref: ${ref}`);
       }
     }
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("the /verify 200 body validates against the response schema", async () => {
+  const document = spec();
+  const operation =
+    document.paths["/v1/ideas/{id}/claims/{claimId}/verify"]?.post;
+  const schema = operation?.responses?.["200"]?.content?.["application/json"]
+    ?.schema as unknown as { $ref?: string } | undefined;
+  assert.ok(schema?.$ref, "the /verify 200 must reference a response schema");
+  const validate = responseValidator(document, schema.$ref);
+
+  const store = new Store(":memory:");
+  const app = buildServer({ auth: "off", store });
+  try {
+    const captured = await app.inject({
+      method: "POST",
+      url: "/v1/fragments",
+      payload: { content: "soil biosensor for arsenic" },
+    });
+    assert.equal(captured.statusCode, 201);
+    const snippet = (captured.json() as { id: string }).id;
+    const developed = await app.inject({
+      method: "POST",
+      url: "/v1/ideas",
+      payload: { fragment_id: snippet, vertical: "igem" },
+    });
+    assert.equal(developed.statusCode, 201);
+    const ideaId = (developed.json() as { idea: { id: string } }).idea.id;
+
+    const held = store.listClaims(ideaId)[0]!;
+    const claim = { ...held, confidence_basis: "B" as const };
+    store.putClaims(ideaId, [claim]);
+
+    const attached = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${ideaId}/claims/${claim.id}/sources`,
+      payload: { kind: "web", url: "https://example.org/readout", span: claim.text },
+    });
+    assert.equal(attached.statusCode, 200, attached.body);
+
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${ideaId}/claims/${claim.id}/verify`,
+    });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(
+      validate(res.json()),
+      true,
+      JSON.stringify(validate.errors),
+    );
   } finally {
     await app.close();
     store.close();
