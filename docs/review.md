@@ -37,9 +37,21 @@ The gate reads four channels and takes the **newest verdict at the head SHA**:
    accepted; a commit comment does not trigger a workflow, which is why the gate
    also runs on a schedule.
 
-A `REQUEST_CHANGES` at the same SHA blocks, even if an earlier PASS exists. The
-newest verdict wins. A new commit moves the head, so every PASS is tied to a tip:
-**a new commit voids the PASS**.
+A `REQUEST_CHANGES` **review** at a head SHA blocks until it is retired by two
+records, both at that head: the newest PASS names that review object
+(`Supersedes: <review-id>`, one line per block) **and** a human who is not the
+reviewer records the dismissal in an issue comment (`Dismiss: <review-id> at
+<40-hex sha>`, the sha equal to the head). A later PASS alone never retires a
+block: the gate fails closed and its summary starts with `mixed state`, naming the
+ids still open (#274, #278). The id has to resolve to a `CHANGES_REQUESTED` review
+by `HugoXK-bot` at this head — a missing id, another login's review, or an approval
+retires nothing — and the dismissal has to come from a login in `writers` other
+than `requiredPass` in `.github/agent/review-policy.json`. Both markers are whole
+lines; a copy inside a fence, a blockquote or an indented code block is not a
+record.
+
+A new commit moves the head, so every PASS is tied to a tip: **a new commit voids
+the PASS**, and a block recorded at the old head is void with it.
 
 A docs-only pull request is not special. The auto-pass was withdrawn
 (`docs/decisions/0010-docs-only-auto-pass-withdrawn.md`), and
@@ -74,6 +86,7 @@ these is not a PASS, and the check summary names the missing piece:
 | at least two distinct `file:line` references under it | one line is an impression; two are a reading. The same reference twice counts once. |
 | a backticked command on a `Ran:` line at column 0 | `Ran: tests pass` is not evidence; the command is, and an indented `Ran:` is inside a quote |
 | `Addressed:` when a `CHANGES_REQUESTED` came before this PASS, bare or as a heading | otherwise the review answers nothing |
+| one `Supersedes: <review-id>` line per unresolved `CHANGES_REQUESTED` at this head, plus a `Dismiss: <review-id> at <sha>` comment from a writer | a later PASS alone would retire a block with no record that it existed (#274) |
 | a `## Split` heading when the diff exceeds 800 lines (`pnpm-lock.yaml` excluded, since a lockfile is regenerated rather than read) | the size rule is not enforced by asking the reviewer to be careful |
 
 `#375` is the case that produced this: it merged on an 820-character `APPROVED`
