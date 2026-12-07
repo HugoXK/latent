@@ -16,6 +16,16 @@ import {
   questionKind,
 } from "./constraints.js";
 import type { ConstraintState, QuestionDefinition } from "./constraints.js";
+import {
+  attachClaimSource as attachSourceToClaim,
+  sourceEventPayload,
+  verifyClaimSources as verifySourcesOfClaim,
+} from "./claim-sources.js";
+import type {
+  AttachSourceInput,
+  AttachSourceResult,
+  VerifySourcesResult,
+} from "./claim-sources.js";
 import { develop as developIdea } from "./develop.js";
 import { verifyEvidence } from "./evidence.js";
 import { validateLedger } from "./ledger.js";
@@ -142,7 +152,13 @@ export interface ApplicationCounts {
   constraints: number;
 }
 
-export type NotFoundKind = "fragment" | "idea" | "assumption" | "gate" | "brief";
+export type NotFoundKind =
+  | "fragment"
+  | "idea"
+  | "claim"
+  | "assumption"
+  | "gate"
+  | "brief";
 
 /** A lookup miss at the service boundary; the caller maps it to 404 / exit 2. */
 export class ApplicationNotFoundError extends Error {
@@ -375,6 +391,19 @@ export interface Application {
     options?: DecideGateOptions,
   ): Gate[];
   compileBrief(ideaId: string, options?: PromoteIdeaOptions): Promise<Brief>;
+  /**
+   * Attach one source to a claim and judge it. This is the path that makes
+   * `verified` reachable: `develop()` creates claims with no sources, and the
+   * verifier deliberately only demotes. A supporting span promotes only when a
+   * snapshot hash binds it; a vetoing span demotes to `contradicted`.
+   */
+  attachClaimSource(
+    ideaId: string,
+    claimId: string,
+    input: AttachSourceInput,
+  ): Promise<AttachSourceResult>;
+  /** Re-judge a claim over the sources it already holds (#26). */
+  rejudgeClaim(ideaId: string, claimId: string): Promise<VerifySourcesResult>;
   /**
    * `#158`: the only use case that writes `viable`. Fails closed on a blocking
    * gate (`NOT_PROMOTABLE`), on a non-human waiver (`HUMAN_REQUIRED`) and on a
@@ -656,6 +685,12 @@ export function createApplication(options: ApplicationOptions): Application {
     const idea = store.getIdea(ideaId, principal.ownerId);
     if (!idea) throw new ApplicationNotFoundError("idea", ideaId);
     return idea;
+  }
+
+  function requireClaim(idea: Idea, claimId: string): Claim {
+    const claim = store.listClaims(idea.id, principal.ownerId).find((item) => item.id === claimId);
+    if (!claim) throw new ApplicationNotFoundError("claim", claimId);
+    return claim;
   }
 
   function constraintFor(idea: Idea, at: string): ConstraintState {
@@ -1086,6 +1121,89 @@ export function createApplication(options: ApplicationOptions): Application {
       });
       store.appendEvent("job.scheduled", ideaId, principal.ownerId, { job_id: jobId, ref }, at);
       return { job_id: jobId, ref };
+    },
+
+    async attachClaimSource(
+      ideaId: string,
+      claimId: string,
+      input: AttachSourceInput,
+    ): Promise<AttachSourceResult> {
+      const idea = requireIdea(ideaId);
+      const claim = requireClaim(idea, claimId);
+      const at = now();
+      // The verifier is awaited before the transaction: holding a SQLite write
+      // across an await would block every other writer (see ApplicationStore).
+      const result = await attachSourceToClaim(claim, input, {
+        verifier: new DeterministicClaimVerifier(),
+      });
+      store.transaction(() => {
+        store.putClaims(idea.id, [result.claim], principal.ownerId);
+        const added = store.appendEvent(
+          "claim.source_added",
+          idea.id,
+          principal.ownerId,
+          {
+            claim_id: claim.id,
+            ...sourceEventPayload(result.source, result.verification),
+          },
+          at,
+        );
+        store.enqueueOutbox?.(added, "claim.source_added", idea.id, {
+          claim_id: claim.id,
+        }, at);
+        if (result.promotion.status !== claim.status) {
+          const type = `claim.${result.promotion.outcome}`;
+          const changed = store.appendEvent(
+            type,
+            idea.id,
+            principal.ownerId,
+            {
+              claim_id: claim.id,
+              from: claim.status,
+              to: result.claim.status,
+              reason: result.promotion.reason,
+            },
+            at,
+          );
+          store.enqueueOutbox?.(changed, type, idea.id, {
+            claim_id: claim.id,
+          }, at);
+        }
+      });
+      return result;
+    },
+
+    async rejudgeClaim(
+      ideaId: string,
+      claimId: string,
+    ): Promise<VerifySourcesResult> {
+      const idea = requireIdea(ideaId);
+      const claim = requireClaim(idea, claimId);
+      const at = now();
+      const result = await verifySourcesOfClaim(claim, {
+        verifier: new DeterministicClaimVerifier(),
+      });
+      if (result.promotion.status === claim.status) return result;
+      store.transaction(() => {
+        store.putClaims(idea.id, [result.claim], principal.ownerId);
+        const type = `claim.${result.promotion.outcome}`;
+        const changed = store.appendEvent(
+          type,
+          idea.id,
+          principal.ownerId,
+          {
+            claim_id: claim.id,
+            from: claim.status,
+            to: result.claim.status,
+            reason: result.promotion.reason,
+          },
+          at,
+        );
+        store.enqueueOutbox?.(changed, type, idea.id, {
+          claim_id: claim.id,
+        }, at);
+      });
+      return result;
     },
 
     async compileBrief(

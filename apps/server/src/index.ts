@@ -8,6 +8,7 @@ import {
   ApplicationValidationError,
   AdmissionError,
   BiosafetyError,
+  ClaimSourceError,
   DiversityError,
   BriefValidationError,
   ConstraintAnswerError,
@@ -1584,6 +1585,84 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return brief;
   });
 
+  // The only path that makes `verified` reachable: `develop` creates claims
+  // with no sources and the verifier only demotes. A supporting span promotes
+  // when a snapshot binds it; a vetoing span demotes to `contradicted`.
+  app.post(
+    "/v1/ideas/:id/claims/:claimId/sources",
+    { schema: { body: { type: "object" } } },
+    async (req, reply) => {
+      const { id, claimId } = req.params as { id: string; claimId: string };
+      const body = req.body as
+        | {
+            kind?: unknown;
+            url?: unknown;
+            title?: unknown;
+            span?: unknown;
+            content?: unknown;
+            snapshot_hash?: unknown;
+            accessed_at?: unknown;
+          }
+        | null;
+      if (
+        body === null ||
+        typeof body.kind !== "string" ||
+        typeof body.url !== "string"
+      ) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_SOURCE",
+            message: "kind and url are required strings",
+          },
+        });
+      }
+      for (const key of [
+        "title",
+        "span",
+        "content",
+        "snapshot_hash",
+        "accessed_at",
+      ] as const) {
+        const value = body[key];
+        if (value !== undefined && value !== null && typeof value !== "string") {
+          return reply.code(400).send({
+            error: {
+              code: "INVALID_SOURCE",
+              message: `${key} must be a string when present`,
+            },
+          });
+        }
+      }
+      const input: Parameters<typeof service.attachClaimSource>[2] = {
+        kind: body.kind,
+        url: body.url,
+      };
+      if (typeof body.title === "string" || body.title === null) {
+        input.title = body.title;
+      }
+      if (typeof body.span === "string" || body.span === null) {
+        input.span = body.span;
+      }
+      if (typeof body.content === "string") input.content = body.content;
+      if (typeof body.snapshot_hash === "string" || body.snapshot_hash === null) {
+        input.snapshot_hash = body.snapshot_hash;
+      }
+      if (typeof body.accessed_at === "string" || body.accessed_at === null) {
+        input.accessed_at = body.accessed_at;
+      }
+      const result = await service.attachClaimSource(id, claimId, input);
+      return reply.code(200).send(result);
+    },
+  );
+
+  app.post(
+    "/v1/ideas/:id/claims/:claimId/verify",
+    { schema: { body: { type: ["object", "null"] } } },
+    async (req) => {
+      const { id, claimId } = req.params as { id: string; claimId: string };
+      return service.rejudgeClaim(id, claimId);
+    },
+  );
   app.post(
     "/v1/ideas/:id/suggestions",
     {
@@ -1771,6 +1850,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     if (error instanceof ApplicationNotFoundError) {
       return reply.code(404).send({
         error: { code: "NOT_FOUND", message: error.message },
+      });
+    }
+    if (error instanceof ClaimSourceError) {
+      return reply.code(400).send({
+        error: { code: error.code, message: error.message },
       });
     }
     if (error instanceof ApplicationValidationError) {

@@ -493,6 +493,172 @@
             }
           }
         }
+      },
+      "ClaimSourceInput": {
+        "type": "object",
+        "required": [
+          "kind",
+          "url"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "paper",
+              "registry",
+              "wiki",
+              "dataset",
+              "web",
+              "expert",
+              "experiment"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "span": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The exact supporting span, not just a URL."
+          },
+          "content": {
+            "type": "string",
+            "description": "Full fetched text; hashed when snapshot_hash is absent."
+          },
+          "snapshot_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "accessed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "ClaimSourceResult": {
+        "type": "object",
+        "required": [
+          "claim",
+          "source",
+          "verification",
+          "promotion",
+          "snapshot_basis"
+        ],
+        "properties": {
+          "claim": {
+            "$ref": "#/components/schemas/Claim"
+          },
+          "source": {
+            "type": "object"
+          },
+          "verification": {
+            "type": "object"
+          },
+          "promotion": {
+            "type": "object",
+            "required": [
+              "status",
+              "outcome",
+              "reason"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "inferred",
+                  "unsupported",
+                  "unknown",
+                  "contradicted"
+                ]
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "contradicted",
+                  "unsupported",
+                  "unchanged"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          },
+          "snapshot_basis": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "content",
+              "span",
+              "none"
+            ]
+          }
+        }
+      },
+      "ClaimVerifyResult": {
+        "type": "object",
+        "required": [
+          "claim",
+          "verification",
+          "promotion"
+        ],
+        "properties": {
+          "claim": {
+            "$ref": "#/components/schemas/Claim"
+          },
+          "verification": {
+            "type": "object"
+          },
+          "promotion": {
+            "type": "object",
+            "required": [
+              "status",
+              "outcome",
+              "reason"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "inferred",
+                  "unsupported",
+                  "unknown",
+                  "contradicted"
+                ]
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "contradicted",
+                  "unsupported",
+                  "unchanged"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
       }
     },
     "responses": {
@@ -623,6 +789,14 @@
       },
       "GateId": {
         "name": "gateId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ClaimId": {
+        "name": "claimId",
         "in": "path",
         "required": true,
         "schema": {
@@ -2747,6 +2921,103 @@
           }
         },
         "x-latent-scope": "ideas:write"
+      }
+    },
+    "/v1/ideas/{id}/claims/{claimId}/sources": {
+      "post": {
+        "tags": [
+          "claims"
+        ],
+        "operationId": "attachClaimSource",
+        "summary": "Attach a source span and judge it; the only path that promotes a claim to verified",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/ClaimId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimSourceInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The claim after judging the new source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimSourceResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        },
+        "x-latent-scope": "claims:write"
+      }
+    },
+    "/v1/ideas/{id}/claims/{claimId}/verify": {
+      "post": {
+        "tags": [
+          "claims"
+        ],
+        "operationId": "verifyClaimSources",
+        "summary": "Re-judge a claim over the sources it already holds",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "$ref": "#/components/parameters/ClaimId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The claim after re-judging",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimVerifyResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        },
+        "x-latent-scope": "claims:write"
       }
     }
   },
