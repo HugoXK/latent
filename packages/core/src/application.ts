@@ -79,7 +79,7 @@ export interface ApplicationStore {
    * Optional: the append-only log. `reviveIdea` reads the last park event's
    * `from` so it returns the idea to where it was instead of guessing.
    */
-  listEvents?(subject?: string): Array<{ type: string; data: unknown }>;
+  listEvents?(ownerId: string, subject?: string): Array<{ type: string; data: unknown }>;
   /**
    * Run `fn` as one store transaction. Multi-step writes go inside it, and only
    * after the last `await`: a transaction held across an `await` holds the
