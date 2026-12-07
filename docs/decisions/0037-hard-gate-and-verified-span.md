@@ -61,7 +61,7 @@ derived from it rather than deleted.**
   `#/properties/confidence/` → `CONFIDENCE_OUT_OF_RANGE`). A schema error with no
   row does not become a `ClaimIssue` — the `id` pattern is a store rule, not a
   ledger diagnostic, which keeps the `citationCodes` / `numericCodes` sets at
-  `packages/core/src/compiler.ts:144` untouched (`citationCodes` at `:134`).
+  `packages/core/src/compiler.ts:144-152` untouched (`citationCodes` at `:144`).
 - The gate rule has no code twin, so no runtime file changes for it: the store,
   the CLI and the server inherit it from `assertValid`.
 - **Read old, refuse new.** Stored rows are not rewritten and no
