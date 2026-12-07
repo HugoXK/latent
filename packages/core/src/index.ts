@@ -18,6 +18,7 @@ export * from "./fences.js";
 export * from "./biosafety.js";
 export * from "./units.js";
 export * from "./claim-versioning.js";
+export * from "./claim-sources.js";
 export * from "./contradiction.js";
 export * from "./existence.js";
 export * from "./reconstruction-metrics.js";

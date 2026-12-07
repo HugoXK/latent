@@ -168,7 +168,7 @@ answer without a token.
 | Idea | `/v1/ideas` | Develop `POST`, list `GET`; an idea is read at `/v1/ideas/{id}` |
 | Constraint state | `/v1/ideas/{id}/constraints` | Read `GET`; answer a question at `POST /v1/ideas/{id}/constraints/answer` |
 | Assumption | `/v1/ideas/{id}/assumptions/{assumptionId}/decide` | Confirm or refute (human) |
-| Claim | `/v1/ideas/{id}` | Claims come back in the idea view; there is no separate claims route |
+| Claim | `/v1/ideas/{id}` | Claims come back in the idea view. Attach a source at `POST /v1/ideas/{id}/claims/{claimId}/sources` and re-judge the current sources at `POST /v1/ideas/{id}/claims/{claimId}/verify`; these are the only paths that can produce `verified` |
 | Gate | `/v1/ideas/{id}` | Produced by `POST /v1/ideas` and returned in the idea view; decide or waive at `POST /v1/ideas/{id}/gates/{gateId}/decide` |
 | Brief | `/v1/ideas/{id}/brief` | Compile `POST`, get `GET` |
 | Audit | `/v1/ideas/{id}/audit` | Read-only `GET`: the event log verbatim, and the claims with a derived span hash |
@@ -520,6 +520,8 @@ latent spec <idea-id> [--format md|json]
 latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due; a bare --due date is UTC midnight
 latent followup list [--now <iso>] [--json]   # follow-ups whose due date has passed, oldest first
 latent ledger export <idea-id> [--format jsonl|md] [--json]
+latent claim add-source <idea-id> <claim-id> --kind <paper|registry|wiki|dataset|web|expert|experiment> --url <url> --span <text> [--title <t>] [--content-file <path>] [--snapshot-hash <sha256>] [--accessed-at <iso>] [--json]
+latent claim verify <idea-id> <claim-id> [--json]
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
 latent digest [--json]              # unresolved ideas, most urgent first
@@ -653,6 +655,8 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent brief <idea-id> --json` | `data` is the compiled brief | `--format md|json|html` prints that document instead |
 | `latent spec <idea-id> --json` | `data` is the compiled spec | `--format md|json` prints that document instead |
 | `latent ledger export <idea-id> --json` | `data: {claims}` | JSONL is still the default, `--format md` a table |
+| `latent claim add-source <idea-id> <claim-id> --kind <kind> --url <url> --span <text> --json` | `data: {claim, source, verification, promotion, snapshot_basis}` | the only path that can make a claim `verified`: a supporting span plus a snapshot hash promotes; a vetoing span demotes to `contradicted`; a grade-C claim stays `unchanged` with `C_CANNOT_BE_VERIFIED`; `--content-file` supplies the full text whose sha256 becomes the snapshot, otherwise the span is hashed and `snapshot_basis` says which |
+| `latent claim verify <idea-id> <claim-id> --json` | `data: {claim, verification, promotion}` | re-judges the sources the claim already holds; a claim that was `verified` and no longer has support is demoted to `unsupported`; a verdict that changes nothing writes no event |
 | `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency, corpus_truncated}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0`; a capped index prints `Corpus truncated to the newest 200 fragments; older fragments were not searched.` before the result |
 | `latent show <id> --json` | `data` is the fragment, the brief, or `{idea, claims, gates, brief}` | — |
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |

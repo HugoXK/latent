@@ -582,6 +582,32 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     for (const claim of claimsBody.claims) assert.match(claim.id, /^clm_/);
     pinEnvelope("ledger export");
 
+    // The claim-source verbs answer the same envelope. The template claim is
+    // grade C, so this pins the honest "unchanged" outcome, not a promotion;
+    // `claim-source.test.ts` covers the promotion path.
+    const claimId = claimsBody.claims[0]!.id;
+    const attached = run([
+      "claim",
+      "add-source",
+      ideaId,
+      claimId,
+      "--kind",
+      "web",
+      "--url",
+      "https://example.org/readout",
+      "--span",
+      "readout",
+      "--json",
+    ]);
+    assert.equal(attached.status, 0, attached.stderr);
+    dataOf(attached.stdout, "claim add-source");
+    pinEnvelope("claim add-source");
+
+    const reverified = run(["claim", "verify", ideaId, claimId, "--json"]);
+    assert.equal(reverified.status, 0, reverified.stderr);
+    dataOf(reverified.stdout, "claim verify");
+    pinEnvelope("claim verify");
+
     const search = run(["memory", "search", "envelope", "--json"]);
     assert.equal(search.status, 0, search.stderr);
     const searchBody = dataOf<{ owner_id: string; hits: unknown[] }>(
@@ -903,7 +929,7 @@ test("followup add records a note and list reports it when due (#203)", () => {
 test("envelope: every command in HELP is covered", () => {
   const help = run(["help"]);
   assert.equal(help.status, 0, help.stderr);
-  const listed = [...help.stdout.matchAll(/^ {2}latent ([a-z]+(?: [a-z]+)?)/gm)]
+  const listed = [...help.stdout.matchAll(/^ {2}latent ([a-z]+(?: [a-z-]+)?)/gm)]
     .map((match) => match[1]?.trim() ?? "")
     .filter((name) => name !== "" && name !== "help");
   assert.ok(listed.length >= 15, `HELP lists the commands: ${listed.join(", ")}`);
@@ -943,6 +969,7 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
   // Bare group names are containers, not commands; `help` is its own entry.
   const groups = new Set([
     "audit",
+    "claim",
     "eval",
     "followup",
     "ledger",
@@ -957,7 +984,7 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
   const help = run(["help"]);
   assert.equal(help.status, 0, help.stderr);
   const listed = new Set(
-    [...help.stdout.matchAll(/^ {2}latent ([a-z]+(?: [a-z]+)?)/gm)].map(
+    [...help.stdout.matchAll(/^ {2}latent ([a-z]+(?: [a-z-]+)?)/gm)].map(
       (match) => match[1]?.trim() ?? "",
     ),
   );
@@ -1194,7 +1221,7 @@ test("the --json table lists exactly the commands the envelope test pins (#280)"
   for (const row of rows) {
     const firstCell = row.split("|")[1]?.trim() ?? "";
     // The first flag may be written as optional, e.g. `memory export [--owner <id>]`.
-    const match = /^`latent\s+([a-z][a-z ]*?)(?:\s+<|\s+\[?--|`)/.exec(firstCell);
+    const match = /^`latent\s+([a-z][a-z -]*?)(?:\s+<|\s+\[?--|`)/.exec(firstCell);
     assert.ok(match?.[1], `a table row starts with a backticked command: ${row}`);
     documented.push(match[1].trim());
   }

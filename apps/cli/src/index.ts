@@ -18,6 +18,7 @@ import {
   ApplicationValidationError,
   BiosafetyError,
   BriefValidationError,
+  ClaimSourceError,
   ConstraintAnswerError,
   ConstraintError,
   DiversityError,
@@ -181,6 +182,17 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "followup add": ["due", "note"],
   "followup list": ["now"],
   "ledger export": ["format"],
+  claim: [],
+  "claim add-source": [
+    "kind",
+    "url",
+    "span",
+    "title",
+    "content-file",
+    "snapshot-hash",
+    "accessed-at",
+  ],
+  "claim verify": [],
   show: [],
   search: ["min-score"],
   interview: [],
@@ -210,6 +222,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 };
 
 const GROUPED_COMMANDS = new Set([
+  "claim",
   "followup",
   "memory",
   "eval",
@@ -264,6 +277,11 @@ const VALUE_FLAGS = new Set([
   "due",
   "note",
   "now",
+  "span",
+  "title",
+  "content-file",
+  "snapshot-hash",
+  "accessed-at",
 ]);
 
 interface Parsed {
@@ -668,6 +686,9 @@ Usage:
                                                   'brief undo <idea-id> [--to <version>]' appends a stored version
   latent spec <idea-id> [--format md|json]            compile an implementation spec
   latent ledger export <idea-id> [--format jsonl|md]   export the claim ledger
+  latent claim add-source <idea-id> <claim-id> --kind <kind> --url <url> --span <text>
+                                              attach a source span and judge it (the only path to verified)
+  latent claim verify <idea-id> <claim-id>    re-judge a claim over the sources it holds
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
@@ -1668,6 +1689,59 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "claim": {
+        const sub = positionals[0];
+        const ideaId = positionals[1];
+        const claimId = positionals[2];
+        if (sub === "add-source") {
+          const usage =
+            "latent claim add-source <idea-id> <claim-id> --kind <kind> --url <url> --span <text>";
+          if (!ideaId || !claimId) throw new CliError(usage);
+          const kind = typeof flags.kind === "string" ? flags.kind : undefined;
+          const url = typeof flags.url === "string" ? flags.url : undefined;
+          if (!kind || !url) throw new CliError(usage);
+          let content: string | undefined;
+          const contentFile =
+            typeof flags["content-file"] === "string"
+              ? flags["content-file"]
+              : undefined;
+          if (contentFile !== undefined) {
+            if (!existsSync(contentFile)) {
+              throw new CliError(
+                `MEDIA_UNREADABLE: no such file: ${contentFile}`,
+                "MEDIA_UNREADABLE",
+              );
+            }
+            content = readFileSync(contentFile, "utf8");
+          }
+          const result = await app.attachClaimSource(ideaId, claimId, {
+            kind,
+            url,
+            ...(typeof flags.span === "string" ? { span: flags.span } : {}),
+            ...(typeof flags.title === "string" ? { title: flags.title } : {}),
+            ...(content === undefined ? {} : { content }),
+            ...(typeof flags["snapshot-hash"] === "string"
+              ? { snapshot_hash: flags["snapshot-hash"] }
+              : {}),
+            ...(typeof flags["accessed-at"] === "string"
+              ? { accessed_at: flags["accessed-at"] }
+              : {}),
+          });
+          emit(result);
+          return 0;
+        }
+        if (sub === "verify") {
+          if (!ideaId || !claimId) {
+            throw new CliError("latent claim verify <idea-id> <claim-id>");
+          }
+          emit(await app.verifyClaim(ideaId, claimId));
+          return 0;
+        }
+        throw new CliError(
+          "latent claim add-source|verify <idea-id> <claim-id>",
+        );
+      }
+
       case "ledger": {
         const sub = positionals[0];
         const ideaId = positionals[1];
@@ -2176,6 +2250,9 @@ function failureOf(error: unknown): Failure {
       message: error.message,
       plain: `error: ${error.code}: ${error.message}`,
     };
+  }
+  if (error instanceof ClaimSourceError) {
+    return { code: "USAGE", message: `${error.code}: ${error.message}` };
   }
   if (error instanceof ApplicationValidationError) {
     return { code: "USAGE", message: error.message };
