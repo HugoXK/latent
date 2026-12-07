@@ -127,8 +127,8 @@ test("audit purge --dry-run reports the selection and deletes nothing", () => {
     assert.equal(report.would_delete, 2, "only the two old purgeable rows are selected");
     assert.deepEqual(report.by_type, { "fragment.captured": 1, "constraint.answered": 1 });
     assert.ok(
-      report.retained_types.includes("gate.decided"),
-      "evidence is reported as retained, not merely left out",
+      !report.retained_types.includes("gate.decided"),
+      "evidence has its own category, not the on-neither-list bucket (#473)",
     );
     const after = counts(dbPath);
     assert.deepEqual(after, before, "a dry run deleted a row");
