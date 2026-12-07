@@ -85,7 +85,7 @@ async function captureAndDevelop(app: ReturnType<typeof buildServer>) {
 
 test("audit: an unknown idea is a typed 404, not an empty view", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({ method: "GET", url: "/v1/ideas/idea_missing/audit" });
     assert.equal(res.statusCode, 404);
@@ -99,7 +99,7 @@ test("audit: an unknown idea is a typed 404, not an empty view", async () => {
 
 test("audit: transitions are the event log verbatim, in at order", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const developed = await captureAndDevelop(app);
     const ideaId = developed.idea.id;
@@ -151,7 +151,7 @@ test("audit: transitions are the event log verbatim, in at order", async () => {
 
 test("audit: the span hash is derived at read time and never stored", async () => {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const developed = await captureAndDevelop(app);
     const ideaId = developed.idea.id;

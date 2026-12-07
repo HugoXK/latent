@@ -22,7 +22,7 @@ test("LATENT_LOG_LEVEL rejects a value it does not know", () => {
   const previous = process.env.LATENT_LOG_LEVEL;
   process.env.LATENT_LOG_LEVEL = "verbose";
   try {
-    assert.throws(() => buildServer({ store: new Store(":memory:") }), /received "verbose"/);
+    assert.throws(() => buildServer({ auth: "off", store: new Store(":memory:") }), /received "verbose"/);
   } finally {
     if (previous === undefined) delete process.env.LATENT_LOG_LEVEL;
     else process.env.LATENT_LOG_LEVEL = previous;
@@ -33,7 +33,7 @@ test("a fragment body, an API key and a bearer token never reach the log", async
   const previous = process.env.LATENT_LOG_LEVEL;
   process.env.LATENT_LOG_LEVEL = "debug";
   const { sink, text } = collector();
-  const app = buildServer({ store: new Store(":memory:"), logger: true, logStream: sink });
+  const app = buildServer({ auth: "off", store: new Store(":memory:"), logger: true, logStream: sink });
   try {
     const res = await app.inject({
       method: "POST",
@@ -69,7 +69,7 @@ test("the level filters what is written", async () => {
   const previous = process.env.LATENT_LOG_LEVEL;
   process.env.LATENT_LOG_LEVEL = "warn";
   const { sink, text } = collector();
-  const app = buildServer({ store: new Store(":memory:"), logger: true, logStream: sink });
+  const app = buildServer({ auth: "off", store: new Store(":memory:"), logger: true, logStream: sink });
   try {
     app.log.info({ quiet: true }, "info-line");
     app.log.warn({ loud: true }, "warn-line");

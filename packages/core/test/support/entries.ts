@@ -302,7 +302,7 @@ export const REJECTIONS: Readonly<
 
     server: async () => {
       const store = new Store(":memory:");
-      const app = buildServer({ store });
+      const app = buildServer({ auth: "off", store });
       try {
         const seeded = await seedDecidedIdea(store);
         // The route body has no decider field; a client that sends one is not
@@ -420,7 +420,7 @@ export const REJECTIONS: Readonly<
         // Read-old: a span-less `verified` row written before the schema rule.
         insertLegacyClaim(place.dbPath, seeded.ideaId, verifiedWithoutSpan());
         store = new Store(place.dbPath);
-        app = buildServer({ store });
+        app = buildServer({ auth: "off", store });
         const blocked = await app.inject({
           method: "POST",
           url: `/v1/ideas/${seeded.ideaId}/brief`,
@@ -506,7 +506,7 @@ export const REJECTIONS: Readonly<
 
     server: async () => {
       const store = new Store(":memory:");
-      const app = buildServer({ store });
+      const app = buildServer({ auth: "off", store });
       try {
         const seeded = await seedDecidedIdea(store);
         // Control first: the seeded idea compiles.
@@ -592,7 +592,7 @@ export const REJECTIONS: Readonly<
 
     server: async () => {
       const store = new Store(":memory:");
-      const app = buildServer({ store });
+      const app = buildServer({ auth: "off", store });
       try {
         const bad = await app.inject({
           method: "POST",
@@ -776,7 +776,7 @@ async function fuzzStore(item: FuzzCase): Promise<void> {
 
 async function fuzzServer(item: FuzzCase): Promise<void> {
   const store = new Store(":memory:");
-  const app = buildServer({ store });
+  const app = buildServer({ auth: "off", store });
   try {
     const content =
       item.kind === "nan" ? null : String(item.text).slice(0, 64 * 1024);
