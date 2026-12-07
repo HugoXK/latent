@@ -109,7 +109,12 @@ export interface SuggestionBookOptions {
   now?: () => Date;
   /** Injected for deterministic ids in tests; defaults to `newId("sug")`. */
   idFactory?: () => string;
-  /** Rows restored from storage on a restart; seeding emits no audit event. */
+  /**
+   * Rows already in the store, or restored from storage on a restart; seeding
+   * emits no audit event. The book is in memory, so a server that builds a
+   * fresh one on restart must hand the persisted rows back or it answers an
+   * empty list and `404` on decide (#447 finding 1).
+   */
   initial?: readonly StoredSuggestion[];
 }
 

@@ -53,7 +53,9 @@ test("opening a store deletes nothing, however old the rows are", () => {
 });
 
 // B2: `retained_types` describes this store, not just the evidence constants.
-test("retained_types lists what a purge would skip, including types on neither list", () => {
+// #473: it is the "on neither list" bucket, not every type a purge skips; the
+// evidence category is reported in `evidence_types`.
+test("retained_types lists types on neither list, not evidence", () => {
   const store = new Store(":memory:");
   try {
     const evidence = store.appendEvent("gate.decided", "gate_1", "local", {}, daysAgo(400));
@@ -61,7 +63,9 @@ test("retained_types lists what a purge would skip, including types on neither l
     const purgeable = store.appendEvent("fragment.captured", "frg_1", "local", {}, daysAgo(400));
     const report = store.auditRetention();
     assert.deepEqual(report.evidence_types, [...EVIDENCE_EVENT_TYPES]);
-    assert.deepEqual(report.retained_types, ["budget.exceeded", "gate.decided"]);
+    assert.deepEqual(report.retained_types, ["budget.exceeded"]);
+    assert.ok(report.evidence_types.includes("gate.decided"));
+    assert.ok(!report.retained_types.includes("gate.decided"));
     assert.ok(!report.retained_types.includes("fragment.captured"));
     // Nothing was deleted while reporting.
     assert.deepEqual(
