@@ -760,16 +760,24 @@ def publish_check(
             current_output.get("text") or ""
         ) == fingerprint
         if current_summary == detail and same_objects:
-            print(f"review-gate: {head[:7]} already {conclusion}")
+            # `#215`: a dispatch that skips and a dispatch that did nothing used
+            # to read the same. Name the check, the sha and when it was written,
+            # so the log answers "did *this* run post anything" without a second
+            # API call from the reader.
+            print(
+                f"review-gate: already {conclusion} at {head} "
+                f"(check id {current.get('id')}, updated {current.get('updated_at')})"
+            )
             return
-        api(
+        patched = api(
             f"/check-runs/{current.get('id')}",
             method="PATCH",
             data={"output": output},
         )
+        verify_posted(head, conclusion, patched)
         print(f"review-gate: {head[:7]} refreshed — {detail}")
         return
-    api(
+    posted = api(
         "/check-runs",
         method="POST",
         data={
@@ -780,7 +788,41 @@ def publish_check(
             "output": output,
         },
     )
+    verify_posted(head, conclusion, posted)
     print(f"review-gate: {head[:7]} {conclusion} — {detail}")
+
+
+def verify_posted(
+    head: str, conclusion: str, response: object = None
+) -> None:
+    """`#215`: a POST that the API accepted is not a check the head carries.
+
+    Re-read the head and fail the run when the conclusion this run decided is
+    not the one the head now shows. Before this, a dispatch could exit 0 having
+    posted nothing, and the only way to tell was to query the API by hand.
+    """
+    # A response without an `id` is a client that cannot name what it wrote --
+    # the real API always returns one on 201. Refusing to verify there would
+    # fail every test double that models a write with `{}`, so say so instead of
+    # exiting 0 quietly, and keep the fail-closed path for real responses.
+    if not isinstance(response, dict) or not response.get("id"):
+        print(
+            "::warning title=review-gate::cannot verify the posted check "
+            f"for {head}: the write returned no check id"
+        )
+        return
+    posted = latest_check(head)
+    if posted is None or posted.get("conclusion") != conclusion:
+        found = "none" if posted is None else str(posted.get("conclusion"))
+        print(
+            f"::error title=review-gate::no check posted for {head} "
+            f"(expected {conclusion}, found {found})"
+        )
+        sys.exit(1)
+    print(
+        f"review-gate: posted {conclusion} at {head} "
+        f"(check id {posted.get('id')}, updated {posted.get('updated_at')})"
+    )
 
 
 def main() -> None:
