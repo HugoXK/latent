@@ -379,7 +379,38 @@ def pull_numbers(payload: dict[str, Any]) -> list[int]:
     return [int(pull["number"]) for pull in open_pulls]
 
 
-def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, str]:
+def dismissed_ids(payload: dict[str, Any]) -> frozenset[int]:
+    """The review objects this run's dismissal event killed (#499).
+
+    The list can still answer `APPROVED` for an object GitHub killed seconds
+    earlier; the event decides, not the read.
+    """
+    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request_review":
+        return frozenset()
+    if str(payload.get("action", "")) != "dismissed":
+        return frozenset()
+    try:
+        return frozenset({int((payload.get("review") or {}).get("id"))})
+    except (TypeError, ValueError):
+        return frozenset()
+
+
+def review_fingerprint(reviews: list[dict[str, Any]], dismissed: frozenset[int]) -> str:
+    """The object set this run scored; a change forces a rewrite (#499 AC3)."""
+    seen = []
+    for review in reviews:
+        rid = int(review.get("id") or 0)
+        state = "DISMISSED*" if rid in dismissed else str(review.get("state", "")).upper()
+        seen.append(f"{rid}:{state}")
+    return "reviews: " + (", ".join(sorted(seen)) or "none")
+
+
+def newest_verdict(
+    pull: dict[str, Any],
+    reviewer: str,
+    dismissed: frozenset[int] = frozenset(),
+    reviews: list[dict[str, Any]] | None = None,
+) -> tuple[bool | None, str]:
     number = int(pull["number"])
     head = str(pull["head"]["sha"])
     author = str(pull.get("user", {}).get("login", ""))
@@ -398,11 +429,15 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
 
     verdicts: list[tuple[str, str, str]] = []
 
-    reviews = api(f"/pulls/{number}/reviews?per_page=100")
+    if reviews is None:
+        reviews = api(f"/pulls/{number}/reviews?per_page=100")
     bodies: dict[str, str] = {}
     earlier_changes: list[str] = []
     refused_approvals: list[str] = []
     for review in reviews:
+        if int(review.get("id") or 0) in dismissed:
+            # Dead at the head even while this read still calls it APPROVED.
+            continue
         if str(review.get("user", {}).get("login", "")) != reviewer:
             continue
         state = str(review.get("state", "")).upper()
@@ -481,10 +516,12 @@ def newest_verdict(pull: dict[str, Any], reviewer: str) -> tuple[bool | None, st
 
 
 def evaluate(
-    pull: dict[str, Any], reviewer: str
+    pull: dict[str, Any],
+    reviewer: str,
+    dismissed: frozenset[int] = frozenset(),
+    reviews: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, str]:
-    head = str(pull["head"]["sha"])
-    verdict, detail = newest_verdict(pull, reviewer)
+    verdict, detail = newest_verdict(pull, reviewer, dismissed, reviews)
     if verdict is not None:
         return verdict, detail
     return False, detail
@@ -498,21 +535,29 @@ def latest_check(head: str) -> dict[str, Any] | None:
     return runs[0] if runs else None
 
 
-def publish_check(pull: dict[str, Any], ok: bool, detail: str) -> None:
+def publish_check(
+    pull: dict[str, Any], ok: bool, detail: str, fingerprint: str | None = None
+) -> None:
     head = str(pull["head"]["sha"])
     conclusion = "success" if ok else "failure"
     output = {
         "title": f"review-gate: {'PASS' if ok else 'BLOCKED'}",
         "summary": detail,
     }
+    if fingerprint is not None:
+        output["text"] = fingerprint
     current = latest_check(head)
     if (
         current
         and current.get("status") == "completed"
         and current.get("conclusion") == conclusion
     ):
-        current_summary = str((current.get("output") or {}).get("summary") or "")
-        if current_summary == detail:
+        current_output = current.get("output") or {}
+        current_summary = str(current_output.get("summary") or "")
+        same_objects = fingerprint is None or str(
+            current_output.get("text") or ""
+        ) == fingerprint
+        if current_summary == detail and same_objects:
             print(f"review-gate: {head[:7]} already {conclusion}")
             return
         api(
@@ -540,6 +585,7 @@ def main() -> None:
     policy = load_policy()
     reviewer = reviewer_login(policy)
     payload = event()
+    dismissed = dismissed_ids(payload)
     numbers = pull_numbers(payload)
     if not numbers:
         print("review-gate: no open pull requests")
@@ -551,8 +597,9 @@ def main() -> None:
             if pull.get("draft") is True:
                 print(f"review-gate: #{number} is a draft; skipped")
                 continue
-            ok, detail = evaluate(pull, reviewer)
-            publish_check(pull, ok, detail)
+            reviews = api(f"/pulls/{number}/reviews?per_page=100")
+            ok, detail = evaluate(pull, reviewer, dismissed, reviews)
+            publish_check(pull, ok, detail, review_fingerprint(reviews, dismissed))
         except RuntimeError as error:
             failures += 1
             print(f"review-gate: #{number} ERROR — {error}")
