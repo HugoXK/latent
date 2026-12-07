@@ -14,7 +14,7 @@ every other source kind escaped it:
 
 - `ExistenceKind` was `"part" | "paper" | "doi"` and `existenceKind()` returned
   `null` for `web`, `wiki`, `dataset` and `experiment`
-  (`packages/core/src/existence.ts:31-34` before this change).
+  (`packages/core/src/existence.ts` before this change).
 - `checkClaimExistence` did `if (!kind) continue;`, so a claim whose only source
   was a blog URL was checked against nothing and stayed `verified`. A fabricated
   URL could not be caught by the one check that exists to catch it.
@@ -22,8 +22,8 @@ every other source kind escaped it:
   was remembered for the life of the process, so a claim stayed `inferred` long
   after the registry came back.
 - There was no mutex. `verifyEvidence` runs `checkClaimExistence` for every claim
-  in parallel (`packages/core/src/evidence.ts:55-61`), so N claims meant N
-  simultaneous upstream requests.
+  in parallel (`Promise.all`, `packages/core/src/evidence.ts:55-61`), so N claims
+  meant N simultaneous upstream requests.
 
 Measured before the change: a `verified` claim with
 `sources: [{kind: "web", url: "https://example.org/blog/fake-post?utm_source=newsletter"}]`
@@ -81,9 +81,9 @@ call retries.
 is never written: it can carry a query string, a token or a private path, and a log
 line is a place it would live forever. The reason string is redacted the same way,
 and the brief-facing validator
-(`existenceValidator(checks)`, forwarded by the compiler at
-`packages/core/src/compiler.ts:152`) names the claim, the issue code and the host
-only.
+(`existenceValidator(checks)`, forwarded by the compiler through the
+`input.validators?.existence` slot at `packages/core/src/compiler.ts:163-167`) names
+the claim, the issue code and the host only.
 
 ## Alternatives
 
@@ -120,10 +120,10 @@ only.
 T2 by surface, and the frozen-path question is recorded here instead of being
 asserted away.
 
-`packages/core/src/existence.ts` is the existence verifier, listed as verifier 3
-in `docs/architecture.md:225-244`, and issue #176's own governance line records
-it as a frozen path ("frozen path：是（verifier）"). Under
-`docs/code-standards.md:64` that makes a change to it T3, and `:124-127` requires
+`packages/core/src/existence.ts` is the existence verifier, listed as
+`Existence` (verifier 3) in `docs/architecture.md:263-269`, and issue #176's own
+governance line records it as a frozen path ("frozen path：是（verifier）"). Under
+`docs/code-standards.md:64` that makes a change to it `T3`, and `:126-131` requires
 the ADR to name the path and record the approval with a comment id rather than
 assert that none is owed. Two other repository records say it is not a frozen
 path — Security's comment `7356916605` on pull #336 and the first review of that
@@ -135,18 +135,20 @@ What this change does at this head, stated so the tier can be read off it:
 - The library's accept set changes: `web`, `wiki`, `dataset` and `experiment`
   are no longer skipped, and a provider answer now demotes a claim instead of
   releasing it.
-- The product's verdicts do not change: `packages/core/src/application.ts:560-563`
-  supplies no provider and `packages/core/src/compiler.ts:152-156` still emits
-  `existence=skipped` / "not implemented in v0.2", so no compiled brief or spec
-  reaches `applyExistence` and none changes its answer.
+- The product's verdicts do not change:
+  `packages/core/src/application.ts:756-759` (`verifyEvidence`) supplies no
+  provider, and `packages/core/src/compiler.ts:163-167` (the `existence` default)
+  still emits `existence=skipped` / `not implemented in v0.2`, so no compiled
+  brief or spec reaches `applyExistence` and none changes its answer.
 
 The step that would change a compiled brief — passing a provider in
 `application.ts` and forwarding `existenceValidator` into the compiler — is not
 in this pull request. It is a T3 change to a frozen path, it is named as the
-follow-up on #176, and it needs the owner approval `docs/code-standards.md:124-127`
-describes. This pull request therefore carries `Refs #176`, not `Fixes #176`: it
-does not close a card whose acceptance criterion is that the reason is visible in
-the brief, and it does not claim an approval it does not have.
+follow-up on #176, and it needs the owner approval
+`docs/code-standards.md:126-131` (`- Owner approval:` line) describes. This pull
+request therefore carries `Refs #176`, not `Fixes #176`: it does not close a
+card whose acceptance criterion is that the reason is visible in the brief, and
+it does not claim an approval it does not have.
 
 ## Risk and rollback
 
