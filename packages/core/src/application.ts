@@ -344,6 +344,16 @@ const RECONSTRUCTION_EVENT_SUFFIX: Record<ReconstructionDecision, string> = {
   delete: "deleted",
 };
 
+/** #187 AC3: the result of re-checking one idea's ledger without compiling a brief. */
+export interface IdeaVerification {
+  idea_id: string;
+  total: number;
+  counts: Record<Claim["status"], number>;
+  /** Claims whose status this run changed, with both sides recorded. */
+  changed: Array<{ id: string; from: Claim["status"]; to: Claim["status"] }>;
+  verifications: ClaimVerification[];
+}
+
 export interface IdeaView {
   idea: Idea;
   claims: Claim[];
@@ -428,6 +438,12 @@ export interface Application {
     decision: ReconstructionDecision,
     options?: { diffSize?: number },
   ): { event_id: string; type: string };
+  /**
+   * Re-run the deterministic verifier over the idea's claims and persist the
+   * result, without compiling a brief or advancing the idea. A CLI caller that
+   * only wants the verdict must not have to create a document to get it.
+   */
+  verifyIdea(ideaId: string): Promise<IdeaVerification>;
   getIdeaView(ideaId: string): IdeaView;
   getBriefView(ideaId: string): Brief | null;
   nextQuestion(ideaId: string): ConstraintView;
@@ -692,6 +708,25 @@ export function createApplication(options: ApplicationOptions): Application {
       store.getConstraintState(idea.id, principal.ownerId) ??
       createConstraintState(idea.vertical ?? pack.id, pack.questions, at)
     );
+  }
+
+  /**
+   * One verification path for a brief and for a bare `verify`: the same
+   * demote-only verifier, the same write-back eligibility check. A caller that
+   * only wants the verdict must not be able to run a different check.
+   */
+  async function verifiedClaims(idea: Idea, at: string) {
+    const report = await verifyEvidence(store.listClaims(idea.id, principal.ownerId), {
+      verifier: new DeterministicClaimVerifier(),
+      now: at,
+    });
+    const ledgerIssues = validateLedger(report.claims);
+    if (ledgerIssues.length > 0) {
+      throw new BriefValidationError(
+        ledgerIssues.map((issue) => `${issue.code}: ${issue.message}`),
+      );
+    }
+    return report;
   }
 
   function applyAssumptionDecision(
@@ -1347,23 +1382,11 @@ export function createApplication(options: ApplicationOptions): Application {
       // Verification is not caller-switchable: a brief is only built from claims
       // the deterministic verifier has just seen. It is offline and takes
       // milliseconds, and AGENTS.md rule 2 makes `verified` a property of the
-      // evidence, not of a flag.
-      const report = await verifyEvidence(store.listClaims(idea.id, principal.ownerId), {
-        verifier: new DeterministicClaimVerifier(),
-        now: at,
-      });
+      // evidence, not of a flag. `verifiedClaims` also refuses a legacy row the
+      // schema would reject (ADR 0037) with the compiler's typed error, so the
+      // route answers 422 and the CLI exits 3 instead of a 500.
+      const report = await verifiedClaims(idea, at);
       const claims = report.claims;
-      // Read-old, refuse-new, and this is where the boundary closes: a store may
-      // still hold a legacy row the schema refuses (ADR 0037), but compiling a
-      // brief writes the claims back. Refuse with the compiler's typed error so
-      // the route answers 422 and the CLI exits 3, instead of letting
-      // `putClaims` throw a schema error that surfaces as a 500.
-      const ledgerIssues = validateLedger(claims);
-      if (ledgerIssues.length > 0) {
-        throw new BriefValidationError(
-          ledgerIssues.map((issue) => `${issue.code}: ${issue.message}`),
-        );
-      }
       // The verifier above already awaited; everything from here is sync and
       // one transaction, so a throw at any write leaves no half-compiled brief.
       return store.transaction(() => {
@@ -1593,6 +1616,54 @@ export function createApplication(options: ApplicationOptions): Application {
         store.appendEvent("brief.undone", ideaId, principal.ownerId, { from: current.version, to: target }, at);
       });
       return { from: current.version, to: target, version: appended };
+    },
+
+    async verifyIdea(ideaId: string): Promise<IdeaVerification> {
+      const idea = requireIdea(ideaId);
+      const at = now();
+      const before = new Map(
+        store.listClaims(idea.id).map((claim) => [claim.id, claim.status]),
+      );
+      const report = await verifiedClaims(idea, at);
+      const claims = report.claims;
+      store.transaction(() => {
+        store.putClaims(idea.id, claims);
+        const eventId = store.appendEvent(
+          "claims.verified",
+          idea.id,
+          { claims: claims.length },
+          at,
+        );
+        store.enqueueOutbox?.(
+          eventId,
+          "claims.verified",
+          idea.id,
+          { claims: claims.length },
+          at,
+        );
+      });
+      const counts: Record<Claim["status"], number> = {
+        inferred: 0,
+        verified: 0,
+        unsupported: 0,
+        contradicted: 0,
+        unknown: 0,
+      };
+      const changed: IdeaVerification["changed"] = [];
+      for (const claim of claims) {
+        counts[claim.status] += 1;
+        const from = before.get(claim.id);
+        if (from !== undefined && from !== claim.status) {
+          changed.push({ id: claim.id, from, to: claim.status });
+        }
+      }
+      return {
+        idea_id: idea.id,
+        total: claims.length,
+        counts,
+        changed,
+        verifications: report.verifications,
+      };
     },
 
     getIdeaView(ideaId: string): IdeaView {

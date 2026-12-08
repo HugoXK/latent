@@ -215,6 +215,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   answer: [],
   constraints: [],
   brief: ["format", "verify", "to"],
+  verify: [],
   spec: ["format"],
   ledger: [],
   followup: [],
@@ -856,6 +857,7 @@ Usage:
   latent status <idea-id>                     one line: status, open assumptions, blocking gates, spend
   latent export <idea-id> [--format md|json|html] [-o file]
                                               write the brief/spec package; -o - is stdout
+  latent verify <idea-id>                     re-check the ledger and count the claims
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -1556,6 +1558,30 @@ async function main(): Promise<number> {
           console.log(renderBriefMarkdown(brief));
         }
         return 0;
+      }
+
+      case "verify": {
+        // #187 AC3: verification is a question about the ledger, not a reason to
+        // compile a document. An unsupported or contradicted claim is exit 3,
+        // the same refusal a brief would answer, so a script can gate on it.
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent verify <idea-id>");
+        const result = await app.verifyIdea(ideaId);
+        if (jsonOutput) {
+          emit(result);
+        } else {
+          const { verified, inferred, unsupported, contradicted, unknown } =
+            result.counts;
+          console.log(
+            `verify ${ideaId}: ${result.total} claim(s) — verified ${verified}, inferred ${inferred}, unsupported ${unsupported}, contradicted ${contradicted}, unknown ${unknown}`,
+          );
+          for (const item of result.changed) {
+            console.error(`changed ${item.id}: ${item.from} -> ${item.to}`);
+          }
+        }
+        return result.counts.unsupported > 0 || result.counts.contradicted > 0
+          ? 3
+          : 0;
       }
 
       case "eval": {

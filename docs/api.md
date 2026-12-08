@@ -622,6 +622,10 @@ latent claim verify <idea-id> <claim-id> [--json]
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
 latent digest [--json]              # unresolved ideas, most urgent first
+latent list [fragments|ideas] [--limit N] [--json]   # newest first, default 20
+latent status <idea-id> [--json]    # status, open assumptions, blocking gates, spend
+latent export <idea-id> [--format md|json|html] [-o file]   # the brief/spec package
+latent verify <idea-id> [--json]    # re-check the ledger; unsupported or contradicted exits 3
 latent show <id>
 latent eval validate <fixture.json>
 latent eval replay <fixture.json> [--format md|json]       # one case
@@ -763,6 +767,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency, corpus_truncated}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0`; a capped index prints `Corpus truncated to the newest 200 fragments; older fragments were not searched.` before the result |
 | `latent list <ideas\|fragments> [--limit N] [--json]` | `data: {items}`, newest first (default 20, `--limit` 1..200) | without `--json` one line per item; an empty database prints `no ideas` / `no fragments` and exits `0` |
 | `latent status <idea-id> [--json]` | `data: {id, status, title, open_assumptions, assumptions, blocking_gates, blocking_questions, gates, spend: {cost_cny, calls}}` | without `--json` one line: status, open assumptions, blocking gates, spend; `spend` is the recorded model spend for the whole database, because usage rows carry a job id and not an idea id; an unknown id is `NOT_FOUND`, exit `2` |
+| `latent verify <idea-id> [--json]` | `data: {idea_id, total, counts: {verified, inferred, unsupported, contradicted, unknown}, changed, verifications}` | re-checks the ledger without compiling a brief; an unsupported or contradicted claim exits `3`, the same refusal `brief` gives; an unknown id is `NOT_FOUND`, exit `2` |
 | `latent export <idea-id> [--format md\|json\|html] [--json] [-o file]` | JSON: `{idea, claims, gates, brief, brief_error, spec, spec_error}`; `--json` alone puts that package in the envelope, `--format json` prints it as the document; `md`/`html` print the brief | `-o -` (or no `-o`) writes to stdout and `-o file` writes the file with the confirmation on stderr; `md`/`html` without a compilable brief is `NO_BRIEF`, exit `2`, and says to run `latent brief`; a bad format lists the three it accepts |
 | `latent show <id> --json` | `data` is the fragment, the brief, or `{idea, claims, gates, brief}` | — |
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
@@ -846,7 +851,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | pagination on the HTTP API | implemented | `apps/server/test/pagination.test.ts` |
 | `latent export <idea-id> --out <dir>` | planned #187 | — |
 | `latent job list [--status running]` | planned #187 | — |
-| `latent list`, `latent status`, `latent verify` | planned #187 | — |
+| `latent list`, `latent status`, `latent verify` | implemented | `apps/cli/test/loop.test.ts` |
 
 `docs/security.md` keeps its own control-status column under #156; this table
 does not repeat it.
@@ -858,9 +863,8 @@ reader can tell a missing feature from an undocumented one.
 
 | Command | What it adds | Issue |
 |---|---|---|
-| `latent export <idea-id> --out <dir>` | write an idea as a portable directory | #187 |
+| `latent export <idea-id> --out <dir>` | write an idea as a portable directory (the file form ships today; the directory form is still planned) | #187 |
 | `latent job list [--status running]` | list incubation and research jobs | #187 |
-| `latent list`, `latent status`, `latent verify` | finish the loop outside `show` | #187 |
 | `latent` with an auth token | a `--token` flag that forwards the server's bearer token; the server side landed in `#164` | #187 |
 
 ## Jobs and callbacks

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -213,6 +214,72 @@ test("export writes the package to stdout, a file, or refuses a bad format", () 
 test("export refuses an unknown idea with exit 2", () => {
   withDb((dbPath) => {
     const refused = run(dbPath, ["export", "idea_does_not_exist", "--format", "md"]);
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.match(refused.stderr, /idea_does_not_exist/);
+  });
+});
+
+test("verify counts the ledger without compiling a brief", () => {
+  withDb((dbPath) => {
+    const ideaId = develop(dbPath, "soil biosensor for heavy metals");
+
+    const verified = run(dbPath, ["verify", ideaId, "--json"]);
+    assert.equal(verified.status, 0, verified.stderr);
+    const body = dataOf<{
+      idea_id: string;
+      total: number;
+      counts: Record<string, number>;
+      brief: unknown;
+    }>(verified.stdout, "verify");
+    assert.equal(body.idea_id, ideaId);
+    assert.equal(
+      Object.values(body.counts).reduce((sum, n) => sum + n, 0),
+      body.total,
+    );
+    // AC3 is independent of `brief`: asking for the verdict must not write one.
+    const shown = run(dbPath, ["show", ideaId, "--json"]);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.equal(dataOf<{ brief: unknown }>(shown.stdout, "show").brief, null);
+  });
+});
+
+test("verify exits 3 when the ledger holds an unsupported claim", () => {
+  withDb((dbPath) => {
+    const ideaId = develop(dbPath, "soil biosensor for heavy metals");
+    // A verified claim with no source is exactly what the verifier demotes.
+    // Writing it directly models a legacy row rather than inventing a CLI path.
+    const db = new DatabaseSync(dbPath);
+    try {
+      const row = db
+        .prepare("SELECT id, data FROM claims WHERE idea_id = ? ORDER BY id LIMIT 1")
+        .get(ideaId) as { id: string; data: string } | undefined;
+      assert.ok(row, "develop wrote a claim");
+      const claim = JSON.parse(row.data) as Record<string, unknown>;
+      claim.status = "verified";
+      claim.confidence_basis = "B";
+      claim.sources = [];
+      db.prepare("UPDATE claims SET status = ?, data = ? WHERE id = ?").run(
+        "verified",
+        JSON.stringify(claim),
+        row.id,
+      );
+    } finally {
+      db.close();
+    }
+
+    const refused = run(dbPath, ["verify", ideaId, "--json"]);
+    assert.equal(refused.status, 3, refused.stderr);
+    const body = dataOf<{ counts: { unsupported: number } }>(
+      refused.stdout,
+      "verify",
+    );
+    assert.equal(body.counts.unsupported, 1);
+  });
+});
+
+test("verify refuses an unknown idea with exit 2", () => {
+  withDb((dbPath) => {
+    const refused = run(dbPath, ["verify", "idea_does_not_exist", "--json"]);
     assert.equal(refused.status, 2, refused.stderr);
     assert.match(refused.stderr, /idea_does_not_exist/);
   });

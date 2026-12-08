@@ -569,6 +569,21 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.equal(failureOf(exportProbe.stderr).error.code, "NOT_FOUND");
     pinEnvelope("export");
 
+    // #187 AC3: verify answers about the ledger, not a document.
+    const verified = run(["verify", ideaId, "--json"]);
+    assert.equal(verified.status, 0, verified.stderr);
+    const verifyBody = dataOf<{
+      idea_id: string;
+      total: number;
+      counts: Record<string, number>;
+    }>(verified.stdout, "verify");
+    assert.equal(verifyBody.idea_id, ideaId);
+    assert.equal(
+      Object.values(verifyBody.counts).reduce((sum, n) => sum + n, 0),
+      verifyBody.total,
+    );
+    pinEnvelope("verify");
+
     const shown = run(["show", ideaId, "--json"]);
     assert.equal(shown.status, 0, shown.stderr);
     const shownBody = dataOf<{ idea: { id: string } }>(shown.stdout, "show");
