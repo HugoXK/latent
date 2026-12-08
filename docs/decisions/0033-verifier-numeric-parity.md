@@ -9,8 +9,8 @@
   sprint authority recorded in the PR's `Owner approval — <head sha>` comment;
   the author does not sign it.
 - Risk tier: **T3**. The card was triaged `risk:T2`, and
-  `docs/code-standards.md:67` lists the verifier under `T2`, but `:64` makes "a
-  frozen path" T3, and `:93` freezes the verifiers. A change to the verifier
+  `docs/code-standards.md:67` lists the verifier under `T2`, but `:68` makes "a
+  frozen path" T3, and `:97` freezes the verifiers. A change to the verifier
   needs owner approval (`Frozen paths`, `AGENTS.md:58-60`). This change adds a
   veto path inside `packages/core/src/verifier.ts`, so the conservative reading —
   the one ADR `0030` took for the same file — is T3. Nothing in the diff changes
@@ -192,7 +192,7 @@ citation is a release blocker, so both gaps are defects, not polish.
 path (`AGENTS.md:58-60`, `docs/code-standards.md:97`, `gate engine`), because a
 span can now veto a claim that words alone used to support. It therefore
 requires the repository owner's approval in addition to the PASS at the tip
-(`T3` at `docs/code-standards.md:68`, `:126-131`); that approval is recorded as
+(`T3` at `docs/code-standards.md:68`, `:130-135`); that approval is recorded as
 an `Owner approval — <head sha> — by <signer> (delegated)` comment at the PR
 tip, and no author or reviewer signs it.
 The `It is not a frozen path` sentence on `docs/code-standards.md:142` does

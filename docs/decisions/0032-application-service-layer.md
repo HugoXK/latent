@@ -81,7 +81,7 @@ duplicated was the *orchestration* of those pieces.
 - `docs/architecture.md` gains a "Application service" subsection; both READMEs
   name it under `packages/core/`.
 - No migration note: no schema, migration or fixture changes.
-- **Risk tier.** The diff computes **T2** (`docs/code-standards.md:63`): this ADR
+- **Risk tier.** The diff computes **T2** (`docs/code-standards.md:67`): this ADR
   adds `packages/core/src/application.ts` and rewires `apps/cli/src/index.ts` and
   `apps/server/src/index.ts`; no ledger, verifier, gate-engine, promotion-rule or
   frozen-path file is touched, and there is no schema or migration. The operative

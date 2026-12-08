@@ -7,7 +7,7 @@
 - Decision owner: HugoXK (repository owner)
 - Context issue: #139
 - Risk tier: **T3**. The issue judged this T2 and `docs/code-standards.md:67` (`verifier`)
-  lists the verifier under T2, but `:64` makes "a frozen path" T3 and `:93`
+  lists the verifier under T2, but `:68` makes "a frozen path" T3 and `:97`
   freezes the verifiers (`AGENTS.md:58-60`, `Frozen paths`); this change moves the verifier's
   accept set, so the conservative reading is T3. The tier was raised by the
   Lead, not by the author and not by a reviewer.

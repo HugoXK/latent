@@ -50,7 +50,7 @@ rule wins. See also [../AGENTS.md](../AGENTS.md) and [../CONTRIBUTING.md](../CON
 
 - One issue → one branch → one PR. If an issue already has a PR, push there.
 - A PR that changes behaviour includes the test, the doc and the changelog fragment.
-  The gate is narrower than that sentence: `pr_lint.py:39` requires an **added**
+  The gate is narrower than that sentence: `pr_lint.py:40` requires an **added**
   `changelog.d/<issue>.<type>.md` fragment only when the diff touches `packages/`,
   `apps/` or `data/schemas/`; `Changelog-not-needed: <one line>` in the body is the
   explicit alternative, and a docs-only or config-only change needs neither.
