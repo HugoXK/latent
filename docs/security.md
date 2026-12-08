@@ -95,7 +95,7 @@ exist in this repository yet, whatever a README says.
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
 | local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:822`: the server binds `127.0.0.1` and serves one local store, and every `/v1` call needs the local token |
-| hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | partial: authentication exists for the local caller (`#164`), row-level owner scoping is implemented (`#165`, `packages/store/test/owner-scoping.test.ts`), and payload columns are encrypted at rest (`#168`); the server resolves one deployment principal from `LATENT_OWNER_ID`, so per-caller tenancy is the remaining boundary (#580) |
+| hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | partial: authentication exists for the local caller (`#164`), row-level owner scoping is implemented (`#165`, `packages/store/test/owner-scoping.test.ts`), and payload columns are encrypted at rest (`#168`); the server resolves one deployment principal from `LATENT_OWNER_ID`, so per-caller tenancy is the remaining boundary (#580)  The read-only jobs view uses `jobs:read` and is not owner-scoped in this revision either: the jobs table has no owner column (#580) |
 
 ## Abuse cases
 
