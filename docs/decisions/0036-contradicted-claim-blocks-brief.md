@@ -60,7 +60,7 @@ is reported under its own code, `CONTRADICTED_CLAIMS: <ids>`.**
 - No new parameter, flag or `apps/` source change. The CLI and the server already
   call `application.compileBrief`; they inherit the judgement and report it
   themselves: exit `3` with `brief blocked` (`apps/cli/src/index.ts:2541`) + issues, and `422 BRIEF_VALIDATION_FAILED` with
-  `details: error.issues` (`apps/server/src/index.ts:1789`).
+  `details: error.issues` (`apps/server/src/index.ts:1791`).
 
 ## Alternatives
 
