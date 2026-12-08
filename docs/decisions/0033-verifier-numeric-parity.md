@@ -9,7 +9,7 @@
   sprint authority recorded in the PR's `Owner approval — <head sha>` comment;
   the author does not sign it.
 - Risk tier: **T3**. The card was triaged `risk:T2`, and
-  `docs/code-standards.md:63` lists the verifier under `T2`, but `:64` makes "a
+  `docs/code-standards.md:67` lists the verifier under `T2`, but `:64` makes "a
   frozen path" T3, and `:93` freezes the verifiers. A change to the verifier
   needs owner approval (`Frozen paths`, `AGENTS.md:58-60`). This change adds a
   veto path inside `packages/core/src/verifier.ts`, so the conservative reading —
@@ -189,13 +189,13 @@ citation is a release blocker, so both gaps are defects, not polish.
 ## Risk and rollback
 
 **Frozen path.** This change touches `packages/core/src/verifier.ts`, a frozen
-path (`AGENTS.md:58-60`, `docs/code-standards.md:93`, `gate engine`), because a
+path (`AGENTS.md:58-60`, `docs/code-standards.md:97`, `gate engine`), because a
 span can now veto a claim that words alone used to support. It therefore
 requires the repository owner's approval in addition to the PASS at the tip
-(`T3` at `docs/code-standards.md:64`, `:126-131`); that approval is recorded as
+(`T3` at `docs/code-standards.md:68`, `:126-131`); that approval is recorded as
 an `Owner approval — <head sha> — by <signer> (delegated)` comment at the PR
 tip, and no author or reviewer signs it.
-The `It is not a frozen path` sentence on `docs/code-standards.md:136-141` does
+The `It is not a frozen path` sentence on `docs/code-standards.md:142` does
 not apply and is deliberately not used: the file is the verifier. It does not
 touch the ledger, the gate engine or the promotion rule, and it cannot
 manufacture support — no new acceptance invents a span, and every veto cites

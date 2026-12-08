@@ -6,7 +6,7 @@
 - Date: 2026-12-01
 - Decision owner: HugoXK (repository owner)
 - Context issue: #139
-- Risk tier: **T3**. The issue judged this T2 and `docs/code-standards.md:63` (`verifier`)
+- Risk tier: **T3**. The issue judged this T2 and `docs/code-standards.md:67` (`verifier`)
   lists the verifier under T2, but `:64` makes "a frozen path" T3 and `:93`
   freezes the verifiers (`AGENTS.md:58-60`, `Frozen paths`); this change moves the verifier's
   accept set, so the conservative reading is T3. The tier was raised by the
@@ -251,7 +251,7 @@ model could not be understood when it could, and the adapter lost a job outright
 ## Risk and rollback
 
 The change touches `packages/core/src/verifier.ts`, a frozen path (`AGENTS.md`
-hard rule 5, `docs/code-standards.md:93` (`frozen paths`)), so it carries this ADR, needs a PASS at
+hard rule 5, `docs/code-standards.md:97` (`frozen paths`)), so it carries this ADR, needs a PASS at
 the tip and the repository owner's approval at the head SHA; the merge is the
 repository owner's own action (`HugoXK`). It does **not** touch the ledger, the
 gate engine or the promotion rule, and it cannot manufacture support: no new
