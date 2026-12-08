@@ -26,5 +26,9 @@ first source, a veto included, leaving the claim `verified`.
 A conflict costs one re-judge; a regression that makes all attaches conflict
 shows as `CLAIM_BUSY`, not silent loss. The claim merges both attaches: two
 sources, one `claim.source_added` each, one `claim.contradicted`. `rejudgeClaim`
-shares the shape, is **not** covered here, and is on #546. If the verifier goes
+takes the same compare-and-retry loop and is covered by
+`packages/core/test/claim-source-concurrency.test.ts`. A per-claim in-process
+queue was rejected for the same reason as a mutex: the CLI and the server are
+separate processes over one `node:sqlite` file, and only a check inside the write
+transaction spans both. If the verifier goes
 remote, measure re-judge cost under contention before adding a version column.

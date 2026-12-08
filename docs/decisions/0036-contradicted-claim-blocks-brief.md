@@ -26,7 +26,7 @@ At `47b92922` the blocking judgement honoured exactly one status:
   (`packages/core/src/spec.ts`) both filtered with `blocksBrief`, so a
   rebutted claim was not an issue; `packages/core/src/compiler.ts` downgraded it to a
   `BriefRisk` row and the brief compiled. The application service verified the
-  claims before compiling them (`verifyEvidence`, `packages/core/src/application.ts:1190`) but the verifier only
+  claims before compiling them (`verifyEvidence`, `packages/core/src/application.ts:1209`) but the verifier only
   produces `verified`/`unsupported`, and no contradiction provider runs there.
 - The laundering path was open in the other direction: `applyVerification`
   returns a claim unchanged unless it is `verified` (`packages/core/src/verifier.ts:519-528`),

@@ -1152,32 +1152,51 @@ export function createApplication(options: ApplicationOptions): Application {
       claimId: string,
     ): Promise<VerifySourcesResult> {
       const idea = requireIdea(ideaId);
-      const claim = requireClaim(idea, claimId);
       const at = now();
-      const result = await verifySourcesOfClaim(claim, {
-        verifier: new DeterministicClaimVerifier(),
-      });
-      if (result.promotion.status === claim.status) return result;
-      store.transaction(() => {
-        store.putClaims(idea.id, [result.claim], principal.ownerId);
-        const type = `claim.${result.promotion.outcome}`;
-        const changed = store.appendEvent(
-          type,
-          idea.id,
-          principal.ownerId,
-          {
+      // `#546`: the same compare-and-retry as `attachClaimSource`, because it is
+      // the same lost update through the other door -- a re-judge that read a
+      // claim, awaited the verifier and then wrote dropped a source attached in
+      // that window.
+      let claimed = requireClaim(idea, claimId);
+      for (let attempt = 0; ; attempt += 1) {
+        const claim = claimed;
+        const result = await verifySourcesOfClaim(claim, {
+          verifier: new DeterministicClaimVerifier(),
+        });
+        let conflict = false;
+        store.transaction(() => {
+          if (!sameClaimState(requireClaim(idea, claimId), claim)) {
+            conflict = true;
+            return;
+          }
+          if (result.promotion.status === claim.status) return;
+          store.putClaims(idea.id, [result.claim], principal.ownerId);
+          const type = `claim.${result.promotion.outcome}`;
+          const changed = store.appendEvent(
+            type,
+            idea.id,
+            principal.ownerId,
+            {
+              claim_id: claim.id,
+              from: claim.status,
+              to: result.claim.status,
+              reason: result.promotion.reason,
+            },
+            at,
+          );
+          store.enqueueOutbox?.(changed, type, idea.id, {
             claim_id: claim.id,
-            from: claim.status,
-            to: result.claim.status,
-            reason: result.promotion.reason,
-          },
-          at,
-        );
-        store.enqueueOutbox?.(changed, type, idea.id, {
-          claim_id: claim.id,
-        }, at);
-      });
-      return result;
+          }, at);
+        });
+        if (!conflict) return result;
+        if (attempt >= ATTACH_RETRIES) {
+          throw new ApplicationValidationError(
+            "CLAIM_BUSY",
+            `claim ${claimId} changed ${attempt + 1} times while it was re-judged; retry`,
+          );
+        }
+        claimed = requireClaim(idea, claimId);
+      }
     },
 
     async compileBrief(ideaId: string): Promise<Brief> {

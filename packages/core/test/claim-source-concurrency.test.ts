@@ -97,3 +97,66 @@ test("#546 a veto concurrent with a support is not dropped by the second write",
     store.close();
   }
 });
+
+/**
+ * `#546` — `rejudgeClaim` is the same lost update through the other door: it read
+ * a claim, awaited the verifier and then wrote the result of that snapshot, so a
+ * source attached in the window was dropped by the re-judge. It now takes the
+ * same compare-and-retry loop as `attachClaimSource`.
+ */
+test("#546 a re-judge racing an attach does not drop the attached source", async () => {
+  const store = new Store(":memory:");
+  const app = createApplication({
+    store,
+    reconstructor: new TemplateReconstructor(),
+    vertical: igem,
+  });
+  try {
+    const fragment = app.capture("soil biosensor for arsenic");
+    const developed = await app.develop(fragment.id);
+    const stored = store.listClaims(developed.idea.id, "local");
+    const first = stored[0] as Claim;
+    const claim: Claim = {
+      ...first,
+      text: "The limit of detection is 10 ng/mL.",
+      status: "inferred",
+      confidence_basis: "B",
+      sources: [
+        {
+          kind: "web",
+          url: "https://example.org/veto",
+          title: null,
+          span: "the limit of detection is not 10 ng/mL",
+          snapshot_hash: spanHashless("veto"),
+          accessed_at: NOW,
+        },
+      ],
+      contradictions: [],
+      verifier: null,
+      verified_at: null,
+    };
+    store.putClaims(developed.idea.id, [claim], "local");
+
+    // The attach is started first so it reads the inferred row, then the
+    // re-judge reads the same row and would have written over it.
+    await Promise.all([
+      app.attachClaimSource(developed.idea.id, claim.id, {
+        kind: "web",
+        url: "https://example.org/support",
+        span: claim.text,
+        snapshot_hash: spanHashless("support"),
+      }),
+      app.rejudgeClaim(developed.idea.id, claim.id),
+    ]);
+
+    const after = store.listClaims(developed.idea.id, "local")[0] as Claim;
+    assert.equal(after.sources.length, 2, `sources: ${after.sources.length}`);
+    assert.equal(after.status, "contradicted", `status: ${after.status}`);
+    assert.ok(
+      (after.contradictions ?? []).some((item) => item.url === "https://example.org/veto"),
+      `contradictions: ${JSON.stringify(after.contradictions)}`,
+    );
+  } finally {
+    store.close();
+  }
+});

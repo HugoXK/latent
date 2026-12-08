@@ -111,3 +111,46 @@ test("#546 a veto that names its span still names the right source", async () =>
     ["https://example.org/two"],
   );
 });
+
+/**
+ * `#546` review follow-up — the refusal above must be narrow. A claim whose
+ * sources carry no span at all has nothing to disambiguate: the fallback to the
+ * attached source is the pre-#546 behaviour, and a claim must never become
+ * impossible to contradict (`docs/decisions/0036-contradicted-claim-blocks-brief.md`).
+ */
+function spanlessClaim(): Claim {
+  return {
+    ...claim(),
+    sources: [
+      {
+        kind: "web" as const,
+        url: "https://example.org/one",
+        title: null,
+        span: null,
+        snapshot_hash: null,
+        accessed_at: NOW,
+      },
+    ],
+  };
+}
+
+test("#546 a claim with no spanned source is still contradicted, not refused", async () => {
+  const result = await verifyClaimSources(spanlessClaim(), {
+    verifier: anonymousVeto(),
+  });
+  assert.equal(result.claim.status, "contradicted");
+  assert.deepEqual(result.claim.contradictions ?? [], []);
+});
+
+test("#546 an attach with no span to attribute records the row it was given", async () => {
+  const result = await attachClaimSource(
+    { ...claim(), sources: [] },
+    { kind: "web", url: "https://example.org/three" },
+    { verifier: anonymousVeto() },
+  );
+  assert.equal(result.claim.status, "contradicted");
+  assert.deepEqual(
+    result.claim.contradictions?.map((item) => item.url),
+    ["https://example.org/three"],
+  );
+});
