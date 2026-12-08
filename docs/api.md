@@ -625,6 +625,7 @@ latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent claim add-source <idea-id> <claim-id> --kind <paper|registry|wiki|dataset|web|expert|experiment> --url <url> --span <text> [--title <t>] [--content-file <path>] [--snapshot-hash <sha256>] [--accessed-at <iso>] [--json]
 latent claim verify <idea-id> <claim-id> [--json]
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
+latent ops restore-drill --db <path> --backup <path> [--json]   # proves a backup restores under this key and schema
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
 latent digest [--json]              # unresolved ideas, most urgent first
 latent list [fragments|ideas] [--limit N] [--json]   # newest first, default 20
@@ -797,6 +798,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent token list [--owner <id>] --json` | `data: {owner_id, tokens}`, where a token is `{id, principalId, ownerId, kind, createdAt, lastUsedAt, revokedAt}` | never carries the token, its prefix or its verifier; `--owner` narrows the list to one owner |
 | `latent token revoke <id> [--owner <id>] --json` | `data: {id, revoked, revoked_at}`; `revoked` is `false` when the row was already revoked | an unknown id, or one outside `--owner`, is `NOT_FOUND`, exit `2`, empty stdout |
 | `latent ops slo [--url <base-url>] [--json]` | `data: {window: {scraped_at}, requests, availability, error_rate, p95_ms, cost_cny, targets}` | one envelope with or without `--json`; `availability` and `error_rate` are `null` when nothing was served, `p95_ms` is `null` past the last bucket, and a dead endpoint is `UNREACHABLE`, exit `1`, empty stdout |
+| `latent ops restore-drill --db <path> --backup <path> [--json]` | `data: {db, backup, schema_version: {source, restored}, tables, integrity, representative, temporary_removed}` | copies the backup to a temporary directory, opens it through the real store, compares every table's row count and `PRAGMA user_version`, reads one idea back, and removes the copy in a `finally`; the source database is never written. A corrupt file is `BACKUP_INTEGRITY_FAILED`, a newer schema `BACKUP_SCHEMA_TOO_NEW`, a differing restore `BACKUP_RESTORE_MISMATCH`, a wrong key `ENC_KEY_MISMATCH` (all exit `1`), and an absent path `BACKUP_NOT_FOUND` (exit `2`) |
 | any command, missing id | — | exit `2`, empty stdout, `NOT_FOUND: idea not found: <id>` / `NOT_FOUND: fragment not found: <id>` on stderr |
 
 The matching tests are `apps/cli/test/cli.test.ts` › *every command answers the
