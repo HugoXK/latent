@@ -137,6 +137,48 @@ def link_error(body: str) -> str | None:
     )
 
 
+
+OWNER_APPROVAL_MISSING = "a T3 pull request needs an owner approval line written by the owner, not by a bot; a bot-written line is not a signature (docs/decisions/0070-review-gate-t3-seats.md)"
+SHA_TOKEN_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def owner_approval_error(body: str, head_sha: str) -> str | None:
+    """The `- Owner approval:` line must name the head sha, not just have a shape (#552).
+
+    The line carries a comment id, so the comment is one request away and the
+    binding is checkable: the text that grants the approval has to name the commit
+    it was given for. Checking only the shape let a comment written for an older
+    head keep a T3 green after a new commit -- the case `AGENTS.md` ("a new commit
+    voids it") and ADR 0080 forbid, and the one `#545` shipped with.
+
+    An empty `head_sha` means the API payload carried no head to bind to. That is
+    the shape-only case, and the caller cannot manufacture it: `/pulls/{n}` always
+    returns `head.sha`.
+    """
+    match = OWNER_APPROVAL_RE.search(body)
+    if match is None:
+        return OWNER_APPROVAL_MISSING
+    if not head_sha:
+        return None
+    comment_id = match.group(1)
+    try:
+        comment = api(f"/issues/comments/{comment_id}")
+    except NotFound:
+        return (
+            f"the owner approval comment {comment_id} does not exist; "
+            "quote the id of a comment that names the head sha"
+        )
+    text = str(comment.get("body") or "")
+    if not any(
+        head_sha == token or (len(head_sha) == 40 and head_sha.startswith(token))
+        for token in SHA_TOKEN_RE.findall(text)
+    ):
+        return (
+            f"the owner approval comment {comment_id} does not name the head sha "
+            f"{head_sha}; a new commit voids the approval it gave (ADR 0080)"
+        )
+    return None
+
 def main() -> None:
     if not PR:
         print("pr-lint: no pull request number")
@@ -191,10 +233,10 @@ def main() -> None:
                 errors.append(
                     "the ADR file is not on the base branch and not in this pull request"
                 )
-    if tier == "T3" and OWNER_APPROVAL_RE.search(body) is None:
-        errors.append(
-            "a T3 pull request needs an owner approval line written by the owner, not by a bot; a bot-written line is not a signature (docs/decisions/0070-review-gate-t3-seats.md)"
-        )
+    if tier == "T3":
+        approval = owner_approval_error(body, str((pull.get("head") or {}).get("sha") or ""))
+        if approval is not None:
+            errors.append(approval)
 
     if errors:
         print("pr-lint: FAIL")
