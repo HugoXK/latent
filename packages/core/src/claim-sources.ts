@@ -261,6 +261,28 @@ function vetoingSource(
   return withSpan.length === 1 ? withSpan[0]! : null;
 }
 
+/**
+ * `#546`: a contradicted claim must name the source the veto came from. The
+ * verifier is asked to carry `span_hash`; when it does not, only a claim with a
+ * single spanned source is unambiguous. More than one is a guess, and the guess
+ * used to be "the source just attached" -- which may be the supporting one, so
+ * the wrong row landed in `claim.contradictions`. Refused before any write.
+ */
+function attributedVeto(
+  veto: Source | null,
+  promotion: PromotionOutcome,
+  sources: Source[],
+): Source | null {
+  if (promotion.outcome !== "contradicted" || veto !== null) return veto;
+  const spanned = sources.filter(
+    (source) => typeof source.span === "string" && source.span.trim() !== "",
+  ).length;
+  throw new ClaimSourceError(
+    "VETO_SOURCE_UNKNOWN",
+    `the verifier returned a veto without a span_hash and the claim holds ${spanned} spanned sources; a veto over more than one span must name its span`,
+  );
+}
+
 function applyPromotion(
   claim: Claim,
   source: Source | null,
@@ -329,7 +351,7 @@ export async function attachClaimSource(
   const { verification, promotion } = await judge(claim, sources, verifier);
   const next = applyPromotion(
     claim,
-    vetoingSource(sources, verification) ?? source,
+    attributedVeto(vetoingSource(sources, verification), promotion, sources),
     verification,
     promotion,
   );
@@ -359,7 +381,7 @@ export async function verifyClaimSources(
   );
   const next = applyPromotion(
     claim,
-    vetoingSource(claim.sources, verification),
+    attributedVeto(vetoingSource(claim.sources, verification), promotion, claim.sources),
     verification,
     promotion,
   );

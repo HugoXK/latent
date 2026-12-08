@@ -29,7 +29,7 @@ At `47b92922` the blocking judgement honoured exactly one status:
   claims before compiling them (`verifyEvidence`, `packages/core/src/application.ts:1190`) but the verifier only
   produces `verified`/`unsupported`, and no contradiction provider runs there.
 - The laundering path was open in the other direction: `applyVerification`
-  returns a claim unchanged unless it is `verified` (`packages/core/src/verifier.ts:512-521`),
+  returns a claim unchanged unless it is `verified` (`packages/core/src/verifier.ts:519-528`),
   while `applyContradictions` sets `contradicted` unconditionally
   (`packages/core/src/contradiction.ts`). A claim the verifier had demoted to `unsupported`
   could be re-marked `contradicted` and become compilable again, because
