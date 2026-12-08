@@ -37,6 +37,7 @@ import {
   GATE_AGREEMENT_THRESHOLD,
   IdeaOutcomeError,
   exportBriefHtml,
+  blockingGates,
   findQuestion,
   questionKind,
   renderBriefMarkdown,
@@ -151,6 +152,7 @@ type CliCode =
   | "DIVERSITY_BLOCKED"
   | "FRAGMENT_IN_USE"
   | "NOT_FOUND"
+  | "NO_BRIEF"
   | "GATE_BLOCKED"
   | "CONSTRAINT_BLOCKED"
   | "SPEC_BLOCKED"
@@ -183,6 +185,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   DIVERSITY_BLOCKED: 3,
   FRAGMENT_IN_USE: 1,
   NOT_FOUND: 2,
+  NO_BRIEF: 2,
   GATE_BLOCKED: 3,
   CONSTRAINT_BLOCKED: 3,
   SPEC_BLOCKED: 3,
@@ -212,11 +215,13 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   answer: [],
   constraints: [],
   brief: ["format", "verify", "to"],
+  verify: [],
   spec: ["format"],
   ledger: [],
   followup: [],
-  park: ["reason"],
-  kill: ["reason"],
+  park: ["reason", "yes"],
+  kill: ["reason", "yes"],
+  incubate: ["yes"],
   revive: [],
   report: [],
   "report decisions": [],
@@ -235,6 +240,9 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   ],
   "claim verify": [],
   show: [],
+  list: ["limit"],
+  status: [],
+  export: ["format", "out"],
   search: ["min-score"],
   interview: [],
   eval: [],
@@ -267,6 +275,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 const GROUPED_COMMANDS = new Set([
   "claim",
   "followup",
+  "list",
   "report",
   "memory",
   "eval",
@@ -293,6 +302,7 @@ const REPEATABLE_FLAGS = new Set(["exclude"]);
  * it was written before that merge.
  */
 const VALUE_FLAGS = new Set([
+  "limit",
   "owner",
   "format",
   // `brief undo --to <version>` (#191): a version number is a value, so a bare
@@ -404,6 +414,14 @@ function parseArgs(args: string[]): Parsed {
       flags.help = true;
       continue;
     }
+    // `-o` is the one short flag a person types without thinking (`-o -`).
+    // Aliased to the long name so the registry, validation and docs keep one
+    // spelling of the flag.
+    if (arg === "-o") {
+      args[i] = "--out";
+      i -= 1;
+      continue;
+    }
     if (arg.startsWith("--")) {
       const body = arg.slice(2);
       const at = body.indexOf("=");
@@ -474,6 +492,56 @@ function openStore(): Store {
     mkdirSync(dirname(resolve(dbPath)), { recursive: true });
   }
   return new Store(dbPath);
+}
+
+/**
+ * #187 AC6: park, kill and incubate change an idea for good, so they ask before
+ * doing it. `--yes` is the scripted answer; with no TTY there is nobody to ask,
+ * and pretending the change was confirmed is worse than refusing.
+ */
+async function confirmChange(
+  flags: Record<string, string | boolean>,
+  what: string,
+): Promise<void> {
+  if (flags.yes === true) return;
+  if (process.stdin.isTTY !== true) {
+    throw new CliError(
+      `refusing to ${what} without confirmation; re-run with --yes`,
+      "NEEDS_TTY",
+    );
+  }
+  const rl = createInterface({
+    input: process.stdin,
+    output: flags.json === true ? process.stderr : process.stdout,
+  });
+  try {
+    const answer = (await rl.question(`really ${what}? [y/N] `)).trim().toLowerCase();
+    if (answer !== "y" && answer !== "yes") {
+      throw new CliError(`${what} cancelled: no confirmation`);
+    }
+  } finally {
+    rl.close();
+  }
+}
+
+/**
+ * One line for an error that has to travel in a document rather than on stderr.
+ * The name or `code` goes first: `Blocking constraints are unanswered: …` alone
+ * does not say which refusal it was, and `CONSTRAINT_BLOCKED` does.
+ */
+function describeError(error: unknown): string {
+  const record = error as { code?: unknown; name?: unknown; message?: unknown };
+  const label =
+    typeof record.code === "string"
+      ? record.code
+      : typeof record.name === "string" && record.name !== "Error"
+        ? record.name
+        : null;
+  const message =
+    error instanceof Error && error.message
+      ? error.message
+      : String(error);
+  return label === null ? message : `${label}: ${message}`;
 }
 
 function print(value: unknown): void {
@@ -783,9 +851,10 @@ Usage:
   latent followup add <idea-id> --due <iso> --note <text>  record a follow-up (a bare date is UTC midnight)
   latent followup list [--now <iso>]           follow-ups that are due
   latent report decisions [--json]             how many ideas reached a decision
-  latent park <idea-id> [--reason "..."]       park an idea (human); revive returns it
-  latent kill <idea-id> [--reason "..."]       kill an idea (human); terminal
+  latent park <idea-id> --reason "..." [--yes] park an idea (human); asks without --yes
+  latent kill <idea-id> --reason "..." [--yes] kill an idea (human); terminal, asks without --yes
   latent revive <idea-id>                      bring a parked idea back (human)
+  latent incubate <idea-id> [--yes]            schedule an incubation job (needs a runtime)
   latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked);
                                                   'brief undo <idea-id> [--to <version>]' appends a stored version
   latent spec <idea-id> [--format md|json]            compile an implementation spec
@@ -816,6 +885,11 @@ Usage:
   latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
+  latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
+  latent status <idea-id>                     one line: status, open assumptions, blocking gates, spend
+  latent export <idea-id> [--format md|json|html] [-o file]
+                                              write the brief/spec package; -o - is stdout
+  latent verify <idea-id>                     re-check the ledger and count the claims
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -1134,11 +1208,13 @@ async function main(): Promise<number> {
       case "park":
       case "kill": {
         const ideaId = positionals[0];
-        if (!ideaId) throw new CliError(`latent ${command} <idea-id> [--reason "..."]`);
+        const usage = `latent ${command} <idea-id> --reason "..." [--yes]`;
+        if (!ideaId) throw new CliError(usage);
         const reason = typeof flags.reason === "string" ? flags.reason.trim() : "";
         if (reason === "") {
-          throw new CliError(`--reason is required: latent ${command} <idea-id> --reason "..."`);
+          throw new CliError(`--reason is required: ${usage}`);
         }
+        await confirmChange(flags, `${command} ${ideaId}`);
         const options = {
           reason,
           principal: { kind: "human" as const, id: "cli" },
@@ -1146,6 +1222,15 @@ async function main(): Promise<number> {
         const updated =
           command === "park" ? app.parkIdea(ideaId, options) : app.killIdea(ideaId, options);
         emit({ id: updated.id, status: updated.status });
+        return 0;
+      }
+
+      case "incubate": {
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent incubate <idea-id> [--yes]");
+        await confirmChange(flags, `incubate ${ideaId}`);
+        const result = await app.startIncubation(ideaId);
+        emit({ idea_id: ideaId, job_id: result.job_id, ref: result.ref });
         return 0;
       }
 
@@ -1383,6 +1468,91 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "export": {
+        // #187 AC4: the loop should end in a document someone else can read.
+        const ideaId = positionals[0];
+        if (!ideaId) {
+          throw new CliError(
+            "latent export <idea-id> [--format md|json|html] [-o file]",
+          );
+        }
+        const format = typeof flags.format === "string" ? flags.format : undefined;
+        if (format !== undefined && !["md", "json", "html"].includes(format)) {
+          throw new CliError(
+            `--format must be one of md, json, html, got "${format}"`,
+          );
+        }
+        const target = typeof flags.out === "string" ? flags.out : "-";
+
+        // `compileBrief` is the one compiler: an export that compiled its own
+        // document would be a second source of truth for the same brief.
+        const view = app.getIdeaView(ideaId);
+        let brief: unknown = null;
+        let briefError: string | null = null;
+        try {
+          brief = await app.compileBrief(ideaId);
+        } catch (error) {
+          // A brief that cannot compile is a fact about this idea. JSON reports
+          // it (`brief: null`, `brief_error`), because refusing would hide the
+          // ledger and gates that are perfectly exportable.
+          briefError = describeError(error);
+        }
+
+        if (format !== undefined && format !== "json" && brief === null) {
+          // A document export needs a document. Refusing names the next step
+          // instead of writing an empty file that looks like a real brief.
+          throw new CliError(
+            `no brief to export: ${briefError ?? "not compiled"}\nrun "latent brief ${ideaId}" once the blocking constraints are answered`,
+            "NO_BRIEF",
+          );
+        }
+
+        let spec: unknown = null;
+        let specError: string | null = null;
+        try {
+          spec = compileSpec({
+            idea: view.idea,
+            claims: view.claims,
+            gates: view.gates,
+          });
+        } catch (error) {
+          specError = describeError(error);
+        }
+
+        const bundle = {
+          idea: view.idea,
+          claims: view.claims,
+          gates: view.gates,
+          brief,
+          brief_error: briefError,
+          spec,
+          spec_error: specError,
+        };
+        // `--json` alone asks for the envelope (the JSON package inside it),
+        // `--format json` prints that package as the document. Same rule as
+        // `brief`, so a caller does not learn two behaviours for one flag.
+        if (format === undefined && jsonOutput) {
+          emit(bundle);
+          return 0;
+        }
+        const document =
+          format === "json"
+            ? JSON.stringify(bundle, null, 2)
+            : format === "html"
+              ? exportBriefHtml(brief as Parameters<typeof exportBriefHtml>[0])
+              : renderBriefMarkdown(brief as Parameters<typeof renderBriefMarkdown>[0]);
+
+        if (target === "-") {
+          console.log(document);
+          return 0;
+        }
+        writeFileSync(target, document.endsWith("\n") ? document : `${document}\n`);
+        // The confirmation goes to stderr so a caller that redirects stdout gets
+        // the document and nothing else.
+        console.error(`wrote ${target}`);
+        return 0;
+      }
+
       case "brief": {
         // `latent brief undo <idea-id> [--to <version>]` (#191 AC3). The subcommand
         // form is checked first because `undo` is a legal idea id otherwise, and a
@@ -1431,6 +1601,30 @@ async function main(): Promise<number> {
           console.log(renderBriefMarkdown(brief));
         }
         return 0;
+      }
+
+      case "verify": {
+        // #187 AC3: verification is a question about the ledger, not a reason to
+        // compile a document. An unsupported or contradicted claim is exit 3,
+        // the same refusal a brief would answer, so a script can gate on it.
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent verify <idea-id>");
+        const result = await app.verifyIdea(ideaId);
+        if (jsonOutput) {
+          emit(result);
+        } else {
+          const { verified, inferred, unsupported, contradicted, unknown } =
+            result.counts;
+          console.log(
+            `verify ${ideaId}: ${result.total} claim(s) — verified ${verified}, inferred ${inferred}, unsupported ${unsupported}, contradicted ${contradicted}, unknown ${unknown}`,
+          );
+          for (const item of result.changed) {
+            console.error(`changed ${item.id}: ${item.from} -> ${item.to}`);
+          }
+        }
+        return result.counts.unsupported > 0 || result.counts.contradicted > 0
+          ? 3
+          : 0;
       }
 
       case "eval": {
@@ -2336,6 +2530,97 @@ async function main(): Promise<number> {
           for (const claim of claims) console.log(JSON.stringify(claim));
         } else {
           emit({ claims });
+        }
+        return 0;
+      }
+
+      case "status": {
+        // #187 AC2: what the operator needs before deciding where to look next.
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent status <idea-id>");
+        const view = app.getIdeaView(ideaId);
+        const blocking = blockingGates(view.gates);
+        // "Open" is `unconfirmed` in the schema; the word on the line is the
+        // operator's, the enum stays the schema's.
+        const openAssumptions = view.idea.assumptions.filter(
+          (assumption) => assumption.status === "unconfirmed",
+        ).length;
+        // The usage rows carry a job id, not an idea id, so this is the
+        // process-wide recorded spend and says so: a per-idea number would be
+        // invented. "0" means nothing was metered, not that the idea is free.
+        const spend = store.totals();
+        if (jsonOutput) {
+          emit({
+            id: view.idea.id,
+            status: view.idea.status,
+            title: view.idea.title,
+            open_assumptions: openAssumptions,
+            assumptions: view.idea.assumptions.length,
+            blocking_gates: blocking.length,
+            blocking_questions: view.blocking,
+            gates: view.gates.length,
+            spend: { cost_cny: spend.cost_cny, calls: spend.calls },
+          });
+          return 0;
+        }
+        console.log(
+          `${view.idea.status} · ${openAssumptions} open assumption${openAssumptions === 1 ? "" : "s"} · ` +
+            `${blocking.length} blocking gate${blocking.length === 1 ? "" : "s"} · ` +
+            `spent ¥${spend.cost_cny.toFixed(2)}`,
+        );
+        return 0;
+      }
+
+      case "list": {
+        // #187 AC1: the loop cannot be run by someone who has to remember ids.
+        const subject = positionals[0] ?? "ideas";
+        if (subject !== "ideas" && subject !== "fragments") {
+          throw new CliError(`latent list [fragments|ideas] [--limit N]\nunknown subject: ${subject}`);
+        }
+        const rawLimit = flags.limit;
+        let limit = 20;
+        if (rawLimit !== undefined) {
+          if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit)) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+          limit = Number(rawLimit);
+          if (limit < 1 || limit > 200) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+        }
+        if (subject === "fragments") {
+          const items = store.listFragments(PRINCIPAL.ownerId, limit);
+          if (jsonOutput) {
+            emit({ items });
+            return 0;
+          }
+          if (items.length === 0) {
+            console.log("no fragments");
+            return 0;
+          }
+          for (const fragment of items) {
+            console.log(`${fragment.id}  ${fragment.kind ?? "text"}  ${fragment.content.slice(0, 60)}`);
+          }
+          return 0;
+        }
+        // `store.listIdeas()` orders by id; the card asks for created_at, so the
+        // sort happens here rather than changing an ordering other callers rely on.
+        const items = [...store.listIdeas(PRINCIPAL.ownerId)]
+          .sort((left, right) => {
+            const byTime = (right.created_at ?? "").localeCompare(left.created_at ?? "");
+            return byTime !== 0 ? byTime : right.id.localeCompare(left.id);
+          })
+          .slice(0, limit);
+        if (jsonOutput) {
+          emit({ items });
+          return 0;
+        }
+        if (items.length === 0) {
+          console.log("no ideas");
+          return 0;
+        }
+        for (const idea of items) {
+          console.log(`${idea.id}  ${idea.status}  ${idea.title}`);
         }
         return 0;
       }

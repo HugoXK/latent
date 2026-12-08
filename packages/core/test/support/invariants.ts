@@ -79,7 +79,7 @@ export const INVARIANTS: readonly Invariant[] = [
       guard: "packages/core/src/verifier.ts",
       guardNeedle: "!result.supported",
       caller: "packages/core/src/application.ts",
-      callerNeedle: "verifyEvidence(store.listClaims",
+      callerNeedle: "verifyEvidence(rows,",
     },
     status: "enforced",
     entries: ["core", "server", "cli"],
