@@ -272,7 +272,7 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
   erasure (ADR 0040).
 - **Backup**: the migration runner takes a verified `<db>.bak-<stamp>` copy and
   rolls back when a migration throws (`#backup`, `packages/store/src/index.ts:417`;
-  `packages/store/test/migration-safety.test.ts`). An online SQLite backup is
+  `packages/store/test/migration-safety.test.ts`). A backup restore is
   exercised by `latent ops restore-drill`: it copies a backup, opens it under the
   current key and schema and compares per-table counts, so "the
   backup restores" is evidence rather than an assumption (`#579`,

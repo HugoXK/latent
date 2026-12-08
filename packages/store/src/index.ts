@@ -3884,22 +3884,24 @@ export interface RestoreDrillReport {
   temporary_removed: boolean;
 }
 
-function drillOpen(path: string): DatabaseSync {
+function drillOpen(path: string, display: string = path): DatabaseSync {
   try {
-    // Probes only. Opened read-only so the drill cannot write the source or the
-    // backup by construction: an rw connection lets SQLite checkpoint a WAL file
-    // on close, which would make "neither file is written" untrue.
+    // Probes only, and read-only so the payload is never written: an rw
+    // connection lets SQLite checkpoint a WAL file on close. Read-only is not
+    // side-effect free, though — SQLite creates `-shm`/`-wal` next to any WAL
+    // database it opens — so the probe always runs on a copy inside the drill's
+    // temporary directory, never on the backup itself.
     return new DatabaseSync(path, { readOnly: true });
   } catch (error) {
     throw new RestoreDrillError(
       "BACKUP_INTEGRITY_FAILED",
-      `${path} is not a readable SQLite file: ${error instanceof Error ? error.message : String(error)}`,
+      `${display} is not a readable SQLite file: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }
 
-function drillIntegrity(path: string): number {
-  const db = drillOpen(path);
+function drillIntegrity(path: string, display: string = path): number {
+  const db = drillOpen(path, display);
   try {
     const check = db.prepare("PRAGMA integrity_check").get() as
       | { integrity_check?: string }
@@ -3907,7 +3909,7 @@ function drillIntegrity(path: string): number {
     if (check?.integrity_check !== "ok") {
       throw new RestoreDrillError(
         "BACKUP_INTEGRITY_FAILED",
-        `${path} failed integrity_check: ${String(check?.integrity_check)}`,
+        `${display} failed integrity_check: ${String(check?.integrity_check)}`,
       );
     }
     const version = db.prepare("PRAGMA user_version").get() as
@@ -3964,26 +3966,37 @@ export function restoreDrill(options: {
     }
   }
 
-  const sourceVersion = drillIntegrity(options.db);
-  const backupVersion = drillIntegrity(options.backup);
-  if (backupVersion > SCHEMA_VERSION) {
-    throw new RestoreDrillError(
-      "BACKUP_SCHEMA_TOO_NEW",
-      `${options.backup} is at schema version ${String(backupVersion)} but this build supports ${String(SCHEMA_VERSION)}`,
-    );
-  }
-
-  const sourceCounts = drillTableCounts(options.db);
   const dir = mkdtempSync(join(options.tmpDir ?? tmpdir(), "latent-restore-"));
   let report: RestoreDrillReport | null = null;
   try {
+    // Copy first, probe second. Opening the backup in place — even read-only —
+    // creates `-shm`/`-wal` beside it, which dirties the backup directory and,
+    // on read-only media, turns an intact backup into BACKUP_INTEGRITY_FAILED.
     const temp = join(dir, basename(options.backup));
-    copyFileSync(options.backup, temp);
-    for (const suffix of ["-wal", "-shm"]) {
-      if (existsSync(`${options.backup}${suffix}`)) {
-        copyFileSync(`${options.backup}${suffix}`, `${temp}${suffix}`);
+    try {
+      copyFileSync(options.backup, temp);
+      for (const suffix of ["-wal", "-shm"]) {
+        if (existsSync(`${options.backup}${suffix}`)) {
+          copyFileSync(`${options.backup}${suffix}`, `${temp}${suffix}`);
+        }
       }
+    } catch (error) {
+      throw new RestoreDrillError(
+        "BACKUP_INTEGRITY_FAILED",
+        `${options.backup} could not be copied for the drill: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
+
+    const backupVersion = drillIntegrity(temp, options.backup);
+    if (backupVersion > SCHEMA_VERSION) {
+      throw new RestoreDrillError(
+        "BACKUP_SCHEMA_TOO_NEW",
+        `${options.backup} is at schema version ${String(backupVersion)} but this build supports ${String(SCHEMA_VERSION)}`,
+      );
+    }
+
+    const sourceVersion = drillIntegrity(options.db);
+    const sourceCounts = drillTableCounts(options.db);
 
     let restored: Store;
     try {

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdtempSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   RestoreDrillError,
@@ -104,6 +105,14 @@ function drillTemps(): string[] {
   return readdirSync(tmpdir()).filter((name) => name.startsWith("latent-restore-"));
 }
 
+/** The backup file plus any SQLite sidecar that appeared next to it. */
+function backupEntries(path: string): string[] {
+  const name = basename(path);
+  return readdirSync(dirname(path))
+    .filter((entry) => entry === name || entry.startsWith(`${name}-`))
+    .sort();
+}
+
 function drillError(code: string) {
   return (error: unknown): boolean => error instanceof RestoreDrillError && error.code === code;
 }
@@ -152,6 +161,7 @@ test("a backup missing a row is BACKUP_RESTORE_MISMATCH and neither file is writ
     short.close();
   }
   const backupHash = sha256(backup);
+  const backupBefore = backupEntries(backup);
   const before = drillTemps();
 
   assert.throws(
@@ -161,7 +171,36 @@ test("a backup missing a row is BACKUP_RESTORE_MISMATCH and neither file is writ
   assert.deepEqual(drillTemps(), before, "a refused drill leaves no temporary copy");
   assert.equal(sha256(db), dbHash, "the drill never writes the source");
   assert.equal(sha256(backup), backupHash, "the drill never writes the backup");
+  assert.deepEqual(
+    backupEntries(backup),
+    backupBefore,
+    "a refused drill leaves no -shm/-wal beside the backup",
+  );
   assert.equal(existsSync(backup), true, "the refused backup is kept for inspection");
+});
+
+test("a backup on read-only media drills without writing beside it", () => {
+  const media = mkdtempSync(join(dir, "ro-media-"));
+  const db = join(dir, "ro-source.sqlite");
+  const backup = join(media, "ro.bak");
+  seed(db);
+  backupOf(db, backup);
+  const backupBefore = backupEntries(backup);
+
+  chmodSync(media, 0o555);
+  try {
+    const report = restoreDrill({ db, backup });
+    assert.equal(report.temporary_removed, true);
+    assert.equal(report.representative?.found, true);
+  } finally {
+    chmodSync(media, 0o755);
+  }
+  assert.deepEqual(
+    backupEntries(backup),
+    backupBefore,
+    "no -shm/-wal is created beside a backup that cannot be written to",
+  );
+  assert.equal(existsSync(backup), true, "the backup is kept");
 });
 
 test("a corrupt backup is BACKUP_INTEGRITY_FAILED, not a crash, and leaves no temp", () => {

@@ -11,11 +11,13 @@ latent ops restore-drill --db data/runtime/latent.sqlite --backup /backup/latent
 ```
 
 `--db` is the live database the backup was taken from; `--backup` is the copy to
-drill. Neither file is written. The command copies the backup into a temporary
-directory, opens that copy through the real `Store` (so the KEK, the envelope and
-the migration runner are exercised rather than simulated), compares every table's
-row count and `PRAGMA user_version`, reads one idea with its claims and audit
-events, and removes the temporary directory in a `finally`.
+drill. Neither file is written: the command copies the backup into a temporary
+directory and probes that copy through the real `Store` (so the KEK, the envelope
+and the migration runner are exercised rather than simulated); it compares every
+table's row count and `PRAGMA user_version`, reads one idea with its claims and
+audit events, and removes the temporary directory in a `finally`. The backup file
+itself is never opened, so no `-shm`/`-wal` appears beside it and a backup that
+sits on read-only media drills.
 
 ## What a pass means
 
@@ -25,6 +27,8 @@ events, and removes the temporary directory in a `finally`.
 - `schema_version` did not change while restoring.
 - One representative idea, its claims and its events are readable.
 - The temporary copy is gone.
+- The backup's directory is unchanged: the drill never opens the backup file, so
+  no `-shm`/`-wal` was created beside it.
 
 ## What it does not mean
 
@@ -51,10 +55,11 @@ events, and removes the temporary directory in a `finally`.
 | `BACKUP_RESTORE_MISMATCH` | `1` | a table count or the schema version differs after restoring |
 | `ENC_KEY_MISMATCH` | `1` | the backup's data key does not unwrap with this KEK |
 
-Every refusal leaves stdout empty, leaves no temporary copy behind and does not
-write the source or the backup. The two late refusals (`ENC_KEY_MISMATCH` and
-`BACKUP_RESTORE_MISMATCH`) copy the backup before they can detect the problem;
-the copy is removed in a `finally` and `temporary_removed` reports the result. The command is implemented by `restoreDrill` in
+Every refusal leaves stdout empty, leaves no temporary copy behind, writes
+nothing to the source database and creates nothing in the backup's directory:
+the drill opens a copy of the backup inside its temporary directory, never the
+backup file itself. The copy is removed in a `finally` and `temporary_removed`
+reports the result. The command is implemented by `restoreDrill` in
 `packages/store/src/index.ts` and tested in
 `packages/store/test/restore-drill.test.ts` and
 `apps/cli/test/restore-drill.test.ts`.
