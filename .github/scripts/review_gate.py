@@ -656,6 +656,11 @@ def newest_verdict(
                     str(comment.get("user", {}).get("login", "")),
                 )
             )
+    # #479: these two channels are for a PASS. A `REQUEST_CHANGES` here has no
+    # review object and therefore no id for the `Supersedes:`/`Dismiss:` grammar,
+    # so counting it made it a verdict without a block: a later PASS retired it
+    # silently and a later comment could override a PASS. A block is a
+    # `CHANGES_REQUESTED` review only.
     for comment in comments:
         if str(comment.get("user", {}).get("login", "")) != reviewer:
             continue
@@ -663,7 +668,7 @@ def newest_verdict(
         if not references_head(body, head):
             continue
         verdict = parse_verdict(body)
-        if verdict:
+        if verdict == "PASS":
             stamp = str(comment.get("created_at") or "")
             verdicts.append((stamp, verdict, "pull request comment"))
             bodies[stamp] = body
@@ -673,7 +678,7 @@ def newest_verdict(
         if str(comment.get("user", {}).get("login", "")) != reviewer:
             continue
         verdict = parse_verdict(str(comment.get("body") or ""))
-        if verdict:
+        if verdict == "PASS":
             stamp = str(comment.get("created_at") or "")
             verdicts.append((stamp, verdict, "commit comment"))
             bodies[stamp] = str(comment.get("body") or "")

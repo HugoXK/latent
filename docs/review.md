@@ -38,6 +38,11 @@ The gate reads four channels and takes the **newest verdict at the head SHA**:
    accepted; a commit comment does not trigger a workflow, which is why the gate
    also runs on a schedule.
 
+Channels 3 and 4 accept a PASS only. A `Verdict: REQUEST_CHANGES` there is not a
+verdict and is not counted: a comment has no review object and no id for the
+`Supersedes:`/`Dismiss:` rule, so a block is a `CHANGES_REQUESTED` review only
+(#479). A reviewer who wants to block submits a review.
+
 ### Channel 2 and `approval_sha`
 
 Channel 2 and the `APPROVED` body sha use one parser, not two. A verdict is read

@@ -88,11 +88,17 @@ class EvaluateTests(unittest.TestCase):
         self.assertIn("no verdict", detail)
 
     def test_explicit_request_changes_blocks_docs(self) -> None:
+        # #479: the blocking channel is a `CHANGES_REQUESTED` review. The old
+        # fixture used a commit comment; that channel is PASS-only now, so the
+        # block rule is exercised through the review object it applies to.
         fake = FakeApi(
-            commit_comments=[
+            reviews=[
                 {
+                    "id": 30001,
                     "user": {"login": "HugoXK-bot"},
-                    "created_at": "2026-11-25T00:00:00Z",
+                    "state": "CHANGES_REQUESTED",
+                    "commit_id": HEAD,
+                    "submitted_at": "2026-11-25T00:00:00Z",
                     "body": f"Verdict: REQUEST_CHANGES at {HEAD}",
                 }
             ],
