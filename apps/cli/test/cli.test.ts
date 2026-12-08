@@ -802,6 +802,134 @@ test("every command answers the same envelope, and a refusal is one too", () => 
 // `## Calibration` while the command printed `# Calibration`. Run the markdown
 // form on a fresh store — the shared store is populated by earlier tests — and
 // hold the docs row to the heading and empty-store line the binary prints.
+test("taste show is a cold start, learns a keep, and clear restores the same bytes (#200)", () => {
+  // A separate database: the assertions below are about "no signal yet" and
+  // "the same bytes", and the shared fixture database is already warm.
+  const tasteDb = join(tmpdir(), `latent-taste-${process.pid}-${Date.now()}.sqlite`);
+  const tasteRun = (extra: Record<string, string>, args: string[]) =>
+    runEnv(
+      { LATENT_DB_PATH: tasteDb, LATENT_RECONSTRUCTOR: "template", ...extra },
+      args,
+    );
+  const learnedRows = () => {
+    const db = new DatabaseSync(tasteDb);
+    try {
+      return (
+        db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'taste.learned'").get() as {
+          n: number;
+        }
+      ).n;
+    } finally {
+      db.close();
+    }
+  };
+  const features = () => [
+    { name: "evidence", weight: 0 },
+    { name: "specificity", weight: 0 },
+    { name: "hedging", weight: 0 },
+    { name: "brevity", weight: 0 },
+  ];
+
+  try {
+    const cold = tasteRun({}, ["taste", "show", "--json"]);
+    assert.equal(cold.status, 0, cold.stderr);
+    const coldBody = dataOf<{
+      enabled: boolean;
+      features: Array<{ name: string; weight: number }>;
+      samples: number;
+    }>(cold.stdout, "taste show");
+    assert.deepEqual(coldBody, { enabled: true, features: features(), samples: 0 });
+    pinEnvelope("taste show");
+
+    const plain = tasteRun({}, ["taste", "show"]);
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stdout, /samples: 0/);
+    assert.match(plain.stdout, /cold-start default/);
+    for (const name of ["evidence", "specificity", "hedging", "brevity"]) {
+      assert.match(plain.stdout, new RegExp(name));
+    }
+
+    const fragment = tasteRun({}, [
+      "capture",
+      "Measured 12 samples, because the dataset was cited.",
+    ]);
+    assert.equal(fragment.status, 0, fragment.stderr);
+    const fragmentId = dataOf<{ id: string }>(fragment.stdout, "capture").id;
+    const developed = tasteRun({}, ["develop", fragmentId, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const idea = dataOf<{ id: string; hypotheses: Array<{ variant: string }> }>(
+      developed.stdout,
+      "develop",
+    );
+    const variant = idea.hypotheses[0]?.variant;
+    assert.ok(variant, "a developed idea carries at least one variant");
+
+    const kept = tasteRun({}, ["variant", "keep", idea.id, variant, "--json"]);
+    assert.equal(kept.status, 0, kept.stderr);
+    assert.equal(learnedRows(), 1, "one keep leaves exactly one taste.learned row");
+
+    const learned = tasteRun({}, ["taste", "show", "--json"]);
+    assert.equal(learned.status, 0, learned.stderr);
+    const learnedBody = dataOf<{
+      enabled: boolean;
+      features: Array<{ name: string; weight: number }>;
+      samples: number;
+    }>(learned.stdout, "taste show");
+    assert.equal(learnedBody.samples, 1);
+    assert.deepEqual(
+      learnedBody.features.map((row) => row.name),
+      ["evidence", "specificity", "hedging", "brevity"],
+      "the order is the contract in the CLI too",
+    );
+    assert.ok(
+      learnedBody.features.some((row) => row.weight !== 0),
+      "a keep must move at least one weight",
+    );
+
+    const cleared = tasteRun({}, ["taste", "clear", "--json"]);
+    assert.equal(cleared.status, 0, cleared.stderr);
+    const afterClear = tasteRun({}, ["taste", "show", "--json"]);
+    assert.equal(afterClear.status, 0, afterClear.stderr);
+    assert.equal(afterClear.stdout, cold.stdout, "clear restores the cold-start bytes");
+
+    const before = learnedRows();
+    const disabled = tasteRun({}, ["taste", "disable", "--json"]);
+    assert.equal(disabled.status, 0, disabled.stderr);
+    const disabledShow = tasteRun({}, ["taste", "show", "--json"]);
+    assert.equal(
+      dataOf<{ enabled: boolean }>(disabledShow.stdout, "taste show").enabled,
+      false,
+    );
+    const another = tasteRun({}, ["variant", "keep", idea.id, variant, "--json"]);
+    assert.equal(another.status, 0, another.stderr);
+    assert.equal(
+      learnedRows(),
+      before,
+      "a disabled model writes no taste.learned row, so the opt-out is observable",
+    );
+
+    const envOff = tasteRun({ LATENT_TASTE: "off" }, ["taste", "show", "--json"]);
+    assert.equal(
+      dataOf<{ enabled: boolean }>(envOff.stdout, "taste show").enabled,
+      false,
+      "LATENT_TASTE=off is the same switch without a stored marker",
+    );
+
+    const enabled = tasteRun({}, ["taste", "enable", "--json"]);
+    assert.equal(enabled.status, 0, enabled.stderr);
+    const enabledShow = tasteRun({}, ["taste", "show", "--json"]);
+    assert.deepEqual(
+      dataOf<{ samples: number }>(enabledShow.stdout, "taste show").samples,
+      0,
+      "re-enabling does not resurrect what clear emptied",
+    );
+  } finally {
+    for (const path of [tasteDb, `${tasteDb}-wal`, `${tasteDb}-shm`]) {
+      if (existsSync(path)) rmSync(path, { force: true });
+    }
+  }
+});
+
 test("eval calibration --format md prints the # Calibration document its docs row promises (#426)", () => {
   const emptyDir = mkdtempSync(join(tmpdir(), "latent-calibration-md-"));
   const emptyDb = join(emptyDir, "empty.sqlite");
@@ -1057,6 +1185,7 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
     "novelty",
     "ops",
     "token",
+    "taste",
     "help",
   ]);
   const commands = keys.filter((name) => !groups.has(name));

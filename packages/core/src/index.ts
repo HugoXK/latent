@@ -33,6 +33,7 @@ export * from "./develop.js";
 export * from "./diversity.js";
 export * from "./memory.js";
 export * from "./resurfacing.js";
+export * from "./taste.js";
 export * from "./priors.js";
 export * from "./calibration.js";
 export * from "./application.js";
