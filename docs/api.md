@@ -455,9 +455,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1220`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1256`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1420`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1222`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1258`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1422`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate

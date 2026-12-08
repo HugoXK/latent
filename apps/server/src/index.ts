@@ -170,6 +170,8 @@ const VERSION = (
 ).version;
 
 const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "public");
+/** The directory holding `pnpm-workspace.yaml`; both `src` and `dist` land three up (`#539`). */
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 /** The packs a fresh server serves. iGEM stays first because it is the default. */
 export const VERTICAL_PACKS: VerticalPack[] = [igem, research, startup, grant];
 const WEB_CSP =
@@ -2397,7 +2399,9 @@ if (isMain) {
   const store = new Store(dbPath);
   // #164 AC3/AC7: resolve the token (or the explicit opt-out) before a server
   // exists. A weak token or a missing configuration stops here, before listen.
-  const resolved = resolveAuthFromEnv();
+  // #539: the containment policy point. Without an explicit root the guard is
+  // vacuous, because the default branch resolves relative to `cwd`.
+  const resolved = resolveAuthFromEnv(undefined, { root: REPO_ROOT });
   const auth: AuthOption =
     resolved.mode === "off"
       ? "off"
