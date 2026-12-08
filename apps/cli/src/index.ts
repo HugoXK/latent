@@ -163,7 +163,6 @@ type CliCode =
   | "INVALID_PRIVACY"
   | "IDEA_INVALID_TRANSITION"
   | "HUMAN_REQUIRED"
-  | "TASTE_DISABLED"
   | "TASTE_UNKNOWN_SIGNAL";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
@@ -196,7 +195,6 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   MEDIA_UNREADABLE: 1,
   INVALID_PRIVACY: 1,
   IDEA_INVALID_TRANSITION: 1,
-  TASTE_DISABLED: 3,
   TASTE_UNKNOWN_SIGNAL: 1,
 };
 
@@ -2896,8 +2894,8 @@ function failureOf(error: unknown): Failure {
     };
   }
   if (error instanceof TasteError) {
-    // `#200`: the code is the model's own (`TASTE_DISABLED`,
-    // `TASTE_UNKNOWN_SIGNAL`), so a script keying on it needs no prose.
+    // `#200`: the code is the model's own (`TASTE_UNKNOWN_SIGNAL`), so a
+    // script keying on it needs no prose.
     return { code: error.code, message: error.message };
   }
   if (error instanceof TransitionError) {

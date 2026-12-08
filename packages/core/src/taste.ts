@@ -118,7 +118,7 @@ export interface TasteStore {
   getIdea(id: string, ownerId: string): Idea | null;
 }
 
-export type TasteErrorCode = "TASTE_DISABLED" | "TASTE_UNKNOWN_SIGNAL";
+export type TasteErrorCode = "TASTE_UNKNOWN_SIGNAL";
 
 export class TasteError extends Error {
   readonly code: TasteErrorCode;
@@ -128,7 +128,7 @@ export class TasteError extends Error {
     super(message);
     this.name = "TasteError";
     this.code = code;
-    this.status = code === "TASTE_DISABLED" ? 409 : 422;
+    this.status = 422;
   }
 }
 
