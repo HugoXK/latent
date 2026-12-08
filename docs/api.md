@@ -455,9 +455,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1222`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1258`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1422`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1224`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1260`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1424`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -883,7 +883,7 @@ X-Latent-Timestamp: <iso-8601>
 
 The signature covers the key id, job id, timestamp, nonce and the raw body, so a
 callback for another job or a replayed delivery fails verification. The nonce is
-spent in `callback_nonces` (`packages/store/src/index.ts:1143`) in the same
+spent in `callback_nonces` (`packages/store/src/index.ts:1160`) in the same
 transaction as `completeJobOnce`; a replay is `409 CALLBACK_REPLAYED`. The
 server accepts only a configured `x-latent-kid`; rotating two root secrets is the
 remaining part of #183. The core never writes to a user repository.

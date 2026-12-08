@@ -939,6 +939,23 @@ export class Store {
   }
 
   /**
+   * How many jobs are `running` right now — the number a claim cap reads
+   * (`#577`).
+   *
+   * `openJobCount()` counts `queued` and `paused` rows too, so a runner that
+   * refused to claim while more rows were open than the cap would stop the
+   * moment a backlog existed and never drain it. The cap is about work in
+   * flight, which is this number; the open count stays the submission guard it
+   * already was.
+   */
+  runningJobCount(): number {
+    const row = this.#db
+      .prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'running'")
+      .get() as unknown as { n: number };
+    return Number(row.n);
+  }
+
+  /**
    * `#203` AC3. The clock is an argument, not `Date.now()`: a follow-up is
    * "due" against a time the caller chose, which is what makes the 30/90-day
    * boundaries testable without waiting.

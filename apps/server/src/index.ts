@@ -44,8 +44,10 @@ import {
   BudgetExceededError,
   TemplateReconstructor,
   reconstructorFromEnv,
+  runtimeFromEnv,
   verifyJobCallback,
 } from "@latent/adapters";
+import { JobRunner } from "./job-runner.js";
 import { JobError, Store } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
@@ -2326,14 +2328,18 @@ function requireIdea(store: Store, id: string, ownerId: string): void {
 export function installShutdownHandlers(
   app: FastifyInstance,
   store: { close(): void },
+  runner?: { stop(): Promise<void> },
 ): void {
   let closing = false;
   const shutdown = (signal: string): void => {
     if (closing) return;
     closing = true;
     console.error(`latent shutting down on ${signal}`);
-    void app
-      .close()
+    // The runner stops between jobs, so SIGTERM never leaves a claim the store
+    // still believes is live (`#577`). `stop()` resolves after the in-flight
+    // tick, which is what keeps `app.close()` from racing a submission.
+    void (runner?.stop() ?? Promise.resolve())
+      .then(() => app.close())
       .then(() => {
         store.close();
         process.exit(0);
@@ -2345,6 +2351,32 @@ export function installShutdownHandlers(
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
+}
+
+/**
+ * `#577`: the job runner, opt-in through the environment.
+ *
+ * Off unless `LATENT_JOB_RUNNER=1`. Starting a consumer by default would change
+ * what an existing deployment does to its queue on upgrade -- a job that was
+ * queued and ignored would suddenly run and spend -- so the switch is explicit.
+ * The runtime comes from the same `runtimeFromEnv` the rest of the server uses,
+ * which means a missing URL pair fails closed at startup instead of producing a
+ * loop that claims jobs and has nowhere to send them.
+ */
+export function jobRunnerFromEnv(
+  store: Store,
+  env: NodeJS.ProcessEnv = process.env,
+): JobRunner | null {
+  if ((env.LATENT_JOB_RUNNER ?? "").trim() !== "1") return null;
+  const rawCap = (env.LATENT_MAX_OPEN_JOBS ?? "").trim();
+  return new JobRunner({
+    store,
+    runtime: runtimeFromEnv(env),
+    ...(rawCap === "" ? {} : { maxOpenJobs: Number(rawCap) }),
+    onEvent: (event) => {
+      console.error(JSON.stringify({ at: new Date().toISOString(), runner: event }));
+    },
+  });
 }
 
 /**
@@ -2416,6 +2448,9 @@ if (isMain) {
     resolved.mode === "off"
       ? "off"
       : { token: resolved.token, source: resolved.source };
+  // `#577`: resolved before listen, started after it, so the callback route the
+  // runtime answers is already accepting deliveries when the first job goes out.
+  const runner = jobRunnerFromEnv(store);
   const app = buildServer({
     store,
     logger: true,
@@ -2437,11 +2472,15 @@ if (isMain) {
     .listen({ port, host })
     .then(() => {
       console.error(`latent listening on http://${host}:${port}`);
+      if (runner) {
+        console.error("latent job runner started (LATENT_JOB_RUNNER=1)");
+        runner.start();
+      }
     })
     .catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));
       process.exit(1);
     });
 
-  installShutdownHandlers(app, store);
+  installShutdownHandlers(app, store, runner ?? undefined);
 }
