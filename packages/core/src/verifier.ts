@@ -15,6 +15,13 @@ export interface ClaimVerification {
   reason: string;
   verifier: string;
   checked_at: string;
+  /**
+   * The span a veto came from, as `spanHash(span)`. A verifier that returns a
+   * veto (`supported: false`) must set this when the claim holds more than one
+   * spanned source: the caller refuses an unattributable veto with
+   * `VETO_SOURCE_UNKNOWN` rather than guessing which source to contradict
+   * (`#546`). `null` is unambiguous only for a claim with one spanned source.
+   */
   span_hash: string | null;
 }
 
