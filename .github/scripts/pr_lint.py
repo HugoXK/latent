@@ -210,6 +210,18 @@ def owner_approval_error(body: str, head_sha: str, base: str) -> str | None:
             f"the owner approval comment {comment_id} is written by {author or 'an unknown account'}, "
             f"not by the owner ({(', '.join(owners))}); a reviewer of the change cannot sign it"
         )
+    # #560: the body is the comment's current text, so an edit after the approval
+    # was given can make it name a head the owner never saw. The payload carries
+    # both stamps; an edit is a fact, not a diff, so a whitespace change counts
+    # and no body comparison is made.
+    created_at = str(comment.get("created_at") or "")
+    updated_at = str(comment.get("updated_at") or "")
+    if created_at and updated_at and updated_at > created_at:
+        return (
+            f"the owner approval comment {comment_id} was edited at {updated_at} "
+            f"after it was written at {created_at}; an edited comment cannot bind "
+            "an approval"
+        )
     text = str(comment.get("body") or "")
     if not any(
         head_sha == token or (len(head_sha) == 40 and head_sha.startswith(token))
