@@ -155,8 +155,10 @@ in `x-latent-scope` in the OpenAPI document and in `ROUTE_SCOPES`
   (`AUTH_NOT_CONFIGURED`).
 - **Scopes**: `*`, `resource:*`, `resource:action`, where a resource is one of
   `fragments`, `ideas`, `gates`, `briefs`, `audit`, `priors`, `calibration`,
-  `outcomes`, `retrieval` and an action is `read` or `write`. Matching is
-  exact-segment; there is no implicit prefix match.
+  `outcomes`, `retrieval`, `claims`, `jobs` and an action is `read` or `write`.
+  `jobs` has no write route, so `jobs:read` and `jobs:*` are accepted and
+  `jobs:write` is refused (`READ_ONLY_RESOURCES`); matching is exact-segment and
+  there is no implicit prefix match.
 
 Public routes are unchanged: `/healthz`, `/readyz`, `/metrics` and the UI assets
 answer without a token. The pack catalogue, the iGEM component assessment and the
@@ -179,6 +181,7 @@ plan projection need `ideas:read`.
 | Calibration | `/v1/calibration` | Read `GET`: Brier score, bins and Wilson intervals; `?bins=2..20` |
 | Idea outcome | `/v1/ideas/{id}/park`, `/kill`, `/revive` | `POST` with a human `principal`; `/park` and `/kill` also require a `reason`. `403 HUMAN_REQUIRED` for a model, `409 IDEA_INVALID_TRANSITION` for an illegal edge; the body is `{id, status}` |
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
+| Jobs | `/v1/jobs` | Read-only `GET`, newest first, `?status=&limit=&before=`. One job at `/v1/jobs/{id}`. Jobs are not owner-scoped in this revision (#580); there is no create, start or cancel route (#577) |
 | Verticals | `/v1/verticals` | Read-only `GET`: the packs this server can develop against |
 | Plan | `/v1/ideas/{id}/plan` | Read-only `GET`: pack metadata, answers, unanswered prompts and an illustrative iGEM timeline |
 | Components | `/v1/verticals/igem/components` | Read-only `POST`: assess a caller-supplied component table (reuse / re-characterise / build) |
@@ -455,9 +458,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1222`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1258`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1422`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1264`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1300`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1464`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -831,6 +834,8 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2792` |
 | a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1085` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
+| the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
+| every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:147` |
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
 | an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
@@ -863,10 +868,13 @@ reader can tell a missing feature from an undocumented one.
 ## Jobs and callbacks
 
 Incubation and research run as jobs. The queue, retry delay and budget live in
-the store (`#184`, `#197`), but the API registers no list, start or cancel route
-yet: reading jobs is #575 and the runner that consumes the queue is #577. The
-only jobs route served today is the signed callback below. The outbound contract
-an adapter implements is `docs/runtime.md`.
+the store (`#184`, `#197`). `GET /v1/jobs` and `GET /v1/jobs/:id` are the
+read-only view (`jobs:read`): newest first, with `?status=`, `?limit=` and the
+`next_cursor` as `?before=`. There is no create, start or cancel route; the
+runner that consumes the queue is #577. The jobs view is not owner-scoped in
+this revision: the jobs table has no owner column (#580). The other jobs route is the signed
+callback below. The outbound contract an adapter implements is
+`docs/runtime.md`.
 
 A runtime adapter calls back after a job reaches a terminal state (#183,
 implemented except two-root-key rotation):
@@ -883,7 +891,11 @@ X-Latent-Timestamp: <iso-8601>
 
 The signature covers the key id, job id, timestamp, nonce and the raw body, so a
 callback for another job or a replayed delivery fails verification. The nonce is
+<<<<<<< HEAD
 spent in `callback_nonces` (`packages/store/src/index.ts:1143`) in the same
+=======
+spent in `callback_nonces` (`packages/store/src/index.ts:1203`) in the same
+>>>>>>> 3cd403b (re-cut of unattributable head 949142c6; no content change)
 transaction as `completeJobOnce`; a replay is `409 CALLBACK_REPLAYED`. The
 server accepts only a configured `x-latent-kid`; rotating two root secrets is the
 remaining part of #183. The core never writes to a user repository.

@@ -35,10 +35,18 @@ export const PRINCIPAL_RESOURCES = [
   "calibration",
   "outcomes",
   "retrieval",
+  "jobs",
 ] as const;
 
 /** Actions a scope may name. A read and a write are not interchangeable. */
 export const PRINCIPAL_ACTIONS = ["read", "write"] as const;
+
+/**
+ * Resources that have no write route today. `jobs` is the read-only queue view
+ * (`#575`); a `jobs:write` grant would authorize nothing while looking like a
+ * capability, so the grammar refuses it until a write route exists.
+ */
+const READ_ONLY_RESOURCES: ReadonlySet<string> = new Set(["jobs"]);
 
 export type PrincipalResource = (typeof PRINCIPAL_RESOURCES)[number];
 export type PrincipalAction = (typeof PRINCIPAL_ACTIONS)[number];
@@ -104,6 +112,12 @@ export function parseScope(input: string): Scope {
     );
   }
   if (action === "*") return `${resource}:*` as Scope;
+  if (READ_ONLY_RESOURCES.has(resource) && action !== "read") {
+    throw new PrincipalError(
+      "PRINCIPAL_SCOPE_INVALID",
+      `${JSON.stringify(resource)} has no ${JSON.stringify(action)} route; only "read" is grantable`,
+    );
+  }
   if (!ACTION_SET.has(action)) {
     throw new PrincipalError(
       "PRINCIPAL_SCOPE_INVALID",
