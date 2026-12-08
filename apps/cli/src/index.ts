@@ -42,6 +42,12 @@ import {
   renderBriefMarkdown,
   renderReplayMarkdown,
   renderSuiteSummaryMarkdown,
+  buildPanelExport,
+  parsePanelScoreLine,
+  summarizePanel,
+  renderPanelMarkdown,
+  renderPanelCardsMarkdown,
+  PanelScoreError,
   renderSpecMarkdown,
   runReplayCase,
   summarizeReplaySuite,
@@ -59,6 +65,7 @@ import type {
   QuestionDefinition,
   ReplayCase,
   ReplayResult,
+  PanelRunRecord,
 } from "@latent/core";
 import {
   MediaUnreadable,
@@ -112,6 +119,9 @@ const BOOLEAN_FLAGS = new Set([
   "yes",
   "include-evidence",
   "preview",
+  // `#574`: `eval panel export --force` overwrites an existing run; it is a
+  // switch, not a value, so a bare `--force` must set true.
+  "force",
 ]);
 
 /**
@@ -129,6 +139,7 @@ type CliCode =
   | "INVALID_ANSWER"
   | "INVALID_REPLAY_CASE"
   | "INVALID_LABELS"
+  | "INVALID_PANEL_SCORE"
   | "INVALID_CANDIDATE"
   | "INVALID_PRIOR"
   | "NEEDS_TTY"
@@ -160,6 +171,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_ANSWER: 1,
   INVALID_REPLAY_CASE: 1,
   INVALID_LABELS: 1,
+  INVALID_PANEL_SCORE: 1,
   INVALID_CANDIDATE: 1,
   INVALID_PRIOR: 1,
   NEEDS_TTY: 1,
@@ -231,6 +243,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval collisions": ["labels", "cases", "format"],
   "eval calibration": ["format"],
   "eval report": ["format", "suite"],
+  "eval panel": ["suite", "out", "seed", "run-id", "force", "run", "scores", "format"],
   "eval reconstruction": ["days"],
   novelty: [],
   variant: ["diff-size"],
@@ -296,6 +309,11 @@ const VALUE_FLAGS = new Set([
   // error rather than a boolean the branch would read as `true`.
   "suite",
   "out",
+  // `#574`: the panel kit names a run directory, a score sheet and a seed.
+  "run",
+  "scores",
+  "seed",
+  "run-id",
   "prior",
   "blast",
   "url",
@@ -779,6 +797,8 @@ Usage:
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
   latent eval report --suite <dir> [--format json|md]  agreement with a 95% interval
+  latent eval panel export --suite <dir> --out <dir> [--seed <n>]  de-identified expert cards + run record
+  latent eval panel score --run <run.json> --scores <sheet.jsonl>  panel agreement, interval and disagreements
   latent eval collisions --labels <file> [--cases <dir>] [--format md|json]  collision recall/false positives
   latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
@@ -1415,7 +1435,8 @@ async function main(): Promise<number> {
 
       case "eval": {
         const sub = positionals[0];
-        const file = positionals[1];
+        const panelSub = sub === "panel" ? positionals[1] : undefined;
+        const file = sub === "panel" ? undefined : positionals[1];
         const casesDir =
           typeof flags.cases === "string" ? flags.cases : undefined;
         const format = typeof flags.format === "string" ? flags.format : undefined;
@@ -1424,7 +1445,9 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json]";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
+        const panelUsage =
+          "latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
         if (sub === "collisions") {
           // `latent eval collisions --labels <file> [--cases <dir>]` (#193 AC4).
           // The labels are ground truth and the engine's own report is the
@@ -1685,11 +1708,30 @@ async function main(): Promise<number> {
           sub !== "validate" &&
           sub !== "replay" &&
           sub !== "report" &&
-          sub !== "collisions"
+          sub !== "collisions" &&
+          sub !== "panel"
         ) {
           throw new CliError(evalUsage);
         }
-        if (sub === "report") {
+        if (sub === "panel") {
+          if (panelSub !== "export" && panelSub !== "score") {
+            throw new CliError(panelUsage);
+          }
+          if (casesDir !== undefined || file !== undefined) {
+            throw new CliError(panelUsage);
+          }
+          if (panelSub === "export") {
+            if (format !== undefined || flags.run !== undefined || flags.scores !== undefined) {
+              throw new CliError(
+                "latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>]",
+              );
+            }
+          } else if (flags.suite !== undefined || flags.out !== undefined || flags.seed !== undefined || flags["run-id"] !== undefined) {
+            throw new CliError(
+              "latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]",
+            );
+          }
+        } else if (sub === "report") {
           // Validated above; the run happens after `readCase` is in scope.
         } else if (casesDir !== undefined) {
           if (sub !== "replay") throw new CliError(evalUsage);
@@ -1742,6 +1784,183 @@ async function main(): Promise<number> {
           }
           return value as ReplayCase;
         };
+
+        // `#574`: the panel kit. Cards are built from validated replay cases,
+        // and the score sheet is read through the same protocol the document
+        // defines; neither branch runs a reconstruction or re-judges a case.
+        if (sub === "panel") {
+          if (panelSub === "export") {
+            const outDir = typeof flags.out === "string" ? flags.out : undefined;
+            const suite = typeof flags.suite === "string" ? flags.suite : undefined;
+            if (outDir === undefined || suite === undefined) throw new CliError(panelUsage);
+            const seedRaw = flags.seed;
+            let seed: number;
+            if (seedRaw === undefined) {
+              seed = Math.floor(Date.now() / 1000) >>> 0;
+            } else {
+              const parsed = Number(seedRaw);
+              if (!Number.isInteger(parsed) || parsed < 0 || parsed > 0xffff_ffff) {
+                throw new CliError("--seed must be an unsigned 32-bit integer");
+              }
+              seed = parsed;
+            }
+            const runId =
+              typeof flags["run-id"] === "string"
+                ? flags["run-id"]
+                : `panel-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${seed}`;
+            if (!/^[a-z0-9][a-z0-9-]{2,63}$/.test(runId)) {
+              throw new CliError(
+                "--run-id must be 3-64 lowercase letters, digits or hyphens and start with a letter or digit",
+              );
+            }
+            const dir = resolve(suite);
+            let names: string[];
+            try {
+              names = readdirSync(dir)
+                .filter((name) => name.endsWith(".json"))
+                .sort();
+            } catch {
+              throw new CliError(`replay suite not found: ${suite}`, "NOT_FOUND");
+            }
+            if (names.length === 0) {
+              throw new CliError(`replay suite has no cases: ${suite}`, "INVALID_REPLAY_CASE");
+            }
+            const cases = names.map((name) => readCase(join(dir, name), name));
+            const exported = buildPanelExport(cases, {
+              runId,
+              seed,
+              suite: dir,
+              now: new Date().toISOString(),
+            });
+            if (exported.cards.length === 0) {
+              throw new CliError(
+                "no eligible panel cases: every case in the suite is illustrative",
+                "INVALID_REPLAY_CASE",
+              );
+            }
+            const out = resolve(outDir);
+            const runPath = join(out, "run.json");
+            mkdirSync(out, { recursive: true });
+            // `wx` creates and fails if the file exists, so a concurrent export
+            // cannot slip between the check and the write (CodeQL js/file-system-race).
+            // `--force` is the explicit overwrite path and keeps `w`.
+            try {
+              writeFileSync(runPath, `${JSON.stringify(exported.run, null, 2)}\n`, {
+                flag: flags.force === true ? "w" : "wx",
+              });
+            } catch (error) {
+              if (
+                flags.force !== true &&
+                (error as NodeJS.ErrnoException).code === "EEXIST"
+              ) {
+                throw new CliError(
+                  `panel run already exists: ${runPath} (choose another --out, or pass --force)`,
+                  "INVALID_PANEL_SCORE",
+                );
+              }
+              throw error;
+            }
+            writeFileSync(
+              join(out, "cards.jsonl"),
+              `${exported.cards.map((card) => JSON.stringify(card)).join("\n")}\n`,
+            );
+            writeFileSync(join(out, "cards.md"), renderPanelCardsMarkdown(exported));
+            const summary = {
+              run_id: exported.run.run_id,
+              seed: exported.run.seed,
+              out,
+              cases: exported.cards.length,
+              excluded: exported.run.excluded,
+            };
+            if (jsonOutput) emit(summary);
+            else {
+              console.log(`run: ${summary.run_id}`);
+              console.log(`seed: ${summary.seed}`);
+              console.log(`cards: ${summary.cases}`);
+              console.log(`excluded: ${summary.excluded.length}`);
+              console.log(`out: ${summary.out}`);
+            }
+            return 0;
+          }
+
+          const runPath = typeof flags.run === "string" ? flags.run : undefined;
+          const scoresPath = typeof flags.scores === "string" ? flags.scores : undefined;
+          if (runPath === undefined || scoresPath === undefined) throw new CliError(panelUsage);
+          if (format !== undefined && !["md", "json"].includes(format)) {
+            throw new CliError(`--format must be one of md, json, got "${format}"`);
+          }
+          const readPanelJson = (path: string, label: string): unknown => {
+            let raw: string;
+            try {
+              raw = readFileSync(resolve(path), "utf8");
+            } catch {
+              throw new CliError(`${label} not found: ${path}`, "NOT_FOUND");
+            }
+            try {
+              return JSON.parse(raw) as unknown;
+            } catch {
+              throw new CliError(`${label} is not valid JSON: ${path}`, "INVALID_JSON");
+            }
+          };
+          const runValue = readPanelJson(runPath, "panel run");
+          if (
+            typeof runValue !== "object" ||
+            runValue === null ||
+            typeof (runValue as { run_id?: unknown }).run_id !== "string" ||
+            !Array.isArray((runValue as { cases?: unknown }).cases) ||
+            !(runValue as { cases: unknown[] }).cases.every(
+              (entry) =>
+                typeof entry === "object" &&
+                entry !== null &&
+                typeof (entry as { case_id?: unknown }).case_id === "string" &&
+                Number.isInteger((entry as { order?: unknown }).order),
+            )
+          ) {
+            throw new CliError("panel run is not a run record", "INVALID_PANEL_SCORE");
+          }
+          const run = runValue as PanelRunRecord;
+          let sheetText: string;
+          try {
+            sheetText = readFileSync(resolve(scoresPath), "utf8");
+          } catch {
+            throw new CliError(`score sheet not found: ${scoresPath}`, "NOT_FOUND");
+          }
+          const sheet = sheetText
+            .split("\n")
+            .map((line) => line.trim())
+            .filter((line) => line !== "");
+          try {
+            const parsed = sheet.map((line) => {
+              let value: unknown;
+              try {
+                value = JSON.parse(line) as unknown;
+              } catch {
+                throw new PanelScoreError("PANEL_LINE_INVALID", `score line is not JSON: ${line}`);
+              }
+              return parsePanelScoreLine(value, run);
+            });
+            const summary = summarizePanel(run, parsed);
+            if (format === "md") {
+              console.log(renderPanelMarkdown(summary));
+            } else if (format === "json" || jsonOutput) {
+              emit(summary);
+            } else {
+              console.log(`cases: ${summary.cases}`);
+              console.log(`scored: ${summary.scored}`);
+              console.log(
+                `agreement: ${(summary.agreement * 100).toFixed(1)}% (95% CI ${(summary.wilson.low * 100).toFixed(1)}%-${(summary.wilson.high * 100).toFixed(1)}%)`,
+              );
+              console.log(`disagreements: ${summary.disagreements.length}`);
+              console.log(`unresolved: ${summary.unresolved}`);
+            }
+            return 0;
+          } catch (error) {
+            if (error instanceof PanelScoreError) {
+              throw new CliError(error.message, "INVALID_PANEL_SCORE", { code: error.code });
+            }
+            throw error;
+          }
+        }
 
         // One loader for both directory commands: `eval replay --cases` and
         // `eval report --suite` must agree on what a suite is, so a report can
