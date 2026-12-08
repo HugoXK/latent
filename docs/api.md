@@ -628,6 +628,8 @@ latent eval replay <fixture.json> [--format md|json]       # one case
 latent eval replay --cases <dir> [--out <report.json>] [--format md]  # whole suite; `--out` is suite-only
 latent eval calibration [--format json|md]   # confidence vs outcomes, first decision per answered variable
 latent eval reconstruction [--days 7] [--json]   # accept/keep rates over what was shown; low sample is disclosed
+latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>]
+latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]
 latent variant accept|edit|keep|delete <idea-id> <variant> [--diff-size N]   # one decision, one event
 latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
 latent memory search <query> [--owner <id>]
@@ -767,6 +769,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent eval calibration [--format json|md]` | a bare top-level object `{n, excluded_backdated, excluded_unlabelled, brier, bins}`, **not** the `{ok, command, data}` envelope; `n` counts answered variables with a first human decision, `excluded_backdated` counts a first decision that precedes its prediction or whose timestamps are unreadable (a missing `decided_at`, or a present but unparseable `predicted_at`), and `excluded_unlabelled` counts the adapter drops per first outcome (no boolean `realised_success`, or no constraint state), so neither enters `n`; `brier` is the mean squared error of the published confidence and `bins` is the reliability table | an empty store is `n: 0` and `bins: []`, not an error; `--format md` prints the `# Calibration` document (the counts, and `No labelled observation:` on an empty store) and `--format` with any other value is a `USAGE` refusal |
 | `latent eval collisions --labels <file> --json` | `data: {labelled, n, recall, false_positive_rate, ci: {recall: [lo, hi], fpr: [lo, hi]}, unchecked_share, misclassified}` | reads the labelled set and the replay cases; a label that names a missing case or prior is `INVALID_LABELS`, exit `1`. `--cases` defaults to `data/replay/fixtures/valid`; `--format md` prints the same numbers and the misclassified table |
 | `latent eval reconstruction [--days <n>] --json` | `data: {shown, accepted, kept, edited, deleted, accept_rate, keep_rate, sample_size, low_sample, bias_note, mean_edit_size}`; `shown` is the denominator (`reconstruction.shown` events), `sample_size` equals it, and `low_sample` is `shown < 30` | an empty store is `{shown: 0, low_sample: true}` and exit 0, not an error; `--days` must be a positive whole number or the command is a `USAGE` refusal |
+| `latent eval panel <export|score> ... --json` | **export** writes `run.json`, `cards.jsonl` and `cards.md`, and `data` is `{run_id, seed, out, cases, excluded}`; **score** returns `data: {run_id, cases, scored, agreement, wilson: {point, low, high}, disagreements, unscored, arbitrated, unresolved, reviewers}`, where `agreement` is `matching / scored` over cases with two first-pass reviewers | export excludes an illustrative case and records it, refuses an existing `run.json` unless `--force`, and refuses a suite with no eligible case (`INVALID_REPLAY_CASE`); `--seed` is an unsigned 32-bit integer and `--run-id` is 3–64 lowercase letters, digits or hyphens. score refuses a malformed line, a duplicate `(case, reviewer)`, a level/decision mismatch, a missing rationale or COI, an unknown case or a wrong run id as `INVALID_PANEL_SCORE`, exit `1`; a low agreement still exits `0` (a report is a measurement, not a gate) |
 | `latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N] --json` | `data: {idea_id, variant, decision, event_id, event_type}`; exactly one `events` row per call | a variant the idea does not have is `UNKNOWN_VARIANT`; `--diff-size` on anything but `edit` is `DIFF_SIZE_REQUIRES_EDIT` and writes nothing |
 | `latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] --json` | `data` is the collision report (`verdict`, `hits` with `matched`/`blocks`/`evidence`, counts) | `--format md` prints the escaped table; a candidate missing a core axis is `INVALID_CANDIDATE` with `details.issues` |
 | `latent memory search <query> [--owner <id>] --json` | `data: {owner_id, hits}` | — |
@@ -814,19 +817,19 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:749` |
+| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:764` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:753` |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:759` |
-| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:757` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:771` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:768` |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:774` |
+| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:772` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:786` |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:773` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:774` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:787` |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:778` |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2573` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1053` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:788` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:789` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:804` |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:793` |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2777` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1085` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:147` |
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |

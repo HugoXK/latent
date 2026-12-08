@@ -1,10 +1,12 @@
 # Expert panel protocol
 
-- Status: protocol only. No expert panel has been run; no agreement number is
-  reported in this repository. The v0.3 exit criterion ("experts agree") is
-  measured by this document, not by anything the harness invents.
+- Status: protocol and kit. `latent eval panel export` and
+  `latent eval panel score` ship; no expert panel has been run, so no agreement
+  number is reported in this repository. The v0.3 exit criterion ("experts
+  agree") is still external work.
 - Decision record: [ADR 0058](../decisions/0058-expert-panel-protocol.md).
-- Related: `latent eval replay --cases <dir>` (the suite runner) and
+- Related: `latent eval replay --cases <dir>` (the suite runner),
+  `latent eval panel export|score` (this protocol's packager and scorer) and
   `data/replay/fixtures/valid/` (the cases).
 
 ## Why a written protocol
@@ -33,6 +35,32 @@ the fixture file is not eligible for that case, and the packager records the
 exclusion. Fixtures with `metadata.illustrative: true` are excluded from the
 panel: an illustrative case has no historical outcome, so agreement on it says
 nothing about calibration.
+
+### The kit
+
+`latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>]`
+writes three files and nothing else:
+
+| File | What it is |
+|---|---|
+| `run.json` | the run record: `run_id`, seed, suite, `generated_at`, the presented order and the illustrative exclusions |
+| `cards.jsonl` | one JSON card per eligible case, in the presented order |
+| `cards.md` | the same cards as a one-page-per-case sheet a reviewer can print |
+
+The exporter shuffles with the recorded seed before the first card is shown, so
+the order cannot be chosen after the fact. It refuses to overwrite an existing
+`run.json` unless `--force` is passed: a rerun is a new run, not an edit.
+
+`latent eval panel score --run <run.json> --scores <sheet.jsonl>` validates the
+sheet against §5 and prints the agreement, the Wilson interval, the disagreement
+list and the unscored cases. It refuses a duplicate `(case, reviewer)` line, a
+decision that does not follow from the level, a level 1/2/4/5 line without a
+rationale, a missing COI line and a case that is not in the run. A low agreement
+still exits 0: the report is a measurement, not a gate.
+
+Candidate statements come from `expected_candidates[].statement`; that is what a
+reviewer scores. The hidden `seed_title`, `outcome`, `gate_labels`, `collisions`,
+author, URL and filename are never written to a card or to `run.json`.
 
 ### Where the twenty cases come from
 
@@ -144,20 +172,18 @@ bare percentage invites over-reading. Cases that reached arbitration stay in the
 denominator: dropping the hard ones is how a panel reports agreement it did not
 have.
 
-The command that prints this is `latent eval report --suite
-data/replay/fixtures/valid --format md` (JSON with `--format json`). It reads the
-same loader as `latent eval replay --cases <dir>`, prints the agreement beside
-its Wilson interval, lists every disagreement with both sides, names how many of
-the cases were illustrative, and exits 0 even when cases disagree: a report is a
-measurement, not a gate.
+The panel number is printed by
+`latent eval panel score --run <run.json> --scores <sheet.jsonl> --format md`.
+It reads the sheet from §5, keeps every arbitrated case in the denominator and
+lists each disagreement with both levels and rationales. The same command with
+`--json` emits the object a script can archive.
 
-One limit to keep straight. What that command computes is `passed / cases` over
-the suite runner's named misses — reconstruction versus the case's expected
-candidate — not two humans' decisions. It is the machine-readable half of this
-protocol, and it will quote a panel's numbers once a sheet from §5 exists; it does
-not stand in for one. Until then, no expert agreement number exists in this
-repository, and the `Not run` note at the end of this document is the record of
-that.
+`latent eval report --suite data/replay/fixtures/valid --format md` is a different
+number: it reads the same loader as `latent eval replay --cases <dir>` and
+computes `passed / cases` over the suite runner's named misses (reconstruction
+versus the case's expected candidate). It is the machine self-score, not two
+humans' decisions. It exits 0 even when cases disagree: a report is a measurement,
+not a gate.
 
 ## 7. Reproducibility checklist
 
@@ -169,6 +195,7 @@ Anyone can re-run the panel and check a reported number:
 - [ ] no sheet line cites `outcome`, `seed_title` or a fixture file;
 - [ ] `matching / scored` recomputes the reported agreement;
 - [ ] the Wilson interval recomputes from the same two numbers;
+- [ ] `latent eval panel score` reports the same agreement and the same interval;
 - [ ] the disagreement list names both rationales.
 
 ## 8. Blank score sheet

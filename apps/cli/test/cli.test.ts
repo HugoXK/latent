@@ -973,6 +973,38 @@ test("eval collisions answers an envelope with the labelled baseline (#193 AC4)"
   pinEnvelope("eval collisions");
 });
 
+test("eval panel answers its envelope on export and score", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-panel-envelope-"));
+  try {
+    const out = join(dir, "run");
+    const exported = run([
+      "eval",
+      "panel",
+      "export",
+      "--suite",
+      "data/replay/fixtures/valid",
+      "--out",
+      out,
+      "--seed",
+      "5",
+      "--run-id",
+      "panel-envelope-5",
+      "--json",
+    ]);
+    assert.equal(exported.status, 0, exported.stderr);
+    const summary = dataOf<{ run_id: string; cases: number; excluded: unknown[] }>(
+      exported.stdout,
+      "eval panel",
+    );
+    assert.equal(summary.run_id, "panel-envelope-5");
+    assert.equal(summary.cases, 16);
+    assert.equal(summary.excluded.length, 4);
+    pinEnvelope("eval panel");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("envelope: every command in HELP is covered", () => {
   const help = run(["help"]);
   assert.equal(help.status, 0, help.stderr);
