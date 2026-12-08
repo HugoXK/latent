@@ -891,11 +891,7 @@ X-Latent-Timestamp: <iso-8601>
 
 The signature covers the key id, job id, timestamp, nonce and the raw body, so a
 callback for another job or a replayed delivery fails verification. The nonce is
-<<<<<<< HEAD
 spent in `callback_nonces` (`packages/store/src/index.ts:1203`) in the same
-=======
-spent in `callback_nonces` (`packages/store/src/index.ts:1203`) in the same
->>>>>>> 3cd403b (re-cut of unattributable head 949142c6; no content change)
 transaction as `completeJobOnce`; a replay is `409 CALLBACK_REPLAYED`. The
 server accepts only a configured `x-latent-kid`; rotating two root secrets is the
 remaining part of #183. The core never writes to a user repository.
