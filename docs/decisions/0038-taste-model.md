@@ -114,12 +114,13 @@ observe. It explicitly excludes a schema change and a new table.
 
 Risk: a caller passes `taste` to `createApplication` and expects learning even
 when the operator disabled it. The model answers `learned: false` and writes
-nothing, which is the documented behaviour and is tested in both CLI and core.
+nothing, which is the documented behaviour and is tested in core; the CLI half
+lands with `#608`.
 
-Rollback: revert the commit. `taste.ts` is new, the CLI command is new, and the
-`application.ts` change is one optional option plus one guarded call; without the
-option the pre-card behaviour is unchanged. The events the model wrote are inert
-to every other reader.
+Rollback: revert the commit. `taste.ts` is new, the CLI command lands in `#608`,
+and the `application.ts` change is one optional option plus one guarded call;
+without the option the pre-card behaviour is unchanged. The events the model
+wrote are inert to every other reader.
 
 ## Verification
 
