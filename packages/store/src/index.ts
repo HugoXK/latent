@@ -3886,7 +3886,10 @@ export interface RestoreDrillReport {
 
 function drillOpen(path: string): DatabaseSync {
   try {
-    return new DatabaseSync(path);
+    // Probes only. Opened read-only so the drill cannot write the source or the
+    // backup by construction: an rw connection lets SQLite checkpoint a WAL file
+    // on close, which would make "neither file is written" untrue.
+    return new DatabaseSync(path, { readOnly: true });
   } catch (error) {
     throw new RestoreDrillError(
       "BACKUP_INTEGRITY_FAILED",

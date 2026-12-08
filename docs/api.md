@@ -845,8 +845,8 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:806` |
 | `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:821` |
 | `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:810` |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:207` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:104` |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2839` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1111` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
@@ -854,7 +854,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
 | an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
 | `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
-| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:634` (`#encode(idea)`) and `:1593` (`#encode(claim)`) |
+| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:634` (`#encode(idea)`) and `:1595` (`#encode(claim)`) |
 | encryption at rest for captured media blobs | not implemented: blobs are plaintext under `data/runtime/media` | #582 |
 | provider keys stored in the database | not applicable: keys are read from the environment and written to no table | `packages/store/src/crypto.ts:52` (`loadKek`) |
 | owner scoping on every read and write | implemented | `packages/store/test/owner-scoping.test.ts` |

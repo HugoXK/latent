@@ -34,6 +34,10 @@ events, and removes the temporary directory in a `finally`.
   storage or point-in-time recovery. Those are out of scope for this command.
 - It does not re-verify every claim. The representative read proves the rows
   decode; it is not an evidence audit.
+- It does not accept an older but valid recovery point. The counts are compared
+  with `--db`, so a backup taken before later writes fails
+  `BACKUP_RESTORE_MISMATCH`; point `--db` at the database that backup came from,
+  or at a copy restored from it.
 - A pass today does not schedule tomorrow's drill. Run it after every backup you
   intend to rely on.
 
