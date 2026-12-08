@@ -85,15 +85,16 @@ The image runs `pnpm build` in a builder stage and starts
 
 ## Limits you should know
 
-- **No encryption at rest.** The SQLite file and the fragments in it are
-  plaintext; filesystem permissions are the boundary. Envelope encryption is
-  #168 / #454 and is not in this image. Do not store sensitive private fragments
-  on a shared host until that lands. Until then this image is suitable for a
-  public demo with non-sensitive material, not for a hosted service holding
-  private thoughts.
+- **Encryption is opt-in.** The example config sets no key, so the SQLite file
+  and its payloads are plaintext and filesystem permissions are the boundary.
+  Set `LATENT_STORE_KEK` (or a 0600 `LATENT_STORE_KEK_FILE`) and envelope
+  encryption seals the store payloads (#168). Captured media blobs are not
+  encrypted yet (#582). Do not store sensitive private fragments on a shared
+  host without a key; even with one, blobs are still plaintext.
 - **One shared token, no accounts.** Anyone with the token can read every idea in
-  the store. There is no owner column, no per-user scoping and no audit of *who*
-  decided a gate.
+  the store. Rows are owner-scoped (#165) and a gate decision records the
+  `principal_id`/`principal_kind` that made it (#166), but the server still
+  serves one deployment owner. Per-caller tenancy is #580.
 - **Loopback-only is the default.** Running `pnpm dev` binds `127.0.0.1`; the
   public checklist above is what changes that.
 - **A template reconstructor is the default.** `LATENT_RECONSTRUCTOR=model` needs

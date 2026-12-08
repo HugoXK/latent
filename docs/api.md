@@ -682,8 +682,8 @@ Exit codes:
 | `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, a biosafety refusal (#167), or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `DIVERSITY_BLOCKED` |
-| `4` | Auth error — not produced today (planned #164) | — |
-| `5` | Provider or runtime error — not produced today (planned #179) | — |
+| `4` | Auth error — not produced today; a CLI auth failure surfaces as `1` | — |
+| `5` | Provider or runtime error — not produced today; a provider failure surfaces as `1` | — |
 
 `0`, `1`, `2` and `3` are reachable. `4` and `5` have no code path: an auth or
 provider failure surfaces today as `1`, and the rows say so instead of listing a
@@ -835,8 +835,10 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
 | an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
 | `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
-| encryption at rest for fragments, blobs and provider keys | planned #168 | — |
-| owner scoping on every read and write | planned #165 | — |
+| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:660` (`#encode(idea)`) and `:1593` (`#encode(claim)`) |
+| encryption at rest for captured media blobs | not implemented: blobs are plaintext under `data/runtime/media` | #582 |
+| provider keys stored in the database | not applicable: keys are read from the environment and written to no table | `packages/store/src/crypto.ts:52` (`loadKek`) |
+| owner scoping on every read and write | implemented | `packages/store/test/owner-scoping.test.ts` |
 | idempotency keys on the HTTP API | implemented | `apps/server/test/idempotency.test.ts` |
 | pagination on the HTTP API | implemented | `apps/server/test/pagination.test.ts` |
 | `latent export <idea-id> --out <dir>` | planned #187 | — |
@@ -860,27 +862,38 @@ reader can tell a missing feature from an undocumented one.
 
 ## Jobs and callbacks
 
-Incubation and research run as jobs, but the API registers no jobs route today.
-The outbound contract an adapter implements is `docs/runtime.md`.
+Incubation and research run as jobs. The queue, retry delay and budget live in
+the store (`#184`, `#197`), but the API registers no list, start or cancel route
+yet: reading jobs is #575 and the runner that consumes the queue is #577. The
+only jobs route served today is the signed callback below. The outbound contract
+an adapter implements is `docs/runtime.md`.
 
-A runtime adapter may call back (`planned #183`):
+A runtime adapter calls back after a job reaches a terminal state (#183,
+implemented except two-root-key rotation):
 
 ```http
 POST /v1/jobs/callback
 X-Latent-Signature: <hmac>
+X-Latent-Kid: v1
+X-Latent-Nonce: <one-time>
+X-Latent-Timestamp: <iso-8601>
 
-{ "status": "succeeded", "result": { "connections": [] } }
+{ "job_id": "job_...", "status": "done", "result": { "connections": [] } }
 ```
 
-The signature covers the job id, so a callback for another job fails verification.
-The core never writes to a user repository.
+The signature covers the key id, job id, timestamp, nonce and the raw body, so a
+callback for another job or a replayed delivery fails verification. The nonce is
+spent in `callback_nonces` (`packages/store/src/index.ts:1160`) in the same
+transaction as `completeJobOnce`; a replay is `409 CALLBACK_REPLAYED`. The
+server accepts only a configured `x-latent-kid`; rotating two root secrets is the
+remaining part of #183. The core never writes to a user repository.
 
 ## Quotas
 
 - Local install: no per-caller budget; the per-address limit in `## Rate limits`
   still applies. A per-job budget applies with `LATENT_JOB_BUDGET_CNY` and both
   unit prices; no global concurrency cap is implemented — `openJobCount()`
-  reports open jobs, nothing refuses on it.
+  reports open jobs, nothing refuses on it. #577 owns the runner and the cap.
 - Hosted: per-token rate limit, per-user daily budget, and a hard stop with
   `402 QUOTA_EXHAUSTED`.
 - A budget overage requires an explicit human action.
