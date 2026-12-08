@@ -42,6 +42,14 @@ export function encodePromptSpan(span: string): string {
 }
 
 export interface ClaimVerifier {
+  /**
+   * `spanHash` is the hash of the span the verdict is about. When the verdict is
+   * a veto and the claim holds more than one spanned source, it is required: a
+   * caller cannot otherwise name the source that contradicted the claim, and
+   * guessing would write the wrong row into `claim.contradictions`. A verifier
+   * that omits it is refused with `VETO_SOURCE_UNKNOWN` rather than guessed
+   * (#546).
+   */
   verify(claim: Claim): Promise<ClaimVerification>;
 }
 

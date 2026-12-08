@@ -629,6 +629,27 @@ export function createApplication(options: ApplicationOptions): Application {
     return claim;
   }
 
+  /**
+   * #546: attach and re-judge are read-judge-write over one claim. The verifier
+   * is awaited before the transaction (a SQLite write held across an await would
+   * block every other writer), so two calls can read the same snapshot and the
+   * later write silently drops the earlier source — including a veto. Serialize
+   * per claim: a call starts only after the previous call for that claim
+   * settled. Claim ids are unique across ideas, so the id is the whole key.
+   */
+  const claimQueues = new Map<string, Promise<unknown>>();
+  function serializeClaim<T>(claimId: string, run: () => Promise<T>): Promise<T> {
+    const previous = claimQueues.get(claimId) ?? Promise.resolve();
+    const next = previous.then(run, run);
+    claimQueues.set(claimId, next);
+    void next
+      .catch(() => undefined)
+      .then(() => {
+        if (claimQueues.get(claimId) === next) claimQueues.delete(claimId);
+      });
+    return next;
+  }
+
   function constraintFor(idea: Idea, at: string): ConstraintState {
     const pack = packFor(idea);
     return (
@@ -1056,30 +1077,67 @@ export function createApplication(options: ApplicationOptions): Application {
       claimId: string,
       input: AttachSourceInput,
     ): Promise<AttachSourceResult> {
-      const idea = requireIdea(ideaId);
-      const claim = requireClaim(idea, claimId);
-      const at = now();
-      // The verifier is awaited before the transaction: holding a SQLite write
-      // across an await would block every other writer (see ApplicationStore).
-      const result = await attachSourceToClaim(claim, input, {
-        verifier: new DeterministicClaimVerifier(),
-      });
-      store.transaction(() => {
-        store.putClaims(idea.id, [result.claim], principal.ownerId);
-        const added = store.appendEvent(
-          "claim.source_added",
-          idea.id,
-          principal.ownerId,
-          {
+      return serializeClaim(claimId, async () => {
+        const idea = requireIdea(ideaId);
+        const claim = requireClaim(idea, claimId);
+        const at = now();
+        // The verifier is awaited before the transaction: holding a SQLite write
+        // across an await would block every other writer (see ApplicationStore).
+        const result = await attachSourceToClaim(claim, input, {
+          verifier: new DeterministicClaimVerifier(),
+        });
+        store.transaction(() => {
+          store.putClaims(idea.id, [result.claim], principal.ownerId);
+          const added = store.appendEvent(
+            "claim.source_added",
+            idea.id,
+            principal.ownerId,
+            {
+              claim_id: claim.id,
+              ...sourceEventPayload(result.source, result.verification),
+            },
+            at,
+          );
+          store.enqueueOutbox?.(added, "claim.source_added", idea.id, {
             claim_id: claim.id,
-            ...sourceEventPayload(result.source, result.verification),
-          },
-          at,
-        );
-        store.enqueueOutbox?.(added, "claim.source_added", idea.id, {
-          claim_id: claim.id,
-        }, at);
-        if (result.promotion.status !== claim.status) {
+          }, at);
+          if (result.promotion.status !== claim.status) {
+            const type = `claim.${result.promotion.outcome}`;
+            const changed = store.appendEvent(
+              type,
+              idea.id,
+              principal.ownerId,
+              {
+                claim_id: claim.id,
+                from: claim.status,
+                to: result.claim.status,
+                reason: result.promotion.reason,
+              },
+              at,
+            );
+            store.enqueueOutbox?.(changed, type, idea.id, {
+              claim_id: claim.id,
+            }, at);
+          }
+        });
+        return result;
+      });
+    },
+
+    async rejudgeClaim(
+      ideaId: string,
+      claimId: string,
+    ): Promise<VerifySourcesResult> {
+      return serializeClaim(claimId, async () => {
+        const idea = requireIdea(ideaId);
+        const claim = requireClaim(idea, claimId);
+        const at = now();
+        const result = await verifySourcesOfClaim(claim, {
+          verifier: new DeterministicClaimVerifier(),
+        });
+        if (result.promotion.status === claim.status) return result;
+        store.transaction(() => {
+          store.putClaims(idea.id, [result.claim], principal.ownerId);
           const type = `claim.${result.promotion.outcome}`;
           const changed = store.appendEvent(
             type,
@@ -1096,42 +1154,9 @@ export function createApplication(options: ApplicationOptions): Application {
           store.enqueueOutbox?.(changed, type, idea.id, {
             claim_id: claim.id,
           }, at);
-        }
+        });
+        return result;
       });
-      return result;
-    },
-
-    async rejudgeClaim(
-      ideaId: string,
-      claimId: string,
-    ): Promise<VerifySourcesResult> {
-      const idea = requireIdea(ideaId);
-      const claim = requireClaim(idea, claimId);
-      const at = now();
-      const result = await verifySourcesOfClaim(claim, {
-        verifier: new DeterministicClaimVerifier(),
-      });
-      if (result.promotion.status === claim.status) return result;
-      store.transaction(() => {
-        store.putClaims(idea.id, [result.claim], principal.ownerId);
-        const type = `claim.${result.promotion.outcome}`;
-        const changed = store.appendEvent(
-          type,
-          idea.id,
-          principal.ownerId,
-          {
-            claim_id: claim.id,
-            from: claim.status,
-            to: result.claim.status,
-            reason: result.promotion.reason,
-          },
-          at,
-        );
-        store.enqueueOutbox?.(changed, type, idea.id, {
-          claim_id: claim.id,
-        }, at);
-      });
-      return result;
     },
 
     async compileBrief(ideaId: string): Promise<Brief> {

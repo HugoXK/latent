@@ -17,7 +17,7 @@
 `sources: []` (`packages/core/src/develop.ts:93`), the reconstruct schema forbids
 the model from returning a source, and no CLI command or `/v1` route attached one.
 `DeterministicClaimVerifier` is deliberately demote-only: a claim that is not
-already `verified` is returned untouched (`packages/core/src/verifier.ts:331-340`).
+already `verified` is returned untouched (`packages/core/src/verifier.ts:339-348`).
 So `compileBrief` ran its citation check over an empty source set and could only
 block `unsupported`/`contradicted`, neither of which any path produced.
 

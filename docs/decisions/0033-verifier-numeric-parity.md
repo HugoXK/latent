@@ -22,7 +22,7 @@
 ## Context
 
 `DeterministicClaimVerifier` judged support from words alone:
-`tokens` (`packages/core/src/verifier.ts:118-125`) drops every token
+`tokens` (`packages/core/src/verifier.ts:126-133`) drops every token
 shorter than three characters, so `10`, `ng`, `ml`, `mg` and `ug` never reached
 the comparison. A claim that said `10 ng/mL` and a span that said `1000 ng/mL`
 shared `{culture, reached}`, cleared the overlap threshold and were recorded as
@@ -144,7 +144,7 @@ citation is a release blocker, so both gaps are defects, not polish.
   `UNIT_NOT_COMPARABLE` (`:150-163`). The compact form's
   `UNIT_NOT_COMPARABLE` for a `20 ng/mL` claim is a different check: the
   leftover bare `10` fails the span closed in the unparsed-numeral branch
-  (`hasUnparsedNumerals` at `packages/core/src/verifier.ts:266-273`, Decision 4's
+  (`hasUnparsedNumerals` at `packages/core/src/verifier.ts:274-281`, Decision 4's
   ordering), and a `fail` is not a veto. Spelled-out `10 ng/mL to 20 ng/mL`
   parses both endpoints, so one of them contradicts a claim at either endpoint.
   The rule is therefore neither "ranges fail closed" nor "one endpoint is read":

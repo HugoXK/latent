@@ -243,7 +243,8 @@ async function judge(
  * The source whose span the verifier actually vetoed. `judge` runs over every
  * held span, so the contradictory row must name the source that supplied the
  * veto span, not "whatever source was passed in". A verifier that omits
- * `span_hash` is still unambiguous when the claim holds one span.
+ * `span_hash` is still unambiguous when the claim holds one span; with two or
+ * more it returns `null`, and the caller refuses instead of guessing (#546).
  */
 function vetoingSource(
   sources: Source[],
@@ -259,6 +260,29 @@ function vetoingSource(
     if (match) return match;
   }
   return withSpan.length === 1 ? withSpan[0]! : null;
+}
+
+/**
+ * The contradiction row for a veto, or `null` for every other outcome. A veto
+ * that cannot name its source is refused before the caller writes anything:
+ * `claim.schema.json` needs one contradiction row, and the newly attached
+ * source is not necessarily the one the verifier read.
+ */
+function contradictionSource(
+  sources: Source[],
+  verification: ClaimVerification,
+  promotion: PromotionOutcome,
+): Source | null {
+  if (promotion.outcome !== "contradicted") return null;
+  const source = vetoingSource(sources, verification);
+  if (source !== null) return source;
+  const spanned = sources.filter(
+    (item) => typeof item.span === "string" && item.span.trim() !== "",
+  ).length;
+  throw new ClaimSourceError(
+    "VETO_SOURCE_UNKNOWN",
+    `the verifier vetoed the claim without a span_hash and the claim holds ${spanned} spanned sources; refusing to guess which source it contradicted`,
+  );
 }
 
 function applyPromotion(
@@ -329,7 +353,7 @@ export async function attachClaimSource(
   const { verification, promotion } = await judge(claim, sources, verifier);
   const next = applyPromotion(
     claim,
-    vetoingSource(sources, verification) ?? source,
+    contradictionSource(sources, verification, promotion),
     verification,
     promotion,
   );
@@ -359,7 +383,7 @@ export async function verifyClaimSources(
   );
   const next = applyPromotion(
     claim,
-    vetoingSource(claim.sources, verification),
+    contradictionSource(claim.sources, verification, promotion),
     verification,
     promotion,
   );
