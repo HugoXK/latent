@@ -577,6 +577,21 @@ function sameClaimState(a: Claim, b: Claim): boolean {
   return true;
 }
 
+/**
+ * Whether two reads of one idea's claims are the same ledger to write over
+ * (`#546`): every row still present, no row added or removed, and each row
+ * unchanged in the state a claim write moves.
+ */
+function sameClaimSet(a: Claim[], b: Claim[]): boolean {
+  if (a.length !== b.length) return false;
+  const byId = new Map(b.map((claim) => [claim.id, claim]));
+  for (const claim of a) {
+    const other = byId.get(claim.id);
+    if (!other || !sameClaimState(claim, other)) return false;
+  }
+  return true;
+}
+
 function parseGateStatus(status: string): GateStatus {
   if (status === "waive") return "waived";
   if (
@@ -714,9 +729,15 @@ export function createApplication(options: ApplicationOptions): Application {
    * One verification path for a brief and for a bare `verify`: the same
    * demote-only verifier, the same write-back eligibility check. A caller that
    * only wants the verdict must not be able to run a different check.
+   *
+   * The rows the verifier judged are returned with the report: the verifier is
+   * awaited between that read and the caller's write, so a caller that writes
+   * the result back has to compare the ledger against what it actually judged
+   * (`#546`), not against a read taken before the await.
    */
   async function verifiedClaims(idea: Idea, at: string) {
-    const report = await verifyEvidence(store.listClaims(idea.id, principal.ownerId), {
+    const rows = store.listClaims(idea.id, principal.ownerId);
+    const report = await verifyEvidence(rows, {
       verifier: new DeterministicClaimVerifier(),
       now: at,
     });
@@ -726,7 +747,7 @@ export function createApplication(options: ApplicationOptions): Application {
         ledgerIssues.map((issue) => `${issue.code}: ${issue.message}`),
       );
     }
-    return report;
+    return { report, rows };
   }
 
   function applyAssumptionDecision(
@@ -1385,7 +1406,7 @@ export function createApplication(options: ApplicationOptions): Application {
       // evidence, not of a flag. `verifiedClaims` also refuses a legacy row the
       // schema would reject (ADR 0037) with the compiler's typed error, so the
       // route answers 422 and the CLI exits 3 instead of a 500.
-      const report = await verifiedClaims(idea, at);
+      const { report } = await verifiedClaims(idea, at);
       const claims = report.claims;
       // The verifier above already awaited; everything from here is sync and
       // one transaction, so a throw at any write leaves no half-compiled brief.
@@ -1621,49 +1642,72 @@ export function createApplication(options: ApplicationOptions): Application {
     async verifyIdea(ideaId: string): Promise<IdeaVerification> {
       const idea = requireIdea(ideaId);
       const at = now();
-      const before = new Map(
-        store.listClaims(idea.id).map((claim) => [claim.id, claim.status]),
-      );
-      const report = await verifiedClaims(idea, at);
-      const claims = report.claims;
-      store.transaction(() => {
-        store.putClaims(idea.id, claims);
-        const eventId = store.appendEvent(
-          "claims.verified",
-          idea.id,
-          { claims: claims.length },
-          at,
-        );
-        store.enqueueOutbox?.(
-          eventId,
-          "claims.verified",
-          idea.id,
-          { claims: claims.length },
-          at,
-        );
-      });
-      const counts: Record<Claim["status"], number> = {
-        inferred: 0,
-        verified: 0,
-        unsupported: 0,
-        contradicted: 0,
-        unknown: 0,
-      };
-      const changed: IdeaVerification["changed"] = [];
-      for (const claim of claims) {
-        counts[claim.status] += 1;
-        const from = before.get(claim.id);
-        if (from !== undefined && from !== claim.status) {
-          changed.push({ id: claim.id, from, to: claim.status });
+      // `#546`: `verifiedClaims` re-reads the ledger and then awaits the
+      // verifier, so the rows it judged can be replaced before this write lands.
+      // The write is guarded by the same compare-and-retry as the claim writers:
+      // a ledger that moved while the verifier ran is verified again instead of
+      // being overwritten with the pre-await rows, which used to drop a source
+      // attached in that window. `changed` is read from the rows the successful
+      // pass actually judged, so another writer's transition is not reported as
+      // this run's.
+      for (let attempt = 0; ; attempt += 1) {
+        const { report, rows } = await verifiedClaims(idea, at);
+        const claims = report.claims;
+        let conflict = false;
+        store.transaction(() => {
+          if (!sameClaimSet(store.listClaims(idea.id, principal.ownerId), rows)) {
+            conflict = true;
+            return;
+          }
+          store.putClaims(idea.id, claims, principal.ownerId);
+          const eventId = store.appendEvent(
+            "claims.verified",
+            idea.id,
+            principal.ownerId,
+            { claims: claims.length },
+            at,
+          );
+          store.enqueueOutbox?.(
+            eventId,
+            "claims.verified",
+            idea.id,
+            { claims: claims.length },
+            at,
+          );
+        });
+        if (conflict) {
+          if (attempt >= ATTACH_RETRIES) {
+            throw new ApplicationValidationError(
+              "CLAIM_BUSY",
+              `the claims of ${idea.id} changed ${attempt + 1} times while they were verified; retry`,
+            );
+          }
+          continue;
         }
+        const before = new Map(rows.map((claim) => [claim.id, claim.status]));
+        const counts: Record<Claim["status"], number> = {
+          inferred: 0,
+          verified: 0,
+          unsupported: 0,
+          contradicted: 0,
+          unknown: 0,
+        };
+        const changed: IdeaVerification["changed"] = [];
+        for (const claim of claims) {
+          counts[claim.status] += 1;
+          const from = before.get(claim.id);
+          if (from !== undefined && from !== claim.status) {
+            changed.push({ id: claim.id, from, to: claim.status });
+          }
+        }
+        return {
+          idea_id: idea.id,
+          total: claims.length,
+          counts,
+          changed,
+          verifications: report.verifications,
+        };
       }
-      return {
-        idea_id: idea.id,
-        total: claims.length,
-        counts,
-        changed,
-        verifications: report.verifications,
-      };
     },
 
     getIdeaView(ideaId: string): IdeaView {
