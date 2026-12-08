@@ -2589,7 +2589,7 @@ async function main(): Promise<number> {
           }
         }
         if (subject === "fragments") {
-          const items = store.listFragments(limit);
+          const items = store.listFragments(PRINCIPAL.ownerId, limit);
           if (jsonOutput) {
             emit({ items });
             return 0;
@@ -2605,7 +2605,7 @@ async function main(): Promise<number> {
         }
         // `store.listIdeas()` orders by id; the card asks for created_at, so the
         // sort happens here rather than changing an ordering other callers rely on.
-        const items = [...store.listIdeas()]
+        const items = [...store.listIdeas(PRINCIPAL.ownerId)]
           .sort((left, right) => {
             const byTime = (right.created_at ?? "").localeCompare(left.created_at ?? "");
             return byTime !== 0 ? byTime : right.id.localeCompare(left.id);
