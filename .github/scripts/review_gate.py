@@ -738,7 +738,12 @@ def latest_check(head: str) -> dict[str, Any] | None:
 
 
 def publish_check(
-    pull: dict[str, Any], ok: bool, detail: str, fingerprint: str | None = None
+    pull: dict[str, Any],
+    ok: bool,
+    detail: str,
+    fingerprint: str | None = None,
+    *,
+    require_id: bool = True,
 ) -> None:
     head = str(pull["head"]["sha"])
     conclusion = "success" if ok else "failure"
@@ -760,16 +765,24 @@ def publish_check(
             current_output.get("text") or ""
         ) == fingerprint
         if current_summary == detail and same_objects:
-            print(f"review-gate: {head[:7]} already {conclusion}")
+            # `#215`: a dispatch that skips and a dispatch that did nothing used
+            # to read the same. Name the check, the sha and when it was written,
+            # so the log answers "did *this* run post anything" without a second
+            # API call from the reader.
+            print(
+                f"review-gate: already {conclusion} at {head} "
+                f"(check id {current.get('id')}, updated {current.get('updated_at')})"
+            )
             return
-        api(
+        patched = api(
             f"/check-runs/{current.get('id')}",
             method="PATCH",
             data={"output": output},
         )
+        verify_posted(head, conclusion, patched, require_id=require_id)
         print(f"review-gate: {head[:7]} refreshed — {detail}")
         return
-    api(
+    posted = api(
         "/check-runs",
         method="POST",
         data={
@@ -780,7 +793,47 @@ def publish_check(
             "output": output,
         },
     )
+    verify_posted(head, conclusion, posted, require_id=require_id)
     print(f"review-gate: {head[:7]} {conclusion} — {detail}")
+
+
+def verify_posted(
+    head: str,
+    conclusion: str,
+    response: object = None,
+    *,
+    require_id: bool = True,
+) -> None:
+    """`#215`: a POST that the API accepted is not a check the head carries.
+
+    Re-read the head and fail the run when the conclusion this run decided is
+    not the one the head now shows. Before this, a dispatch could exit 0 having
+    posted nothing, and the only way to tell was to query the API by hand.
+
+    A write response without an `id` cannot name what it wrote, so nothing below
+    can verify it; the run is red instead of reporting a success it did not
+    check. `require_id` is the only way past that, and it exists for a test
+    double that models a write as `{}`: no production caller passes it, so a
+    live dispatch cannot reach a success-without-verification branch.
+    """
+    if require_id and (not isinstance(response, dict) or not response.get("id")):
+        print(
+            f"::error title=review-gate::the write for {head} returned no check id, "
+            "so the run cannot verify what it posted"
+        )
+        sys.exit(1)
+    posted = latest_check(head)
+    if posted is None or posted.get("conclusion") != conclusion:
+        found = "none" if posted is None else str(posted.get("conclusion"))
+        print(
+            f"::error title=review-gate::no check posted for {head} "
+            f"(expected {conclusion}, found {found})"
+        )
+        sys.exit(1)
+    print(
+        f"review-gate: posted {conclusion} at {head} "
+        f"(check id {posted.get('id')}, updated {posted.get('updated_at')})"
+    )
 
 
 def main() -> None:
