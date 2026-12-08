@@ -1237,68 +1237,108 @@ export function createApplication(options: ApplicationOptions): Application {
       sources: Source[],
     ): Promise<RecheckClaimSourcesResult> {
       const idea = requireIdea(ideaId);
-      const claim = requireClaim(idea, claimId);
       const at = now();
-      const previous = snapshotClaim(claim, at);
-      const currentClaim: Claim = { ...claim, sources };
-      const current = snapshotClaim(currentClaim, at);
-      if (current.version === previous.version) {
-        return {
-          claim,
-          changes: [],
-          verification: null,
-          previous_status: claim.status,
-          old_hash: previous.version,
-          new_hash: current.version,
+      // `#546`: this was the fourth claim write and it had the same window as
+      // the other three -- read the row, await the verifier, write a claim
+      // computed from the pre-await read. Two writers that overlapped lost one
+      // of the two verdicts, silently. The write is now guarded by
+      // `sameClaimState` inside the transaction and retried, like
+      // `attachClaimSource` and `rejudgeClaim`.
+      //
+      // A retry cannot simply re-apply the caller's set: that set is a re-fetch
+      // of the URLs the caller knew, so it says nothing about a URL attached
+      // while the verifier ran. Those are carried into the re-judge instead of
+      // being written away; a URL the caller did read and dropped stays dropped.
+      const baseline = requireClaim(idea, claimId);
+      const callerUrls = new Set(sources.map((source) => source.url));
+      const baselineUrls = new Set(baseline.sources.map((source) => source.url));
+      let claimed = baseline;
+      for (let attempt = 0; ; attempt += 1) {
+        const claim = claimed;
+        const carried = claim.sources.filter(
+          (source) => !callerUrls.has(source.url) && !baselineUrls.has(source.url),
+        );
+        const applied = [...sources, ...carried];
+        const previous = {
+          ...snapshotClaim(claim, at),
+          // The snapshot kept for a reader is dated when the claim reached the
+          // state being replaced, not when it was re-checked.
+          created_at: claim.verified_at ?? at,
         };
-      }
-      // The verifier is awaited before the write, for the same reason the
-      // attach path does: a held SQLite write across an await blocks every
-      // writer. The source set is the caller's re-fetch, not a second fetch.
-      const result = await reverifyClaim(
-        currentClaim,
-        previous,
-        new DeterministicClaimVerifier({ now: () => at }),
-      );
-      const updated = result.claim;
-      const type =
-        updated.status === claim.status ? "claim.reverified" : "claim.demoted";
-      store.transaction(() => {
-        store.putClaims(idea.id, [updated], principal.ownerId);
-        const event = store.appendEvent(
-          type,
-          idea.id,
-          principal.ownerId,
-          {
-            claim_id: claim.id,
+        const currentClaim: Claim = { ...claim, sources: applied };
+        const current = snapshotClaim(currentClaim, at);
+        if (current.version === previous.version) {
+          return {
+            claim,
+            changes: [],
+            verification: null,
+            previous_status: claim.status,
             old_hash: previous.version,
             new_hash: current.version,
-            previous_status: claim.status,
-            status: updated.status,
-            // The old snapshot is the previous version a reader can inspect
-            // after the row was overwritten; the hash alone cannot be read.
-            previous: { status: claim.status, ...previous },
-            current: { status: updated.status, ...current },
+          };
+        }
+        // The verifier is awaited before the write, for the same reason the
+        // attach path does: a held SQLite write across an await blocks every
+        // writer. The source set is the caller's re-fetch, not a second fetch.
+        const result = await reverifyClaim(
+          currentClaim,
+          previous,
+          new DeterministicClaimVerifier({ now: () => at }),
+        );
+        const updated = result.claim;
+        const type =
+          updated.status === claim.status ? "claim.reverified" : "claim.demoted";
+        let conflict = false;
+        store.transaction(() => {
+          if (!sameClaimState(requireClaim(idea, claimId), claim)) {
+            conflict = true;
+            return;
+          }
+          store.putClaims(idea.id, [updated], principal.ownerId);
+          const event = store.appendEvent(
+            type,
+            idea.id,
+            principal.ownerId,
+            {
+              claim_id: claim.id,
+              old_hash: previous.version,
+              new_hash: current.version,
+              previous_status: claim.status,
+              status: updated.status,
+              // The old snapshot is the previous version a reader can inspect
+              // after the row was overwritten; the hash alone cannot be read.
+              previous: { status: claim.status, ...previous },
+              current: { status: updated.status, ...current },
+              changes: result.changes,
+            },
+            at,
+          );
+          store.enqueueOutbox?.(
+            event,
+            type,
+            idea.id,
+            { claim_id: claim.id },
+            at,
+          );
+        });
+        if (!conflict) {
+          return {
+            claim: updated,
             changes: result.changes,
-          },
-          at,
-        );
-        store.enqueueOutbox?.(
-          event,
-          type,
-          idea.id,
-          { claim_id: claim.id },
-          at,
-        );
-      });
-      return {
-        claim: updated,
-        changes: result.changes,
-        verification: result.verification,
-        previous_status: claim.status,
-        old_hash: previous.version,
-        new_hash: current.version,
-      };
+            verification: result.verification,
+            previous_status: claim.status,
+            old_hash: previous.version,
+            new_hash: current.version,
+          };
+        }
+        if (attempt >= ATTACH_RETRIES) {
+          throw new ApplicationValidationError(
+            "CLAIM_BUSY",
+            `claim ${claimId} changed ${attempt + 1} times while its sources were re-checked; retry`,
+          );
+        }
+        claimed = requireClaim(idea, claimId);
+      }
     },
 
     async compileBrief(ideaId: string): Promise<Brief> {

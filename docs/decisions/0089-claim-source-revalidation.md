@@ -58,6 +58,11 @@ readable from the append-only event log after the `claims` row is overwritten.
   cannot turn revalidation into a write-amplification loop.
 - The verifier await stays outside `store.transaction`; the transaction covers
   only the claim write and the event.
+- The write is a compare-and-retry (`#546`): the row is compared inside the
+  transaction with the one the verifier judged, and a claim another writer moved
+  is re-judged, carrying any source attached in that window instead of
+  overwriting it. A claim that keeps moving is refused with `CLAIM_BUSY` after
+  three retries, like the other two claim writers.
 - The caller is responsible for fetching the source and computing its new
   `snapshot_hash`; this method never reaches the network.
 - A verified claim with a source that no longer has a `snapshot_hash` is refused

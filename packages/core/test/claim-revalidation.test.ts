@@ -31,10 +31,14 @@ const reconstructor: Reconstructor = {
   },
 };
 
-function source(span: string, hash: string): Source {
+function source(
+  span: string,
+  hash: string,
+  url = "https://example.org/paper",
+): Source {
   return {
     kind: "paper",
-    url: "https://example.org/paper",
+    url,
     title: null,
     span,
     snapshot_hash: hash.repeat(64),
@@ -164,4 +168,100 @@ test("a changed snapshot hash with the same span stays verified but is recorded"
   const data = events[0]?.data as { old_hash?: string; new_hash?: string };
   assert.equal(data.old_hash, result.old_hash);
   assert.equal(data.new_hash, result.new_hash);
+});
+
+/**
+ * `#546` on the fourth door. The re-check reads the claim, awaits the verifier
+ * outside the transaction and then writes a claim computed from the pre-await
+ * read. An attach that lands in that window used to be written away: the row
+ * kept one source while `claim.source_added` still named the other. The guard
+ * compares the row inside the transaction and re-judges on a move, carrying
+ * the source the attach added into the retry.
+ *
+ * The concurrent write is injected at the transaction boundary rather than run
+ * as a second promise: the verifier is fast and its continuation order decides
+ * which writer lands first, so a `Promise.all` race would pass here whenever
+ * the re-check happens to write first. The boundary is the window the race
+ * creates, so the assertion does not depend on timer ordering.
+ */
+test("a claim moved while the verifier runs is re-judged, not overwritten", async () => {
+  const { store, app } = seed();
+  const changed = source("the limit of detection is not 10 ng/mL", "b");
+  const second = source(
+    "a second reading of the limit of detection",
+    "d",
+    "https://example.org/second",
+  );
+
+  const original = store.transaction;
+  let injected = false;
+  store.transaction = function <T>(this: Store, fn: () => T): T {
+    if (!injected) {
+      injected = true;
+      const [row] = store.listClaims(IDEA, "local");
+      assert.ok(row);
+      store.putClaims(IDEA, [{ ...row, sources: [...row.sources, second] }], "local");
+    }
+    return original.call(store, fn as never) as T;
+  } as unknown as typeof store.transaction;
+
+  const result = await app.recheckClaimSources(IDEA, CLAIM, [changed]);
+  assert.equal(result.claim.status, "unsupported");
+
+  const [stored] = store.listClaims(IDEA, "local");
+  assert.ok(stored);
+  const urls = stored.sources.map((item) => item.url).sort();
+  assert.deepEqual(
+    urls,
+    ["https://example.org/paper", "https://example.org/second"],
+    `sources after the re-check: ${JSON.stringify(urls)}`,
+  );
+  // The re-fetched span no longer supports the claim, so the source that
+  // arrived in the window cannot be written as verified evidence.
+  assert.equal(stored.status, "unsupported");
+
+  const demotions = store
+    .listEvents("local", IDEA)
+    .filter((event) => event.type === "claim.demoted");
+  assert.equal(demotions.length, 1, "one demotion, one audit event");
+  const data = demotions[0]?.data as {
+    previous?: { sources?: Array<{ url?: string }> };
+    current?: { sources?: Array<{ url?: string }> };
+  };
+  // The write that landed was computed from the row that included the second
+  // source, not from the snapshot read before the verifier ran.
+  assert.deepEqual(
+    (data.current?.sources ?? []).map((item) => item.url).sort(),
+    ["https://example.org/paper", "https://example.org/second"],
+    `event current sources: ${JSON.stringify(data.current?.sources)}`,
+  );
+  assert.ok(
+    (data.previous?.sources ?? []).some(
+      (item) => item.url === "https://example.org/second",
+    ),
+    `event previous sources: ${JSON.stringify(data.previous?.sources)}`,
+  );
+});
+
+/**
+ * The event keeps the replaced snapshot "for a reader to inspect". Dating it
+ * with the re-check's clock would say the replaced version was created now; the
+ * claim's `verified_at` is when it reached the state being replaced.
+ */
+test("the retained previous snapshot is dated when the claim was verified", async () => {
+  const { store, app } = seed();
+  const [claim] = store.listClaims(IDEA, "local");
+  assert.ok(claim);
+  const verifiedAt = "2026-12-01T00:00:00Z";
+  store.putClaims(IDEA, [{ ...claim, verified_at: verifiedAt }], "local");
+
+  await app.recheckClaimSources(IDEA, CLAIM, [
+    source("the limit of detection is not 10 ng/mL", "b"),
+  ]);
+
+  const event = store
+    .listEvents("local", IDEA)
+    .find((item) => item.type === "claim.demoted");
+  const data = event?.data as { previous?: { created_at?: string } };
+  assert.equal(data.previous?.created_at, verifiedAt);
 });
