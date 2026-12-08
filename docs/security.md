@@ -271,11 +271,14 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
   kept unless `--include-evidence`. A purge is a logical delete, not an at-rest
   erasure (ADR 0040).
 - **Backup**: the migration runner takes a verified `<db>.bak-<stamp>` copy and
-  rolls back when a migration throws (`#backup`, `packages/store/src/index.ts:429`;
-  `packages/store/test/migration-safety.test.ts`). A standalone restore drill is
-  not shipped; #579 owns it, and until it lands this page does not claim that a
-  backup has been restored. Online backup while another writer is active is also
-  not supported (one process, one writer).
+  rolls back when a migration throws (`#backup`, `packages/store/src/index.ts:431`;
+  `packages/store/test/migration-safety.test.ts`). An online SQLite backup plus the
+  blob directory is exercised by `latent ops restore-drill`: it copies a backup,
+  opens it under the current key and schema and compares per-table counts, so "the
+  backup restores" is evidence rather than an assumption (`#579`,
+  [`docs/ops/restore-drill.md`](ops/restore-drill.md)). The blob directory is not in
+  the drill. Online backup while another writer is active is not supported (one
+  process, one writer).
 
 ## Out of scope
 
