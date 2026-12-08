@@ -65,7 +65,7 @@ on latent's own history — the same failure class as the frozen release train i
 4. **No policy value changes, no consumer is ported, no existing gate test is
    edited.**
 
-`.github/scripts/pr_lint.py:27` has a `SKIP_AUTHORS` constant that is the pull-request *login*
+`.github/scripts/pr_lint.py:28` has a `SKIP_AUTHORS` constant that is the pull-request *login*
 of the skip list — the same word, a third different thing. It is deliberately
 untouched: it never validated `Written-by:`.
 
