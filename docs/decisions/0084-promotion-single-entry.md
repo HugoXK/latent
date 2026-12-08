@@ -2,6 +2,9 @@
 
 - Status: accepted
 - Date: 2026-12-07
+- Amended: 2026-12-08 — the restored record is validated where it is accepted, and
+  the source comment says what the code can know (`#545` review `6231995913`,
+  findings 1 and 2).
 - Decision owner: Latent Dev 3, on the Owner ruling recorded in #158 (2026-12-04T11:18Z: "buildable now")
 - Context issue: #158
 - Risk tier: **T3**. The promotion rule is a frozen path (AGENTS.md §5); this ADR,
@@ -60,6 +63,14 @@ not proof of the evidence inside it (see Consequences).
    the idea's history, so this refusal guards ordinary callers and is not proof of
    provenance. `promote()` is the intended move into `viable`;
    `grep -rn "to === \"viable\"\|applyPromotion("` shows the two sites involved.
+   **Amended (`#545` finding 1):** the record is also checked for coherence at the
+   point where it is accepted (`assertRestorablePromotion`): at least one
+   `gate_ids` entry, an actor kind of `rule | model | human` with a non-empty `id`
+   when present, an ISO `at` that is not after the transition, and `mode` of
+   `gates | waiver`. A failure is `INVALID_PROMOTION_RESTORE`, so a record
+   asserting that no gate ran (`gate_ids: []`) can no longer reach `viable` through
+   the revive hatch. This is still coherence, not provenance — an invented
+   non-empty id passes, and the boundary stays as the Consequences state it.
 4. `application.ts` exposes `promote(ideaId, options)` and appends one
    `idea.promoted` event (`gate_ids`, `mode`, `actor_kind`, `version`).
    `compileBrief` promotes through the same function instead of transitioning, so
@@ -139,8 +150,11 @@ keeps reading new data correctly. The bump would be a false signal.
   it to `transition` as `restore`, so a revived idea returns to `viable` with the
   same promotion (same `gate_ids`, same `at`) instead of needing a second
   promotion path. `restore` is caller-supplied: `transition` checks that a record
-  is present, not where it came from, so the revival guarantee is what
-  `reviveIdea` does with `listIdeaVersions`, not something the type enforces. A revived row whose history is missing the record is refused as
+  is present and coherent — since `#545`, an incoherent one (no gate ids, an
+  unknown actor, an `at` after the move) is refused with
+  `INVALID_PROMOTION_RESTORE` — but never where it came from, so the revival
+  guarantee is what `reviveIdea` does with `listIdeaVersions`, not something the
+  type enforces. A revived row whose history is missing the record is refused as
   `IDEA_INVALID_TRANSITION` rather than promoted again; this is the deliberate
   cost of not letting `revive` mint evidence. Any other transition out of
   `viable`/`briefed` (back to `verifying`) also drops the field: the idea has to

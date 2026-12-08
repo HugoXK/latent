@@ -180,10 +180,11 @@ test("the store checks a promotion's shape, not its evidence", () => {
   const store = new Store(path);
   try {
     // The trust boundary ADR 0084 states: `transition` accepts a caller-supplied
-    // `restore` record and `putIdea` validates only the shape. A `gates` record
-    // whose ids never ran therefore reaches the store, so the schema must not be
-    // read as evidence. Pinned here so a later reader sees the limit, and so any
-    // change that closes it has to update this test on purpose.
+    // `restore` record, checks only that it is coherent (`#545`), and `putIdea`
+    // validates only the shape. A `gates` record whose ids never ran therefore
+    // reaches the store, so the schema must not be read as evidence. Pinned here
+    // so a later reader sees the limit, and so any change that closes it has to
+    // update this test on purpose.
     const forged: Promotion = {
       actor: { kind: "human", id: "local" },
       at: AT,
@@ -199,6 +200,46 @@ test("the store checks a promotion's shape, not its evidence", () => {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a restored promotion record is checked before `transition` trusts it", () => {
+  // `#545` finding 1: `transition(idea, "viable", at, { restore })` used to write
+  // whatever object it was handed, so a record asserting that no gate ran
+  // (`gate_ids: []`) reached `viable` through the revive hatch. The record is
+  // still a caller's claim — only the shape and its coherence are checked, never
+  // whether the gates ran — but a record that cannot be a promotion at all is
+  // refused with a rule error instead of being written onto the row.
+  const coherence: ReadonlyArray<readonly [string, unknown]> = [
+    ["no gate ids", { actor: { kind: "human", id: "local" }, at: AT, gate_ids: [], mode: "gates" }],
+    ["a blank gate id", { actor: { kind: "human" }, at: AT, gate_ids: ["  "], mode: "gates" }],
+    ["no actor", { at: AT, gate_ids: ["gate_one"], mode: "gates" }],
+    ["an unknown actor kind", { actor: { kind: "robot" }, at: AT, gate_ids: ["gate_one"], mode: "gates" }],
+    ["an empty actor id", { actor: { kind: "human", id: "" }, at: AT, gate_ids: ["gate_one"], mode: "gates" }],
+    ["an at that is not a date-time", { actor: { kind: "human" }, at: "yesterday", gate_ids: ["gate_one"], mode: "gates" }],
+    ["an at in the future", { actor: { kind: "human" }, at: "2999-01-01T00:00:00.000Z", gate_ids: ["gate_one"], mode: "gates" }],
+    ["an unknown mode", { actor: { kind: "human" }, at: AT, gate_ids: ["gate_one"], mode: "auto" }],
+    ["a bare string", "promotion"],
+  ];
+  for (const [name, forged] of coherence) {
+    assert.throws(
+      () => transition(idea(), "viable", AT, { restore: forged as Promotion }),
+      (error: unknown) =>
+        error instanceof PromotionError && error.code === "INVALID_PROMOTION_RESTORE",
+      name,
+    );
+  }
+
+  // The coherent shape still restores: this is the revive hatch, not a second
+  // promotion path, so it has to keep working for the record the history holds.
+  const record: Promotion = {
+    actor: { kind: "human", id: "local" },
+    at: AT,
+    gate_ids: ["gate_never_ran"],
+    mode: "gates",
+  };
+  const revived = transition(idea(), "viable", AT, { restore: record });
+  assert.equal(revived.status, "viable");
+  assert.deepEqual(revived.promotion, record);
 });
 
 test("a viable row without promotion is refused at the schema boundary", () => {

@@ -149,12 +149,89 @@ export function promote(
   };
 }
 
+const RESTORED_ACTOR_KINDS: readonly PromotionActor["kind"][] = [
+  "rule",
+  "model",
+  "human",
+];
+const RESTORED_MODES: readonly PromotionMode[] = ["gates", "waiver"];
+const ISO_DATE_TIME =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function refuseRestore(detail: string): never {
+  throw new PromotionError(
+    "INVALID_PROMOTION_RESTORE",
+    `A restored promotion record ${detail}; a revive may only put back the record its history holds.`,
+  );
+}
+
+/**
+ * `#545` finding 1: `transition` is where a restored record is accepted for the
+ * revive hatch, so it is where the record's coherence is enforced. The checks
+ * are shape and sequence only — at least one `gate_ids` entry, a known actor, an
+ * `at` that is not in the future — because that is what can be known here: the
+ * function cannot resolve an id against the idea's gates, and it cannot tell a
+ * record read from the version history from one a caller wrote. A record that
+ * claims no gate ran, or that is dated after the move it is supposed to justify,
+ * is refused instead of being written onto the row.
+ */
+function assertRestorablePromotion(
+  record: unknown,
+  now: string,
+): asserts record is Promotion {
+  if (typeof record !== "object" || record === null || Array.isArray(record)) {
+    refuseRestore("must be an object");
+  }
+  const candidate = record as Record<string, unknown>;
+  const actor = candidate.actor;
+  if (typeof actor !== "object" || actor === null || Array.isArray(actor)) {
+    refuseRestore("needs an actor");
+  }
+  const { kind, id } = actor as Record<string, unknown>;
+  if (!RESTORED_ACTOR_KINDS.includes(kind as PromotionActor["kind"])) {
+    refuseRestore('needs an actor kind of "rule", "model" or "human"');
+  }
+  if (id !== undefined && !nonEmptyString(id)) {
+    refuseRestore("needs an actor id that is a non-empty string when present");
+  }
+  const gateIds = candidate.gate_ids;
+  if (!Array.isArray(gateIds) || gateIds.length === 0) {
+    refuseRestore("needs at least one gate id");
+  }
+  if (!gateIds.every(nonEmptyString)) {
+    refuseRestore("needs every gate id to be a non-empty string");
+  }
+  const at = candidate.at;
+  if (
+    typeof at !== "string" ||
+    !ISO_DATE_TIME.test(at) ||
+    Number.isNaN(Date.parse(at))
+  ) {
+    refuseRestore("needs an ISO date-time in at");
+  }
+  if (Date.parse(at) > Date.parse(now)) {
+    refuseRestore(`cannot be dated ${at}, which is after this transition at ${now}`);
+  }
+  if (!RESTORED_MODES.includes(candidate.mode as PromotionMode)) {
+    refuseRestore('needs a mode of "gates" or "waiver"');
+  }
+}
+
 export interface TransitionOptions {
   /**
-   * `#158`: the promotion record a *revive* puts back. It is evidence the store
-   * already holds — `promote()` built it and the version history kept it — never
-   * a caller's claim, so restoring it is not a second promotion path. Any other
-   * move to `viable` still has to go through `promote()`.
+   * `#158`: the promotion record a *revive* puts back. In production
+   * `reviveIdea` reads it from the stored version history, and restoring it is
+   * not a second promotion path — any other move to `viable` still has to go
+   * through `promote()`. `transition` cannot see where a caller got the record,
+   * so it is a claim, not evidence: `assertRestorablePromotion` checks that it is
+   * a coherent record (at least one `gate_ids` entry, a known actor, an `at` that
+   * is not in the future), never that those gates ran. `#545` finding 2: the
+   * earlier wording said "never a caller's claim", which is the opposite of what
+   * this function can know.
    */
   restore?: Promotion;
 }
@@ -176,6 +253,10 @@ export function transition(
         `Cannot move from ${idea.status} to viable: call promote() with the gate evidence.`,
       );
     }
+    // `#545` finding 1: the hatch that restores a record used to write whatever
+    // object it was handed, so `gate_ids: []` reached `viable`. Coherence is
+    // checked at the point of acceptance; provenance is not knowable here.
+    assertRestorablePromotion(options.restore, now);
   }
   if (!canTransition(idea.status, to)) {
     throw new TransitionError(
