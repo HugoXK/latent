@@ -123,7 +123,7 @@ asserted away.
 `packages/core/src/existence.ts` is the existence verifier, listed as verifier 3
 in `docs/architecture.md`, and issue #176's own governance line records
 it as a frozen path ("frozen path：是（verifier）"). Under
-`docs/code-standards.md:64` that makes a change to it T3, and the `owner approval`
+`docs/code-standards.md:68` that makes a change to it T3, and the `owner approval`
 rule requires the ADR to name the path and record the approval with a comment id rather than
 assert that none is owed. Two other repository records say it is not a frozen
 path — Security's comment `7356916605` on pull #336 and the first review of that
@@ -142,7 +142,7 @@ What this change does at this head, stated so the tier can be read off it:
 The step that would change a compiled brief — passing a provider in
 `application.ts` and forwarding `existenceValidator` into the compiler — is not
 in this pull request. It is a T3 change to a frozen path, it is named as the
-follow-up on #176, and it needs the `Owner approval` rule in `docs/code-standards.md:124-129`
+follow-up on #176, and it needs the `Owner approval` rule in `docs/code-standards.md:128-133`
 to apply. This pull request therefore carries `Refs #176`, not `Fixes #176`: it
 does not close a card whose acceptance criterion is that the reason is visible in
 the brief, and it does not claim an approval it does not have.

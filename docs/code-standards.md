@@ -49,7 +49,11 @@ rule wins. See also [../AGENTS.md](../AGENTS.md) and [../CONTRIBUTING.md](../CON
 ## 5. Small, reviewable changes
 
 - One issue → one branch → one PR. If an issue already has a PR, push there.
-- A PR that changes behaviour includes the test, the doc and the changelog fragment.
+- A PR that changes behaviour includes the test and the doc. `pr-lint` requires
+  an *added* `changelog.d/<issue>.<type>.md` fragment only when the diff touches
+  `packages/`, `apps/` or `data/schemas/` (`.github/scripts/pr_lint.py:27`
+  `CODE_PREFIXES`); `Changelog-not-needed: <one line>` is the explicit
+  alternative, and a docs-only or config-only change needs neither.
 - Do not mix a refactor with a behaviour change; split them.
 
 ## 6. Risk tiers
