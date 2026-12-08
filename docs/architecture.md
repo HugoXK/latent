@@ -178,8 +178,13 @@ hypothesis it records:
 - the open questions, ranked by information gain;
 - a confidence, with a basis (`A`/`B`/`C`/`expert`).
 
-It runs a **diversity pass**: multiple personas, a cross-domain analogy, and an
-adversarial critic. The output is a candidate set, not a single answer.
+It runs a **diversity pass**: multiple personas and a cross-domain analogy. The
+output is a candidate set, not a single answer.
+
+A separate **adversarial critic** (`packages/core/src/red-team.ts`, `#576`) reads
+the developed idea and proposes risks, falsifiers and counterexamples as
+suggestions. It is deterministic, needs no provider, and cannot accept a
+suggestion, change a gate or write a claim; a human decides every proposal.
 
 A model adapter (`ModelReconstructor`) implements the same port. Before the
 response is parsed it must validate against the canonical wire contract

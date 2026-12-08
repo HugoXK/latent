@@ -1233,6 +1233,42 @@ test("eval panel answers its envelope on export and score", () => {
 // is recorded here because the coverage check runs before that test.
 pinEnvelope("source fetch");
 
+test("redteam and suggestions answer the envelope (#576)", () => {
+  try {
+    const capture = run(["capture", "envelope coverage for the red team"]);
+    assert.equal(capture.status, 0, capture.stderr);
+    const fragment = dataOf<{ id: string }>(capture.stdout, "capture");
+    const develop = run(["develop", fragment.id, "--json"]);
+    assert.equal(develop.status, 0, develop.stderr);
+    const idea = dataOf<{ id: string }>(develop.stdout, "develop");
+
+    const redteam = run(["redteam", idea.id, "--json"]);
+    assert.equal(redteam.status, 0, redteam.stderr);
+    const proposed = dataOf<{ created: Array<{ id: string }> }>(
+      redteam.stdout,
+      "redteam",
+    );
+    pinEnvelope("redteam");
+
+    const listed = run(["suggestions", idea.id, "--json"]);
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.ok(dataOf<{ items: unknown[] }>(listed.stdout, "suggestions").items.length > 0);
+    pinEnvelope("suggestions");
+
+    const first = proposed.created[0]?.id;
+    assert.ok(first, "the red team proposed at least one row");
+    const decided = run(["suggestions", "decide", first, "rejected", "--json"]);
+    assert.equal(decided.status, 0, decided.stderr);
+    assert.equal(
+      dataOf<{ status: string }>(decided.stdout, "suggestions decide").status,
+      "rejected",
+    );
+    pinEnvelope("suggestions decide");
+  } finally {
+    cleanup();
+  }
+});
+
 test("envelope: every command in HELP is covered", () => {
   const help = run(["help"]);
   assert.equal(help.status, 0, help.stderr);

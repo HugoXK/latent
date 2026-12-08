@@ -634,6 +634,9 @@ latent list [fragments|ideas] [--limit N] [--json]   # newest first, default 20
 latent status <idea-id> [--json]    # status, open assumptions, blocking gates, spend
 latent export <idea-id> [--format md|json|html] [-o file]   # the brief/spec package
 latent verify <idea-id> [--json]    # re-check the ledger; unsupported or contradicted exits 3
+latent redteam <idea-id> [--json]   # propose risks, falsifiers and counterexamples; it cannot accept them
+latent suggestions <idea-id> [--json]          # proposals for an idea
+latent suggestions decide <suggestion-id> <accepted|rejected|withdrawn> [--json]   # the human decision
 latent show <id>
 latent eval validate <fixture.json>
 latent eval replay <fixture.json> [--format md|json]       # one case
@@ -710,7 +713,8 @@ table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_REPLAY_CASE`,
 `FRAGMENT_IN_USE` and `UNREACHABLE` exit `1`; `NOT_FOUND` exits `2`; and
 `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `CONSTRAINT_BLOCKED`,
-`SPEC_BLOCKED` and `DIVERSITY_BLOCKED` exit `3`.
+`SPEC_BLOCKED` and `DIVERSITY_BLOCKED` exit `3`; `MODEL_UNAVAILABLE` is pinned at
+exit `1` by `apps/cli/test/redteam.test.ts`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
 `MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`, and
 `apps/cli/test/diversity-brief.test.ts` pins `DIVERSITY_BLOCKED` at exit `3` with
@@ -797,6 +801,9 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas, media?}`; `media` is `removed <bytes>` when a retained blob was removed | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent digest [--json]` | `data: {items, generated_at}` | each item is a `rankResurfacing()` recommendation; `off` returns `items: []`, exit `0`, and an unknown frequency is `INVALID_FREQUENCY`, exit `1` |
+| `latent redteam <idea-id> [--json]` | `data: {idea_id, created, skipped, findings}` where `created` is the proposed suggestion rows and `skipped` their ids | the deterministic rules need no model or network; every row is `proposed` and the idea/gate/claim rows are untouched. `--model` is `MODEL_UNAVAILABLE`, exit `1`, until a model port is wired |
+| `latent suggestions <idea-id> [--json]` | `data: {items}` | read-only; an unknown idea is `NOT_FOUND`, exit `2` |
+| `latent suggestions decide <id> <accepted\|rejected\|withdrawn> [--json]` | `data` is the decided suggestion | the local principal is human; an illegal edge is `SUGGESTION_INVALID_TRANSITION` and a non-human accept is `HUMAN_REQUIRED` |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
 | `latent token list [--owner <id>] --json` | `data: {owner_id, tokens}`, where a token is `{id, principalId, ownerId, kind, createdAt, lastUsedAt, revokedAt}` | never carries the token, its prefix or its verifier; `--owner` narrows the list to one owner |
 | `latent token revoke <id> [--owner <id>] --json` | `data: {id, revoked, revoked_at}`; `revoked` is `false` when the row was already revoked | an unknown id, or one outside `--owner`, is `NOT_FOUND`, exit `2`, empty stdout |
