@@ -26,6 +26,11 @@ import type {
   AttachSourceResult,
   VerifySourcesResult,
 } from "./claim-sources.js";
+import {
+  reverifyClaim,
+  snapshotClaim,
+} from "./claim-versioning.js";
+import type { SourceChange } from "./claim-versioning.js";
 import { develop as developIdea } from "./develop.js";
 import { verifyEvidence } from "./evidence.js";
 import { validateLedger } from "./ledger.js";
@@ -53,11 +58,13 @@ import type {
   Outcome,
   PageCursor,
   Privacy,
+  Source,
 } from "./types.js";
 import type { VerticalPack } from "./vertical.js";
 import { LOCAL_PRINCIPAL } from "./principal.js";
 import type { Principal } from "./principal.js";
 import { DeterministicClaimVerifier } from "./verifier.js";
+import type { ClaimVerification } from "./verifier.js";
 
 /**
  * The subset of `@latent/store` the use cases need. It is declared here so
@@ -198,6 +205,20 @@ export class IdeaOutcomeError extends Error {
 export interface IdeaOutcomeOptions {
   reason: string;
   principal: PrincipalRef;
+}
+
+/**
+ * #26: the outcome of re-reading a claim's sources. `old_hash`/`new_hash` are
+ * the snapshot versions before and after, and `previous_status` is what the
+ * claim was before the re-check. `changes` is empty when nothing was written.
+ */
+export interface RecheckClaimSourcesResult {
+  claim: Claim;
+  changes: SourceChange[];
+  verification: ClaimVerification | null;
+  previous_status: Claim["status"];
+  old_hash: string;
+  new_hash: string;
 }
 
 export interface ApplicationOptions {
@@ -383,6 +404,17 @@ export interface Application {
   ): Promise<AttachSourceResult>;
   /** Re-judge a claim over the sources it already holds (#26). */
   rejudgeClaim(ideaId: string, claimId: string): Promise<VerifySourcesResult>;
+  /**
+   * #26: compare a re-fetched source set with the snapshot the claim was
+   * verified against. A changed span or snapshot re-verifies and demotes when
+   * the verifier no longer supports the claim; the previous version stays
+   * readable in the one audit event, and an unchanged set writes nothing.
+   */
+  recheckClaimSources(
+    ideaId: string,
+    claimId: string,
+    sources: Source[],
+  ): Promise<RecheckClaimSourcesResult>;
   /** Append a stored version as the new current brief; history keeps both (#191). */
   undoBrief(ideaId: string, to?: number): { from: number; to: number; version: number };
   /**
@@ -1197,6 +1229,76 @@ export function createApplication(options: ApplicationOptions): Application {
         }
         claimed = requireClaim(idea, claimId);
       }
+    },
+
+    async recheckClaimSources(
+      ideaId: string,
+      claimId: string,
+      sources: Source[],
+    ): Promise<RecheckClaimSourcesResult> {
+      const idea = requireIdea(ideaId);
+      const claim = requireClaim(idea, claimId);
+      const at = now();
+      const previous = snapshotClaim(claim, at);
+      const currentClaim: Claim = { ...claim, sources };
+      const current = snapshotClaim(currentClaim, at);
+      if (current.version === previous.version) {
+        return {
+          claim,
+          changes: [],
+          verification: null,
+          previous_status: claim.status,
+          old_hash: previous.version,
+          new_hash: current.version,
+        };
+      }
+      // The verifier is awaited before the write, for the same reason the
+      // attach path does: a held SQLite write across an await blocks every
+      // writer. The source set is the caller's re-fetch, not a second fetch.
+      const result = await reverifyClaim(
+        currentClaim,
+        previous,
+        new DeterministicClaimVerifier({ now: () => at }),
+      );
+      const updated = result.claim;
+      const type =
+        updated.status === claim.status ? "claim.reverified" : "claim.demoted";
+      store.transaction(() => {
+        store.putClaims(idea.id, [updated], principal.ownerId);
+        const event = store.appendEvent(
+          type,
+          idea.id,
+          principal.ownerId,
+          {
+            claim_id: claim.id,
+            old_hash: previous.version,
+            new_hash: current.version,
+            previous_status: claim.status,
+            status: updated.status,
+            // The old snapshot is the previous version a reader can inspect
+            // after the row was overwritten; the hash alone cannot be read.
+            previous: { status: claim.status, ...previous },
+            current: { status: updated.status, ...current },
+            changes: result.changes,
+          },
+          at,
+        );
+        store.enqueueOutbox?.(
+          event,
+          type,
+          idea.id,
+          { claim_id: claim.id },
+          at,
+        );
+      });
+      return {
+        claim: updated,
+        changes: result.changes,
+        verification: result.verification,
+        previous_status: claim.status,
+        old_hash: previous.version,
+        new_hash: current.version,
+      };
     },
 
     async compileBrief(ideaId: string): Promise<Brief> {
