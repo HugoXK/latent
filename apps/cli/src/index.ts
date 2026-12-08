@@ -79,6 +79,8 @@ import { startup } from "@latent/vertical-startup";
 import { grant } from "@latent/vertical-grant";
 import {
   NoveltyGraph,
+  checkCollisionLabels,
+  collisionMetrics,
   collisionReport,
   graphFromPriorArt,
   parseBlastTabular,
@@ -87,7 +89,11 @@ import {
   validatePriors,
 } from "@latent/novelty";
 import type {
+  CandidateCollisionReport,
   CandidateMechanism,
+  CollisionLabelCase,
+  CollisionMetrics,
+  LabelledCollisions,
   PriorArtEntry,
   SequenceHit,
 } from "@latent/novelty";
@@ -122,6 +128,7 @@ type CliCode =
   | "INVALID_JSON"
   | "INVALID_ANSWER"
   | "INVALID_REPLAY_CASE"
+  | "INVALID_LABELS"
   | "INVALID_CANDIDATE"
   | "INVALID_PRIOR"
   | "NEEDS_TTY"
@@ -152,6 +159,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_JSON: 1,
   INVALID_ANSWER: 1,
   INVALID_REPLAY_CASE: 1,
+  INVALID_LABELS: 1,
   INVALID_CANDIDATE: 1,
   INVALID_PRIOR: 1,
   NEEDS_TTY: 1,
@@ -220,6 +228,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   eval: [],
   "eval validate": [],
   "eval replay": ["format", "cases", "out"],
+  "eval collisions": ["labels", "cases", "format"],
   "eval calibration": ["format"],
   "eval report": ["format", "suite"],
   "eval reconstruction": ["days"],
@@ -281,6 +290,8 @@ const VALUE_FLAGS = new Set([
   "bsl",
   "min-score",
   "cases",
+  // `#193`: the collision baseline names a label file, not a switch.
+  "labels",
   // `#192a`: a report names a directory, so `--suite` without one is a usage
   // error rather than a boolean the branch would read as `true`.
   "suite",
@@ -616,6 +627,46 @@ function renderCalibrationMarkdown(report: CalibrationReport): string {
   return `${lines.join("\n")}\n`;
 }
 
+/**
+ * The human half of `latent eval collisions` (#193). A rate without its checked
+ * denominator is not a baseline, so both numbers share a line, and the
+ * unchecked share is printed separately instead of being folded into a pass.
+ */
+function renderCollisionMetricsMarkdown(metrics: CollisionMetrics): string {
+  const rate = (value: number | null): string =>
+    value === null ? "not measured" : value.toFixed(3);
+  const interval = (value: [number, number] | null): string =>
+    value === null ? "no interval" : `95% ${value[0].toFixed(3)}–${value[1].toFixed(3)}`;
+  const lines = [
+    "# Collision metrics",
+    "",
+    `- labelled: ${metrics.labelled}`,
+    `- checked: ${metrics.n}`,
+    `- recall: ${rate(metrics.recall)} (${interval(metrics.ci.recall)})`,
+    `- false-positive rate: ${rate(metrics.false_positive_rate)} (${interval(metrics.ci.fpr)})`,
+    `- unchecked: ${(metrics.unchecked_share * 100).toFixed(1)}% of labelled pairs`,
+    "",
+  ];
+  if (metrics.misclassified.length === 0) {
+    lines.push("No misclassified pair: every checked label agrees with the engine.");
+    return `${lines.join("\n")}\n`;
+  }
+  // A Blast field or an evidence URL can contain `|` or a newline; a raw
+  // interpolation would split a real miss into extra cells or rows.
+  const cell = (value: string): string =>
+    value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  lines.push(
+    "| candidate | prior | expected | actual | kind | evidence |",
+    "|---|---|---|---|---|---|",
+  );
+  for (const entry of metrics.misclassified) {
+    lines.push(
+      `| ${cell(entry.candidate)} | ${cell(entry.prior_id)} | ${cell(entry.expected)} | ${cell(entry.actual)} | ${cell(entry.kind)} | ${cell(entry.evidence)} |`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 interface ReplayMiss {
   case_id: string;
   axis: "candidate" | "claims" | "gate";
@@ -728,6 +779,7 @@ Usage:
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
   latent eval report --suite <dir> [--format json|md]  agreement with a 95% interval
+  latent eval collisions --labels <file> [--cases <dir>] [--format md|json]  collision recall/false positives
   latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
   latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
@@ -1372,7 +1424,175 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json]";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json]";
+        if (sub === "collisions") {
+          // `latent eval collisions --labels <file> [--cases <dir>]` (#193 AC4).
+          // The labels are ground truth and the engine's own report is the
+          // prediction; a case the adapter never looked at stays unchecked.
+          const labelsPath =
+            typeof flags.labels === "string" ? flags.labels : undefined;
+          const labelsUsage =
+            "latent eval collisions --labels <file> [--cases <dir>] [--format md|json]";
+          if (file !== undefined || suiteDir !== undefined || flags.out !== undefined) {
+            throw new CliError(labelsUsage);
+          }
+          if (labelsPath === undefined) throw new CliError(labelsUsage);
+          if (format !== undefined && !["md", "json"].includes(format)) {
+            throw new CliError(`--format must be one of md, json, got "${format}"`);
+          }
+
+          let labelsRaw: string;
+          try {
+            labelsRaw = readFileSync(resolve(labelsPath), "utf8");
+          } catch {
+            throw new CliError(`labels file not found: ${labelsPath}`, "NOT_FOUND");
+          }
+          let labelsValue: unknown;
+          try {
+            labelsValue = JSON.parse(labelsRaw) as unknown;
+          } catch {
+            throw new CliError(
+              `labels file is not valid JSON: ${labelsPath}`,
+              "INVALID_JSON",
+            );
+          }
+          if (
+            typeof labelsValue !== "object" ||
+            labelsValue === null ||
+            Array.isArray(labelsValue) ||
+            !Array.isArray((labelsValue as { labels?: unknown }).labels)
+          ) {
+            throw new CliError(
+              `labels file is invalid: ${labelsPath}\n  - labels must be an array`,
+              "INVALID_LABELS",
+              { issues: ["labels must be an array"] },
+            );
+          }
+          const document = labelsValue as LabelledCollisions;
+
+          const casesDirPath =
+            typeof flags.cases === "string"
+              ? flags.cases
+              : "data/replay/fixtures/valid";
+          const casesPath = resolve(casesDirPath);
+          let caseNames: string[];
+          try {
+            caseNames = readdirSync(casesPath)
+              .filter((name) => name.endsWith(".json"))
+              .sort();
+          } catch {
+            throw new CliError(
+              `replay suite not found: ${casesDirPath}`,
+              "NOT_FOUND",
+            );
+          }
+          if (caseNames.length === 0) {
+            throw new CliError(
+              `replay suite has no cases: ${casesDirPath}`,
+              "INVALID_REPLAY_CASE",
+            );
+          }
+
+          const cases = new Map<string, CollisionLabelCase>();
+          const replayById = new Map<string, ReplayCase>();
+          for (const name of caseNames) {
+            let raw: string;
+            try {
+              raw = readFileSync(join(casesPath, name), "utf8");
+            } catch {
+              throw new CliError(`replay case unreadable: ${name}`, "NOT_FOUND");
+            }
+            let value: unknown;
+            try {
+              value = JSON.parse(raw) as unknown;
+            } catch {
+              throw new CliError(
+                `replay case is not valid JSON: ${name}`,
+                "INVALID_JSON",
+              );
+            }
+            const issues = validateReplayCase(value);
+            if (issues.length > 0) {
+              const id =
+                typeof value === "object" &&
+                value !== null &&
+                typeof (value as { metadata?: { id?: unknown } }).metadata
+                  ?.id === "string"
+                  ? (value as { metadata: { id: string } }).metadata.id
+                  : name;
+              throw new CliError(
+                `replay case is invalid: ${id}\n${issues
+                  .map((issue) => `  - ${issue.code} at ${issue.path}: ${issue.message}`)
+                  .join("\n")}`,
+                "INVALID_REPLAY_CASE",
+                { issues, case_id: id },
+              );
+            }
+            const replay = value as ReplayCase;
+            if (replayById.has(replay.metadata.id)) {
+              throw new CliError(
+                `replay case id ${replay.metadata.id} appears in more than one file (${name})`,
+                "INVALID_REPLAY_CASE",
+              );
+            }
+            cases.set(replay.metadata.id, {
+              prior_ids: replay.prior_art.map((prior) => prior.id),
+              candidates: replay.expected_candidates.map((candidate) => candidate.id),
+            });
+            replayById.set(replay.metadata.id, replay);
+          }
+
+          const labelIssues = checkCollisionLabels(document, cases);
+          if (labelIssues.length > 0) {
+            throw new CliError(
+              `labels file is invalid: ${labelsPath}\n${labelIssues
+                .map((issue) => `  - ${issue}`)
+                .join("\n")}`,
+              "INVALID_LABELS",
+              { issues: labelIssues },
+            );
+          }
+
+          const wanted = new Set(document.labels.map((entry) => entry.case));
+          const reports: CandidateCollisionReport[] = [];
+          const reported = new Set<string>();
+          for (const [caseId, replay] of replayById) {
+            if (!wanted.has(caseId)) continue;
+            const graph = graphFromPriorArt(
+              replay.prior_art.map((prior) => ({
+                id: prior.id,
+                label: prior.title,
+                mechanism: prior.mechanism,
+                interface: prior.interface,
+                host: "",
+                readout: "",
+                url: prior.url,
+              })),
+            );
+            for (const candidate of replay.expected_candidates) {
+              if (reported.has(candidate.id)) {
+                throw new CliError(
+                  `labels file is invalid: candidate ${candidate.id} appears in more than one replay case`,
+                  "INVALID_LABELS",
+                  {
+                    issues: [
+                      `candidate ${candidate.id} appears in more than one replay case`,
+                    ],
+                  },
+                );
+              }
+              reported.add(candidate.id);
+              const report = collisionReport(candidate, graph);
+              reports.push({ candidate: candidate.id, hits: report.hits });
+            }
+          }
+
+          const metrics = collisionMetrics(document.labels, reports);
+          if (flags.json) emit(metrics);
+          else console.log(renderCollisionMetricsMarkdown(metrics));
+          return 0;
+        }
+
         if (sub === "reconstruction") {
           // `latent eval reconstruction [--days 7] [--json]` (#194). It reads the
           // event log, not a file: a hand-built file would be a second source of
@@ -1461,7 +1681,12 @@ async function main(): Promise<number> {
         }
         // `--suite` on any other eval sub-command never reaches here: the flag
         // registry refuses it by name before the branch runs.
-        if (sub !== "validate" && sub !== "replay" && sub !== "report") {
+        if (
+          sub !== "validate" &&
+          sub !== "replay" &&
+          sub !== "report" &&
+          sub !== "collisions"
+        ) {
           throw new CliError(evalUsage);
         }
         if (sub === "report") {
