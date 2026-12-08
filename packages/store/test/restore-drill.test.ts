@@ -136,6 +136,34 @@ test("a good backup restores with identical counts and reads an idea back", () =
   assert.equal(existsSync(backup), true, "the backup is kept");
 });
 
+test("a backup missing a row is BACKUP_RESTORE_MISMATCH and neither file is written", () => {
+  const db = join(dir, "short.sqlite");
+  const backup = join(dir, "short.bak");
+  seed(db);
+  backupOf(db, backup);
+  const dbHash = sha256(db);
+
+  // Mutate the copy, not the source: a real backup can be truncated by a
+  // half-finished export, and the drill's job is to refuse it.
+  const short = new DatabaseSync(backup);
+  try {
+    short.exec("DELETE FROM claims WHERE id = 'clm_drill00001';");
+  } finally {
+    short.close();
+  }
+  const backupHash = sha256(backup);
+  const before = drillTemps();
+
+  assert.throws(
+    () => restoreDrill({ db, backup }),
+    drillError("BACKUP_RESTORE_MISMATCH"),
+  );
+  assert.deepEqual(drillTemps(), before, "a refused drill leaves no temporary copy");
+  assert.equal(sha256(db), dbHash, "the drill never writes the source");
+  assert.equal(sha256(backup), backupHash, "the drill never writes the backup");
+  assert.equal(existsSync(backup), true, "the refused backup is kept for inspection");
+});
+
 test("a corrupt backup is BACKUP_INTEGRITY_FAILED, not a crash, and leaves no temp", () => {
   const db = join(dir, "corrupt-source.sqlite");
   const backup = join(dir, "corrupt.bak");

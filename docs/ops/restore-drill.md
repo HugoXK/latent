@@ -47,8 +47,10 @@ events, and removes the temporary directory in a `finally`.
 | `BACKUP_RESTORE_MISMATCH` | `1` | a table count or the schema version differs after restoring |
 | `ENC_KEY_MISMATCH` | `1` | the backup's data key does not unwrap with this KEK |
 
-Every refusal leaves stdout empty, writes no temporary file and does not touch
-the source or the backup. The command is implemented by `restoreDrill` in
+Every refusal leaves stdout empty, leaves no temporary copy behind and does not
+write the source or the backup. The two late refusals (`ENC_KEY_MISMATCH` and
+`BACKUP_RESTORE_MISMATCH`) copy the backup before they can detect the problem;
+the copy is removed in a `finally` and `temporary_removed` reports the result. The command is implemented by `restoreDrill` in
 `packages/store/src/index.ts` and tested in
 `packages/store/test/restore-drill.test.ts` and
 `apps/cli/test/restore-drill.test.ts`.

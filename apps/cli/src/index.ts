@@ -3258,7 +3258,13 @@ function failureOf(error: unknown): Failure {
     };
   }
   if (error instanceof RestoreDrillError) {
-    return { code: error.code, message: error.message };
+    // The error already carries `CODE: text`; a plain without the prefix would
+    // print the code twice (`BACKUP_NOT_FOUND: BACKUP_NOT_FOUND: …`).
+    return {
+      code: error.code,
+      message: error.message,
+      plain: `error: ${error.message}`,
+    };
   }
   if (error instanceof ClaimSourceError) {
     return { code: "USAGE", message: `${error.code}: ${error.message}` };
