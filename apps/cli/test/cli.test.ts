@@ -968,6 +968,25 @@ test("followup add records a note and list reports it when due (#203)", () => {
   pinEnvelope("followup list");
 });
 
+test("eval collisions answers an envelope with the labelled baseline (#193 AC4)", () => {
+  const result = run([
+    "eval",
+    "collisions",
+    "--labels",
+    "data/eval/collision-labels.json",
+    "--json",
+  ]);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = dataOf<{ labelled: number; n: number; recall: number | null }>(
+    result.stdout,
+    "eval collisions",
+  );
+  assert.equal(payload.labelled, 36);
+  assert.equal(payload.n, 36);
+  assert.equal(payload.recall, 0.714);
+  pinEnvelope("eval collisions");
+});
+
 test("envelope: every command in HELP is covered", () => {
   const help = run(["help"]);
   assert.equal(help.status, 0, help.stderr);

@@ -32,19 +32,38 @@ def review(rid, state, *, at="2026-12-06T16:04:18Z", body=None, commit_id=HEAD):
 
 
 class FakeApi:
+    """Models the check-run write closely enough for `verify_posted`: a write
+    returns the row's `id`, and the next read of the head shows the row with the
+    conclusion that write gave it (`#215`)."""
+
     def __init__(self, reviews, latest=None):
         self.reviews, self.latest, self.writes = reviews, latest, []
+        self.posted = None
 
     def __call__(self, path, method="GET", data=None):
         if method != "GET" and path.startswith("/check-runs"):
-            self.writes.append(dict(data or {}))
-            return {}
+            payload = dict(data or {})
+            self.writes.append(payload)
+            if method == "POST":
+                self.posted = {
+                    "id": 9,
+                    "status": "completed",
+                    "conclusion": payload.get("conclusion"),
+                    "output": payload.get("output") or {},
+                }
+            else:
+                base = dict(self.posted or self.latest or {"id": 9})
+                base["status"] = "completed"
+                base["output"] = payload.get("output") or {}
+                self.posted = base
+            return {"id": self.posted["id"]}
         if "/reviews" in path:
             return self.reviews
         if "/comments" in path or "/files" in path:
             return []
         if "/check-runs" in path:
-            return {"check_runs": [self.latest] if self.latest else []}
+            row = self.posted or self.latest
+            return {"check_runs": [row] if row else []}
         if path.startswith("/pulls/"):
             return {"number": 488, "user": {"login": "HugoXK"}, "head": {"sha": HEAD},
                     "changed_files": 1}

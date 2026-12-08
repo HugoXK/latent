@@ -536,6 +536,31 @@ function formatAnswer(value: unknown): string {
   return String(value);
 }
 
+/** How many times `attachClaimSource` re-judges a claim another attach moved. */
+const ATTACH_RETRIES = 3;
+
+/**
+ * Whether two reads of one claim are the same row for a read-modify-write
+ * (`#546`). Sources, status and contradictions are what an attach writes; the
+ * verifier's clock does not move them.
+ */
+function sameClaimState(a: Claim, b: Claim): boolean {
+  if (a.status !== b.status) return false;
+  if (a.sources.length !== b.sources.length) return false;
+  for (let i = 0; i < a.sources.length; i += 1) {
+    const left = a.sources[i]!;
+    const right = b.sources[i]!;
+    if (left.url !== right.url || left.snapshot_hash !== right.snapshot_hash) return false;
+  }
+  const leftUrls = (a.contradictions ?? []).map((item) => item.url).sort();
+  const rightUrls = (b.contradictions ?? []).map((item) => item.url).sort();
+  if (leftUrls.length !== rightUrls.length) return false;
+  for (let i = 0; i < leftUrls.length; i += 1) {
+    if (leftUrls[i] !== rightUrls[i]) return false;
+  }
+  return true;
+}
+
 function parseGateStatus(status: string): GateStatus {
   if (status === "waive") return "waived";
   if (
@@ -1136,29 +1161,95 @@ export function createApplication(options: ApplicationOptions): Application {
       input: AttachSourceInput,
     ): Promise<AttachSourceResult> {
       const idea = requireIdea(ideaId);
-      const claim = requireClaim(idea, claimId);
       const at = now();
-      // The verifier is awaited before the transaction: holding a SQLite write
-      // across an await would block every other writer (see ApplicationStore).
-      const result = await attachSourceToClaim(claim, input, {
-        verifier: new DeterministicClaimVerifier(),
-      });
-      store.transaction(() => {
-        store.putClaims(idea.id, [result.claim], principal.ownerId);
-        const added = store.appendEvent(
-          "claim.source_added",
-          idea.id,
-          principal.ownerId,
-          {
+      // `#546`: the read below cannot be the row this call writes. The verifier is
+      // awaited between them -- holding a SQLite write across an await would block
+      // every other writer (see ApplicationStore) -- so two attaches that overlap
+      // in that window both judge the same snapshot and the second `putClaims`
+      // overwrites the first. The re-check inside the transaction turns that into
+      // a retry: a claim that moved while the verifier ran is judged again instead
+      // of being clobbered. A veto is the case that matters: dropping it left the
+      // claim `verified` with the vetoing source's event pointing at a row that no
+      // longer held it.
+      let claimed = requireClaim(idea, claimId);
+      for (let attempt = 0; ; attempt += 1) {
+        const claim = claimed;
+        const result = await attachSourceToClaim(claim, input, {
+          verifier: new DeterministicClaimVerifier(),
+        });
+        let conflict = false;
+        store.transaction(() => {
+          if (!sameClaimState(requireClaim(idea, claimId), claim)) {
+            conflict = true;
+            return;
+          }
+          store.putClaims(idea.id, [result.claim], principal.ownerId);
+          const added = store.appendEvent(
+            "claim.source_added",
+            idea.id,
+            principal.ownerId,
+            {
+              claim_id: claim.id,
+              ...sourceEventPayload(result.source, result.verification),
+            },
+            at,
+          );
+          store.enqueueOutbox?.(added, "claim.source_added", idea.id, {
             claim_id: claim.id,
-            ...sourceEventPayload(result.source, result.verification),
-          },
-          at,
-        );
-        store.enqueueOutbox?.(added, "claim.source_added", idea.id, {
-          claim_id: claim.id,
-        }, at);
-        if (result.promotion.status !== claim.status) {
+          }, at);
+          if (result.promotion.status !== claim.status) {
+            const type = `claim.${result.promotion.outcome}`;
+            const changed = store.appendEvent(
+              type,
+              idea.id,
+              principal.ownerId,
+              {
+                claim_id: claim.id,
+                from: claim.status,
+                to: result.claim.status,
+                reason: result.promotion.reason,
+              },
+              at,
+            );
+            store.enqueueOutbox?.(changed, type, idea.id, {
+              claim_id: claim.id,
+            }, at);
+          }
+        });
+        if (!conflict) return result;
+        if (attempt >= ATTACH_RETRIES) {
+          throw new ApplicationValidationError(
+            "CLAIM_BUSY",
+            `claim ${claimId} changed ${attempt + 1} times while a source was verified; retry`,
+          );
+        }
+        claimed = requireClaim(idea, claimId);
+      }
+    },
+    async rejudgeClaim(
+      ideaId: string,
+      claimId: string,
+    ): Promise<VerifySourcesResult> {
+      const idea = requireIdea(ideaId);
+      const at = now();
+      // `#546`: the same compare-and-retry as `attachClaimSource`, because it is
+      // the same lost update through the other door -- a re-judge that read a
+      // claim, awaited the verifier and then wrote dropped a source attached in
+      // that window.
+      let claimed = requireClaim(idea, claimId);
+      for (let attempt = 0; ; attempt += 1) {
+        const claim = claimed;
+        const result = await verifySourcesOfClaim(claim, {
+          verifier: new DeterministicClaimVerifier(),
+        });
+        let conflict = false;
+        store.transaction(() => {
+          if (!sameClaimState(requireClaim(idea, claimId), claim)) {
+            conflict = true;
+            return;
+          }
+          if (result.promotion.status === claim.status) return;
+          store.putClaims(idea.id, [result.claim], principal.ownerId);
           const type = `claim.${result.promotion.outcome}`;
           const changed = store.appendEvent(
             type,
@@ -1175,42 +1266,16 @@ export function createApplication(options: ApplicationOptions): Application {
           store.enqueueOutbox?.(changed, type, idea.id, {
             claim_id: claim.id,
           }, at);
+        });
+        if (!conflict) return result;
+        if (attempt >= ATTACH_RETRIES) {
+          throw new ApplicationValidationError(
+            "CLAIM_BUSY",
+            `claim ${claimId} changed ${attempt + 1} times while it was re-judged; retry`,
+          );
         }
-      });
-      return result;
-    },
-
-    async rejudgeClaim(
-      ideaId: string,
-      claimId: string,
-    ): Promise<VerifySourcesResult> {
-      const idea = requireIdea(ideaId);
-      const claim = requireClaim(idea, claimId);
-      const at = now();
-      const result = await verifySourcesOfClaim(claim, {
-        verifier: new DeterministicClaimVerifier(),
-      });
-      if (result.promotion.status === claim.status) return result;
-      store.transaction(() => {
-        store.putClaims(idea.id, [result.claim], principal.ownerId);
-        const type = `claim.${result.promotion.outcome}`;
-        const changed = store.appendEvent(
-          type,
-          idea.id,
-          principal.ownerId,
-          {
-            claim_id: claim.id,
-            from: claim.status,
-            to: result.claim.status,
-            reason: result.promotion.reason,
-          },
-          at,
-        );
-        store.enqueueOutbox?.(changed, type, idea.id, {
-          claim_id: claim.id,
-        }, at);
-      });
-      return result;
+        claimed = requireClaim(idea, claimId);
+      }
     },
 
     async compileBrief(

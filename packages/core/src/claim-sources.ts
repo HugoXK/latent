@@ -261,6 +261,33 @@ function vetoingSource(
   return withSpan.length === 1 ? withSpan[0]! : null;
 }
 
+/**
+ * `#546`: a contradicted claim must name the source the veto came from. The
+ * verifier is asked to carry `span_hash`; `vetoingSource` resolves it, and with
+ * exactly one spanned source that one is unambiguous. More than one is a guess,
+ * and the guess used to be "the source just attached" -- which may be the
+ * supporting one, so the wrong row landed in `claim.contradictions`. That case
+ * is refused before any write. With no spanned source there is nothing to
+ * disambiguate, so the caller's fallback is kept: a spanless claim must stay
+ * contradictable (`docs/decisions/0036-contradicted-claim-blocks-brief.md`).
+ */
+function attributedVeto(
+  veto: Source | null,
+  promotion: PromotionOutcome,
+  sources: Source[],
+  fallback: Source | null,
+): Source | null {
+  if (promotion.outcome !== "contradicted" || veto !== null) return veto;
+  const spanned = sources.filter(
+    (source) => typeof source.span === "string" && source.span.trim() !== "",
+  ).length;
+  if (spanned === 0) return fallback;
+  throw new ClaimSourceError(
+    "VETO_SOURCE_UNKNOWN",
+    `the verifier returned a veto without a span_hash and the claim holds ${spanned} spanned sources; only a claim with no spanned source falls back to the attached row, so a veto over more than one must name its span`,
+  );
+}
+
 function applyPromotion(
   claim: Claim,
   source: Source | null,
@@ -329,7 +356,7 @@ export async function attachClaimSource(
   const { verification, promotion } = await judge(claim, sources, verifier);
   const next = applyPromotion(
     claim,
-    vetoingSource(sources, verification) ?? source,
+    attributedVeto(vetoingSource(sources, verification), promotion, sources, source),
     verification,
     promotion,
   );
@@ -359,7 +386,12 @@ export async function verifyClaimSources(
   );
   const next = applyPromotion(
     claim,
-    vetoingSource(claim.sources, verification),
+    attributedVeto(
+      vetoingSource(claim.sources, verification),
+      promotion,
+      claim.sources,
+      null,
+    ),
     verification,
     promotion,
   );
