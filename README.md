@@ -358,7 +358,7 @@ guards exits at startup. The console keeps the bearer token in the tab (or in
 `localStorage` only when **Remember** is checked) and sends it with every data
 request. See [deploy/README.md](deploy/README.md) for the container, the Caddy
 proxy, backups and the honest limits (single tenant, no accounts; store payloads
-are encrypted, captured media blobs are not yet).
+are encrypted only with a `LATENT_STORE_KEK`, captured media blobs are not yet).
 
 ## Deploying
 
@@ -371,7 +371,9 @@ sends it as a bearer token.
 
 The deployment is deliberately **single-tenant**: one shared token, one store, no
 accounts and no per-caller isolation (#580). Store payloads are encrypted at rest
-(#168, #454); captured media blobs are not yet (#582). Treat it as an invite-only
+only with a `LATENT_STORE_KEK` (#168, #454); without one the SQLite file is
+plaintext. Model-provider keys are read from the environment and stored nowhere,
+and captured media blobs are not encrypted yet (#582). Treat it as an invite-only
 workbench for non-sensitive material until those land. The bind default and the
 token gate are recorded in
 [ADR 0083](docs/decisions/0083-server-exposure.md).
@@ -389,9 +391,9 @@ token gate are recorded in
 5. **Anti-homogenisation.** Enforce multi-persona, cross-domain and adversarial
    passes. LLM ideas are measurably less diverse at the set level.
 6. **Local-first and private.** Thoughts are sensitive. Export is a first-class
-   feature; store payloads are encrypted at rest (#168) and server logs redact
-   credential and content keys (#205). Captured media blobs are not encrypted yet
-   (#582), and this page does not claim they are.
+   feature; store payloads are encrypted at rest only when a `LATENT_STORE_KEK` is
+   set (#168) and server logs redact credential and content keys (#205). Captured
+   media blobs are not encrypted yet (#582), and this page does not claim they are.
 7. **Ports, not dependencies.** Runtime, model, search, evolution and calibration
    are adapters. The core does not require any one vendor.
 
@@ -508,9 +510,10 @@ Full workstreams, open questions and exit criteria: [docs/roadmap.md](docs/roadm
 Thoughts are among the most sensitive data a person has. Latent is **local-first**
 by default: the store and the CLI run on your machine, and no private fragment is
 sent to a third-party model without an explicit, per-provider setting. Store
-payloads are encrypted at rest (#168) and the server's logs redact credential and
-content keys (#205). Captured audio and image blobs are still plaintext on disk
-(#582), and this page does not claim otherwise.
+payloads are encrypted at rest only when a `LATENT_STORE_KEK` is set (#168) and the
+server's logs redact credential and content keys (#205). Captured audio and
+image blobs are still plaintext on disk (#582), and this page does not claim
+otherwise.
 
 - No secrets in git; `.env` is ignored; recorded replay fixtures are redacted.
 - Retrieved content is treated as **untrusted**; it cannot rewrite the ledger or
