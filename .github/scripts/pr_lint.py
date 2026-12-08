@@ -12,6 +12,7 @@ way to satisfy the linked-issue rule and it closes nothing by itself.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -140,9 +141,33 @@ def link_error(body: str) -> str | None:
 
 OWNER_APPROVAL_MISSING = "a T3 pull request needs an owner approval line written by the owner, not by a bot; a bot-written line is not a signature (docs/decisions/0070-review-gate-t3-seats.md)"
 SHA_TOKEN_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+BOT_LOGIN_RE = re.compile(r"(?:\[bot\]|-bot)$")
+POLICY_PATH = ".github/agent/review-policy.json"
 
 
-def owner_approval_error(body: str, head_sha: str) -> str | None:
+def owner_logins(base: str) -> list[str]:
+    """The accounts that may write an owner approval, read from the base branch.
+
+    `writers` in the policy is the list of logins allowed to sign; the bot seats in
+    it are reviewers, and an approval written by a reviewer of the change it signs
+    is not a second seat (#552 review). The policy is read at the base commit for
+    the same reason the gate reads it there: a pull request must not be able to
+    widen its own gate.
+    """
+    try:
+        document = api(f"/contents/{POLICY_PATH}?ref={base}")
+    except NotFound:
+        return []
+    encoded = str(document.get("content") or "").replace("\n", "")
+    try:
+        policy = json.loads(base64.b64decode(encoded).decode())
+    except (ValueError, TypeError):
+        return []
+    writers = policy.get("writers") or []
+    return [str(login) for login in writers if not BOT_LOGIN_RE.search(str(login))]
+
+
+def owner_approval_error(body: str, head_sha: str, base: str) -> str | None:
     """The `- Owner approval:` line must name the head sha, not just have a shape (#552).
 
     The line carries a comment id, so the comment is one request away and the
@@ -150,6 +175,11 @@ def owner_approval_error(body: str, head_sha: str) -> str | None:
     it was given for. Checking only the shape let a comment written for an older
     head keep a T3 green after a new commit -- the case `AGENTS.md` ("a new commit
     voids it") and ADR 0080 forbid, and the one `#545` shipped with.
+
+    The comment also has to be written by an owner. Reading only its text left the
+    author's own comment as a valid signature: whoever opens the pull request can
+    write "approved at <head sha>" on their own branch and quote the id (#552
+    review).
 
     An empty `head_sha` means the API payload carried no head to bind to. That is
     the shape-only case, and the caller cannot manufacture it: `/pulls/{n}` always
@@ -167,6 +197,18 @@ def owner_approval_error(body: str, head_sha: str) -> str | None:
         return (
             f"the owner approval comment {comment_id} does not exist; "
             "quote the id of a comment that names the head sha"
+        )
+    author = str(comment.get("user", {}).get("login", ""))
+    owners = owner_logins(base)
+    if not owners:
+        return (
+            "no owner identity is available in "
+            f"{POLICY_PATH} on the base branch; an approval cannot be verified"
+        )
+    if author not in owners:
+        return (
+            f"the owner approval comment {comment_id} is written by {author or 'an unknown account'}, "
+            f"not by the owner ({(', '.join(owners))}); a reviewer of the change cannot sign it"
         )
     text = str(comment.get("body") or "")
     if not any(
@@ -234,7 +276,11 @@ def main() -> None:
                     "the ADR file is not on the base branch and not in this pull request"
                 )
     if tier == "T3":
-        approval = owner_approval_error(body, str((pull.get("head") or {}).get("sha") or ""))
+        approval = owner_approval_error(
+            body,
+            str((pull.get("head") or {}).get("sha") or ""),
+            str((pull.get("base") or {}).get("sha") or ""),
+        )
         if approval is not None:
             errors.append(approval)
 
