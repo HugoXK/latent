@@ -1,4 +1,4 @@
-# 0095 — A read-only jobs view behind a new read scope
+# 0096 — A read-only jobs view behind a new read scope
 
 - Status: proposed
 - Date: 2026-12-08
