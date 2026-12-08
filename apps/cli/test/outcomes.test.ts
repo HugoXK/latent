@@ -54,7 +54,7 @@ function anIdea(): string {
 test("park then revive returns the idea to where it was (#203 AC1)", () => {
   const ideaId = anIdea();
 
-  const parked = run(["park", ideaId, "--reason", "waiting on the lab", "--json"]);
+  const parked = run(["park", ideaId, "--reason", "waiting on the lab", "--yes", "--json"]);
   assert.equal(parked.status, 0, parked.stderr);
   assert.deepEqual(data(parked.stdout), { id: ideaId, status: "parked" });
 
@@ -65,11 +65,11 @@ test("park then revive returns the idea to where it was (#203 AC1)", () => {
 
 test("kill is terminal and a later park is a 409-shaped refusal (#203 AC1)", () => {
   const ideaId = anIdea();
-  const killed = run(["kill", ideaId, "--reason", "the assumption was refuted", "--json"]);
+  const killed = run(["kill", ideaId, "--reason", "the assumption was refuted", "--yes", "--json"]);
   assert.equal(killed.status, 0, killed.stderr);
   assert.deepEqual(data(killed.stdout), { id: ideaId, status: "killed" });
 
-  const afterKill = run(["park", ideaId, "--reason", "second thoughts", "--json"]);
+  const afterKill = run(["park", ideaId, "--reason", "second thoughts", "--yes", "--json"]);
   assert.equal(afterKill.status, 1);
   assert.equal(errorEnvelope(afterKill.stderr).code, "IDEA_INVALID_TRANSITION");
   assert.match(errorEnvelope(afterKill.stderr).message, /killed/);

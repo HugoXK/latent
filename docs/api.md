@@ -619,12 +619,17 @@ latent report decisions [--json]   # total/parked/killed/briefed and the decided
 latent park <idea-id> --reason "..." [--json]   # a human parks an idea; revive returns it to where it was
 latent kill <idea-id> --reason "..." [--json]   # a human kills an idea; terminal
 latent revive <idea-id> [--json]                # only a parked idea can be revived
+latent incubate <idea-id> [--yes] [--json]       # starts incubation; --yes skips the confirmation prompt
 latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent claim add-source <idea-id> <claim-id> --kind <paper|registry|wiki|dataset|web|expert|experiment> --url <url> --span <text> [--title <t>] [--content-file <path>] [--snapshot-hash <sha256>] [--accessed-at <iso>] [--json]
 latent claim verify <idea-id> <claim-id> [--json]
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
 latent digest [--json]              # unresolved ideas, most urgent first
+latent list [fragments|ideas] [--limit N] [--json]   # newest first, default 20
+latent status <idea-id> [--json]    # status, open assumptions, blocking gates, spend
+latent export <idea-id> [--format md|json|html] [-o file]   # the brief/spec package
+latent verify <idea-id> [--json]    # re-check the ledger; unsupported or contradicted exits 3
 latent show <id>
 latent eval validate <fixture.json>
 latent eval replay <fixture.json> [--format md|json]       # one case
@@ -750,6 +755,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent followup list [--now <iso>] --json` | `data: [{id, idea_id, due_at, note, recorded_at}]` | oldest due first; `--now` is the clock, so the boundary is exact |
 | `latent park <idea-id> --reason "…" --json` | `data: {id, status}` | a human decision; one `idea.parked` audit event with the reason |
 | `latent kill <idea-id> --reason "…" --json` | `data: {id, status}` | terminal: a later park is `IDEA_INVALID_TRANSITION`, exit `1` |
+| `latent incubate <idea-id> [--yes] --json` | `data: {idea_id, job_id, ref}` | `--yes` is the non-TTY confirmation; without it a prompt without a TTY is refused |
 | `latent revive <idea-id> --json` | `data: {id, status}` | returns to the last `idea.parked` event's `from`; a non-parked idea refuses |
 | `latent report decisions --json` | `data: {total, parked, killed, briefed, decided_share}` | `decided_share = (parked+killed)/total` to three decimals; an empty store is `0`, not `NaN` |
 | `latent confirm <idea-id> --all [--refute] --json` | `data: {id, assumptions}` | a human decision; the audit event records it |
@@ -764,6 +770,10 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent claim add-source <idea-id> <claim-id> --kind <kind> --url <url> --span <text> --json` | `data: {claim, source, verification, promotion, snapshot_basis}` | the only path that can make a claim `verified`: a supporting span plus a snapshot hash promotes; a vetoing span demotes to `contradicted`; a grade-C claim stays `unchanged` with `C_CANNOT_BE_VERIFIED`; `--content-file` supplies the full text whose sha256 becomes the snapshot, otherwise the span is hashed and `snapshot_basis` says which |
 | `latent claim verify <idea-id> <claim-id> --json` | `data: {claim, verification, promotion}` | re-judges the sources the claim already holds; a claim that was `verified` and no longer has support is demoted to `unsupported`; a verdict that changes nothing writes no event |
 | `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency, corpus_truncated}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0`; a capped index prints `Corpus truncated to the newest 200 fragments; older fragments were not searched.` before the result |
+| `latent list <ideas\|fragments> [--limit N] [--json]` | `data: {items}`, newest first (default 20, `--limit` 1..200) | without `--json` one line per item; an empty database prints `no ideas` / `no fragments` and exits `0` |
+| `latent status <idea-id> [--json]` | `data: {id, status, title, open_assumptions, assumptions, blocking_gates, blocking_questions, gates, spend: {cost_cny, calls}}` | without `--json` one line: status, open assumptions, blocking gates, spend; `spend` is the recorded model spend for the whole database, because usage rows carry a job id and not an idea id; an unknown id is `NOT_FOUND`, exit `2` |
+| `latent verify <idea-id> [--json]` | `data: {idea_id, total, counts: {verified, inferred, unsupported, contradicted, unknown}, changed, verifications}` | re-checks the ledger without compiling a brief; an unsupported or contradicted claim exits `3`, the same refusal `brief` gives; an unknown id is `NOT_FOUND`, exit `2` |
+| `latent export <idea-id> [--format md\|json\|html] [--json] [-o file]` | JSON: `{idea, claims, gates, brief, brief_error, spec, spec_error}`; `--json` alone puts that package in the envelope, `--format json` prints it as the document; `md`/`html` print the brief | `-o -` (or no `-o`) writes to stdout and `-o file` writes the file with the confirmation on stderr; `md`/`html` without a compilable brief is `NO_BRIEF`, exit `2`, and says to run `latent brief`; a bad format lists the three it accepts |
 | `latent show <id> --json` | `data` is the fragment, the brief, or `{idea, claims, gates, brief}` | — |
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |
@@ -822,17 +832,17 @@ with the issue that will do it, or `removed` if this repository will not do it.
 |---|---|---|
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:771` |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:777` |
-| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:775` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:789` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:1089` |
+| `latent constraints` prints state, blocking set and next question (`nextQuestion`) | implemented | `apps/cli/src/index.ts:1461` |
+| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:1338` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:1562` |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:791` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:792` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:807` |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:796` |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2792` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1085` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`, `SPEC_BLOCKED`) | implemented | `apps/cli/src/index.ts:3051` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:2515` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:2663` |
+| `latent eval validate` validates a replay fixture (`replay.metadata`) | implemented | `apps/cli/src/index.ts:2289` |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:3077` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1149` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
@@ -848,7 +858,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | pagination on the HTTP API | implemented | `apps/server/test/pagination.test.ts` |
 | `latent export <idea-id> --out <dir>` | planned #187 | — |
 | `latent job list [--status running]` | planned #187 | — |
-| `latent list`, `latent status`, `latent verify` | planned #187 | — |
+| `latent list`, `latent status`, `latent verify` | implemented | `apps/cli/test/loop.test.ts` |
 
 `docs/security.md` keeps its own control-status column under #156; this table
 does not repeat it.
@@ -860,9 +870,8 @@ reader can tell a missing feature from an undocumented one.
 
 | Command | What it adds | Issue |
 |---|---|---|
-| `latent export <idea-id> --out <dir>` | write an idea as a portable directory | #187 |
+| `latent export <idea-id> --out <dir>` | write an idea as a portable directory (the file form ships today; the directory form is still planned) | #187 |
 | `latent job list [--status running]` | list incubation and research jobs | #187 |
-| `latent list`, `latent status`, `latent verify` | finish the loop outside `show` | #187 |
 | `latent` with an auth token | a `--token` flag that forwards the server's bearer token; the server side landed in `#164` | #187 |
 
 ## Jobs and callbacks
