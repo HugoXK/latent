@@ -677,7 +677,7 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, a biosafety refusal (#167), or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `DIVERSITY_BLOCKED` |
 | `4` | Auth error — not produced today (planned #164) | — |
@@ -765,6 +765,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent eval replay --cases <dir> [--out <path>]` | the suite prints `cases:`/`passed:`/`failed:`/`report:` and writes `{generated_at, suite, cases, misses, totals}` to `--out` (default `data/runtime/replay-report.json`); the process exits `1` when `totals.failed > 0` | each case carries `case_id`, `passed` and its named `misses[]`; one invalid case fails the run instead of being skipped and its reason is printed as `code at path: message`; `--format md` prints a `## Misses` section with one line per miss; `--out` without `--cases` is a `USAGE` refusal |
 | `latent eval report --suite <dir> --json` | `data: {suite, cases, agreement, wilson: {point, low, high}, disagreements: [{case_id, misses}], illustrative}`; `agreement` is `passed / cases` and the Wilson interval is the same one `calibration.ts` computes, at 95% | a suite with no disagreement is `disagreements: []` and exit 0 even when a case failed a judgement (the report is not a gate); `--format md` prints `agreement: … (95% CI …)` and one `### <case>` block per disagreement; `--suite` is the only directory flag, so `--cases` is an unknown flag here |
 | `latent eval calibration [--format json|md]` | a bare top-level object `{n, excluded_backdated, excluded_unlabelled, brier, bins}`, **not** the `{ok, command, data}` envelope; `n` counts answered variables with a first human decision, `excluded_backdated` counts a first decision that precedes its prediction or whose timestamps are unreadable (a missing `decided_at`, or a present but unparseable `predicted_at`), and `excluded_unlabelled` counts the adapter drops per first outcome (no boolean `realised_success`, or no constraint state), so neither enters `n`; `brier` is the mean squared error of the published confidence and `bins` is the reliability table | an empty store is `n: 0` and `bins: []`, not an error; `--format md` prints the `# Calibration` document (the counts, and `No labelled observation:` on an empty store) and `--format` with any other value is a `USAGE` refusal |
+| `latent eval collisions --labels <file> --json` | `data: {labelled, n, recall, false_positive_rate, ci: {recall: [lo, hi], fpr: [lo, hi]}, unchecked_share, misclassified}` | reads the labelled set and the replay cases; a label that names a missing case or prior is `INVALID_LABELS`, exit `1`. `--cases` defaults to `data/replay/fixtures/valid`; `--format md` prints the same numbers and the misclassified table |
 | `latent eval reconstruction [--days <n>] --json` | `data: {shown, accepted, kept, edited, deleted, accept_rate, keep_rate, sample_size, low_sample, bias_note, mean_edit_size}`; `shown` is the denominator (`reconstruction.shown` events), `sample_size` equals it, and `low_sample` is `shown < 30` | an empty store is `{shown: 0, low_sample: true}` and exit 0, not an error; `--days` must be a positive whole number or the command is a `USAGE` refusal |
 | `latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N] --json` | `data: {idea_id, variant, decision, event_id, event_type}`; exactly one `events` row per call | a variant the idea does not have is `UNKNOWN_VARIANT`; `--diff-size` on anything but `edit` is `DIFF_SIZE_REQUIRES_EDIT` and writes nothing |
 | `latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] --json` | `data` is the collision report (`verdict`, `hits` with `matched`/`blocks`/`evidence`, counts) | `--format md` prints the escaped table; a candidate missing a core axis is `INVALID_CANDIDATE` with `details.issues` |
@@ -813,19 +814,19 @@ with the issue that will do it, or `removed` if this repository will not do it.
 
 | 声明 | 状态 | 证据 |
 |---|---|---|
-| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:698` |
+| `latent capture` persists a fragment of any schema kind and prints its id | implemented | `apps/cli/src/index.ts:749` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:693` |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:708` |
-| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:706` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:720` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:753` |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:759` |
+| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:757` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:771` |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:722` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:723` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:735` |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:727` |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2348` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1034` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:773` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:774` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:787` |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:778` |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2573` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1053` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:147` |
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
