@@ -202,8 +202,58 @@ test("a two-level difference is a disagreement even when the decision matches", 
     score(exported.run, "replay_a", "r2", 3, "advance"),
   ]);
   assert.equal(summary.disagreements.length, 1);
-  assert.equal(summary.disagreements[0]?.final, "unresolved");
+  assert.equal(summary.disagreements[0]?.final, "stop");
+  assert.equal(summary.disagreements[0]?.unresolved_reason, "never_arbitrated");
+  assert.match(summary.disagreements[0]?.open_question ?? "", /^case replay_a: advance \(level 5\) vs advance \(level 3\)/);
   assert.equal(summary.unresolved, 1);
+});
+
+test("an unresolved case records stop, and 'never arbitrated' differs from 'the third disagreed'", () => {
+  const exported = buildPanelExport([replayCase("replay_a"), replayCase("replay_b")], {
+    runId: "panel-test",
+    seed: 3,
+    suite: "suite",
+  });
+  // replay_a: two first-pass decisions split, no third reviewer.
+  // replay_b: the same split plus a third reviewer who agrees with neither side.
+  const lines = [
+    score(exported.run, "replay_a", "r1", 4, "advance", "first experiment: strip assay"),
+    score(exported.run, "replay_a", "r2", 1, "stop", "missing readout evidence"),
+    score(exported.run, "replay_b", "r1", 5, "advance", "first experiment: strip assay"),
+    score(exported.run, "replay_b", "r2", 3, "advance", "readout is qualitative only"),
+    score(exported.run, "replay_b", "r3", 1, "stop", "no plate-reader source for the readout", "third"),
+  ];
+  const summary = summarizePanel(exported.run, lines);
+  assert.equal(summary.unresolved, 2);
+  const byCase = new Map(summary.disagreements.map((entry) => [entry.case_id, entry]));
+  const neverArbitrated = byCase.get("replay_a");
+  const thirdDisagreed = byCase.get("replay_b");
+  assert.equal(neverArbitrated?.final, "stop");
+  assert.equal(neverArbitrated?.resolved_by, null);
+  assert.equal(neverArbitrated?.unresolved_reason, "never_arbitrated");
+  assert.match(neverArbitrated?.open_question ?? "", /^case replay_a: advance \(level 4\) vs stop \(level 1\)/);
+  assert.equal(thirdDisagreed?.final, "stop");
+  assert.equal(thirdDisagreed?.resolved_by, null);
+  assert.equal(thirdDisagreed?.unresolved_reason, "third_disagreed");
+  assert.equal(thirdDisagreed?.third?.reviewer, "r3");
+  assert.match(thirdDisagreed?.open_question ?? "", /^case replay_b: advance \(level 5\) vs advance \(level 3\)/);
+  assert.notEqual(neverArbitrated?.unresolved_reason, thirdDisagreed?.unresolved_reason);
+});
+
+test("markdown names the open question on an unresolved case", () => {
+  const exported = buildPanelExport([replayCase("replay_a")], {
+    runId: "panel-test",
+    seed: 3,
+    suite: "suite",
+  });
+  const summary = summarizePanel(exported.run, [
+    score(exported.run, "replay_a", "r1", 5, "advance", "first experiment: strip assay"),
+    score(exported.run, "replay_a", "r2", 3, "advance", "readout is qualitative only"),
+    score(exported.run, "replay_a", "r3", 1, "stop", "no plate-reader source for the readout", "third"),
+  ]);
+  const markdown = renderPanelMarkdown(summary);
+  assert.match(markdown, /- final: stop \(unresolved: third_disagreed\)/);
+  assert.match(markdown, /- open question: case replay_a: advance \(level 5\) vs advance \(level 3\)/);
 });
 
 test("a malformed line is refused with a typed code", () => {

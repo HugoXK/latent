@@ -114,7 +114,11 @@ Arbitration, in this order:
    is that decision and the record notes `resolved_by: third_reviewer`.
 3. If all three differ, the case is recorded as `unresolved` and the final
    decision is `stop` — an unresolved case does not advance. The record names the
-   question the panel could not settle, so the next round can narrow it.
+   question the panel could not settle, so the next round can narrow it: it
+   carries `final: "stop"`, `unresolved_reason` (`never_arbitrated` when no third
+   review exists yet, `third_disagreed` when all three differ) and
+   `open_question`. The two reasons are different facts and are never merged into
+   one record.
 
 ## 5. Record format
 

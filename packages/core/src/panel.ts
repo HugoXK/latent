@@ -77,12 +77,24 @@ export interface PanelFirstPass {
   readonly rationale: string;
 }
 
+/**
+ * Why a disagreement is still open. The two cases are different facts and must
+ * never collapse into one record: `never_arbitrated` means no third reviewer
+ * scored the case yet, `third_disagreed` means all three reviews differ and the
+ * protocol already spent its arbitration step.
+ */
+export type PanelUnresolvedReason = "never_arbitrated" | "third_disagreed";
+
 export interface PanelDisagreement {
   readonly case_id: string;
   readonly first: readonly PanelFirstPass[];
   readonly third?: PanelFirstPass;
-  readonly final: PanelDecision | "unresolved";
+  /** `stop` when unresolved: §4.3 says an unresolved case does not advance. */
+  readonly final: PanelDecision;
   readonly resolved_by: "third_reviewer" | null;
+  readonly unresolved_reason: PanelUnresolvedReason | null;
+  /** The question the panel could not settle, so the next round can narrow it. */
+  readonly open_question: string | null;
 }
 
 export interface PanelSummary {
@@ -341,22 +353,30 @@ export function summarizePanel(
     }
 
     const third = bucket?.third[0];
-    let final: PanelDisagreement["final"] = "unresolved";
+    let final: PanelDecision = "stop";
     let resolvedBy: PanelDisagreement["resolved_by"] = null;
-    if (third !== undefined) {
-      if (third.decision === left.decision || third.decision === right.decision) {
-        final = third.decision;
-        resolvedBy = "third_reviewer";
-        arbitrated += 1;
-      }
+    let unresolvedReason: PanelUnresolvedReason | null = null;
+    let openQuestion: string | null = null;
+    if (third !== undefined && (third.decision === left.decision || third.decision === right.decision)) {
+      final = third.decision;
+      resolvedBy = "third_reviewer";
+      arbitrated += 1;
+    } else {
+      // Unresolved. §4.3 fixes the final decision at `stop`, and the record has
+      // to say which unresolved this is: "nobody arbitrated yet" and "the third
+      // reviewer disagreed with both" are different facts for the next round.
+      unresolved += 1;
+      unresolvedReason = third === undefined ? "never_arbitrated" : "third_disagreed";
+      openQuestion = `case ${entry.case_id}: ${left.decision} (level ${left.level}) vs ${right.decision} (level ${right.level}) — which is right?`;
     }
-    if (final === "unresolved") unresolved += 1;
     disagreements.push({
       case_id: entry.case_id,
       first: first.map(firstPassOf),
       ...(third === undefined ? {} : { third: firstPassOf(third) }),
       final,
       resolved_by: resolvedBy,
+      unresolved_reason: unresolvedReason,
+      open_question: openQuestion,
     });
   }
 
@@ -410,9 +430,14 @@ export function renderPanelMarkdown(summary: PanelSummary): string {
         `- third: level ${disagreement.third.level} (${disagreement.third.decision}) — ${disagreement.third.rationale}`,
       );
     }
-    lines.push(
-      `- final: ${disagreement.final}${disagreement.resolved_by === null ? " (unresolved)" : ` (resolved_by: ${disagreement.resolved_by})`}`,
-    );
+    if (disagreement.unresolved_reason === null) {
+      lines.push(`- final: ${disagreement.final} (resolved_by: ${disagreement.resolved_by})`);
+    } else {
+      lines.push(`- final: ${disagreement.final} (unresolved: ${disagreement.unresolved_reason})`);
+      if (disagreement.open_question !== null) {
+        lines.push(`- open question: ${disagreement.open_question}`);
+      }
+    }
   }
   return `${lines.join("\n")}\n`;
 }
