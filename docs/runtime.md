@@ -138,4 +138,4 @@ Completion belongs to the signed callback: `POST /v1/jobs/callback` spends the
 nonce and flips the status in one transaction (`#183`). The runner never writes
 `done` and never applies an incubation result; the callback body carries a status,
 not a result document, and inventing a second writer to the idea is exactly what
-`docs/decisions/0094-job-runner.md` refuses to do.
+`docs/decisions/0095-job-runner.md` refuses to do.

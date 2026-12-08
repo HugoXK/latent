@@ -24,7 +24,7 @@
  * carries a status, not an incubation document, so inventing a result path here
  * would be a second, unchecked writer to the idea. `#577`'s "apply the result"
  * clause is recorded as not implementable against the current protocol in
- * `docs/decisions/0094-job-runner.md`.
+ * `docs/decisions/0095-job-runner.md`.
  */
 import type { AgentRuntime } from "@latent/core";
 import type { DeadLetter, Job, JobBudget, Store } from "@latent/store";

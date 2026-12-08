@@ -1,4 +1,4 @@
-# 0094 — One runner claims one job, and only the callback finishes it
+# 0095 — One runner claims one job, and only the callback finishes it
 
 - **Status:** proposed (lands with the change it describes)
 - **Date:** 2026-12-08
