@@ -1434,6 +1434,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     } | null;
     const status = body?.status;
     if (
+      body?.reason !== null &&
+      body?.reason !== undefined &&
+      typeof body.reason !== "string"
+    ) {
+      // `#551`: the waiver branch calls `reason.trim()`, so anything else raised a
+      // `TypeError` and read as `500 INTERNAL`. Refused here, beside `park`/`kill`,
+      // so no gate row is written and no `gate.decided` event is appended.
+      throw new ApplicationValidationError("INVALID_REASON", "reason must be a string");
+    }
+    if (
       status !== "pass" &&
       status !== "fail" &&
       status !== "unknown" &&

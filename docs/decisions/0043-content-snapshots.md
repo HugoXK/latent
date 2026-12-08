@@ -77,7 +77,7 @@ The durable read is `getSnapshot(hash)`: the store returns the exact stored text
 or throws `SNAPSHOT_HASH_MISMATCH` when the content no longer hashes to its key.
 It is delivered as a store method, not yet wired into the application's compile
 path: `compileBriefDocument` takes `{ idea, claims, gates, now }` and no store
-(`packages/core/src/application.ts:608`), so a real brief still resolves snapshots
+(`packages/core/src/application.ts:679`), so a real brief still resolves snapshots
 in process. Wiring ingest and compile to `getSnapshot` is the remainder of #174;
 this PR keeps that card open with `Refs #174` rather than claiming `Fixes`.
 

@@ -62,7 +62,7 @@ is reported under its own code, `CONTRADICTED_CLAIMS: <ids>`.**
   call `application.compileBrief`; they inherit the judgement and report it
 
   themselves: exit `3` with `brief blocked` (`apps/cli/src/index.ts:2573`) + issues, and `422 BRIEF_VALIDATION_FAILED` with
-  `details: error.issues` (`apps/server/src/index.ts:1828`).
+  `details: error.issues` (`apps/server/src/index.ts:1838`).
 
 ## Alternatives
 

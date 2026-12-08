@@ -486,7 +486,9 @@ A hard gate can only be passed by a human and any gate can only be waived by a
 human; a non-human principal gets `403 HUMAN_REQUIRED`. A soft gate
 (`hard: false`) may be passed by an agent, recorded with `decided_by: "model"`.
 A waiver needs both a non-empty `reason` and a human `approval_id`; missing
-either is `400 APPROVAL_REQUIRED`. The `gate.decided` event carries
+either is `400 APPROVAL_REQUIRED`. A `reason` that is not a string (a number,
+boolean, array or object) is `400 INVALID_REASON` on every status, refused before
+the gate is touched (#551); an empty one on a waiver is still `APPROVAL_REQUIRED`. The `gate.decided` event carries
 `principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and
 `reason`; see ADR 0064.
 
