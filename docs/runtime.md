@@ -115,3 +115,27 @@ stay outside this seam (`#183`, `#184`, `#197`, `#202`).
 - A runtime failure marks the job `failed` and records a `job.failed` event.
 - CI uses a fake fetch and the recorded fixture
   `data/fixtures/runtime/flybot-contract.json`; it does not call a live FlyBot.
+
+## The job runner
+
+A queued job moves only when a process runs the queue, and that process is
+opt-in:
+
+```sh
+LATENT_JOB_RUNNER=1            # start the consumer; unset or 0 leaves jobs queued
+LATENT_MAX_OPEN_JOBS=3         # optional; a claim above this cap is refused and logged
+```
+
+The runner (`apps/server/src/job-runner.ts`, `#577`) reclaims what a dead process
+left `running`, then claims one queued job per tick with `claimNextJob()`, checks
+the job's `job_budget` ledger **before** calling the runtime, and submits through
+the configured `AgentRuntime`. A transport failure goes back through
+`scheduleRetry()` — the exponential delay and the dead letter are the store's, not
+a second copy in the server — and a submitted job is touched on idle ticks so the
+stale-time sweep can still tell a slow runtime from a dead process.
+
+Completion belongs to the signed callback: `POST /v1/jobs/callback` spends the
+nonce and flips the status in one transaction (`#183`). The runner never writes
+`done` and never applies an incubation result; the callback body carries a status,
+not a result document, and inventing a second writer to the idea is exactly what
+`docs/decisions/0095-job-runner.md` refuses to do.
