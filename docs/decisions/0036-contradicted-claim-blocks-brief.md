@@ -59,8 +59,8 @@ is reported under its own code, `CONTRADICTED_CLAIMS: <ids>`.**
   code; the risk table no longer needs to carry it.
 - No new parameter, flag or `apps/` source change. The CLI and the server already
   call `application.compileBrief`; they inherit the judgement and report it
-  themselves: exit `3` with `brief blocked` (`apps/cli/src/index.ts:3122`) + issues, and `422 BRIEF_VALIDATION_FAILED` with
-  `details: error.issues` (`apps/server/src/index.ts:1833`).
+  themselves: exit `3` with `brief blocked` (`apps/cli/src/index.ts:185`) + issues, and `422 BRIEF_VALIDATION_FAILED` with
+  `details: error.issues` (`apps/server/src/index.ts:1789`).
 
 ## Alternatives
 
