@@ -1,4 +1,4 @@
-# 0087 — Re-check a claim against a re-fetched source snapshot
+# 0089 — Re-check a claim against a re-fetched source snapshot
 
 - Status: accepted
 - Date: 2026-12-08
