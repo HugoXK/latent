@@ -55,8 +55,6 @@ import {
   calibrationFromOutcomes,
   blocksBrief,
   rankResurfacing,
-  TasteError,
-  TasteModel,
 } from "@latent/core";
 import type {
   CalibrationReport,
@@ -162,8 +160,7 @@ type CliCode =
   | "MEDIA_UNREADABLE"
   | "INVALID_PRIVACY"
   | "IDEA_INVALID_TRANSITION"
-  | "HUMAN_REQUIRED"
-  | "TASTE_UNKNOWN_SIGNAL";
+  | "HUMAN_REQUIRED";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -195,7 +192,6 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   MEDIA_UNREADABLE: 1,
   INVALID_PRIVACY: 1,
   IDEA_INVALID_TRANSITION: 1,
-  TASTE_UNKNOWN_SIGNAL: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -260,7 +256,6 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "memory delete": ["owner", "mark"],
   audit: [],
   digest: [],
-  taste: [],
   "audit retention": [],
   "audit purge": ["dry-run", "yes", "include-evidence"],
   token: [],
@@ -278,7 +273,6 @@ const GROUPED_COMMANDS = new Set([
   "ledger",
   "audit",
   "token",
-  "taste",
   "novelty",
   "ops",
 ]);
@@ -822,8 +816,6 @@ Usage:
   latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
-  latent taste show [--json]                   learned preferences: feature, weight, sample count
-                                              clear|enable|disable reset the window or switch learning off
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -845,7 +837,6 @@ Environment:
   LATENT_AUDIT_RETENTION_DAYS  audit-event window in days (default: 90)
   LATENT_DIGEST_FREQUENCY  digest frequency: off | daily (default) | weekly
   LATENT_NOW       ISO 8601 timestamp that replaces the system clock (digest)
-  LATENT_TASTE     off disables taste learning without touching the stored marker
 `;
 
 /**
@@ -928,26 +919,12 @@ async function main(): Promise<number> {
     },
     budget: store,
   });
-  // `#200`: one model instance serves both the decision hook and `latent
-  // taste`, so `show` reads exactly the rows the hook left. The store adapter
-  // is the store's own append path — there is no preferences table.
-  const taste = new TasteModel({
-    store: {
-      appendEvent: (type, subject, owner, data, at) =>
-        store.appendEvent(type, subject, owner, data, at),
-      listEvents: (owner) => store.listEvents(owner),
-      getIdea: (id, owner) => store.getIdea(id, owner),
-    },
-    ownerId: PRINCIPAL.ownerId,
-    env: process.env,
-  });
   const app = createApplication({
     store,
     reconstructor,
     vertical: igem,
     verticals: [igem, research, startup, grant],
     principal: PRINCIPAL,
-    taste,
   });
 
   try {
@@ -2179,58 +2156,6 @@ async function main(): Promise<number> {
         return 0;
       }
 
-      case "taste": {
-        // `#200`: preferences a person can look at and switch off. `show` is a
-        // pure read of the events; `clear` moves the baseline, it does not
-        // rewrite history; `disable` is a stored marker that also stops writes.
-        const sub = positionals[0];
-        const usage = "latent taste <show|clear|enable|disable>";
-        if (!sub) throw new CliError(usage);
-        if (positionals.length > 1) {
-          throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
-        }
-        if (sub === "show") {
-          const shown = taste.show();
-          if (jsonOutput) {
-            emit(shown);
-            return 0;
-          }
-          if (!shown.enabled) {
-            console.log("taste: disabled (LATENT_TASTE=off or `latent taste disable`)");
-            return 0;
-          }
-          console.log(`enabled: yes`);
-          console.log(`samples: ${shown.samples}`);
-          for (const row of shown.features) {
-            const sign = row.weight >= 0 ? "+" : "";
-            console.log(`  ${row.name.padEnd(12)} ${sign}${row.weight.toFixed(4)}`);
-          }
-          if (shown.samples === 0) {
-            console.log("(cold-start default: no keep/edit/delete signal yet)");
-          }
-          return 0;
-        }
-        if (sub === "clear") {
-          const result = taste.clear();
-          if (jsonOutput) emit(result);
-          else console.log("cleared the learned preferences (the history is kept)");
-          return 0;
-        }
-        if (sub === "disable") {
-          const result = taste.disable();
-          if (jsonOutput) emit(result);
-          else console.log("taste disabled: no signal is written from now on");
-          return 0;
-        }
-        if (sub === "enable") {
-          const result = taste.enable();
-          if (jsonOutput) emit(result);
-          else console.log("taste enabled: keep/edit/delete signals are learned again");
-          return 0;
-        }
-        throw new CliError(usage);
-      }
-
       case "novelty": {
         const sub = positionals[0];
         const file = positionals[1];
@@ -2892,11 +2817,6 @@ function failureOf(error: unknown): Failure {
         floor: error.floor,
       },
     };
-  }
-  if (error instanceof TasteError) {
-    // `#200`: the code is the model's own (`TASTE_UNKNOWN_SIGNAL`), so a
-    // script keying on it needs no prose.
-    return { code: error.code, message: error.message };
   }
   if (error instanceof TransitionError) {
     return { code: "GATE_BLOCKED", message: `${error.code}: ${error.message}` };

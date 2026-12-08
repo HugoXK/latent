@@ -1,4 +1,4 @@
-import { BiosafetyError } from "./biosafety.js";
+﻿import { BiosafetyError } from "./biosafety.js";
 import {
   BriefValidationError,
   compileBrief as compileBriefDocument,
@@ -44,7 +44,6 @@ import type { IdeaReadiness } from "./readiness.js";
 import type { AgentRuntime, Reconstructor } from "./ports.js";
 import type { PrincipalRef } from "./suggestions.js";
 import { TransitionError, transition } from "./state.js";
-import type { TasteSignal } from "./taste.js";
 import type {
   Brief,
   BriefExtraSection,
@@ -247,15 +246,6 @@ export interface ApplicationOptions {
    * was queued locally.
    */
   runtime?: AgentRuntime;
-  /**
-   * `#200`: opt-in taste learning. When present, each `keep`/`edit`/`delete`
-   * decision leaves one `taste.learned` audit event through the store's own
-   * append path; when absent (a plain `createApplication`) the pre-card
-   * behaviour is byte-for-byte unchanged, which is what makes the opt-out real.
-   */
-  taste?: {
-    record(input: { idea_id: string; variant: string; signal: TasteSignal }): unknown;
-  };
   /** Injectable clock so a test can pin every timestamp in one use case. */
   clock?: () => string;
 }
@@ -352,17 +342,6 @@ const RECONSTRUCTION_EVENT_SUFFIX: Record<ReconstructionDecision, string> = {
   edit: "edited",
   keep: "kept",
   delete: "deleted",
-};
-
-/**
- * `#200`: which decisions carry taste. Accepting a variant converts it into the
- * idea, so it is not a preference and the model never learns from it.
- */
-const TASTE_SIGNALS: Record<ReconstructionDecision, TasteSignal | undefined> = {
-  accept: undefined,
-  edit: "edit",
-  keep: "keep",
-  delete: "delete",
 };
 
 export interface IdeaView {
@@ -1574,11 +1553,6 @@ export function createApplication(options: ApplicationOptions): Application {
       };
       if (decisionOptions.diffSize !== undefined) data.diff_size = decisionOptions.diffSize;
       const eventId = store.appendEvent(type, idea.id, principal.ownerId, data, at);
-      // `#200`: the decision event is the sample. The hook runs after it so the
-      // model recomputes from a store that already holds this row; a model that
-      // is off answers `learned: false` and writes nothing.
-      const signal = TASTE_SIGNALS[decision];
-      if (signal !== undefined) options.taste?.record({ idea_id: idea.id, variant, signal });
       return { event_id: eventId, type };
     },
 
