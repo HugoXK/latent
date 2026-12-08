@@ -1,4 +1,12 @@
-import type { Idea, IdeaStatus } from "./types.js";
+import { blockingGates, gatesPromote } from "./gates.js";
+import type {
+  Gate,
+  Idea,
+  IdeaStatus,
+  Promotion,
+  PromotionActor,
+  PromotionMode,
+} from "./types.js";
 
 const ALLOWED: Record<IdeaStatus, readonly IdeaStatus[]> = {
   fragment: ["developed"],
@@ -25,15 +33,140 @@ export class TransitionError extends Error {
   }
 }
 
+/**
+ * `#158`: a refusal from the promotion rule itself, kept apart from
+ * `TransitionError` so the HTTP edge can answer `422 NOT_PROMOTABLE` and the CLI
+ * can name it, while an illegal state move still answers `409`. It extends
+ * `TransitionError` because every promotion that fails is a move that did not
+ * happen; the code carries the distinction.
+ */
+export class PromotionError extends TransitionError {
+  constructor(code: string, message: string) {
+    super(code, message);
+    this.name = "PromotionError";
+  }
+}
+
 export function canTransition(from: IdeaStatus, to: IdeaStatus): boolean {
   return ALLOWED[from].includes(to);
+}
+
+export interface PromoteOptions {
+  /** `gates` rests on the recorded gate results; `waiver` records a human waiver. */
+  mode?: PromotionMode;
+  /** Required when `mode` is `waiver`; stored verbatim, never inferred. */
+  reason?: string | null;
+  now?: string;
+}
+
+/**
+ * `#158`: the only path to `viable`. Structure is enforced by the idea schema
+ * (a viable row without `promotion` fails `assertValid`); this function is the
+ * semantics — the gates must actually pass, and a waiver needs a human and a
+ * reason.
+ *
+ * A waiver records *who* took the decision; it does not waive a blocking gate.
+ * A gate that is `fail` or `unknown` is waived through `decideGate`, which
+ * requires a human and a reason of its own.
+ */
+export function promote(
+  idea: Idea,
+  gates: Gate[],
+  actor: PromotionActor,
+  options: PromoteOptions = {},
+): Idea {
+  const mode: PromotionMode = options.mode ?? "gates";
+  const at = options.now ?? new Date().toISOString();
+  const reason = options.reason ?? null;
+
+  if (mode !== "gates" && mode !== "waiver") {
+    throw new PromotionError(
+      "INVALID_PROMOTION_MODE",
+      `promotion mode must be "gates" or "waiver", got "${String(mode)}"`,
+    );
+  }
+  if (!canTransition(idea.status, "viable")) {
+    throw new TransitionError(
+      "ILLEGAL_TRANSITION",
+      `Cannot move from ${idea.status} to viable`,
+    );
+  }
+  if (mode === "waiver") {
+    if (actor.kind !== "human") {
+      throw new PromotionError(
+        "HUMAN_REQUIRED",
+        `A promotion waiver needs a human actor, got "${actor.kind}".`,
+      );
+    }
+    if (reason === null || reason.trim() === "") {
+      throw new PromotionError(
+        "REASON_REQUIRED",
+        "A promotion waiver needs a reason.",
+      );
+    }
+  }
+  // `gatesPromote` (not a local filter) so the rule has exactly one
+  // implementation: the predicate the compiler and the readiness projection
+  // already use.
+  if (!gatesPromote(gates)) {
+    const blocking = blockingGates(gates);
+    throw new PromotionError(
+      "NOT_PROMOTABLE",
+      `Blocking gates: ${blocking.map((gate) => gate.id).join(", ")}`,
+    );
+  }
+  // A viable row without gate ids is refused by the schema (`minItems: 1`), so
+  // the refusal has to name the rule here rather than surface as a store error.
+  if (gates.length === 0) {
+    throw new PromotionError(
+      "NOT_PROMOTABLE",
+      "A promotion needs at least one gate: no gate evidence was recorded.",
+    );
+  }
+
+  return {
+    ...idea,
+    status: "viable",
+    version: idea.version + 1,
+    updated_at: at,
+    promotion: {
+      actor,
+      at,
+      gate_ids: gates.map((gate) => gate.id),
+      mode,
+      reason,
+    },
+  };
+}
+
+export interface TransitionOptions {
+  /**
+   * `#158`: the promotion record a *revive* puts back. It is evidence the store
+   * already holds — `promote()` built it and the version history kept it — never
+   * a caller's claim, so restoring it is not a second promotion path. Any other
+   * move to `viable` still has to go through `promote()`.
+   */
+  restore?: Promotion;
 }
 
 export function transition(
   idea: Idea,
   to: IdeaStatus,
   now = new Date().toISOString(),
+  options: TransitionOptions = {},
 ): Idea {
+  // `#158`: `viable` is reachable only through `promote()`, which carries the
+  // gate evidence. Refused before the ALLOWED lookup so the message names the
+  // rule instead of "illegal transition". A revive passes the record it read
+  // back from the history, because it is not promoting anything new.
+  if (to === "viable") {
+    if (options.restore === undefined) {
+      throw new PromotionError(
+        "PROMOTION_REQUIRED",
+        `Cannot move from ${idea.status} to viable: call promote() with the gate evidence.`,
+      );
+    }
+  }
   if (!canTransition(idea.status, to)) {
     throw new TransitionError(
       "ILLEGAL_TRANSITION",
@@ -57,8 +190,16 @@ export function transition(
       );
     }
   }
+  // The record describes a row that is `viable` or `briefed`, so any other move
+  // drops it from the new version. It is not lost: the version that carried it
+  // is history, and `revive` reads it back from there.
+  const promoted = to === "viable" || to === "briefed";
+  const { promotion: _dropped, ...rest } = idea;
   return {
-    ...idea,
+    ...rest,
+    ...(promoted
+      ? { promotion: options.restore ?? idea.promotion }
+      : {}),
     status: to,
     version: idea.version + 1,
     updated_at: now,

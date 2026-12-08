@@ -13,6 +13,7 @@ import {
   ConstraintAnswerError,
   ConstraintError,
   GateError,
+  PromotionError,
   SuggestionBook,
   IdeaOutcomeError,
   SuggestionError,
@@ -1446,6 +1447,42 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
+  app.post("/v1/ideas/:id/promote", { schema: { body: { type: ["object", "null"] } } }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as
+      | { mode?: string; reason?: string; actor?: { kind?: string; id?: string } }
+      | null;
+    const mode = body?.mode ?? "gates";
+    if (mode !== "gates" && mode !== "waiver") {
+      return reply.code(400).send({
+        error: {
+          code: "INVALID_PROMOTION_MODE",
+          message: "mode must be gates or waiver",
+        },
+      });
+    }
+    const kind = body?.actor?.kind;
+    if (kind !== undefined && kind !== "rule" && kind !== "model" && kind !== "human") {
+      return reply.code(400).send({
+        error: {
+          code: "INVALID_ACTOR_KIND",
+          message: "actor.kind must be rule, model or human",
+        },
+      });
+    }
+    // `#158`: the route is the same entry point as the CLI, and the refusal
+    // names the rule (`NOT_PROMOTABLE`) instead of a generic conflict. The body
+    // never decides a gate; a waiver carries the operator's reason.
+    const idea = service.promote(id, {
+      mode,
+      reason: body?.reason ?? null,
+      ...(kind === undefined
+        ? {}
+        : { actor: { kind, ...(body?.actor?.id ? { id: body.actor.id } : {}) } }),
+    });
+    return reply.code(200).send(idea);
+  });
+
   app.post("/v1/ideas/:id/brief", { schema: { body: { type: ["object", "null"] } } }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const idea = options.store.getIdea(id, principal.ownerId);
@@ -1754,6 +1791,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
             cap_cny: error.capCny,
           },
         },
+      });
+    }
+    // `#158`: a refused promotion is a rule refusal about the record, not a
+    // conflict with the current state, so it answers 422 with its own code. It
+    // has to be tested before `TransitionError`, which it extends.
+    if (error instanceof PromotionError) {
+      return reply.code(422).send({
+        error: { code: error.code, message: error.message },
       });
     }
     if (error instanceof TransitionError) {

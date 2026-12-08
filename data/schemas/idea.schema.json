@@ -60,6 +60,7 @@
       "items": { "type": "string" }
     },
     "brief_ref": { "type": ["string", "null"] },
+    "promotion": { "$ref": "#/$defs/promotion" },
     "created_at": { "type": "string", "format": "date-time" },
     "updated_at": { "type": "string", "format": "date-time" },
     "schema_version": { "const": "1.0.0" }
@@ -131,7 +132,45 @@
         }
       },
       "additionalProperties": false
+    },
+    "promotion": {
+      "type": "object",
+      "description": "The gate evidence and the actor that made `viable` reachable. Required exactly while the idea is viable or briefed, and refused in every other status, so a row cannot carry a promotion that no longer applies.",
+      "required": ["actor", "at", "gate_ids", "mode"],
+      "properties": {
+        "actor": { "$ref": "#/$defs/actor" },
+        "at": { "type": "string", "format": "date-time" },
+        "gate_ids": {
+          "type": "array",
+          "description": "The gates the promotion rests on. Empty evidence is not evidence, so at least one id is required.",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "mode": { "enum": ["gates", "waiver"] },
+        "reason": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "actor": {
+      "type": "object",
+      "description": "Who decided. `kind` is the same union the gate decider uses.",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["rule", "model", "human"] },
+        "id": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "enum": ["viable", "briefed"] } }
+      },
+      "then": { "required": ["promotion"] },
+      "else": { "properties": { "promotion": false } }
+    }
+  ],
   "additionalProperties": false
 }

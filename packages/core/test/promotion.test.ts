@@ -1,0 +1,259 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  PromotionError,
+  SchemaValidationError,
+  TransitionError,
+  assertValid,
+  createApplication,
+  decideGate,
+  promote,
+  transition,
+} from "../src/index.js";
+import type { Gate, Idea } from "../src/index.js";
+import { Store } from "../../store/src/index.js";
+import { TemplateReconstructor } from "../../adapters/src/index.js";
+import { igem } from "../../vertical-igem/src/index.js";
+
+const AT = "2026-12-01T00:00:00.000Z";
+
+function fixture(path: string): unknown {
+  return JSON.parse(
+    readFileSync(
+      fileURLToPath(new URL(`../../../data/fixtures/${path}`, import.meta.url)),
+      "utf8",
+    ),
+  ) as unknown;
+}
+
+function idea(overrides: Partial<Idea> = {}): Idea {
+  return {
+    id: "idea_promote001",
+    version: 2,
+    title: "a biosensor",
+    one_liner: "detects arsenic",
+    status: "verifying",
+    hypotheses: [
+      {
+        id: "hyp_1",
+        variant: "conservative",
+        statement: "the reporter works",
+        confidence: 0.4,
+        confidence_basis: "C",
+      },
+    ],
+    assumptions: [],
+    claims: [],
+    schema_version: "1.0.0",
+    ...overrides,
+  };
+}
+
+function gate(overrides: Partial<Gate> = {}): Gate {
+  return {
+    id: "gate_promote001",
+    name: "measurable readout",
+    status: "pass",
+    criteria: "dose response",
+    falsifier: "no response above 2x background",
+    fallback: "change_readout",
+    hard: true,
+    decided_by: "human",
+    ...overrides,
+  };
+}
+
+const human = { kind: "human" as const, id: "operator-local" };
+
+test("promote refuses a hard gate that failed, and names it", () => {
+  assert.throws(
+    () => promote(idea(), [gate({ id: "gate_failed01", status: "fail" })], human, { now: AT }),
+    (error: unknown) =>
+      error instanceof PromotionError &&
+      error.code === "NOT_PROMOTABLE" &&
+      error.message.includes("gate_failed01"),
+  );
+});
+
+test("promote refuses a hard gate nobody decided", () => {
+  assert.throws(
+    () => promote(idea(), [gate({ id: "gate_unknown1", status: "unknown" })], human, { now: AT }),
+    (error: unknown) =>
+      error instanceof PromotionError && error.code === "NOT_PROMOTABLE",
+  );
+});
+
+test("promote refuses an empty gate set: no evidence is not evidence", () => {
+  assert.throws(
+    () => promote(idea(), [], human, { now: AT }),
+    (error: unknown) =>
+      error instanceof PromotionError &&
+      error.code === "NOT_PROMOTABLE" &&
+      /at least one gate/.test(error.message),
+  );
+});
+
+test("a waiver needs a human actor", () => {
+  assert.throws(
+    () =>
+      promote(idea(), [gate()], { kind: "model", id: "router" }, {
+        mode: "waiver",
+        reason: "the reviewer agreed",
+        now: AT,
+      }),
+    (error: unknown) =>
+      error instanceof PromotionError && error.code === "HUMAN_REQUIRED",
+  );
+});
+
+test("a waiver needs a reason, and a blank one is no reason", () => {
+  for (const reason of [null, "", "   "]) {
+    assert.throws(
+      () =>
+        promote(idea(), [gate()], human, {
+          mode: "waiver",
+          reason,
+          now: AT,
+        }),
+      (error: unknown) =>
+        error instanceof PromotionError && error.code === "REASON_REQUIRED",
+      `reason ${JSON.stringify(reason)} must be refused`,
+    );
+  }
+});
+
+test("promote records the gates, the actor and the mode; version moves by one", () => {
+  const passed = [
+    gate({ id: "gate_one" }),
+    decideGate(gate({ id: "gate_two" }), "pass", { principal: { id: "local", kind: "human" } }, "pilot data"),
+  ];
+  const next = promote(idea(), passed, human, { now: AT });
+  assert.equal(next.status, "viable");
+  assert.equal(next.version, 3);
+  assert.equal(next.updated_at, AT);
+  assert.deepEqual(next.promotion, {
+    actor: human,
+    at: AT,
+    gate_ids: ["gate_one", "gate_two"],
+    mode: "gates",
+    reason: null,
+  });
+  // The result is a row the schema accepts, which is the other half of the rule.
+  assert.doesNotThrow(() => assertValid("idea", next));
+});
+
+test("transition can no longer produce a viable idea", () => {
+  assert.throws(
+    () => transition(idea(), "viable", AT),
+    (error: unknown) =>
+      error instanceof TransitionError &&
+      error.code === "PROMOTION_REQUIRED" &&
+      /promote\(\)/.test(error.message),
+  );
+});
+
+test("a viable row without promotion is refused at the schema boundary", () => {
+  const legacy = fixture("idea/invalid-viable-without-promotion.json");
+  assert.throws(
+    () => assertValid("idea", legacy),
+    (error: unknown) => {
+      if (!(error instanceof SchemaValidationError)) return false;
+      const required = error.errors.find((issue) => issue.keyword === "required");
+      assert.ok(required, "the refusal must be the missing promotion");
+      assert.equal(required.schemaPath, "#/allOf/0/then/required");
+      assert.deepEqual(required.params, { missingProperty: "promotion" });
+      return true;
+    },
+  );
+});
+
+test("a promoted row is a valid fixture, and a promotion outside viable is refused", () => {
+  const promoted = fixture("idea/valid-promoted.json");
+  assert.doesNotThrow(() => assertValid("idea", promoted));
+
+  const stray = { ...(promoted as Idea), status: "developed" as const };
+  assert.throws(
+    () => assertValid("idea", stray),
+    (error: unknown) =>
+      error instanceof SchemaValidationError &&
+      error.errors.some((issue) => issue.schemaPath.includes("/else/properties/promotion")),
+  );
+});
+
+test("legacy viable rows stay readable while a new bare viable is refused", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-158-"));
+  const path = join(dir, "latent.sqlite");
+  const store = new Store(path);
+  try {
+    // A row written before the rule existed: no `promotion`, status viable. The
+    // store validates on write only, so this is how old data is read today.
+    const legacy = fixture("migration/158-legacy-viable.json") as Idea;
+    const raw = new DatabaseSync(path);
+    try {
+      raw
+        .prepare(
+          "INSERT INTO ideas (id, status, version, data, owner_id) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(legacy.id, legacy.status, legacy.version, JSON.stringify(legacy), "local");
+      raw
+        .prepare("INSERT INTO idea_versions (idea_id, version, data) VALUES (?, ?, ?)")
+        .run(legacy.id, legacy.version, JSON.stringify(legacy));
+    } finally {
+      raw.close();
+    }
+
+    assert.deepEqual(store.getIdea(legacy.id, "local"), legacy);
+    assert.deepEqual(store.listIdeas("local", "viable"), [legacy]);
+
+    // The same shape as a *new* write is refused where the rule is enforced.
+    assert.throws(
+      () => store.putIdea({ ...legacy, id: "idea_legacy002" }, "local"),
+      (error: unknown) =>
+        error instanceof SchemaValidationError &&
+        error.errors.some((issue) => issue.keyword === "required" && issue.params?.missingProperty === "promotion"),
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the application promotes once and appends one idea.promoted event", async () => {
+  const store = new Store(":memory:");
+  try {
+    const app = createApplication({
+      store,
+      reconstructor: new TemplateReconstructor(),
+      vertical: igem,
+    });
+    const fragment = app.capture("a soil biosensor for arsenic");
+    const { idea: developed } = await app.develop(fragment.id);
+    app.answerConstraint(developed.id, "lab.bsl", 1);
+    app.decideAssumptions(developed.id, { all: true });
+    app.decideGates(developed.id, "pass", { reason: "pilot data" });
+
+    const promoted = app.promote(developed.id, { actor: human });
+    assert.equal(promoted.status, "viable");
+    assert.equal(promoted.promotion?.mode, "gates");
+
+    const events = store.listEvents("local", developed.id).filter((event) => event.type === "idea.promoted");
+    assert.equal(events.length, 1);
+    const payload = events[0]?.data as {
+      gate_ids?: string[];
+      mode?: string;
+      actor_kind?: string;
+    };
+    assert.equal(payload.mode, "gates");
+    assert.equal(payload.actor_kind, "human");
+    assert.deepEqual(payload.gate_ids, promoted.promotion?.gate_ids);
+    assert.deepEqual(store.getIdea(developed.id, "local"), promoted);
+  } finally {
+    store.close();
+  }
+});

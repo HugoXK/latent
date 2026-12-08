@@ -104,12 +104,15 @@ export const INVARIANTS: readonly Invariant[] = [
     enforcement: {
       guard: "packages/core/src/gates.ts",
       guardNeedle: "gatesPromote",
+      // `promote()` is the caller: the edge stayed in the table, the *check*
+      // moved into the function, so the pin names the refusal rather than the
+      // adjacency the transition table already had (#158, ADR 0084).
       caller: "packages/core/src/state.ts",
-      callerNeedle: 'verifying: ["viable"',
+      callerNeedle: "!gatesPromote(gates)",
     },
     // #158 (W1-01) makes promote() the only gate-backed path to viable.
-    status: "pending:#158",
-    entries: ["core", "store"],
+    status: "enforced",
+    entries: ["core", "store", "server", "cli"],
   },
   {
     id: "contradiction",

@@ -1,0 +1,146 @@
+# 0084 — one entry point for promotion, enforced by the schema and by `promote()`
+
+- Status: accepted
+- Date: 2026-12-07
+- Decision owner: Latent Dev 3, on the Owner ruling recorded in #158 (2026-12-04T11:18Z: "buildable now")
+- Context issue: #158
+- Risk tier: **T3**. The promotion rule is a frozen path (AGENTS.md §5); this ADR,
+  the PASS and the owner approval in #158 are the three conditions for merging it.
+
+## Context
+
+The promotion rule lived in two pure predicates — `gatesPromote` in
+`packages/core/src/gates.ts` and the `verifying → viable` edge in
+`packages/core/src/state.ts` — and had no production caller. The only application
+path that crossed that edge was `compileBrief`, which happens to be stopped earlier
+by the compiler's `BLOCKING_GATES` judgement. The boundary was therefore safe by
+coincidence, not by construction: any embedder holding a `Store` could write
+`putIdea({ ...idea, status: "viable" })` and the schema accepted it, because
+`status` was a bare enum and nothing required gate evidence.
+
+Two independent failures followed from that shape. The persistence boundary could
+be crossed with one line of caller code, and no test pinned the crossing as
+refused. And the actor that promoted an idea was never recorded, so a `viable`
+row could not answer who made it viable or on which gates.
+
+`#157` (one invariant, one enforcement point) set the rule this card follows:
+every invariant names one enforcement point, and the enforcement is the thing a
+test deletes to watch the invariant fail.
+
+## Decision
+
+**The structure is enforced by the schema, the semantics by `promote()`, and
+`transition()` cannot produce `viable` at all.**
+
+1. `data/schemas/idea.schema.json` gains a `promotion` object
+   (`{actor, at, gate_ids, mode: "gates"|"waiver", reason}`) with
+   `gate_ids` of at least one element, and one `allOf` conditional:
+   `status ∈ {viable, briefed}` requires `promotion`; every other status forbids
+   it (`else: {properties: {promotion: false}}`). `store.putIdea` already calls
+   `assertValid`, so the store needed no second guard: the schema is the single
+   structural enforcement point.
+2. `packages/core/src/state.ts` gains `promote(idea, gates, actor, options)`, the
+   only function that writes `status: "viable"`. It refuses a blocking gate with
+   `NOT_PROMOTABLE` naming the gate ids, an empty gate set with `NOT_PROMOTABLE`
+   (a `viable` row without gate ids is invalid by construction), a non-human
+   waiver actor with `HUMAN_REQUIRED`, and a blank waiver reason with
+   `REASON_REQUIRED`. On success it returns the idea at `version + 1` with the
+   promotion record, and `gatesPromote` finally has its production caller.
+3. `transition(idea, "viable")` throws `PROMOTION_REQUIRED` before the `ALLOWED`
+   lookup, so the message names the rule rather than "illegal transition".
+   `promote()` is the one legal move into `viable`; `grep -rn "to === \"viable\"\|applyPromotion("`
+   shows the two sites that make this true.
+4. `application.ts` exposes `promote(ideaId, options)` and appends one
+   `idea.promoted` event (`gate_ids`, `mode`, `actor_kind`, `version`).
+   `compileBrief` promotes through the same function instead of transitioning, so
+   the brief path and the explicit path cannot diverge.
+5. A waiver records *who* decided; it does not waive a blocking gate. A gate that
+   is `fail` or `unknown` is still waived through `decideGate`, which has required
+   a human and a reason since before this card. Allowing `mode: "waiver"` to
+   bypass `gatesPromote` would have created the second path this card removes.
+
+Migration boundary: **read old, refuse new**, the same rule as `#163` and
+ADR 0037. A row stored before this change has no `promotion` and stays readable
+(`getIdea`/`listIdeas` do not validate); the next write of that row is refused.
+No backfill, no `schema_version` bump.
+
+Why no `schema_version` bump: `schema_version` marks a *breaking* change to the
+row's shape. `promotion` is additive and conditionally required — every row this
+version writes is valid under the old schema too, so a reader pinned to `1.0.0`
+keeps reading new data correctly. The bump would be a false signal.
+
+## Alternatives
+
+- **A guard in `store.putIdea`.** Rejected: it duplicates a rule the schema can
+  state, and `#157` requires one enforcement point. `assertValid` already covers
+  the conditional (pinned by `packages/store/test/store.test.ts`).
+- **A required `promotion` argument to `transition()`.** Rejected for this card:
+  `transition` is a pure state machine used by the compiler and the parked/killed
+  edges; widening its signature would force every caller to fabricate a promotion
+  to ask for an unrelated move. The `PROMOTION_REQUIRED` refusal is the smaller
+  blast radius and the test names it directly.
+- **`promotion` allowed in every status.** Rejected: a `parked` or `learned` row
+  carrying a promotion asserts a claim about the present from a decision about the
+  past. The current status is the only thing that may require it.
+- **Recording the actor only in the event, not in the row.** Rejected: the row is
+  what every reader sees; an event the reader has to join is exactly the fabricated
+  evidence `AGENTS.md` §2 forbids.
+- **Waiver bypasses blocking gates.** Rejected as above: it would recreate the
+  bypass and make `NOT_PROMOTABLE` advisory.
+
+## Consequences
+
+- An embedder can no longer write `viable` directly: the write fails at the store
+  with `SchemaValidationError` at `#/allOf/0/then/required` when the promotion is
+  missing, and at `#/allOf/0/else/properties/promotion/false` when one is present
+  in a status that cannot carry it.
+- `compileBrief` on an idea with no gates now refuses (`NOT_PROMOTABLE`: no gate
+  evidence) instead of compiling. Every caller that compiles a brief must have
+  recorded gates — the iGEM pack produces them at `develop`, so the normal path is
+  unaffected. This is the behaviour change that closes the bypass.
+- `viable → parked`/`killed` drops `promotion` from the head: the destination
+  status forbids the field, and `transition` removes it rather than writing a row
+  the schema refuses. The record is not lost — the version that carried it stays
+  in the history, and `reviveIdea` reads it back with `listIdeaVersions` and hands
+  it to `transition` as `restore`, so a revived idea returns to `viable` with the
+  same promotion (same `gate_ids`, same `at`) instead of needing a second
+  promotion path. A revived row whose history is missing the record is refused as
+  `IDEA_INVALID_TRANSITION` rather than promoted again; this is the deliberate
+  cost of not letting `revive` mint evidence. Any other transition out of
+  `viable`/`briefed` (back to `verifying`) also drops the field: the idea has to
+  be re-promoted against the gates it now has.
+- The HTTP edge answers `422 NOT_PROMOTABLE` / `HUMAN_REQUIRED` / `REASON_REQUIRED`
+  for a rule refusal and keeps `409` for an illegal move (e.g. `BLOCKING_ASSUMPTIONS`
+  before verification starts). The CLI exits `3` with `NOT_PROMOTABLE` in the
+  first stderr line.
+- `promotion.actor` on the HTTP and CLI paths records `{kind: "human"}` until #164's
+  principal model reaches these use cases — the same placeholder gate decisions
+  record today (#166 owns fixing it). This ADR does not claim the actor is
+  authenticated; it claims it is recorded, and the event carries the same value.
+- The readiness projection (`#503`) still lists `BLOCKING_GATE`; it does not yet
+  name the empty-gate-set refusal. That projection is read-only and is not the
+  enforcement point; the gap is recorded here so it is not mistaken for coverage.
+
+## Risk and rollback
+
+Risk: a caller that relied on writing `viable` directly now gets a typed refusal;
+a brief compiled on an idea with no gates now fails. Both are the intended
+tightening, and both are covered by tests at the four entry points (core, store,
+server, CLI).
+
+Rollback: revert the schema conditional and the `promotion` property, and revert
+`state.ts` to the `verifying → viable` edge. No data migration is needed in either
+direction: no row is rewritten by this change, and rows written with a promotion
+stay readable by the reverted code because `additionalProperties` was already
+`false` only for the new object, not for the idea.
+
+## Reconsider when
+
+- #164's principal model lands: the placeholder actor becomes a real principal and
+  `promote()` should take it from the request rather than default it.
+- A production path needs `viable → parked` with the evidence retained: that
+  requires deciding whether `promotion` survives the move, which changes the
+  schema condition and belongs in a new ADR.
+- The readiness projection must name every `compileBrief` refusal: add the
+  empty-gate-set blocker and pin it with a test, or delete the claim that it is a
+  projection.
