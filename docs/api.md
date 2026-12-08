@@ -624,6 +624,8 @@ latent taste show [--json]                   # learned preferences: feature, wei
 latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent claim add-source <idea-id> <claim-id> --kind <paper|registry|wiki|dataset|web|expert|experiment> --url <url> --span <text> [--title <t>] [--content-file <path>] [--snapshot-hash <sha256>] [--accessed-at <iso>] [--json]
 latent claim verify <idea-id> <claim-id> [--json]
+latent source fetch <idea-id> <claim-id> --query <text> [--adapter fixture|crossref] [--cutoff <iso>] [--limit N] [--fixtures <dir>] [--json]
+                                            # fetch a source, store its snapshot and attach the supporting span
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
 latent ops restore-drill --db <path> --backup <path> [--json]   # proves a backup restores under this key and schema
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
@@ -772,6 +774,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent ledger export <idea-id> --json` | `data: {claims}` | JSONL is still the default, `--format md` a table |
 | `latent claim add-source <idea-id> <claim-id> --kind <kind> --url <url> --span <text> --json` | `data: {claim, source, verification, promotion, snapshot_basis}` | the only path that can make a claim `verified`: a supporting span plus a snapshot hash promotes; a vetoing span demotes to `contradicted`; a grade-C claim stays `unchanged` with `C_CANNOT_BE_VERIFIED`; `--content-file` supplies the full text whose sha256 becomes the snapshot, otherwise the span is hashed and `snapshot_basis` says which |
 | `latent claim verify <idea-id> <claim-id> --json` | `data: {claim, verification, promotion}` | re-judges the sources the claim already holds; a claim that was `verified` and no longer has support is demoted to `unsupported`; a verdict that changes nothing writes no event |
+| `latent source fetch <idea-id> <claim-id> --query <text> --json` | `data: {claim_id, status, outcome, reason, source, snapshot_hash, candidates}` | searches the named adapter (`fixture` by default, `crossref` only when named), stores the content-addressed snapshot, then attaches the supporting span through `attachClaimSource`; `--cutoff <iso>` refuses a source published after it with `SOURCE_AFTER_CUTOFF`, exit `1`, and writes nothing; a source with no supporting span is attached without promoting the claim |
 | `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency, corpus_truncated}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0`; a capped index prints `Corpus truncated to the newest 200 fragments; older fragments were not searched.` before the result |
 | `latent list <ideas\|fragments> [--limit N] [--json]` | `data: {items}`, newest first (default 20, `--limit` 1..200) | without `--json` one line per item; an empty database prints `no ideas` / `no fragments` and exits `0` |
 | `latent status <idea-id> [--json]` | `data: {id, status, title, open_assumptions, assumptions, blocking_gates, blocking_questions, gates, spend: {cost_cny, calls}}` | without `--json` one line: status, open assumptions, blocking gates, spend; `spend` is the recorded model spend for the whole database, because usage rows carry a job id and not an idea id; an unknown id is `NOT_FOUND`, exit `2` |
@@ -841,13 +844,14 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:1377` |
 | `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:1596` |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`, `SPEC_BLOCKED`) | implemented | `apps/cli/src/index.ts:3175` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:2608` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:2756` |
-| `latent eval validate` validates a replay fixture (`replay.metadata`) | implemented | `apps/cli/src/index.ts:2328` |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:3201` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1314` |
-| the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`, `SPEC_BLOCKED`) | implemented | `apps/cli/src/index.ts:3128` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:2592` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:2740` |
+| `latent eval validate` validates a replay fixture (`replay.metadata`) | implemented | `apps/cli/src/index.ts:2312` |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:3154` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1289` |
+| `latent source fetch` fetches through one `SourceAdapter`, stores the snapshot and attaches the supporting span | implemented | `packages/core/test/source-acquisition.test.ts`, `packages/adapters/test/crossref-source.test.ts` |
+| a source published after `--cutoff` is refused with `SOURCE_AFTER_CUTOFF` and nothing is written | implemented | `packages/core/test/source-acquisition.test.ts` || the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:147` |

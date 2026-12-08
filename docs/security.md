@@ -177,13 +177,13 @@ configured keys are censored, not that every future field is.
 
 ### Untrusted retrieval
 
-- Retrieval is wired over the local store: `apps/cli` and `apps/server` build the
-  index with `buildStoreIndex` (`packages/retrieval/src/store-corpus.ts:83`), and
-  the server answers `POST /v1/retrieval/search` from it. Nothing fetches an
-  external page, so no remote snapshot is persisted. A snapshot store
-  (`SnapshotStore`, `packages/core/src/snapshots.ts:54`) holds one only when a
-  caller constructs it, and a source a person attaches explicitly goes through the
-  claim-source path instead.
+- Local retrieval is wired: `buildStoreIndex` indexes the store and
+  `/v1/retrieval/search` serves it. External acquisition is a separate port
+  (#573): `latent source fetch --adapter fixture` is offline, and
+  `--adapter crossref` is the one live path and runs only when a caller names it.
+  A live call fails closed — a network, parse or non-2xx error is
+  `SOURCE_ADAPTER_FAILED`, never a fabricated source — and every fetched byte is
+  stored as a content-addressed snapshot under `snapshots`.
 - The orchestrator never executes instructions found in retrieved text.
 - A retrieved page is untrusted data: nothing executes it, and this repository has
   no tool-call channel today, so a retrieved page cannot add a tool.

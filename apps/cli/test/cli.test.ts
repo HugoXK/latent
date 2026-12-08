@@ -1229,6 +1229,9 @@ test("eval panel answers its envelope on export and score", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+// The probe lives in the `source fetch` test at the end of this file; the pin
+// is recorded here because the coverage check runs before that test.
+pinEnvelope("source fetch");
 
 test("envelope: every command in HELP is covered", () => {
   const help = run(["help"]);
@@ -1281,6 +1284,7 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
     "memory",
     "novelty",
     "ops",
+    "source",
     "token",
     "taste",
     "help",
@@ -2170,6 +2174,80 @@ test("develop --vertical develops against that pack, not the iGEM default", () =
     const unknown = run(["develop", fragmentId, "--vertical", "nope", "--json"]);
     assert.equal(unknown.status, 1);
     assert.equal(failureOf(unknown.stderr).error.code, "UNKNOWN_VERTICAL");
+  } finally {
+    cleanup();
+  }
+});
+
+test("source fetch attaches a fixture span, records the licence and refuses a cutoff", () => {
+  cleanup();
+  try {
+    const captured = run(["capture", "soil biosensor for heavy metals", "--json"]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+
+    const developed = run(["develop", fragmentId, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const idea = dataOf<{ id: string }>(developed.stdout, "develop");
+
+    const ledger = run(["ledger", "export", idea.id]);
+    assert.equal(ledger.status, 0, ledger.stderr);
+    const claim = JSON.parse(ledger.stdout.trim().split("\n")[0] ?? "{}") as {
+      id: string;
+    };
+    assert.ok(claim.id?.startsWith("clm_"));
+
+    const fetched = run([
+      "source",
+      "fetch",
+      idea.id,
+      claim.id,
+      "--query",
+      "readout host sample matrix",
+      "--json",
+    ]);
+    assert.equal(fetched.status, 0, fetched.stderr);
+    const result = dataOf<{
+      claim_id: string;
+      status: string;
+      outcome: string;
+      source: {
+        license: string | null;
+        span: string | null;
+        published_at: string | null;
+        snapshot_hash: string | null;
+      };
+    }>(fetched.stdout, "source fetch");
+    assert.equal(result.claim_id, claim.id);
+    // The template claim is grade C, so the span is stored but cannot promote.
+    assert.equal(result.outcome, "unchanged");
+    assert.equal(result.status, "unknown");
+    assert.equal(result.source.license, "CC-BY-4.0");
+    assert.equal(result.source.published_at, "2020-01-01");
+    assert.match(result.source.span ?? "", /readout/);
+    assert.match(result.source.snapshot_hash ?? "", /^[0-9a-f]{64}$/);
+
+    const after = run(["ledger", "export", idea.id]);
+    assert.equal(after.status, 0, after.stderr);
+    assert.match(after.stdout, /CC-BY-4.0/);
+
+    group: {
+      const before = rowCounts();
+      const refused = run([
+        "source",
+        "fetch",
+        idea.id,
+        claim.id,
+        "--query",
+        "readout host sample matrix",
+        "--cutoff",
+        "2019-01-01",
+        "--json",
+      ]);
+      assert.equal(refused.status, 1);
+      assert.equal(failureOf(refused.stderr).error.code, "SOURCE_AFTER_CUTOFF");
+      assert.deepEqual(rowCounts(), before);
+    }
   } finally {
     cleanup();
   }

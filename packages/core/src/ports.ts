@@ -1,6 +1,6 @@
 import type { ConstraintState } from "./constraints.js";
 import type * as GeneratedSchemas from "./generated/schemas.js";
-import type { Fragment } from "./types.js";
+import type { Fragment, SourceKind } from "./types.js";
 
 export interface ReconstructInput {
   fragment: Fragment;
@@ -156,4 +156,51 @@ export interface EventSink {
 
 export interface Calibrator {
   record(prediction: { id: string; confidence: number }, outcome: { id: string; value: boolean }): Promise<void>;
+}
+
+/** How a source search is bounded. An absent cutoff means "no temporal bound". */
+export interface SourceSearchOptions {
+  /** An ISO date or date-time. A candidate published after it must not be used. */
+  cutoff?: string | null;
+  limit?: number;
+}
+
+/** One search result before the adapter fetches it. */
+export interface SourceCandidate {
+  /** Adapter-scoped id; stable enough to fetch the candidate again. */
+  id: string;
+  /** The real URL the adapter returned, or `""` when it returned none. */
+  url: string;
+  title: string;
+  kind: SourceKind;
+  /** ISO date or date-time, or null when the adapter could not determine one. */
+  published_at: string | null;
+}
+
+/**
+ * The fetched bytes behind a candidate. `content` is what the span is drawn
+ * from; `content_hash` is the hash of exactly those bytes, so a caller can
+ * refuse a response the adapter altered after hashing.
+ */
+export interface FetchedSource {
+  candidate: SourceCandidate;
+  content: string;
+  url: string;
+  title: string | null;
+  published_at: string | null;
+  retrieved_at: string;
+  license: string | null;
+  content_hash: string;
+}
+
+/**
+ * The external-acquisition port (#573). One port, not one vendor: a fixture
+ * adapter is deterministic and offline, a live adapter calls one API behind an
+ * explicit opt-in. An implementation must fail closed — a network error is a
+ * refusal, never a fabricated source.
+ */
+export interface SourceAdapter {
+  readonly id: string;
+  search(query: string, options?: SourceSearchOptions): Promise<SourceCandidate[]>;
+  fetch(candidate: SourceCandidate, options?: { now?: string }): Promise<FetchedSource>;
 }

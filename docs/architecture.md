@@ -408,6 +408,12 @@ export interface SearchProvider {
   fetch(id: string): Promise<Snapshot>;
 }
 
+export interface SourceAdapter {
+  readonly id: string;
+  search(query: string, options?: SourceSearchOptions): Promise<SourceCandidate[]>;
+  fetch(candidate: SourceCandidate, options?: { now?: string }): Promise<FetchedSource>;
+}
+
 export interface AgentRuntime {
   schedule(job: ScheduledJob): Promise<JobRef>;
   cancel(ref: JobRef): Promise<void>;
@@ -431,7 +437,10 @@ export interface ResearchTools {
 
 Adapters shipped or planned: a local OpenAI-compatible model, a local search
 index, FlyBot as `AgentRuntime`, AgentDescent as `Evolver`, a Janus-style ledger
-as `Calibrator`, and ScienceDiscovery as `ResearchTools`.
+as `Calibrator`, and ScienceDiscovery as `ResearchTools`. Source acquisition
+ships as `FixtureSourceAdapter` (offline, deterministic) and
+`CrossrefSourceAdapter` (live, opt-in) behind one `SourceAdapter` port (#573,
+ADR 0094).
 
 **Frozen paths.** The ledger, the verifiers, the gate engine and the promotion
 rule are frozen. An evolution candidate that changes them is rejected before
