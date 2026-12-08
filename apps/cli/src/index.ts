@@ -219,8 +219,9 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   spec: ["format"],
   ledger: [],
   followup: [],
-  park: ["reason"],
-  kill: ["reason"],
+  park: ["reason", "yes"],
+  kill: ["reason", "yes"],
+  incubate: ["yes"],
   revive: [],
   report: [],
   "report decisions": [],
@@ -491,6 +492,36 @@ function openStore(): Store {
     mkdirSync(dirname(resolve(dbPath)), { recursive: true });
   }
   return new Store(dbPath);
+}
+
+/**
+ * #187 AC6: park, kill and incubate change an idea for good, so they ask before
+ * doing it. `--yes` is the scripted answer; with no TTY there is nobody to ask,
+ * and pretending the change was confirmed is worse than refusing.
+ */
+async function confirmChange(
+  flags: Record<string, string | boolean>,
+  what: string,
+): Promise<void> {
+  if (flags.yes === true) return;
+  if (process.stdin.isTTY !== true) {
+    throw new CliError(
+      `refusing to ${what} without confirmation; re-run with --yes`,
+      "NEEDS_TTY",
+    );
+  }
+  const rl = createInterface({
+    input: process.stdin,
+    output: flags.json === true ? process.stderr : process.stdout,
+  });
+  try {
+    const answer = (await rl.question(`really ${what}? [y/N] `)).trim().toLowerCase();
+    if (answer !== "y" && answer !== "yes") {
+      throw new CliError(`${what} cancelled: no confirmation`);
+    }
+  } finally {
+    rl.close();
+  }
 }
 
 /**
@@ -820,9 +851,10 @@ Usage:
   latent followup add <idea-id> --due <iso> --note <text>  record a follow-up (a bare date is UTC midnight)
   latent followup list [--now <iso>]           follow-ups that are due
   latent report decisions [--json]             how many ideas reached a decision
-  latent park <idea-id> [--reason "..."]       park an idea (human); revive returns it
-  latent kill <idea-id> [--reason "..."]       kill an idea (human); terminal
+  latent park <idea-id> --reason "..." [--yes] park an idea (human); asks without --yes
+  latent kill <idea-id> --reason "..." [--yes] kill an idea (human); terminal, asks without --yes
   latent revive <idea-id>                      bring a parked idea back (human)
+  latent incubate <idea-id> [--yes]            schedule an incubation job (needs a runtime)
   latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked);
                                                   'brief undo <idea-id> [--to <version>]' appends a stored version
   latent spec <idea-id> [--format md|json]            compile an implementation spec
@@ -1176,11 +1208,13 @@ async function main(): Promise<number> {
       case "park":
       case "kill": {
         const ideaId = positionals[0];
-        if (!ideaId) throw new CliError(`latent ${command} <idea-id> [--reason "..."]`);
+        const usage = `latent ${command} <idea-id> --reason "..." [--yes]`;
+        if (!ideaId) throw new CliError(usage);
         const reason = typeof flags.reason === "string" ? flags.reason.trim() : "";
         if (reason === "") {
-          throw new CliError(`--reason is required: latent ${command} <idea-id> --reason "..."`);
+          throw new CliError(`--reason is required: ${usage}`);
         }
+        await confirmChange(flags, `${command} ${ideaId}`);
         const options = {
           reason,
           principal: { kind: "human" as const, id: "cli" },
@@ -1188,6 +1222,15 @@ async function main(): Promise<number> {
         const updated =
           command === "park" ? app.parkIdea(ideaId, options) : app.killIdea(ideaId, options);
         emit({ id: updated.id, status: updated.status });
+        return 0;
+      }
+
+      case "incubate": {
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent incubate <idea-id> [--yes]");
+        await confirmChange(flags, `incubate ${ideaId}`);
+        const result = await app.startIncubation(ideaId);
+        emit({ idea_id: ideaId, job_id: result.job_id, ref: result.ref });
         return 0;
       }
 

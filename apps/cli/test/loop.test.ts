@@ -284,3 +284,36 @@ test("verify refuses an unknown idea with exit 2", () => {
     assert.match(refused.stderr, /idea_does_not_exist/);
   });
 });
+
+function failureOf(stderr: string): { error: { code: string; message: string } } {
+  return JSON.parse(stderr) as { error: { code: string; message: string } };
+}
+
+test("park and kill ask before changing the idea, and --yes is the answer", () => {
+  withDb((dbPath) => {
+    const ideaId = develop(dbPath, "soil biosensor for heavy metals");
+
+    // A pipe is not a TTY: there is nobody to ask, so the command refuses
+    // instead of writing the change unconfirmed.
+    const refused = run(dbPath, ["park", ideaId, "--reason", "waiting", "--json"]);
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.equal(failureOf(refused.stderr).error.code, "NEEDS_TTY");
+    assert.match(failureOf(refused.stderr).error.message, /--yes/);
+
+    const unchanged = run(dbPath, ["status", ideaId, "--json"]);
+    assert.equal(dataOf<{ status: string }>(unchanged.stdout, "status").status, "developed");
+
+    const parked = run(dbPath, ["park", ideaId, "--reason", "waiting", "--yes", "--json"]);
+    assert.equal(parked.status, 0, parked.stderr);
+    assert.equal(dataOf<{ status: string }>(parked.stdout, "park").status, "parked");
+  });
+});
+
+test("incubate is wired to the runtime and says when none is configured", () => {
+  withDb((dbPath) => {
+    const ideaId = develop(dbPath, "soil biosensor for heavy metals");
+    const refused = run(dbPath, ["incubate", ideaId, "--yes", "--json"]);
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.match(failureOf(refused.stderr).error.message, /runtime/i);
+  });
+});
