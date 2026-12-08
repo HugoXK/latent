@@ -119,6 +119,9 @@ const BOOLEAN_FLAGS = new Set([
   "yes",
   "include-evidence",
   "preview",
+  // `#574`: `eval panel export --force` overwrites an existing run; it is a
+  // switch, not a value, so a bare `--force` must set true.
+  "force",
 ]);
 
 /**
@@ -1837,14 +1840,26 @@ async function main(): Promise<number> {
             }
             const out = resolve(outDir);
             const runPath = join(out, "run.json");
-            if (existsSync(runPath) && flags.force !== true) {
-              throw new CliError(
-                `panel run already exists: ${runPath} (choose another --out, or pass --force)`,
-                "INVALID_PANEL_SCORE",
-              );
-            }
             mkdirSync(out, { recursive: true });
-            writeFileSync(runPath, `${JSON.stringify(exported.run, null, 2)}\n`);
+            // `wx` creates and fails if the file exists, so a concurrent export
+            // cannot slip between the check and the write (CodeQL js/file-system-race).
+            // `--force` is the explicit overwrite path and keeps `w`.
+            try {
+              writeFileSync(runPath, `${JSON.stringify(exported.run, null, 2)}\n`, {
+                flag: flags.force === true ? "w" : "wx",
+              });
+            } catch (error) {
+              if (
+                flags.force !== true &&
+                (error as NodeJS.ErrnoException).code === "EEXIST"
+              ) {
+                throw new CliError(
+                  `panel run already exists: ${runPath} (choose another --out, or pass --force)`,
+                  "INVALID_PANEL_SCORE",
+                );
+              }
+              throw error;
+            }
             writeFileSync(
               join(out, "cards.jsonl"),
               `${exported.cards.map((card) => JSON.stringify(card)).join("\n")}\n`,

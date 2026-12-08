@@ -128,6 +128,27 @@ test("export writes 16 eligible cards, excludes the four illustrative cases, and
     ]);
     assert.equal(overwrite.status, 1);
     assert.match(overwrite.stdout + overwrite.stderr, /panel run already exists/);
+
+    const forced = run([
+      "eval",
+      "panel",
+      "export",
+      "--suite",
+      fixtures,
+      "--out",
+      out,
+      "--seed",
+      "42",
+      "--run-id",
+      "panel-test-42",
+      "--force",
+      "--json",
+    ]);
+    assert.equal(forced.status, 0, forced.stderr);
+    assert.equal(
+      (JSON.parse(readFileSync(join(out, "run.json"), "utf8")) as RunRecord).run_id,
+      "panel-test-42",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
