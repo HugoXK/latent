@@ -12,6 +12,7 @@ export * from "./ports.js";
 export * from "./vertical.js";
 export * from "./replay.js";
 export * from "./replay-report.js";
+export * from "./panel.js";
 export * from "./replay-runner.js";
 export * from "./verifier.js";
 export * from "./fences.js";
