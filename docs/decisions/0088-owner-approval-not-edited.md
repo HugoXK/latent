@@ -7,7 +7,7 @@
 
 ## Context
 
-ADR 0087 (#552) made the `- Owner approval:` line mean something: `pr-lint`
+ADR 0091 (#552) made the `- Owner approval:` line mean something: `pr-lint`
 reads the comment the line names, checks that its author is an owner, and
 requires the text to name the head sha under review.
 
