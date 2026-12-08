@@ -20,7 +20,7 @@ within 72 hours.
 
 | Class | Examples | Default handling |
 |---|---|---|
-| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; captured text is encrypted at rest under the store envelope (#168, ADR 0062) |
+| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; captured text is encrypted at rest under the store envelope (#168, ADR 0093) |
 | **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Claim rows are encrypted at rest under the same envelope (#168); runtime log redaction is `planned #205` |
 | **Internal** | Audit events, job metadata, timings, counters | Log redaction is `planned #205`; audit events expire on a 90-day window and `latent audit purge` deletes the events past it |
 | **Public** | Retrieved public sources, compiled briefs the user marks public | Retrieval is not wired into `apps/*` yet, so no source is fetched or snapshotted at runtime; briefs are stored in the local SQLite `briefs` table |
@@ -86,7 +86,7 @@ exist in this repository yet, whatever a README says.
 | T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
 | auth | **S** — Spoofing, and the cross-tenant abuse case | implemented for the local API: a bearer token resolves to a principal, the route's scope is enforced, failed attempts are rate-limited, and an unconfigured server refuses to start (`installAuth`, `apps/server/src/auth.ts:288`); the token it *generates* may only be created inside the repository root (`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:130-135`), while a `LATENT_AUTH_TOKEN_FILE` mounted outside it is still read and a token already present at the default path is read, never refused; the callback route is deliberately outside that gate and carries an HMAC instead (`verifyJobCallback`, `packages/adapters/src/index.ts`) |
-| encryption | **I** — Information disclosure | implemented for store payloads: AES-256-GCM under a per-database DEK wrapped by a KEK outside the database (`packages/store/src/crypto.ts`), `ENC_KEY_MISSING` without the key and `DECRYPT_FAILED` on tamper; ADR 0062 records the boundary. Model/provider keys are read from the environment and stored in no table |
+| encryption | **I** — Information disclosure | implemented for store payloads: AES-256-GCM under a per-database DEK wrapped by a KEK outside the database (`packages/store/src/crypto.ts`), `ENC_KEY_MISSING` without the key and `DECRYPT_FAILED` on tamper; ADR 0093 records the boundary. Model/provider keys are read from the environment and stored in no table |
 | promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`needsHuman`, `packages/core/src/gates.ts:50`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
 | frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`, and the gate-engine change here is ADR 0064. A change needs an ADR and owner approval |
 
@@ -117,7 +117,7 @@ optional and must not be required to use the product.
 
 ### Encryption at rest
 
-**Implemented for store payloads** (#168, ADR 0062). A random 32-byte DEK
+**Implemented for store payloads** (#168, ADR 0093). A random 32-byte DEK
 encrypts `fragments.data`, `ideas.data`, `claims.data`, `events.data` and the
 `idea_versions` body with AES-256-GCM, one nonce per row; the DEK is wrapped by a
 KEK read from `LATENT_STORE_KEK` (base64) or a `0600` `LATENT_STORE_KEK_FILE`.
