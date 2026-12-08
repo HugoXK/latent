@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -83,6 +90,79 @@ test("eval collisions reports recall and false positives on the labelled set", (
   );
   for (const entry of payload.data.misclassified) {
     assert.ok(entry.evidence.length > 0, "a miss names the prior-art evidence");
+  }
+});
+
+test("eval collisions --format md escapes a pipe and newline in the miss table", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-collisions-md-"));
+  try {
+    const document = JSON.parse(
+      readFileSync(join(root, "data/eval/collision-labels.json"), "utf8"),
+    ) as {
+      labels: Array<{
+        candidate: string;
+        prior_id: string;
+        evidence: string;
+      }>;
+    };
+    const miss = document.labels.find(
+      (entry) =>
+        entry.candidate === "cand_ambitious" && entry.prior_id === "pa_paper-strip",
+    );
+    assert.ok(miss, "the baseline still has the ambitious/paper-strip miss");
+    miss.evidence = "a | b\nc";
+    const labels = join(dir, "labels.json");
+    writeFileSync(labels, JSON.stringify(document));
+
+    const result = run([
+      "eval",
+      "collisions",
+      "--labels",
+      labels,
+      "--format",
+      "md",
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(
+      result.stdout.includes("a \\| b c"),
+      "the pipe is escaped and the newline becomes a space",
+    );
+    assert.ok(
+      !result.stdout.includes("a | b"),
+      "the evidence cannot split the row into extra cells",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("eval collisions refuses two replay files with the same case id", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-collisions-dupe-"));
+  try {
+    const cases = join(dir, "cases");
+    mkdirSync(cases);
+    const source = join(root, "data/replay/fixtures/valid/igem-illustrative-001.json");
+    copyFileSync(source, join(cases, "a.json"));
+    copyFileSync(source, join(cases, "b.json"));
+
+    const result = run([
+      "eval",
+      "collisions",
+      "--labels",
+      "data/eval/collision-labels.json",
+      "--cases",
+      cases,
+      "--json",
+    ]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, "", "a refusal writes nothing to stdout");
+    const failure = JSON.parse(result.stderr) as {
+      error: { code: string; message: string };
+    };
+    assert.equal(failure.error.code, "INVALID_REPLAY_CASE");
+    assert.match(failure.error.message, /appears in more than one file/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

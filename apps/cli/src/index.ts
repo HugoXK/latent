@@ -651,13 +651,17 @@ function renderCollisionMetricsMarkdown(metrics: CollisionMetrics): string {
     lines.push("No misclassified pair: every checked label agrees with the engine.");
     return `${lines.join("\n")}\n`;
   }
+  // A Blast field or an evidence URL can contain `|` or a newline; a raw
+  // interpolation would split a real miss into extra cells or rows.
+  const cell = (value: string): string =>
+    value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
   lines.push(
     "| candidate | prior | expected | actual | kind | evidence |",
     "|---|---|---|---|---|---|",
   );
   for (const entry of metrics.misclassified) {
     lines.push(
-      `| ${entry.candidate} | ${entry.prior_id} | ${entry.expected} | ${entry.actual} | ${entry.kind} | ${entry.evidence} |`,
+      `| ${cell(entry.candidate)} | ${cell(entry.prior_id)} | ${cell(entry.expected)} | ${cell(entry.actual)} | ${cell(entry.kind)} | ${cell(entry.evidence)} |`,
     );
   }
   return `${lines.join("\n")}\n`;
@@ -1525,6 +1529,12 @@ async function main(): Promise<number> {
               );
             }
             const replay = value as ReplayCase;
+            if (replayById.has(replay.metadata.id)) {
+              throw new CliError(
+                `replay case id ${replay.metadata.id} appears in more than one file (${name})`,
+                "INVALID_REPLAY_CASE",
+              );
+            }
             cases.set(replay.metadata.id, {
               prior_ids: replay.prior_art.map((prior) => prior.id),
               candidates: replay.expected_candidates.map((candidate) => candidate.id),
