@@ -664,7 +664,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       updated_at: suggestion.updated_at,
     });
   };
-  /** The principal is stated by the caller until #166 lands; see ADR 0092. */
+  /** The principal is stated by the caller until #166 lands; see ADR 0061. */
   const principalFrom = (value: unknown): PrincipalRef => {
     const candidate = value as { id?: unknown; kind?: unknown } | null;
     if (
