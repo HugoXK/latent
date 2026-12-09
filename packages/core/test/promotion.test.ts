@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   PromotionError,
   SchemaValidationError,
@@ -249,12 +253,26 @@ test("the application promotes once and appends one idea.promoted event", async 
 });
 
 test("compiling a legacy viable row refuses with PROMOTION_REQUIRED, not a schema error", async () => {
-  const store = new Store(":memory:");
+  const dir = mkdtempSync(join(tmpdir(), "latent-158-legacy-"));
+  const path = join(dir, "latent.sqlite");
+  const store = new Store(path);
   try {
-    // A row promoted before #158 is readable but carries no record. Compiling it
-    // would rewrite it without the promotion the schema will require, and it
+    // A row promoted before #158 is readable but carries no record. `putIdea`
+    // now refuses the shape, so the old row is seeded as the store would have
+    // written it. Compiling it would rewrite it without the record, and it
     // cannot be re-promoted (`viable` has no edge back), so the refusal is named.
-    store.putIdea(idea({ status: "viable", id: "idea_legacy001" }), "local");
+    const legacy = idea({ status: "viable", id: "idea_legacy001" });
+    const raw = new DatabaseSync(path);
+    try {
+      raw
+        .prepare("INSERT INTO ideas (id, status, version, data, owner_id) VALUES (?, ?, ?, ?, ?)")
+        .run(legacy.id, legacy.status, legacy.version, JSON.stringify(legacy), "local");
+      raw
+        .prepare("INSERT INTO idea_versions (idea_id, version, data) VALUES (?, ?, ?)")
+        .run(legacy.id, legacy.version, JSON.stringify(legacy));
+    } finally {
+      raw.close();
+    }
     const app = createApplication({ store, reconstructor: new TemplateReconstructor(), vertical: igem });
     await assert.rejects(
       () => app.compileBrief("idea_legacy001"),
@@ -262,6 +280,7 @@ test("compiling a legacy viable row refuses with PROMOTION_REQUIRED, not a schem
     );
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
