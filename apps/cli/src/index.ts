@@ -81,7 +81,7 @@ import {
   PROMPT_FIELDS,
   reconstructorFromEnv,
 } from "@latent/adapters";
-import { Store, auditRetentionDays } from "@latent/store";
+import { RestoreDrillError, Store, auditRetentionDays, restoreDrill } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import { research } from "@latent/vertical-research";
@@ -165,7 +165,12 @@ type CliCode =
   | "INVALID_PRIVACY"
   | "IDEA_INVALID_TRANSITION"
   | "HUMAN_REQUIRED"
-  | "TASTE_UNKNOWN_SIGNAL";
+  | "TASTE_UNKNOWN_SIGNAL"
+  | "BACKUP_NOT_FOUND"
+  | "BACKUP_INTEGRITY_FAILED"
+  | "BACKUP_SCHEMA_TOO_NEW"
+  | "BACKUP_RESTORE_MISMATCH"
+  | "ENC_KEY_MISMATCH";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -199,6 +204,11 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_PRIVACY: 1,
   IDEA_INVALID_TRANSITION: 1,
   TASTE_UNKNOWN_SIGNAL: 1,
+  BACKUP_NOT_FOUND: 2,
+  BACKUP_INTEGRITY_FAILED: 1,
+  BACKUP_SCHEMA_TOO_NEW: 1,
+  BACKUP_RESTORE_MISMATCH: 1,
+  ENC_KEY_MISMATCH: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -262,6 +272,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   variant: ["diff-size"],
   "novelty check": ["prior", "blast", "format"],
   ops: ["url"],
+  "ops restore-drill": ["db", "backup"],
   memory: [],
   "memory search": ["owner"],
   "memory connect": ["owner", "depth"],
@@ -356,6 +367,9 @@ const VALUE_FLAGS = new Set([
   "content-file",
   "snapshot-hash",
   "accessed-at",
+  // `#579`: the drill names two database paths, not switches.
+  "db",
+  "backup",
 ]);
 
 interface Parsed {
@@ -896,6 +910,8 @@ Usage:
   latent token list [--owner <id>] [--json]   token rows: id, owner, kind and timestamps (never the secret)
   latent token revoke <id> [--owner <id>] [--json]  revoke one token by id; other tokens keep working
   latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
+  latent ops restore-drill --db <path> --backup <path> [--json]
+                                              prove a backup restores under this key and schema
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
   latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
@@ -2939,6 +2955,37 @@ async function main(): Promise<number> {
 
       case "ops": {
         const sub = positionals[0];
+        if (sub === "restore-drill") {
+          const usage =
+            "latent ops restore-drill --db <path> --backup <path> [--json]";
+          const db = flags.db;
+          const backup = flags.backup;
+          if (typeof db !== "string" || typeof backup !== "string") {
+            throw new CliError(usage);
+          }
+          if (positionals.length > 1) {
+            throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
+          }
+          const report = restoreDrill({ db, backup });
+          if (jsonOutput) {
+            emit(report);
+            return 0;
+          }
+          console.log(
+            `restored ${report.backup} -> ${report.db}: ` +
+              `${String(report.tables["ideas"]?.restored ?? 0)} ideas, ` +
+              `${String(report.tables["claims"]?.restored ?? 0)} claims, ` +
+              `schema ${String(report.schema_version.restored)}`,
+          );
+          if (report.representative !== null) {
+            console.log(
+              `read ${report.representative.idea_id}: ` +
+                `${report.representative.claims} claims, ${report.representative.events} events`,
+            );
+          }
+          console.log(`temporary copy removed: ${String(report.temporary_removed)}`);
+          return 0;
+        }
         const usage = "latent ops slo [--url http://127.0.0.1:4310] [--json]";
         if (sub !== "slo") throw new CliError(usage);
         if (positionals.length > 1) {
@@ -3240,6 +3287,15 @@ function failureOf(error: unknown): Failure {
       code: error.code,
       message: error.message,
       plain: `error: ${error.code}: ${error.message}`,
+    };
+  }
+  if (error instanceof RestoreDrillError) {
+    // The error already carries `CODE: text`; a plain without the prefix would
+    // print the code twice (`BACKUP_NOT_FOUND: BACKUP_NOT_FOUND: …`).
+    return {
+      code: error.code,
+      message: error.message,
+      plain: `error: ${error.message}`,
     };
   }
   if (error instanceof ClaimSourceError) {

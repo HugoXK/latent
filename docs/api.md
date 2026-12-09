@@ -174,7 +174,6 @@ plan projection need `ideas:read`.
 | Assumption | `/v1/ideas/{id}/assumptions/{assumptionId}/decide` | Confirm or refute (human) |
 | Claim | `/v1/ideas/{id}` | Claims come back in the idea view. Attach a source at `POST /v1/ideas/{id}/claims/{claimId}/sources` and re-judge the current sources at `POST /v1/ideas/{id}/claims/{claimId}/verify`; these are the only paths that can produce `verified` |
 | Gate | `/v1/ideas/{id}` | Produced by `POST /v1/ideas` and returned in the idea view; decide or waive at `POST /v1/ideas/{id}/gates/{gateId}/decide` |
-| Promotion | `/v1/ideas/{id}/promote` | `POST`; the only way an idea becomes viable, and it carries the gate evidence |
 | Brief | `/v1/ideas/{id}/brief` | Compile `POST`, get `GET` |
 | Audit | `/v1/ideas/{id}/audit` | Read-only `GET`: the event log verbatim, and the claims with a derived span hash |
 | Outcome | `/v1/ideas/{id}/outcome` | Record `POST` (append-only; a correction names `supersedes`), list `GET` |
@@ -459,9 +458,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1272`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1308`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1472`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1266`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1302`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1466`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -494,58 +493,6 @@ boolean, array or object) is `400 INVALID_REASON` on every status, refused befor
 the gate is touched (#551); an empty one on a waiver is still `APPROVAL_REQUIRED`. The `gate.decided` event carries
 `principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and
 `reason`; see ADR 0064.
-
-### Promote an idea
-
-`viable` has one entry point. The route records which gates the decision rests
-on, who took it, and whether it was a gate decision or a waiver; a row with
-`status: "viable"` and no promotion cannot be written at all, because the schema
-requires the field while the idea is viable or briefed.
-
-```http
-POST /v1/ideas/{id}/promote
-{ "mode": "gates" }
-```
-
-A blocking gate — `fail`, or still `unknown` — is refused with `422` and the rule's
-own code; the message names the gates:
-
-```json
-{
-  "error": {
-    "code": "NOT_PROMOTABLE",
-    "message": "Blocking gates: gate_abc123, gate_def456"
-  }
-}
-```
-
-`mode: "waiver"` records a human decision instead of a gate decision, and needs a
-reason: a non-human actor answers `422 HUMAN_REQUIRED` and a blank reason answers
-`422 REASON_REQUIRED`. A waiver does not clear a blocking gate; that is what
-`POST /v1/ideas/{id}/gates/{gateId}/decide` with `waive` is for, which has required
-a human and a reason since before this route existed. `mode` must be `gates` or
-`waiver` (`400 INVALID_PROMOTION_MODE`).
-
-The actor is the **authenticated principal**, never a request field: the kind is
-the calling token's principal, or the deployment principal when auth is off, and
-the recorded `actor.id` is that principal's id. A body may restate `actor.kind`
-only when it matches (`400 ACTOR_KIND_MISMATCH` otherwise), so a `service` or
-`agent` token cannot label its own waiver `human` and take an idea to `viable`.
-`schema_version` stays `1.0.0`; the schema now also refuses a waiver row whose
-actor is not `human` or whose reason is blank, which closes the `putIdea` path
-around this route.
-
-This route requires `ideas:write`, the same scope as editing an idea's text,
-while deciding a gate requires `gates:write`. Promoting does not decide a gate:
-it records that the gates a person already decided are not blocking, so the
-scope follows the record it writes, not the evidence it reads. A caller that
-holds `ideas:write` cannot create gate evidence, and a waiver still needs a human
-principal and a reason.
-
-An illegal move is still a conflict, not a rule refusal: an idea whose high-risk
-assumptions are undecided answers `409 BLOCKING_ASSUMPTIONS`, the same answer
-`POST /v1/ideas/{id}/brief` gives. The CLI prints the rule code on the first
-stderr line and exits `3`.
 
 ### Compile a brief
 
@@ -662,8 +609,8 @@ latent answer <idea-id> <variable> <value>  # answer a blocking constraint
 latent constraints <idea-id> [--json]       # state, blocking set, next question
 latent confirm <idea-id> <assumption-id> | --all [--refute]
 latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."] [--approval-id <id>]
-                                            # a waive needs both --reason and --approval-id (#166)
 latent promote <idea-id> [--mode gates|waiver] [--reason "..."]   # the only path to viable; refuses a blocking gate
+                                            # a waive needs both --reason and --approval-id (#166)
 latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent brief undo <idea-id> [--to <version>]     # appends an earlier version; --to <current> is refused
 latent spec <idea-id> [--format md|json]
@@ -679,6 +626,7 @@ latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent claim add-source <idea-id> <claim-id> --kind <paper|registry|wiki|dataset|web|expert|experiment> --url <url> --span <text> [--title <t>] [--content-file <path>] [--snapshot-hash <sha256>] [--accessed-at <iso>] [--json]
 latent claim verify <idea-id> <claim-id> [--json]
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
+latent ops restore-drill --db <path> --backup <path> [--json]   # proves a backup restores under this key and schema
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
 latent digest [--json]              # unresolved ideas, most urgent first
 latent list [fragments|ideas] [--limit N] [--json]   # newest first, default 20
@@ -744,7 +692,7 @@ Exit codes:
 | `0` | Success | — |
 | `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
-| `3` | Blocked: a hard gate is `fail` or `unknown`, a promotion the gates do not support (`NOT_PROMOTABLE`), a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, a biosafety refusal (#167), or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `DIVERSITY_BLOCKED`, `NOT_PROMOTABLE` |
+| `3` | Blocked: a hard gate is `fail` or `unknown`, a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, a biosafety refusal (#167), or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `DIVERSITY_BLOCKED` |
 | `4` | Auth error — not produced today; a CLI auth failure surfaces as `1` | — |
 | `5` | Provider or runtime error — not produced today; a provider failure surfaces as `1` | — |
 
@@ -852,6 +800,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent token list [--owner <id>] --json` | `data: {owner_id, tokens}`, where a token is `{id, principalId, ownerId, kind, createdAt, lastUsedAt, revokedAt}` | never carries the token, its prefix or its verifier; `--owner` narrows the list to one owner |
 | `latent token revoke <id> [--owner <id>] --json` | `data: {id, revoked, revoked_at}`; `revoked` is `false` when the row was already revoked | an unknown id, or one outside `--owner`, is `NOT_FOUND`, exit `2`, empty stdout |
 | `latent ops slo [--url <base-url>] [--json]` | `data: {window: {scraped_at}, requests, availability, error_rate, p95_ms, cost_cny, targets}` | one envelope with or without `--json`; `availability` and `error_rate` are `null` when nothing was served, `p95_ms` is `null` past the last bucket, and a dead endpoint is `UNREACHABLE`, exit `1`, empty stdout |
+| `latent ops restore-drill --db <path> --backup <path> [--json]` | `data: {db, backup, schema_version: {source, restored}, tables, integrity, representative, temporary_removed}` | copies the backup to a temporary directory, opens that copy through the real store, compares every table's row count and `PRAGMA user_version`, reads one idea back, and removes the copy in a `finally`; the source database is never written and the backup file is never opened, so nothing is created beside it. A corrupt file is `BACKUP_INTEGRITY_FAILED`, a newer schema `BACKUP_SCHEMA_TOO_NEW`, a differing restore `BACKUP_RESTORE_MISMATCH`, a wrong key `ENC_KEY_MISMATCH` (all exit `1`), and an absent path `BACKUP_NOT_FOUND` (exit `2`) |
 | any command, missing id | — | exit `2`, empty stdout, `NOT_FOUND: idea not found: <id>` / `NOT_FOUND: fragment not found: <id>` on stderr |
 
 The matching tests are `apps/cli/test/cli.test.ts` › *every command answers the
@@ -889,17 +838,17 @@ with the issue that will do it, or `removed` if this repository will not do it.
 |---|---|---|
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:1119` |
-| `latent constraints` prints state, blocking set and next question (`nextQuestion`) | implemented | `apps/cli/src/index.ts:1491` |
-| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:1368` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:1592` |
-| `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:65` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`, `SPEC_BLOCKED`) | implemented | `apps/cli/src/index.ts:3160` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:2624` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:2772` |
-| `latent eval validate` validates a replay fixture (`replay.metadata`) | implemented | `apps/cli/src/index.ts:2319` |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:3186` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1303` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:1128` |
+| `latent constraints` prints state, blocking set and next question (`nextQuestion`) | implemented | `apps/cli/src/index.ts:1500` |
+| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:1377` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:1596` |
+| `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`, `SPEC_BLOCKED`) | implemented | `apps/cli/src/index.ts:3175` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:2608` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:2756` |
+| `latent eval validate` validates a replay fixture (`replay.metadata`) | implemented | `apps/cli/src/index.ts:2328` |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:3201` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1314` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
@@ -907,7 +856,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
 | an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
 | `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
-| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:646` (`#encode(idea)`) and `packages/store/src/index.ts:1670` (`#encode(claim)`) |
+| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:648` (`#encode(idea)`) and `packages/store/src/index.ts:1672` (`#encode(claim)`) |
 | encryption at rest for captured media blobs | not implemented: blobs are plaintext under `data/runtime/media` | #582 |
 | provider keys stored in the database | not applicable: keys are read from the environment and written to no table | `packages/store/src/crypto.ts:52` (`loadKek`) |
 | owner scoping on every read and write | implemented | `packages/store/test/owner-scoping.test.ts` |
@@ -957,7 +906,7 @@ X-Latent-Timestamp: <iso-8601>
 
 The signature covers the key id, job id, timestamp, nonce and the raw body, so a
 callback for another job or a replayed delivery fails verification. The nonce is
-spent in `callback_nonces` (`packages/store/src/index.ts:1220`) in the same
+spent in `callback_nonces` (`packages/store/src/index.ts:1222`) in the same
 transaction as `completeJobOnce`; a replay is `409 CALLBACK_REPLAYED`. The
 server accepts only a configured `x-latent-kid`; rotating two root secrets is the
 remaining part of #183. The core never writes to a user repository.
