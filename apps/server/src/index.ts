@@ -49,6 +49,7 @@ import {
 } from "@latent/adapters";
 import { JobRunner } from "./job-runner.js";
 import { JobError, Store } from "@latent/store";
+import type { JobStatus } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
@@ -248,6 +249,16 @@ class InvalidQuery extends Error {
 /** The schema's fragment kinds; the route refuses anything else by name (#190). */
 const CAPTURE_KINDS = new Set(["text", "voice", "image", "link", "sketch"]);
 
+/** `#575`: the six states the queue machine defines, in the order a reader sees them. */
+const JOB_STATUSES = [
+  "queued",
+  "running",
+  "paused",
+  "done",
+  "failed",
+  "cancelled",
+] as const;
+
 const LIST_LIMIT_DEFAULT = 50;
 const LIST_LIMIT_MAX = 200;
 
@@ -296,15 +307,46 @@ function encodeCursor(cursor: PageCursor): string {
   return Buffer.from(`${cursor.created_at},${cursor.id}`, "utf8").toString("base64url");
 }
 
-/** A page of `limit` rows plus the cursor of the last one; `null` means done. */
+/**
+ * `#575`: the job list pages on `(updated_at, id)`, so its cursor carries that
+ * pair rather than the idea page's `created_at`. Decoding stays strict for the
+ * same reason: a malformed cursor that silently restarts at page one replays
+ * rows the caller already saw.
+ */
+function jobCursorFrom(raw: unknown): { updated_at: string; id: string } | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw === "") {
+    throw new InvalidQuery("cursor", "before must be the next_cursor from a previous page");
+  }
+  const decoded = Buffer.from(raw, "base64url").toString("utf8");
+  const parts = decoded.split(",");
+  const [stamp, id] = parts;
+  if (
+    parts.length !== 2 ||
+    stamp === undefined ||
+    id === undefined ||
+    !/^[\w:.+-]+$/.test(stamp) ||
+    !/^[A-Za-z0-9_.:-]+$/.test(id)
+  ) {
+    throw new InvalidQuery("cursor", "before does not decode to updated_at,id");
+  }
+  return { updated_at: stamp, id };
+}
+
+/**
+ * A page of `limit` rows plus the cursor of the last one; `null` means done.
+ * `more` is passed when the caller already knows whether another row exists —
+ * `#575`'s job page has to learn that inside the store's clamp, because a probe
+ * of `limit + 1` does not survive a 200-row ceiling.
+ */
 function page<T extends { id: string }>(
   rows: T[],
   limit: number,
   position: (row: T) => PageCursor,
+  more: boolean = rows.length > limit,
 ): { items: T[]; next_cursor: string | null } {
   const items = rows.slice(0, limit);
   const last = items[items.length - 1];
-  const more = rows.length > limit;
   return { items, next_cursor: more && last !== undefined ? encodeCursor(position(last)) : null };
 }
 
@@ -2096,6 +2138,82 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
     },
   );
+  // `#575`: a read-only view of the queue. The server is one owner and the jobs
+  // table has no owner column yet, so this is not scoped per caller; the tenancy
+  // ADR (#580) owns that boundary. Creation, cancellation and the runner are
+  // out of scope, which is why every route here is a `GET`.
+  app.get("/v1/jobs", async (req, reply) => {
+    const query = req.query as { status?: unknown; limit?: unknown; before?: unknown };
+    let status: JobStatus | undefined;
+    if (query.status !== undefined) {
+      if (
+        typeof query.status !== "string" ||
+        !(JOB_STATUSES as readonly string[]).includes(query.status)
+      ) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_STATUS",
+            message: `status must be one of: ${JOB_STATUSES.join(", ")}`,
+            details: { parameter: "status" },
+          },
+        });
+      }
+      status = query.status as JobStatus;
+    }
+    let limit: number;
+    if (query.limit === undefined) {
+      limit = LIST_LIMIT_DEFAULT;
+    } else {
+      if (typeof query.limit !== "string" || !/^\d+$/.test(query.limit)) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_LIMIT",
+            message: `limit must be an integer from 1 to ${LIST_LIMIT_MAX}`,
+            details: { parameter: "limit" },
+          },
+        });
+      }
+      limit = Number(query.limit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > LIST_LIMIT_MAX) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_LIMIT",
+            message: `limit must be between 1 and ${LIST_LIMIT_MAX}`,
+            details: { parameter: "limit" },
+          },
+        });
+      }
+    }
+    let before: { updated_at: string; id: string } | undefined;
+    try {
+      before = jobCursorFrom(query.before);
+    } catch (error) {
+      if (error instanceof InvalidQuery) {
+        return reply.code(400).send({
+          error: {
+            code: "INVALID_CURSOR",
+            message: error.message,
+            details: { parameter: "before" },
+          },
+        });
+      }
+      throw error;
+    }
+    const { jobs, has_more } = store.listJobsPage({ status, limit, before });
+    return page(jobs, limit, (job) => ({ created_at: job.updated_at, id: job.id }), has_more);
+  });
+
+  app.get("/v1/jobs/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const job = store.getJob(id);
+    if (!job) {
+      return reply
+        .code(404)
+        .send({ error: { code: "JOB_NOT_FOUND", message: `job not found: ${id}` } });
+    }
+    return job;
+  });
+
   // #183 AC1: the signature covers the raw bytes, so this route needs them
   // verbatim -- a JSON parser that returns an object cannot reproduce them. The
   // parser is added inside a scope so the routes above keep the shared one;

@@ -63,6 +63,16 @@ test("parseScope refuses a malformed or unknown scope with PRINCIPAL_SCOPE_INVAL
   }
 });
 
+test("a read-only resource refuses a write scope instead of minting a no-op grant", () => {
+  assert.equal(parseScope("jobs:read"), "jobs:read");
+  assert.equal(parseScope("jobs:*"), "jobs:*");
+  assert.throws(
+    () => parseScope("jobs:write"),
+    (error: unknown) =>
+      error instanceof PrincipalError && error.code === "PRINCIPAL_SCOPE_INVALID",
+  );
+});
+
 test("normaliseScopes deduplicates, and refuses an empty or unknown list", () => {
   assert.deepEqual(normaliseScopes(["fragments:*", "fragments:read", "fragments:*"]), [
     "fragments:*",
