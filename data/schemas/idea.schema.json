@@ -135,7 +135,7 @@
     },
     "promotion": {
       "type": "object",
-      "description": "The gate evidence and the actor that made `viable` reachable. Slice A writes it through `promote()`; the root conditional that requires it while viable or briefed and refuses it otherwise is slice C (#158-c).",
+      "description": "The gate evidence and the actor that made `viable` reachable. Required exactly while the idea is viable or briefed, and refused in every other status, so a row cannot carry a promotion that no longer applies.",
       "required": ["actor", "at", "gate_ids", "mode"],
       "properties": {
         "actor": { "$ref": "#/$defs/actor" },
@@ -180,5 +180,15 @@
       "additionalProperties": false
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": ["status"],
+        "properties": { "status": { "enum": ["viable", "briefed"] } }
+      },
+      "then": { "required": ["promotion"] },
+      "else": { "properties": { "promotion": false } }
+    }
+  ],
   "additionalProperties": false
 }
