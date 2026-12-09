@@ -1,0 +1,13 @@
+{
+  "query": "readout host sample matrix",
+  "candidate": {
+    "id": "fixture-igem-readout-1",
+    "url": "https://example.org/fixtures/igem-readout-1",
+    "title": "Illustrative iGEM readout note",
+    "kind": "paper",
+    "published_at": "2020-01-01"
+  },
+  "content": "The readout, host and sample matrix are not yet confirmed in the draft protocol. The illustrative protocol selects a fluorescent readout and an Escherichia coli host, but no sample matrix has been fixed.",
+  "license": "CC-BY-4.0",
+  "retrieved_at": "2024-01-01T00:00:00.000Z"
+}

@@ -14,7 +14,9 @@
       "kind": "paper",
       "url": "https://example.org/paper",
       "span": "the limit of detection was 10 ng/mL",
-      "accessed_at": "2026-11-25T00:00:00Z"
+      "accessed_at": "2026-11-25T00:00:00Z",
+      "published_at": "2026-01-15",
+      "license": "CC-BY-4.0"
     }
   ],
   "verified_at": "2026-11-25T00:00:00Z",

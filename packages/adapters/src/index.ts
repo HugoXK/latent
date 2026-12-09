@@ -19,6 +19,8 @@ import { HttpAgentRuntime, RuntimeError } from "./http-runtime.js";
 
 export * from "./model-reconstructor.js";
 export * from "./http-runtime.js";
+export * from "./fixture-source.js";
+export * from "./crossref-source.js";
 export * from "./transcribe.js";
 
 /**

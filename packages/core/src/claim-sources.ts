@@ -38,6 +38,10 @@ export interface AttachSourceInput {
   /** Explicit sha256 of the fetched content, 64 lowercase hex characters. */
   snapshot_hash?: string | null;
   accessed_at?: string | null;
+  /** When the adapter said the source was published; null means unknown. */
+  published_at?: string | null;
+  /** The licence the adapter reported for the fetched content. */
+  license?: string | null;
   now?: string;
 }
 
@@ -350,6 +354,8 @@ export async function attachClaimSource(
     span,
     snapshot_hash: snapshot.hash,
     accessed_at: accessedAt,
+    published_at: input.published_at ?? null,
+    license: input.license ?? null,
   };
   const sources = [...claim.sources, source];
   const verifier = options.verifier ?? new DeterministicClaimVerifier();

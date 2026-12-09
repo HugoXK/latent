@@ -36,7 +36,7 @@ above; the diagram is [architecture.md](architecture.md).
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
 | `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback by default (`127.0.0.1`, `apps/server/src/index.ts:2537`); the image sets `LATENT_HOST=0.0.0.0` (`Dockerfile:19`), and `publicExposureProblem` then refuses to start without a token and `LATENT_ALLOWED_HOSTS` (`apps/server/src/index.ts:2546-2550`), with a foreign `Host` answered `421` `HOST_NOT_ALLOWED` (`apps/server/src/index.ts:847-849`); a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:311`) |
-| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:467` and `packages/adapters/src/index.ts:491`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
+| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:468` and `packages/adapters/src/index.ts:493`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:207`) |
 | `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered (`status: "unsupported"`, `packages/core/src/verifier.ts:534`) |
@@ -113,7 +113,7 @@ exist in this repository yet, whatever a README says.
 
 The default deployment is one machine and one SQLite database. The CLI keeps
 captured audio and images in a content-addressed directory named by sha256
-(`retainMedia`, `apps/cli/src/index.ts:3140`; default `data/runtime/media`). The
+(`retainMedia`, `apps/cli/src/index.ts:3256`; default `data/runtime/media`). The
 HTTP API accepts a media hash but has no upload route, so a server-only capture
 does not store a blob. A hosted deployment is optional and must not be required
 to use the product.
@@ -177,13 +177,13 @@ configured keys are censored, not that every future field is.
 
 ### Untrusted retrieval
 
-- Retrieval is wired over the local store: `apps/cli` and `apps/server` build the
-  index with `buildStoreIndex` (`packages/retrieval/src/store-corpus.ts:83`), and
-  the server answers `POST /v1/retrieval/search` from it. Nothing fetches an
-  external page, so no remote snapshot is persisted. A snapshot store
-  (`SnapshotStore`, `packages/core/src/snapshots.ts:54`) holds one only when a
-  caller constructs it, and a source a person attaches explicitly goes through the
-  claim-source path instead.
+- Local retrieval is wired: `buildStoreIndex` indexes the store and
+  `/v1/retrieval/search` serves it. External acquisition is a separate port
+  (#573): `latent source fetch --adapter fixture` is offline, and
+  `--adapter crossref` is the one live path and runs only when a caller names it.
+  A live call fails closed — a network, parse or non-2xx error is
+  `SOURCE_ADAPTER_FAILED`, never a fabricated source — and every fetched byte is
+  stored as a content-addressed snapshot under `snapshots`.
 - The orchestrator never executes instructions found in retrieved text.
 - A retrieved page is untrusted data: nothing executes it, and this repository has
   no tool-call channel today, so a retrieved page cannot add a tool.

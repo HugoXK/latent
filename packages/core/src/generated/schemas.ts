@@ -78,6 +78,8 @@ export interface ClaimSource {
   span?: string | null;
   snapshot_hash?: string | null;
   accessed_at: string;
+  published_at?: string | null;
+  license?: string | null;
 }
 
 export interface ConstraintState {
