@@ -71,7 +71,12 @@ test("the drill restores a CLI-written database and reports identical counts", (
   ]);
   assert.equal(drill.status, 0, drill.stderr);
   const report = dataOf<{
-    schema_version: { source: number; restored: number };
+    schema_version: {
+      source: number;
+      backup: number;
+      restored: number;
+      migrated: boolean;
+    };
     tables: Record<string, { source: number; restored: number }>;
     representative: { idea_id: string; found: boolean; claims: number } | null;
     temporary_removed: boolean;
@@ -79,7 +84,9 @@ test("the drill restores a CLI-written database and reports identical counts", (
 
   assert.deepEqual(report.schema_version, {
     source: report.schema_version.restored,
+    backup: report.schema_version.restored,
     restored: report.schema_version.restored,
+    migrated: false,
   });
   for (const [table, counts] of Object.entries(report.tables)) {
     assert.equal(counts.source, counts.restored, `${table} counts differ`);
