@@ -1871,6 +1871,95 @@
         "x-latent-scope": "gates:write"
       }
     },
+    "/v1/ideas/{id}/promote": {
+      "post": {
+        "tags": [
+          "idea"
+        ],
+        "operationId": "promoteIdea",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-latent-scope": "ideas:write",
+        "summary": "Make an idea viable; refuses a blocking gate and a waiver that no person took",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "gates",
+                      "waiver"
+                    ]
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "actor": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "rule",
+                          "model",
+                          "human"
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The promoted idea",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Idea"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        }
+      }
+    },
     "/v1/ideas/{id}/brief": {
       "post": {
         "tags": [

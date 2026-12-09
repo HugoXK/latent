@@ -264,6 +264,7 @@ export const ROUTE_SCOPES: Readonly<Record<string, string>> = {
   "POST /v1/ideas/:id/constraints/answer": "ideas:write",
   "POST /v1/ideas/:id/assumptions/:assumptionId/decide": "ideas:write",
   "POST /v1/ideas/:id/gates/:gateId/decide": "gates:write",
+  "POST /v1/ideas/:id/promote": "ideas:write",
   "POST /v1/ideas/:id/brief": "briefs:write",
   "GET /v1/ideas/:id/brief": "briefs:read",
   "GET /v1/ideas/:id/audit": "audit:read",
