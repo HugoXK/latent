@@ -23,7 +23,7 @@ within 72 hours.
 | **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; captured text and retained media blobs are encrypted at rest under the store envelope (#168, #582, ADR 0093/0099) |
 | **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Claim rows are encrypted at rest under the same envelope (#168); runtime logs redact credential and content keys (`REDACT_PATHS`, `apps/server/src/logging.ts:28`) |
 | **Internal** | Audit events, job metadata, timings, counters | Log redaction is installed on the server logger (`loggerOptions`, `apps/server/src/logging.ts:56`); audit events expire on a 90-day window and `latent audit purge` deletes the events past it |
-| **Public** | Retrieved public sources, compiled briefs the user marks public | Retrieval runs over the local store (`buildStoreIndex`, `apps/server/src/index.ts:743`) and `/v1/retrieval/search` answers from it; no external source is fetched or snapshotted, so the public row today is briefs and any source text a person attached explicitly |
+| **Public** | Retrieved public sources, compiled briefs the user marks public | Retrieval runs over the local store (`buildStoreIndex`, `apps/server/src/index.ts:749`) and `/v1/retrieval/search` answers from it; no external source is fetched or snapshotted, so the public row today is briefs and any source text a person attached explicitly |
 | **Secret** | Model keys, tokens, session secrets | Never in git and never logged; the store KEK comes from the environment or a 0600 file and is stored in no table (#168) |
 
 ## Data flow
@@ -94,14 +94,14 @@ exist in this repository yet, whatever a README says.
 
 | Deployment | Guarantee | Status |
 | --- | --- | --- |
-| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:2537`: the server binds `127.0.0.1` and serves one local store, and every `/v1` call needs the local token |
+| local single-user | loopback only, one SQLite file, no account, no tenant | implemented `apps/server/src/index.ts:2594`: the server binds `127.0.0.1` and serves one local store, and every `/v1` call needs the local token |
 | hosted multi-tenant | authentication, per-tenant isolation, encryption at rest | partial: authentication exists for the local caller (`#164`), row-level owner scoping is implemented (`#165`, `packages/store/test/owner-scoping.test.ts`), and payload columns are encrypted at rest (`#168`); the server resolves one deployment principal from `LATENT_OWNER_ID`, so per-caller tenancy is the remaining boundary (#580); the read-only jobs view uses `jobs:read` and is not owner-scoped in this revision either, because the jobs table has no owner column |
 
 ## Abuse cases
 
 | Abuse case | Detection point | Refusal |
 | --- | --- | --- |
-| prompt injection through retrieved content | retrieval is wired over the local store only (`buildStoreIndex`, `apps/server/src/index.ts:743`), so the text in a prompt is store content a person captured or attached; no external page is fetched. The adapter JSON-encodes any text it is given and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
+| prompt injection through retrieved content | retrieval is wired over the local store only (`buildStoreIndex`, `apps/server/src/index.ts:749`), so the text in a prompt is store content a person captured or attached; no external page is fetched. The adapter JSON-encodes any text it is given and the system prompt forbids following it | no tool call is taken from retrieved text, and an instruction hit cannot change the ledger or a gate |
 | cross-tenant read | `owner_id` columns and owner arguments now exist (#165), and every `/v1` call needs a bearer token (#164); the server still resolves one deployment principal from `LATENT_OWNER_ID`, so one process acts as one owner | every store read, list, search and delete takes an owner and refuses a missing one; per-caller tenancy is the remaining boundary |
 | fake citation | span-level citation verifier (`assessSpan`, `packages/core/src/verifier.ts:207`) | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
 | dual-use science direction | one admission gate in front of every science entry point: `assertAdmission(` `packages/core/src/biosafety.ts:340`, called by capture, ideas, brief, constraint answers and the reconstruction path | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `3`), details `{category, bsl, reason, policy_version}` and no matched text; a content-free `biosafety.refused` event on the reconstruction path |
