@@ -2422,7 +2422,9 @@ async function main(): Promise<number> {
           else console.log("taste enabled: keep/edit/delete signals are learned again");
           return 0;
         }
-        throw new CliError(usage);
+        // `#608` AC2: an unknown subcommand is the model's own signal code, not
+        // a generic usage error; the exit map puts it at 1.
+        throw new TasteError("TASTE_UNKNOWN_SIGNAL", `${usage}\nunknown subcommand: ${sub}`);
       }
 
       case "novelty": {

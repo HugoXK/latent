@@ -966,6 +966,14 @@ test("taste show is a cold start, learns a keep, and clear restores the same byt
       0,
       "re-enabling does not resurrect what clear emptied",
     );
+
+    const unknown = tasteRun({}, ["taste", "nope", "--json"]);
+    assert.equal(unknown.status, 1, "an unknown subcommand is exit 1");
+    assert.equal(
+      failureOf(unknown.stderr).error.code,
+      "TASTE_UNKNOWN_SIGNAL",
+      "the model's own code, not a generic usage error",
+    );
   } finally {
     for (const path of [tasteDb, `${tasteDb}-wal`, `${tasteDb}-shm`]) {
       if (existsSync(path)) rmSync(path, { force: true });
