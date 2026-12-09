@@ -106,6 +106,12 @@ function cleanup(): void {
 // row fails CI instead of only the prose going stale.
 const pinnedEnvelopeCommands: string[] = [];
 
+// `#608`: the envelope test runs near the top of this file and compares
+// this list with HELP, while the taste probe lives with its own test at the
+// bottom (it starts its own database). The pin is therefore registered here
+// so the list is complete when the comparison runs.
+pinnedEnvelopeCommands.push("taste");
+
 function pinEnvelope(command: string): void {
   pinnedEnvelopeCommands.push(command);
 }
@@ -2047,7 +2053,6 @@ test("CLI: taste show, clear, disable and enable answer the opt-in model", () =>
     ["evidence", "specificity", "hedging", "brevity"],
     "the feature order is the contract",
   );
-  pinEnvelope("taste");
 
   // A real sample: capture, develop, then one explicit keep.
   const capture = run(["capture", "a low-cost nitrate sensor for irrigation runoff"]);
