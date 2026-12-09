@@ -36,7 +36,7 @@ above; the diagram is [architecture.md](architecture.md).
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
 | `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback by default (`127.0.0.1`, `apps/server/src/index.ts:2537`); the image sets `LATENT_HOST=0.0.0.0` (`Dockerfile:19`), and `publicExposureProblem` then refuses to start without a token and `LATENT_ALLOWED_HOSTS` (`apps/server/src/index.ts:2546-2550`), with a foreign `Host` answered `421` `HOST_NOT_ALLOWED` (`apps/server/src/index.ts:847-849`); a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:311`) |
-| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:467` and `packages/adapters/src/index.ts:491`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
+| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:468` and `packages/adapters/src/index.ts:493`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:207`) |
 | `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered (`status: "unsupported"`, `packages/core/src/verifier.ts:534`) |
@@ -113,8 +113,7 @@ exist in this repository yet, whatever a README says.
 
 The default deployment is one machine and one SQLite database. The CLI keeps
 captured audio and images in a content-addressed directory named by sha256
-(`retainMedia`, `apps/cli/src/index.ts:3140`; default `data/runtime/media`). The
-HTTP API accepts a media hash but has no upload route, so a server-only capture
+(`retainMedia`, `apps/cli/src/index.ts:3209`; default `data/runtime/media`). TheHTTP API accepts a media hash but has no upload route, so a server-only capture
 does not store a blob. A hosted deployment is optional and must not be required
 to use the product.
 

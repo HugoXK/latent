@@ -840,7 +840,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
 | `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/test/cli.test.ts:167-247` (`develop`, `ask`, `confirm`, `decide`) |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2004-2006` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2139-2143` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/test/interview.test.ts:351-392` (`runInterview`, `prompts`) |
 | `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:820` (`CONSTRAINT_BLOCKED`) |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
