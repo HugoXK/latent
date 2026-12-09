@@ -203,6 +203,46 @@ test("a backup on read-only media drills without writing beside it", () => {
   assert.equal(existsSync(backup), true, "the backup is kept");
 });
 
+test("a source database on read-only media drills without a false corrupt verdict", () => {
+  const media = mkdtempSync(join(dir, "ro-source-media-"));
+  const db = join(media, "live.sqlite");
+  const backup = join(dir, "ro-source.bak");
+  seed(db);
+  backupOf(db, backup);
+  const before = readdirSync(media).sort();
+
+  chmodSync(media, 0o555);
+  try {
+    const report = restoreDrill({ db, backup });
+    assert.deepEqual(report.integrity, { source: "ok", backup: "ok", restored: "ok" });
+    assert.equal(report.representative?.found, true);
+  } finally {
+    chmodSync(media, 0o755);
+  }
+  assert.deepEqual(
+    readdirSync(media).sort(),
+    before,
+    "no -shm/-wal is created beside a source database that cannot be written to",
+  );
+});
+
+test("a clean drill leaves the source directory's entry list untouched", () => {
+  const media = mkdtempSync(join(dir, "src-entries-"));
+  const db = join(media, "live.sqlite");
+  const backup = join(dir, "src-entries.bak");
+  seed(db);
+  backupOf(db, backup);
+  const before = readdirSync(media).sort();
+
+  const report = restoreDrill({ db, backup });
+  assert.equal(report.temporary_removed, true);
+  assert.deepEqual(
+    readdirSync(media).sort(),
+    before,
+    "the drill leaves no -shm/-wal beside the live database",
+  );
+});
+
 test("a corrupt backup is BACKUP_INTEGRITY_FAILED, not a crash, and leaves no temp", () => {
   const db = join(dir, "corrupt-source.sqlite");
   const backup = join(dir, "corrupt.bak");

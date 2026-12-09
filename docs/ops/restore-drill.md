@@ -56,9 +56,9 @@ sits on read-only media drills.
 | `ENC_KEY_MISMATCH` | `1` | the backup's data key does not unwrap with this KEK |
 
 Every refusal leaves stdout empty, leaves no temporary copy behind, writes
-nothing to the source database and creates nothing in the backup's directory:
-the drill opens a copy of the backup inside its temporary directory, never the
-backup file itself. The copy is removed in a `finally` and `temporary_removed`
+nothing to either input and creates nothing beside either file: the drill copies
+`--db` and `--backup` into its temporary directory and opens only the copies,
+never the originals. Each copy is removed in a `finally` and `temporary_removed`
 reports the result. The command is implemented by `restoreDrill` in
 `packages/store/src/index.ts` and tested in
 `packages/store/test/restore-drill.test.ts` and

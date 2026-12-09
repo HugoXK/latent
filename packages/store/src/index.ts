@@ -1,7 +1,7 @@
 import { StoreCryptoError, generateDek, isSealed, loadKek, seal, unseal } from "./crypto.js";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -3929,8 +3929,8 @@ function drillIntegrity(path: string, display: string = path): number {
   }
 }
 
-function drillTableCounts(path: string): Record<string, number> {
-  const db = drillOpen(path);
+function drillTableCounts(path: string, display: string = path): Record<string, number> {
+  const db = drillOpen(path, display);
   try {
     const tables = db
       .prepare(
@@ -3969,10 +3969,16 @@ export function restoreDrill(options: {
   const dir = mkdtempSync(join(options.tmpDir ?? tmpdir(), "latent-restore-"));
   let report: RestoreDrillReport | null = null;
   try {
-    // Copy first, probe second. Opening the backup in place — even read-only —
-    // creates `-shm`/`-wal` beside it, which dirties the backup directory and,
-    // on read-only media, turns an intact backup into BACKUP_INTEGRITY_FAILED.
-    const temp = join(dir, basename(options.backup));
+    // Copy first, probe second — for both files. Opening a database in place,
+    // even read-only, creates `-shm`/`-wal` beside it: that dirties the operator's
+    // directory and, on read-only media, turns an intact file into
+    // BACKUP_INTEGRITY_FAILED (#593). Each copy gets its own directory because
+    // the two inputs may share a basename.
+    const backupDir = join(dir, "backup");
+    const sourceDir = join(dir, "source");
+    mkdirSync(backupDir);
+    mkdirSync(sourceDir);
+    const temp = join(backupDir, basename(options.backup));
     try {
       copyFileSync(options.backup, temp);
       for (const suffix of ["-wal", "-shm"]) {
@@ -3995,8 +4001,23 @@ export function restoreDrill(options: {
       );
     }
 
-    const sourceVersion = drillIntegrity(options.db);
-    const sourceCounts = drillTableCounts(options.db);
+    const sourceCopy = join(sourceDir, basename(options.db));
+    try {
+      copyFileSync(options.db, sourceCopy);
+      for (const suffix of ["-wal", "-shm"]) {
+        if (existsSync(`${options.db}${suffix}`)) {
+          copyFileSync(`${options.db}${suffix}`, `${sourceCopy}${suffix}`);
+        }
+      }
+    } catch (error) {
+      throw new RestoreDrillError(
+        "BACKUP_INTEGRITY_FAILED",
+        `${options.db} could not be copied for the drill: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    const sourceVersion = drillIntegrity(sourceCopy, options.db);
+    const sourceCounts = drillTableCounts(sourceCopy, options.db);
 
     let restored: Store;
     try {
@@ -4048,7 +4069,7 @@ export function restoreDrill(options: {
       }
 
       let representative: RestoreDrillReport["representative"] = null;
-      const source = drillOpen(options.db);
+      const source = drillOpen(sourceCopy, options.db);
       try {
         const columns = source.prepare("PRAGMA table_info(ideas)").all() as Array<{
           name: string;
