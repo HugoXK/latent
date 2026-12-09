@@ -1,4 +1,4 @@
-# 0096 — Tenancy is a workspace boundary in the store, and hosted storage is one database per workspace until concurrency proves otherwise
+# 0097 — Tenancy is a workspace boundary in the store, and hosted storage is one database per workspace until concurrency proves otherwise
 
 - Status: proposed (T2: a PASS at the tip and Owner approval are the gate; implementation is a separate card)
 - Date: 2026-12-09
