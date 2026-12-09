@@ -1348,6 +1348,37 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
   );
 });
 
+// #576: a forward merge left `<<<<<<<` / `=======` / `>>>>>>>` inside the
+// `HELP` template literal at `216d2e3e`. They parse as text, so `tsc` stayed
+// clean and both list comparisons above stayed green for five commits and two
+// approvals: a file holding both sides of the conflict lists every command
+// twice, which satisfies a set comparison. This is the assertion that class
+// cannot pass — the markers must exist in neither the source nor the render.
+const MERGE_MARKER = /^(?:<{7}|={7}|>{7})(?: |$)/;
+
+test("HELP carries no merge-conflict markers (#576)", () => {
+  const source = readFileSync(cli, "utf8");
+  const inSource = source
+    .split("\n")
+    .flatMap((line, index) => (MERGE_MARKER.test(line) ? [index + 1] : []));
+  assert.deepEqual(
+    inSource,
+    [],
+    `apps/cli/src/index.ts carries merge markers at line(s) ${inSource.join(", ")}`,
+  );
+
+  const help = run(["help"]);
+  assert.equal(help.status, 0, help.stderr);
+  const rendered = help.stdout
+    .split("\n")
+    .filter((line) => MERGE_MARKER.test(line));
+  assert.deepEqual(
+    rendered,
+    [],
+    `HELP renders merge markers: ${rendered.join(" | ")}`,
+  );
+});
+
 test("a missing idea or fragment exits 2, not 1", () => {
   try {
     const missingIdea = run(["show", "idea_nope"]);
