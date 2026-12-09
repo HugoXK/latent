@@ -850,7 +850,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/test/cli.test.ts:372-391` (`LATENT_OWNER_ID`, `hits`) |
 | `latent eval validate` validates a replay fixture | implemented | `apps/cli/test/cli.test.ts:113-139` (`INVALID_REPLAY_CASE`) |
 | a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/test/cli.test.ts:326-341` (`envelope.error.code`) |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1153-1165` (`idea_nope`, `frg_nope`) |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1290-1302` (`idea_nope`, `frg_nope`) |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` || every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
 | `info.version` in the spec equals the package version | implemented | `apps/server/test/openapi.test.ts:147` |

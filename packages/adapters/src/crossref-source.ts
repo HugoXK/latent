@@ -26,7 +26,6 @@ interface CrossrefItem {
   "published-print"?: CrossrefDate;
   "published-online"?: CrossrefDate;
   issued?: CrossrefDate;
-  created?: CrossrefDate;
 }
 
 interface CrossrefResponse {
@@ -55,12 +54,17 @@ function dateParts(date: CrossrefDate | undefined): string | null {
   return `${year}-${pad(month)}-${pad(day)}`;
 }
 
+/**
+ * A publication date, and only a publication date. Crossref's `created` is the
+ * DOI deposit timestamp, which is not when the record was published, so it is
+ * deliberately absent here: an unknown publication date must stay unknown and
+ * be refused by a cutoff (see `publishedOnOrBefore`).
+ */
 function publishedAt(item: CrossrefItem): string | null {
   return (
     dateParts(item["published-print"]) ??
     dateParts(item["published-online"]) ??
-    dateParts(item.issued) ??
-    dateParts(item.created)
+    dateParts(item.issued)
   );
 }
 

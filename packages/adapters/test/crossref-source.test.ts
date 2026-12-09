@@ -118,3 +118,38 @@ test("the adapter promotes a claim only through the ledger's own rule", async ()
   assert.match(result.span ?? "", /quantitative and reproducible/);
   assert.equal(result.source.url, "https://doi.org/10.1234/abc");
 });
+
+test("a deposit timestamp is not a publication date, so a cutoff refuses it", async () => {
+  const depositOnly = {
+    message: {
+      items: [
+        {
+          DOI: "10.1234/deposit-only",
+          URL: "https://doi.org/10.1234/deposit-only",
+          title: ["A paper that states no publication date"],
+          created: { "date-parts": [[2024, 5, 2]] },
+        },
+      ],
+    },
+  };
+  const adapter = new CrossrefSourceAdapter({
+    fetch: recordedFetch({ search: depositOnly }),
+  });
+  const [candidate] = await adapter.search("readout");
+  assert.equal(candidate!.published_at, null);
+  const claim: Claim = {
+    id: "clm_cross0002",
+    text: "The readout is quantitative.",
+    status: "inferred",
+    confidence: 0.6,
+    confidence_basis: "B",
+    sources: [],
+  };
+  await assert.rejects(
+    acquireSource({ claim, adapter, query: "readout", cutoff: "2021-01-01" }),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      (error as { code?: string }).code === "SOURCE_AFTER_CUTOFF",
+  );
+});
