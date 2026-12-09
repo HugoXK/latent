@@ -185,11 +185,11 @@ test("revive restores the promotion record from the history (#158 AC5)", () => {
 test("revive refuses a promoted status whose history has no record (#158 AC5)", () => {
   const store = new Store(":memory:");
   // A row parked before #158 carries no promotion in its history; inventing one
-  // would be a second promotion path, so the revive is refused by name.
-  store.putIdea({ ...idea("viable"), promotion: undefined }, "local");
-  const app = createApplication({ store, reconstructor, vertical, clock: () => NOW });
+  // would be a second promotion path, so the revive is refused by name. The row
+  // is seeded as `parked` because the schema now refuses a new bare `viable`.
   store.appendEvent("idea.parked", "idea_outcome1", "local", { from: "viable" }, NOW);
   store.putIdea(idea("parked"), "local");
+  const app = createApplication({ store, reconstructor, vertical, clock: () => NOW });
   assert.throws(
     () => app.reviveIdea("idea_outcome1", { principal: HUMAN }),
     (error: unknown) =>
