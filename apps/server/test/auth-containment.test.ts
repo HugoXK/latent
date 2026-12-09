@@ -58,7 +58,7 @@ test("#539 a configured token file outside root is still read", () => {
 test("#539 the default root keeps the in-root generation working", () => {
   const dir = mkdtempSync(join(tmpdir(), "latent-auth-inroot-"));
   try {
-    const resolved = resolveAuthFromEnv({}, { cwd: dir });
+    const resolved = resolveAuthFromEnv({}, { cwd: dir, root: dir });
     const path = join(dir, DEFAULT_TOKEN_PATH);
     assert.equal(resolved.mode, "token");
     if (resolved.mode === "token") {
@@ -79,7 +79,7 @@ test("#539 an existing in-root token file is returned unchanged", () => {
     const path = join(dir, DEFAULT_TOKEN_PATH);
     mkdirSync(join(dir, "data", "runtime"), { recursive: true });
     writeFileSync(path, `${strong}\n`, { mode: 0o600 });
-    const resolved = resolveAuthFromEnv({}, { cwd: dir });
+    const resolved = resolveAuthFromEnv({}, { cwd: dir, root: dir });
     assert.equal(resolved.mode, "token");
     if (resolved.mode === "token") {
       assert.equal(resolved.token, strong);

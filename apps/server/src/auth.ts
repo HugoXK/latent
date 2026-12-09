@@ -30,7 +30,8 @@ export type AuthErrorCode =
   | "AUTH_REQUIRED"
   | "SCOPE_DENIED"
   | "RATE_LIMITED"
-  | "AUTH_TOKEN_FILE_OUTSIDE_ROOT";
+  | "AUTH_TOKEN_FILE_OUTSIDE_ROOT"
+  | "AUTH_ROOT_REQUIRED";
 
 export class AuthError extends Error {
   constructor(
@@ -106,6 +107,23 @@ export function resolveAuthFromEnv(
   }
 
   const path = resolve(cwd, DEFAULT_TOKEN_PATH);
+  // `#567`: `#539` compares the generated path against `root`, but `root`
+  // used to default to `cwd` -- a boundary that always contains the path it
+  // guards. An embedder that forgot `root` therefore held protection that
+  // could not fire. A write needs a stated boundary, so generation without one
+  // refuses before the default path is even read. The `LATENT_AUTH_TOKEN_FILE`
+  // read returns above and stays root-free; an existing default-path token is
+  // read only when the caller stated the root, so the rule is about the write
+  // and never leaves a guard that cannot fire.
+  if (
+    options.generate !== false &&
+    (options.root === undefined || options.root.trim() === "")
+  ) {
+    throw new AuthError(
+      "AUTH_ROOT_REQUIRED",
+      `refusing to generate ${DEFAULT_TOKEN_PATH} without a \`root\`; pass the directory the token must stay inside`,
+    );
+  }
   // `#539`: `resolve()` normalises a path, it does not contain one. The
   // generated token is the one branch that *writes*, so it is the one branch
   // that checks where it landed: a `cwd` an operator did not choose must not
@@ -126,6 +144,9 @@ export function resolveAuthFromEnv(
     }
     // `root` arrives from configuration; `resolve()` gives it the same canonical
     // form as `path`, so a trailing separator cannot refuse a path inside it.
+    // `#567` proves `options.root` is defined on this path (generation is
+    // enabled and the guard above refused a missing root), so `?? cwd` is a
+    // type-level fallback only -- never the boundary the guard checks against.
     const root = resolve(options.root ?? cwd);
     if (path !== root && !path.startsWith(root + sep)) {
       throw new AuthError(
