@@ -248,6 +248,22 @@ export interface ApplicationOptions {
   runtime?: AgentRuntime;
   /** Injectable clock so a test can pin every timestamp in one use case. */
   clock?: () => string;
+  /**
+   * `#200`/`#608`: the opt-in taste model, given as the one call the decision
+   * path needs. Core defines the shape rather than importing a concrete model,
+   * so a caller without a taste model pays nothing and the default path is
+   * unchanged (`AC4`).
+   */
+  taste?: TasteRecorder;
+}
+
+/** What the decision path asks of a taste model: record one explicit signal. */
+export interface TasteRecorder {
+  record(input: {
+    idea_id: string;
+    variant: string;
+    signal: "keep" | "edit" | "delete";
+  }): unknown;
 }
 
 /** The schema's `kind` enum, as a runtime set so a caller cannot widen it. */
@@ -610,6 +626,7 @@ function parseGateStatus(status: string): GateStatus {
 
 export function createApplication(options: ApplicationOptions): Application {
   const { store, reconstructor, vertical } = options;
+  const taste = options.taste;
   const principal = options.principal ?? LOCAL_PRINCIPAL;
   const ownerId = principal.ownerId;
   const now = (): string => options.clock?.() ?? new Date().toISOString();
@@ -1597,6 +1614,11 @@ export function createApplication(options: ApplicationOptions): Application {
       };
       if (decisionOptions.diffSize !== undefined) data.diff_size = decisionOptions.diffSize;
       const eventId = store.appendEvent(type, idea.id, principal.ownerId, data, at);
+      // `#608`: an accept is a conversion, not a taste signal, so the model is
+      // not told about it. A taste model that is off answers without writing.
+      if (decision !== "accept") {
+        taste?.record({ idea_id: idea.id, variant, signal: decision });
+      }
       return { event_id: eventId, type };
     },
 

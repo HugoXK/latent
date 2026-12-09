@@ -113,7 +113,7 @@ exist in this repository yet, whatever a README says.
 
 The default deployment is one machine and one SQLite database. The CLI keeps
 captured audio and images in a content-addressed directory named by sha256
-(`retainMedia`, `apps/cli/src/index.ts:3016`; default `data/runtime/media`). The
+(`retainMedia`, `apps/cli/src/index.ts:3059`; default `data/runtime/media`). The
 HTTP API accepts a media hash but has no upload route, so a server-only capture
 does not store a blob. A hosted deployment is optional and must not be required
 to use the product.

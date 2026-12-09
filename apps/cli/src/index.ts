@@ -29,6 +29,8 @@ import {
   TransitionError,
   screenBiosafety,
   createApplication,
+  TasteError,
+  TasteModel,
   reconstructionMetrics,
   resolvePrincipal,
   type ReconstructionMetrics,
@@ -162,6 +164,7 @@ type CliCode =
   | "MEDIA_UNREADABLE"
   | "INVALID_PRIVACY"
   | "IDEA_INVALID_TRANSITION"
+  | "TASTE_UNKNOWN_SIGNAL"
   | "HUMAN_REQUIRED";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
@@ -195,6 +198,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   MEDIA_UNREADABLE: 1,
   INVALID_PRIVACY: 1,
   IDEA_INVALID_TRANSITION: 1,
+  TASTE_UNKNOWN_SIGNAL: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -255,6 +259,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval reconstruction": ["days"],
   novelty: [],
   variant: ["diff-size"],
+  taste: [],
   "novelty check": ["prior", "blast", "format"],
   ops: ["url"],
   memory: [],
@@ -872,6 +877,7 @@ Usage:
   latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
   latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
+  latent taste <show|clear|enable|disable> [--json]   the opt-in taste model: inspect, reset, switch off
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
@@ -993,12 +999,21 @@ async function main(): Promise<number> {
     },
     budget: store,
   });
+  // `#608`: the taste model is opt-in at the call site. Constructed from the
+  // same store the application writes to, so its `taste.learned` rows land on
+  // the ordinary append path and no new table is needed.
+  const taste = new TasteModel({
+    store,
+    ownerId: PRINCIPAL.ownerId,
+    env: process.env,
+  });
   const app = createApplication({
     store,
     reconstructor,
     vertical: igem,
     verticals: [igem, research, startup, grant],
     principal: PRINCIPAL,
+    taste: { record: (input) => taste.record(input) },
   });
 
   try {
@@ -2350,6 +2365,33 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "taste": {
+        // `#608`: the human surface of the opt-in model. `show` is the only
+        // reader; the other three append one control event each, through the
+        // same store the model folds.
+        const sub = positionals[0] ?? "show";
+        if (sub === "show") {
+          emit(taste.show());
+          return 0;
+        }
+        if (sub === "clear") {
+          emit(taste.clear());
+          return 0;
+        }
+        if (sub === "enable") {
+          emit(taste.enable());
+          return 0;
+        }
+        if (sub === "disable") {
+          emit(taste.disable());
+          return 0;
+        }
+        throw new CliError(
+          `unknown taste subcommand: ${sub}\nlatent taste show|clear|enable|disable`,
+          "TASTE_UNKNOWN_SIGNAL",
+        );
+      }
+
       case "novelty": {
         const sub = positionals[0];
         const file = positionals[1];
@@ -3038,6 +3080,11 @@ function versionOfModel(model: string): string {
 function failureOf(error: unknown): Failure {
   if (error instanceof CliError) {
     return { code: error.code, message: error.message, details: error.details };
+  }
+  if (error instanceof TasteError) {
+    // `record()` is reached through `variant`, so the model's own refusal has
+    // to survive as its declared code instead of becoming INTERNAL.
+    return { code: error.code, message: error.message };
   }
   if (error instanceof BriefValidationError) {
     return {

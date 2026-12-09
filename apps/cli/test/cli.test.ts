@@ -2118,7 +2118,7 @@ test("CLI: taste show, clear, disable and enable answer the opt-in model", () =>
     true,
   );
 
-  const unknown = run(["taste", "nonsense"]);
+  const unknown = run(["taste", "nonsense", "--json"]);
   assert.equal(unknown.status, 1, "an unknown taste subcommand exits 1");
   assert.equal(failureOf(unknown.stderr).error.code, "TASTE_UNKNOWN_SIGNAL");
 });
