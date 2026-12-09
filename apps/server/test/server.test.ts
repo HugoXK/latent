@@ -355,3 +355,203 @@ test("API: POST /v1/fragments refuses media that is not a sha256 (#190)", async 
     store.close();
   }
 });
+
+test("API: POST /promote is the only way to viable, and a blocking gate answers 422 (#158)", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ auth: "off", store });
+  try {
+    const fragment = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/fragments",
+        payload: { content: "a soil biosensor for arsenic" },
+      })
+    ).json() as { id: string };
+
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/ideas",
+        payload: { fragment_id: fragment.id, vertical: "igem" },
+      })
+    ).json() as {
+      idea: { id: string; assumptions: Array<{ id: string }>; status: string };
+      gates: Array<{ id: string }>;
+    };
+
+    // Unknown mode is the caller's mistake, not a rule refusal; it is refused
+    // before any state moves.
+    const badMode = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "whatever" },
+    });
+    assert.equal(badMode.statusCode, 400);
+    assert.equal(
+      (badMode.json() as { error: { code: string } }).error.code,
+      "INVALID_PROMOTION_MODE",
+    );
+
+    // Verification starts only when the assumptions are decided. Until then the
+    // route says which ones, instead of calling the idea unpromotable.
+    const unverified = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "gates" },
+    });
+    assert.equal(unverified.statusCode, 409);
+    assert.equal(
+      (unverified.json() as { error: { code: string } }).error.code,
+      "BLOCKING_ASSUMPTIONS",
+    );
+
+    for (const assumption of created.idea.assumptions) {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/ideas/${created.idea.id}/assumptions/${assumption.id}/decide`,
+        payload: { status: "confirmed" },
+      });
+      assert.equal(res.statusCode, 200);
+    }
+
+    // A non-string reason is a payload mistake, not an internal error: the core
+    // refuses it with the same code as a blank waiver reason (#158, Test F1).
+    const badReason = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "waiver", reason: 123 },
+    });
+    assert.equal(badReason.statusCode, 422, badReason.payload);
+    assert.equal(
+      (badReason.json() as { error: { code: string } }).error.code,
+      "REASON_REQUIRED",
+    );
+
+    // A gate nobody decided is a blocking gate: the promotion is refused with
+    // the rule's own code and names the gate, not a generic conflict.
+    const blocked = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "gates" },
+    });
+    assert.equal(blocked.statusCode, 422);
+    const refusal = blocked.json() as { error: { code: string; message: string } };
+    assert.equal(refusal.error.code, "NOT_PROMOTABLE");
+    assert.match(refusal.error.message, new RegExp(created.gates[0]?.id ?? "gate_"));
+
+    // The actor is the authenticated principal, not a request field. This
+    // server's principal is the local human, so a body that claims a model
+    // decided is a contradiction, refused before any state moves.
+    const spoofed = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "waiver", reason: "the model says so", actor: { kind: "model" } },
+    });
+    assert.equal(spoofed.statusCode, 400);
+    assert.equal(
+      (spoofed.json() as { error: { code: string } }).error.code,
+      "ACTOR_KIND_MISMATCH",
+    );
+
+    for (const gate of created.gates) {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/ideas/${created.idea.id}/gates/${gate.id}/decide`,
+        payload: { status: "pass", reason: "pilot data" },
+      });
+      assert.equal(res.statusCode, 200);
+    }
+
+    const promoted = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "gates" },
+    });
+    assert.equal(promoted.statusCode, 200, promoted.payload);
+    const row = promoted.json() as {
+      status: string;
+      promotion: { gate_ids: string[]; mode: string; actor: { kind: string } };
+    };
+    assert.equal(row.status, "viable");
+    assert.deepEqual(row.promotion.gate_ids.sort(), created.gates.map((g) => g.id).sort());
+    assert.equal(row.promotion.mode, "gates");
+    assert.equal(row.promotion.actor.kind, "human");
+
+    // The row is readable afterwards and names the promotion, and the event log
+    // carries exactly one `idea.promoted`.
+    const read = await app.inject({ method: "GET", url: `/v1/ideas/${created.idea.id}` });
+    assert.equal(read.statusCode, 200);
+    assert.deepEqual(
+      (read.json() as { idea: { promotion?: unknown } }).idea.promotion,
+      row.promotion,
+    );
+    const events = store
+      .listEvents("local", created.idea.id)
+      .filter((event) => event.type === "idea.promoted");
+    assert.equal(events.length, 1);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("API: a non-human deployment principal cannot waive or label itself human (#158)", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({
+    auth: "off",
+    store,
+    principal: { id: "model-router", kind: "agent", ownerId: "local" },
+  });
+  try {
+    const fragment = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/fragments",
+        payload: { content: "a soil biosensor for arsenic" },
+      })
+    ).json() as { id: string };
+
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/ideas",
+        payload: { fragment_id: fragment.id, vertical: "igem" },
+      })
+    ).json() as { idea: { id: string; assumptions: Array<{ id: string }> } };
+
+    for (const assumption of created.idea.assumptions) {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/ideas/${created.idea.id}/assumptions/${assumption.id}/decide`,
+        payload: { status: "confirmed" },
+      });
+      assert.equal(res.statusCode, 200);
+    }
+
+    // No actor field: the deployment principal decides, so a model waiver is
+    // refused by the promotion rule rather than recorded as a human decision.
+    const waiver = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "waiver", reason: "the model says so" },
+    });
+    assert.equal(waiver.statusCode, 422);
+    assert.equal((waiver.json() as { error: { code: string } }).error.code, "HUMAN_REQUIRED");
+
+    // Claiming to be human does not change the principal; it is refused as a
+    // mismatch instead of being ignored.
+    const forged = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${created.idea.id}/promote`,
+      payload: { mode: "waiver", reason: "trust me", actor: { kind: "human" } },
+    });
+    assert.equal(forged.statusCode, 400);
+    assert.equal(
+      (forged.json() as { error: { code: string } }).error.code,
+      "ACTOR_KIND_MISMATCH",
+    );
+  } finally {
+    await app.close();
+    store.close();
+  }
+});

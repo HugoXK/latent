@@ -43,7 +43,12 @@ import { ideaReadiness } from "./readiness.js";
 import type { IdeaReadiness } from "./readiness.js";
 import type { AgentRuntime, Reconstructor } from "./ports.js";
 import type { PrincipalRef } from "./suggestions.js";
-import { TransitionError, transition } from "./state.js";
+import {
+  PromotionError,
+  TransitionError,
+  promote as applyPromotion,
+  transition,
+} from "./state.js";
 import type { TasteSignal } from "./taste.js";
 import type {
   Brief,
@@ -59,6 +64,9 @@ import type {
   Outcome,
   PageCursor,
   Privacy,
+  Promotion,
+  PromotionActor,
+  PromotionMode,
   Source,
 } from "./types.js";
 import type { VerticalPack } from "./vertical.js";
@@ -100,6 +108,12 @@ export interface ApplicationStore {
    * `from` so it returns the idea to where it was instead of guessing.
    */
   listEvents?(ownerId: string, subject?: string): Array<{ type: string; data: unknown }>;
+  /**
+   * Optional: the stored versions of one idea, oldest first. `reviveIdea` reads
+   * the promotion record a parked idea left in its history, because a row that
+   * is not `viable`/`briefed` may not carry one (`#158`).
+   */
+  listIdeaVersions?(id: string, ownerId: string): Idea[];
   /**
    * Run `fn` as one store transaction. Multi-step writes go inside it, and only
    * after the last `await`: a transaction held across an `await` holds the
@@ -313,6 +327,18 @@ export interface DecideGateOptions {
   principal?: Pick<Principal, "id" | "kind">;
 }
 
+/**
+ * `#158`: the two ways an idea may become viable. `gates` rests on the recorded
+ * gate results; `waiver` records a human decision, and needs a reason. A caller
+ * that omits `mode` asks for the gate path, so a model cannot reach `viable` by
+ * leaving a field out.
+ */
+export interface PromoteIdeaOptions {
+  mode?: PromotionMode;
+  reason?: string | null;
+  actor?: PromotionActor;
+}
+
 export interface ConstraintAnswerView {
   idea_id: string;
   variable: string;
@@ -421,7 +447,7 @@ export interface Application {
     status: string,
     options?: DecideGateOptions,
   ): Gate[];
-  compileBrief(ideaId: string): Promise<Brief>;
+  compileBrief(ideaId: string, options?: PromoteIdeaOptions): Promise<Brief>;
   /**
    * Attach one source to a claim and judge it. This is the path that makes
    * `verified` reachable: `develop()` creates claims with no sources, and the
@@ -435,6 +461,12 @@ export interface Application {
   ): Promise<AttachSourceResult>;
   /** Re-judge a claim over the sources it already holds (#26). */
   rejudgeClaim(ideaId: string, claimId: string): Promise<VerifySourcesResult>;
+  /**
+   * `#158`: the only use case that writes `viable`. Fails closed on a blocking
+   * gate (`NOT_PROMOTABLE`), on a non-human waiver (`HUMAN_REQUIRED`) and on a
+   * waiver without a reason (`REASON_REQUIRED`), and appends `idea.promoted`.
+   */
+  promote(ideaId: string, options?: PromoteIdeaOptions): Idea;
   /**
    * #26: compare a re-fetched source set with the snapshot the claim was
    * verified against. A changed span or snapshot re-verifies and demotes when
@@ -635,6 +667,19 @@ export function createApplication(options: ApplicationOptions): Application {
   const ownerId = principal.ownerId;
   const now = (): string => options.clock?.() ?? new Date().toISOString();
 
+  /**
+   * `#158`/ADR 0101: the actor a promotion records when the caller did not name
+   * one. It is the deployment principal, never a hardcoded "human": a CLI or
+   * server configured as `model`/`service` must not be able to record a human
+   * waiver. `deciderOf` maps the principal kind onto the schema's
+   * `rule | model | human` enum, the same mapping gate decisions already use.
+   */
+  const actorOf = (promotionOptions: PromoteIdeaOptions): PromotionActor =>
+    promotionOptions.actor ?? {
+      kind: deciderOf(principal.kind),
+      id: principal.id,
+    };
+
   // A registry is built once from the declared packs. The default pack is
   // always present, so `packFor` cannot return `undefined` for a stored idea
   // that predates the registry or names the default.
@@ -657,6 +702,31 @@ export function createApplication(options: ApplicationOptions): Application {
     return packs.get(idea.vertical ?? vertical.id) ?? vertical;
   }
 
+  /** The statuses whose row carries a promotion record (`#158`). */
+  function ownsPromotion(status: IdeaStatus): boolean {
+    return status === "viable" || status === "briefed";
+  }
+
+  /**
+   * The last promotion record this idea was promoted with, read from the stored
+   * version history: parking drops the field from the head, the version that
+   * carried it stays. Restoring that record is not a second promotion path —
+   * `transition` still refuses `viable` when the caller supplies nothing.
+   */
+  function storedPromotion(ideaId: string): Promotion {
+    const versions = store.listIdeaVersions?.(ideaId, ownerId) ?? [];
+    const record = [...versions]
+      .reverse()
+      .find((version) => version.promotion !== undefined)?.promotion;
+    if (record === undefined) {
+      throw new IdeaOutcomeError(
+        "IDEA_INVALID_TRANSITION",
+        "this idea was parked from a promoted status but its promotion record is not in the history",
+      );
+    }
+    return record;
+  }
+
   function requireHumanPrincipal(principal: PrincipalRef | undefined): PrincipalRef {
     if (!principal || principal.kind !== "human") {
       throw new IdeaOutcomeError(
@@ -674,10 +744,11 @@ export function createApplication(options: ApplicationOptions): Application {
     reason: string | null,
     actor: PrincipalRef,
     at: string,
+    restore?: Promotion,
   ): Idea {
     let next: Idea;
     try {
-      next = transition(idea, to, at);
+      next = transition(idea, to, at, restore === undefined ? {} : { restore });
     } catch (error) {
       if (error instanceof TransitionError) {
         throw new IdeaOutcomeError("IDEA_INVALID_TRANSITION", error.message);
@@ -1075,6 +1146,13 @@ export function createApplication(options: ApplicationOptions): Application {
           "no park event records where this idea came from",
         );
       }
+      // A row that is neither `viable` nor `briefed` may not carry a promotion
+      // record, so parking dropped it from the head. The version that carried
+      // it is still in the history: revive restores that exact record instead
+      // of inventing gate evidence, and `transition` refuses `viable` without it.
+      const restore = ownsPromotion(previous as IdeaStatus)
+        ? storedPromotion(idea.id)
+        : undefined;
       return moveIdeaOutcome(
         idea,
         previous as IdeaStatus,
@@ -1082,6 +1160,7 @@ export function createApplication(options: ApplicationOptions): Application {
         null,
         principal,
         now(),
+        restore,
       );
     },
 
@@ -1418,9 +1497,28 @@ export function createApplication(options: ApplicationOptions): Application {
       }
     },
 
-    async compileBrief(ideaId: string): Promise<Brief> {
+    async compileBrief(
+      ideaId: string,
+      options: PromoteIdeaOptions = {},
+    ): Promise<Brief> {
       const idea = requireIdea(ideaId);
       const at = now();
+      // ADR 0101, migration boundary: a row written before `#158` is readable
+      // but carries no promotion record. Compiling it would write the row back,
+      // and the schema refuses a viable/briefed row without a promotion, so the
+      // refusal is named here instead of surfacing as a store schema error. An
+      // operator cannot re-promote it either (`viable` has no edge back to
+      // `verifying`); such a row is read-only until it is rewritten out of band.
+      if (
+        (idea.status === "viable" || idea.status === "briefed") &&
+        idea.promotion === undefined
+      ) {
+        throw new PromotionError(
+          "PROMOTION_REQUIRED",
+          `Idea ${idea.id} is ${idea.status} without a promotion record (it predates #158); ` +
+            "it cannot be compiled or re-promoted and has to be migrated out of band.",
+        );
+      }
       // Verification is not caller-switchable: a brief is only built from claims
       // the deterministic verifier has just seen. It is offline and takes
       // milliseconds, and AGENTS.md rule 2 makes `verified` a property of the
@@ -1463,7 +1561,16 @@ export function createApplication(options: ApplicationOptions): Application {
 
         let next = idea;
         if (next.status === "developed") next = transition(next, "verifying", at);
-        if (next.status === "verifying") next = transition(next, "viable", at);
+        // `#158`: `viable` has exactly one writer. Compiling a brief promotes
+        // through the same entry point the route and the CLI call, so the gate
+        // evidence is recorded here too instead of appearing as a bare status.
+        if (next.status === "verifying") {
+          next = applyPromotion(next, gates, actorOf(options), {
+            mode: options.mode,
+            reason: options.reason,
+            now: at,
+          });
+        }
         if (next.status === "viable") next = transition(next, "briefed", at);
 
         // The interview answers are part of the record. A brief that omits them
@@ -1558,6 +1665,41 @@ export function createApplication(options: ApplicationOptions): Application {
           at,
         );
         return brief;
+      });
+    },
+
+    promote(ideaId: string, options: PromoteIdeaOptions = {}): Idea {
+      const idea = requireIdea(ideaId);
+      const at = now();
+      const gates = store.listGates(idea.id, ownerId);
+      // A developed idea has not been put under verification yet. The gate
+      // refusal is the interesting answer, so the use case walks the one legal
+      // step first instead of failing as an illegal transition and hiding which
+      // gate blocked it. The assumption check on `verifying` still runs.
+      const current =
+        idea.status === "developed" ? transition(idea, "verifying", at) : idea;
+      const next = applyPromotion(current, gates, actorOf(options), {
+        mode: options.mode,
+        reason: options.reason,
+        now: at,
+      });
+      // One event per promotion: `history` reconstructs who moved the idea and
+      // on which gates, and a second row for the same move would read as two.
+      return store.transaction(() => {
+        store.putIdea(next, ownerId);
+        store.appendEvent(
+          "idea.promoted",
+          idea.id,
+          ownerId,
+          {
+            gate_ids: next.promotion?.gate_ids ?? [],
+            mode: next.promotion?.mode ?? "gates",
+            actor_kind: actorOf(options).kind,
+            version: next.version,
+          },
+          at,
+        );
+        return next;
       });
     },
 
