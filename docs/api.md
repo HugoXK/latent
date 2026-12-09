@@ -836,17 +836,17 @@ with the issue that will do it, or `removed` if this repository will not do it.
 |---|---|---|
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:776` |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/src/index.ts:791` |
-| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:789` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:803` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:1128` |
+| `latent constraints` prints state, blocking set and next question (`nextQuestion`) | implemented | `apps/cli/src/index.ts:865` |
+| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:1377` |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:1596` |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/src/index.ts:805` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:806` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:821` |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/src/index.ts:810` |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2839` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1111` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`, `SPEC_BLOCKED`) | implemented | `apps/cli/src/index.ts:880` |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:2608` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:2756` |
+| `latent eval validate` validates a replay fixture (`replay.metadata`) | implemented | `apps/cli/src/index.ts:885` |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:2957` |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1314` |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
@@ -854,7 +854,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
 | an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
 | `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
-| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:634` (`#encode(idea)`) and `:1595` (`#encode(claim)`) |
+| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:648` (`#encode(idea)`) and `packages/store/src/index.ts:687` (`#encode(claim)`) |
 | encryption at rest for captured media blobs | not implemented: blobs are plaintext under `data/runtime/media` | #582 |
 | provider keys stored in the database | not applicable: keys are read from the environment and written to no table | `packages/store/src/crypto.ts:52` (`loadKek`) |
 | owner scoping on every read and write | implemented | `packages/store/test/owner-scoping.test.ts` |
@@ -904,7 +904,7 @@ X-Latent-Timestamp: <iso-8601>
 
 The signature covers the key id, job id, timestamp, nonce and the raw body, so a
 callback for another job or a replayed delivery fails verification. The nonce is
-spent in `callback_nonces` (`packages/store/src/index.ts:1145`) in the same
+spent in `callback_nonces` (`packages/store/src/index.ts:1222`) in the same
 transaction as `completeJobOnce`; a replay is `409 CALLBACK_REPLAYED`. The
 server accepts only a configured `x-latent-kid`; rotating two root secrets is the
 remaining part of #183. The core never writes to a user repository.
