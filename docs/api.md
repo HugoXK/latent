@@ -458,9 +458,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1266`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1302`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1466`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1272`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1308`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1472`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -842,18 +842,18 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
 | `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/test/cli.test.ts:167-247` (`develop`, `ask`, `confirm`, `decide`) |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2163-2168` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2176-2182` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/test/interview.test.ts:351-392` (`runInterview`, `prompts`) |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:845` (`CONSTRAINT_BLOCKED`) |
-| `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:850` (`SPEC_BLOCKED`) |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:855` (`CONSTRAINT_BLOCKED`) |
+| `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:65` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:864` (`SPEC_BLOCKED`) |
 | `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/test/cli.test.ts:179-184` (`clm_`) |
 | `latent source fetch` fetches through one `SourceAdapter`, stores the snapshot and attaches the supporting span | implemented | `packages/core/test/source-acquisition.test.ts`, `packages/adapters/test/crossref-source.test.ts` |
 | a source published after `--cutoff` is refused with `SOURCE_AFTER_CUTOFF` and nothing is written | implemented | `packages/core/test/source-acquisition.test.ts` |
 | `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/test/cli.test.ts:372-391` (`LATENT_OWNER_ID`, `hits`) |
 | `latent eval validate` validates a replay fixture | implemented | `apps/cli/test/cli.test.ts:113-139` (`INVALID_REPLAY_CASE`) |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/test/cli.test.ts:326-341` (`envelope.error.code`) |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1317-1323` (`idea_nope`, `frg_nope`) |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/test/cli.test.ts:316-341` (`envelope.error.code`) |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1312-1323` (`idea_nope`, `frg_nope`) |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
