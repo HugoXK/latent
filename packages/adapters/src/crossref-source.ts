@@ -43,14 +43,28 @@ export interface CrossrefSourceAdapterOptions {
   mailto?: string;
 }
 
+/**
+ * Format a Crossref `date-parts` entry as an ISO 8601 date, keeping exactly the
+ * precision Crossref reported. A record that gives only a year must stay
+ * `2019`: filling in `01-01` would state a day the source never stated and
+ * would let the cutoff check trust a date nobody published (#573).
+ */
 function dateParts(date: CrossrefDate | undefined): string | null {
   const parts = date?.["date-parts"]?.[0];
   if (!parts || parts.length === 0) return null;
   const year = Number(parts[0]);
   if (!Number.isInteger(year)) return null;
-  const month = Number(parts[1] ?? 1);
-  const day = Number(parts[2] ?? 1);
   const pad = (value: number) => String(value).padStart(2, "0");
+  const at = (index: number): number | null => {
+    const raw = parts[index];
+    if (raw === null || raw === undefined || raw === "") return null;
+    const value = Number(raw);
+    return Number.isInteger(value) ? value : null;
+  };
+  const month = at(1);
+  if (month === null || month < 1 || month > 12) return String(year);
+  const day = at(2);
+  if (day === null || day < 1 || day > 31) return `${year}-${pad(month)}`;
   return `${year}-${pad(month)}-${pad(day)}`;
 }
 

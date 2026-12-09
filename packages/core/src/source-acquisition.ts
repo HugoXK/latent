@@ -45,18 +45,46 @@ function instant(value: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+/** A date-only ISO 8601 value: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. */
+const DATE_ONLY = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
+
+/**
+ * The latest instant a reported date can denote. A date without a day is a
+ * range, not an instant: `2019` means the source may have been published on any
+ * day of 2019, and `2019-06` any day of June. Comparing the end of that range is
+ * what stops a year-only record from clearing a mid-year cutoff it cannot prove
+ * it predates (#573). A value that carries a time is compared exactly.
+ */
+function latestInstant(value: string | null | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const matched = DATE_ONLY.exec(value.trim());
+  if (matched === null) return instant(value);
+  const year = Number(matched[1]);
+  const month = matched[2] === undefined ? null : Number(matched[2]);
+  if (month === null) return Date.UTC(year, 11, 31, 23, 59, 59, 999);
+  if (month < 1 || month > 12) return null;
+  const day = matched[3] === undefined ? null : Number(matched[3]);
+  if (day !== null && (day < 1 || day > 31)) return null;
+  // `Date.UTC` takes a 0-based month; day 0 of the next month is the last day of
+  // the reported one, which is the end of a month-precision range.
+  if (day === null) return Date.UTC(year, month, 0, 23, 59, 59, 999);
+  return Date.UTC(year, month - 1, day, 23, 59, 59, 999);
+}
+
 /**
  * A cutoff is a hard upper bound on publication, not on retrieval. An unknown
  * publication date cannot be proven to predate a cutoff, so it is refused with
- * the same code rather than accepted by default.
+ * the same code rather than accepted by default. A date without a day is
+ * compared at the end of its range, so imprecision can never help a source slip
+ * past the bound.
  */
 export function publishedOnOrBefore(
   publishedAt: string | null | undefined,
   cutoff: string | null | undefined,
 ): boolean {
-  const bound = instant(cutoff);
+  const bound = latestInstant(cutoff);
   if (bound === null) return true;
-  const published = instant(publishedAt);
+  const published = latestInstant(publishedAt);
   if (published === null) return false;
   return published <= bound;
 }
@@ -283,5 +311,13 @@ function cutoffMessage(
     .filter((value): value is string => typeof value === "string")
     .sort()
     .at(-1);
+  if (
+    latest !== undefined &&
+    DATE_ONLY.test(latest) &&
+    !/^\d{4}-\d{2}-\d{2}$/.test(latest)
+  ) {
+    const precision = /^\d{4}$/.test(latest) ? "to the year" : "to the month";
+    return `source published at ${latest} (reported ${precision} only) cannot be proven to predate the cutoff ${cutoff}`;
+  }
   return `source published at ${latest ?? "an unknown date"} is after the cutoff ${cutoff}`;
 }

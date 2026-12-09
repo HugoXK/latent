@@ -143,6 +143,36 @@ test("an unknown publication date cannot pass a cutoff", async () => {
   assert.equal(publishedOnOrBefore("2020-01-01", "2020-01-01"), true);
 });
 
+test("a year-only date is judged by the latest day it can denote (#573)", () => {
+  // Crossref reports many records to the year only: "2019" means somewhere in
+  // 2019, not 2019-01-01. Padding it to January 1 would let the record clear a
+  // mid-year cutoff it cannot prove it predates, and would write a date the
+  // source never stated.
+  assert.equal(publishedOnOrBefore("2019", "2019-06-01"), false);
+  assert.equal(publishedOnOrBefore("2019", "2020-01-01"), true);
+  assert.equal(publishedOnOrBefore("2019-06", "2019-06-01"), false);
+  assert.equal(publishedOnOrBefore("2019-05", "2019-06-01"), true);
+  assert.equal(publishedOnOrBefore("2019-12", "2019-12-31"), true);
+  assert.equal(publishedOnOrBefore("2019-12", "2019-12-01"), false);
+});
+
+test("a year-only candidate is refused by a mid-year cutoff, not accepted", async () => {
+  await assert.rejects(
+    acquireSource({
+      claim: claim(),
+      adapter: adapter({
+        candidates: [{ ...CANDIDATE, published_at: "2019" }],
+        publishedAt: "2019",
+      }),
+      query: "readout",
+      cutoff: "2019-06-01",
+    }),
+    (error: unknown) =>
+      error instanceof SourceAcquisitionError &&
+      error.code === "SOURCE_AFTER_CUTOFF",
+  );
+});
+
 test("an empty search is SOURCE_NOT_FOUND", async () => {
   await assert.rejects(
     acquireSource({
