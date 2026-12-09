@@ -2,6 +2,8 @@
 
 - Status: accepted
 - Date: 2026-12-09
+- Amended: 2026-12-09 — the root schema conditional and the invariant pin ship in
+  slice C (`#599`); the "does not claim" section below describes slice A's tip.
 - Decision owner: Latent Dev, on the Owner ruling recorded in #158
 - Context issues: #158, #597
 - Supersedes part of: #545
@@ -77,13 +79,14 @@ invalid ships as `#599`.
    drift. The nullable `promotion` field is readable on old rows; nothing is
    backfilled.
 
-## What this slice does not claim
+## What slice A does not claim
 
-At this tip, `store.putIdea({...idea, status: "viable"})` is still accepted by
-the schema: the root conditional that requires `promotion` for `viable`/`briefed`
-is `#599`. This ADR does not claim a bare `viable` is unwritable until that slice
-lands. It claims the application layer has one creation path and that a
-regression test pins the refusal.
+At slice A's tip, `store.putIdea({...idea, status: "viable"})` is still accepted
+by the schema: the root conditional that requires `promotion` for
+`viable`/`briefed` is slice C (`#599`). Slice A claims the application layer has
+one creation path and that a regression test pins the refusal. Slice C adds the
+structural condition, so after it lands the same bare write is refused by
+`assertValid` and the invariant ledger records `promotion` as `enforced`.
 
 ## Consequences
 
