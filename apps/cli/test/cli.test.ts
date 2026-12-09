@@ -2012,3 +2012,113 @@ test("develop --vertical develops against that pack, not the iGEM default", () =
     cleanup();
   }
 });
+
+// #608: `latent taste` is the human surface of the opt-in model `#555` merged
+// without. The card's AC2 is the four subcommands and one byte-stability
+// promise: `clear` puts `show` back exactly where a cold start left it.
+test("CLI: taste show, clear, disable and enable answer the opt-in model", () => {
+  const tasteEvents = (type: string): number => {
+    const db = new DatabaseSync(dbPath);
+    try {
+      return (
+        db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = ?").get(type) as {
+          n: number;
+        }
+      ).n;
+    } finally {
+      db.close();
+    }
+  };
+
+  const cleared = run(["taste", "clear"]);
+  assert.equal(cleared.status, 0, cleared.stderr);
+
+  const cold = run(["taste", "show", "--json"]);
+  assert.equal(cold.status, 0, cold.stderr);
+  const coldBody = dataOf<{
+    enabled: boolean;
+    samples: number;
+    features: Array<{ name: string; weight: number }>;
+  }>(cold.stdout, "taste");
+  assert.equal(coldBody.enabled, true);
+  assert.equal(coldBody.samples, 0, "a cleared model has no samples");
+  assert.deepEqual(
+    coldBody.features.map((feature) => feature.name),
+    ["evidence", "specificity", "hedging", "brevity"],
+    "the feature order is the contract",
+  );
+  pinEnvelope("taste");
+
+  // A real sample: capture, develop, then one explicit keep.
+  const capture = run(["capture", "a low-cost nitrate sensor for irrigation runoff"]);
+  assert.equal(capture.status, 0, capture.stderr);
+  const fragment = dataOf<{ id: string }>(capture.stdout, "capture");
+  const developed = run(["develop", fragment.id]);
+  assert.equal(developed.status, 0, developed.stderr);
+  const idea = dataOf<{ id: string; hypotheses: Array<{ variant: string }> }>(
+    developed.stdout,
+    "develop",
+  );
+  const variant = idea.hypotheses[0]?.variant;
+  assert.ok(variant, "a developed idea carries at least one variant");
+  const kept = run(["variant", "keep", idea.id, variant, "--json"]);
+  assert.equal(kept.status, 0, kept.stderr);
+
+  const learned = run(["taste", "show", "--json"]);
+  assert.equal(learned.status, 0, learned.stderr);
+  const learnedBody = dataOf<{ samples: number }>(learned.stdout, "taste");
+  assert.ok(learnedBody.samples >= 1, "a keep is a sample the model can see");
+
+  // AC2: clear returns to the cold start, byte for byte.
+  const clearedAgain = run(["taste", "clear"]);
+  assert.equal(clearedAgain.status, 0, clearedAgain.stderr);
+  const afterClear = run(["taste", "show", "--json"]);
+  assert.equal(
+    afterClear.stdout,
+    cold.stdout,
+    "clear must reproduce the cold-start output byte for byte",
+  );
+
+  // AC2: disabled writes no `taste.learned` at all, and show says so.
+  const disabled = run(["taste", "disable"]);
+  assert.equal(disabled.status, 0, disabled.stderr);
+  const before = tasteEvents("taste.learned");
+  const keptWhileOff = run(["variant", "keep", idea.id, variant, "--json"]);
+  assert.equal(keptWhileOff.status, 0, keptWhileOff.stderr);
+  assert.equal(
+    tasteEvents("taste.learned"),
+    before,
+    "a disabled model appends no taste.learned event",
+  );
+  const off = run(["taste", "show", "--json"]);
+  const offBody = dataOf<{
+    enabled: boolean;
+    samples: number;
+    features: unknown[];
+  }>(off.stdout, "taste");
+  assert.equal(offBody.enabled, false);
+  assert.deepEqual(offBody.features, []);
+  assert.equal(offBody.samples, 0);
+
+  // AC2: the environment switch is the same switch.
+  const envOff = runEnv({ LATENT_TASTE: "off" }, ["taste", "show", "--json"]);
+  assert.equal(envOff.status, 0, envOff.stderr);
+  assert.equal(
+    dataOf<{ enabled: boolean }>(envOff.stdout, "taste").enabled,
+    false,
+    "LATENT_TASTE=off reads as disabled",
+  );
+
+  // AC2: enable restores it, and an unknown subcommand names its code.
+  const enabled = run(["taste", "enable"]);
+  assert.equal(enabled.status, 0, enabled.stderr);
+  assert.equal(
+    dataOf<{ enabled: boolean }>(run(["taste", "show", "--json"]).stdout, "taste")
+      .enabled,
+    true,
+  );
+
+  const unknown = run(["taste", "nonsense"]);
+  assert.equal(unknown.status, 1, "an unknown taste subcommand exits 1");
+  assert.equal(failureOf(unknown.stderr).error.code, "TASTE_UNKNOWN_SIGNAL");
+});
