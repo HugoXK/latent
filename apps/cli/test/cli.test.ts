@@ -583,6 +583,31 @@ test("every command answers the same envelope, and a refusal is one too", () => 
       verifyBody.total,
     );
     pinEnvelope("verify");
+    // #579: the restore drill is a real command with two typed refusals, so it
+    // is pinned here rather than left to a docs row nothing reads.
+    // `mkdtempSync` creates a private directory (0700); a predictable file name
+    // in the shared temp dir is what CodeQL flagged as an insecure temp file.
+    const badDir = mkdtempSync(join(tmpdir(), "latent-cli-bad-"));
+    const badBackup = join(badDir, "bad.bak");
+    writeFileSync(badBackup, "not a sqlite database");
+    try {
+      const drillRefusal = run([
+        "ops",
+        "restore-drill",
+        "--db",
+        dbPath,
+        "--backup",
+        badBackup,
+        "--json",
+      ]);
+      assert.equal(drillRefusal.status, 1, drillRefusal.stderr);
+      assert.equal(drillRefusal.stdout, "", "a refusal writes nothing to stdout");
+      assert.equal(failureOf(drillRefusal.stderr).command, "ops restore-drill");
+      assert.equal(failureOf(drillRefusal.stderr).error.code, "BACKUP_INTEGRITY_FAILED");
+    } finally {
+      rmSync(badDir, { recursive: true, force: true });
+    }
+    pinEnvelope("ops restore-drill");
 
     const shown = run(["show", ideaId, "--json"]);
     assert.equal(shown.status, 0, shown.stderr);

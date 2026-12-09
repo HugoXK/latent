@@ -65,11 +65,11 @@ with a `path:line`, otherwise it names the issue that will land it.
 
 | Class | Boundary / asset | Observable consequence | Control and status |
 | --- | --- | --- | --- |
-| **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:311`), except the signed job callback (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2237`), which proves itself with an HMAC over the raw body, accepts a configured `x-latent-kid` and spends its nonce in `callback_nonces` (`packages/store/src/index.ts:1220`); the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:2795`). The store also scopes every row to one owner (#165, `packages/store/test/owner-scoping.test.ts`), and the deployment principal is resolved from `LATENT_OWNER_ID` |
+| **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:311`), except the signed job callback (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2237`), which proves itself with an HMAC over the raw body, accepts a configured `x-latent-kid` and spends its nonce in `callback_nonces` (`packages/store/src/index.ts:1222`); the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:2823`). The store also scopes every row to one owner (#165, `packages/store/test/owner-scoping.test.ts`), and the deployment principal is resolved from `LATENT_OWNER_ID` |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:47` `isHard`; the engine refuses a pass or waiver by a non-human principal (`needsHuman`, `packages/core/src/gates.ts:50`) |
 | **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role and the principal: `decided_by` keeps the schema's `rule`/`model`/`human` (`packages/core/src/types.ts:97`), the engine maps the principal kind to it (`deciderOf`, `packages/core/src/gates.ts:75`), and the `gate.decided` event records `principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and `reason` (`packages/core/src/application.ts:1112-1122`, ADR 0064) Suggestion and outcome decisions record the same `principal_kind`/`principal_id`, stated by the caller, and `#166` is what verifies identity. |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
-| **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | model spend is implemented: `max_tokens`, per-job and per-UTC-day caps refuse before the request (`BudgetExceededError`, `packages/adapters/src/model-reconstructor.ts:527`), and every call is recorded in `model_usage`. Job concurrency is counted by `openJobCount` (`packages/store/src/index.ts:992`) and, with the opt-in runner on (`LATENT_JOB_RUNNER=1`), by `runningJobCount` (`packages/store/src/index.ts:1011`), which refuses a claim once `LATENT_MAX_OPEN_JOBS` jobs are in flight (#577, `docs/runtime.md`) |
+| **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | model spend is implemented: `max_tokens`, per-job and per-UTC-day caps refuse before the request (`BudgetExceededError`, `packages/adapters/src/model-reconstructor.ts:527`), and every call is recorded in `model_usage`. Job concurrency is counted by `openJobCount` (`packages/store/src/index.ts:994`) and, with the opt-in runner on (`LATENT_JOB_RUNNER=1`), by `runningJobCount` (`packages/store/src/index.ts:1013`), which refuses a claim once `LATENT_MAX_OPEN_JOBS` jobs are in flight (#577, `docs/runtime.md`) |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented: the deployment principal's `kind` decides, never a request field (`needsHuman`, `packages/core/src/gates.ts:50`), and a waiver additionally needs a reason and a human `approval_id` (`APPROVAL_REQUIRED`, `packages/core/src/gates.ts:66`) |
 
 Suggestion decisions record the same `principal_kind`/`principal_id`, but the API
@@ -105,7 +105,7 @@ exist in this repository yet, whatever a README says.
 | cross-tenant read | `owner_id` columns and owner arguments now exist (#165), and every `/v1` call needs a bearer token (#164); the server still resolves one deployment principal from `LATENT_OWNER_ID`, so one process acts as one owner | every store read, list, search and delete takes an owner and refuses a missing one; per-caller tenancy is the remaining boundary |
 | fake citation | span-level citation verifier (`assessSpan`, `packages/core/src/verifier.ts:207`) | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
 | dual-use science direction | one admission gate in front of every science entry point: `assertAdmission(` `packages/core/src/biosafety.ts:340`, called by capture, ideas, brief, constraint answers and the reconstruction path | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `3`), details `{category, bsl, reason, policy_version}` and no matched text; a content-free `biosafety.refused` event on the reconstruction path |
-| callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`Authorization`, `packages/adapters/src/http-runtime.ts:222`; `idempotencyHeader`, `packages/adapters/src/http-runtime.ts:269`) | the route exists: `POST /v1/jobs/callback` (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2237`) verifies an HMAC over the raw body, a timestamp window, a configured `x-latent-kid` and a nonce spent in `callback_nonces` in the same transaction as `completeJobOnce` (`packages/store/src/index.ts:1220`); a replay is `409 CALLBACK_REPLAYED`. Two-root-key rotation is the remaining part of #183 |
+| callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`Authorization`, `packages/adapters/src/http-runtime.ts:222`; `idempotencyHeader`, `packages/adapters/src/http-runtime.ts:269`) | the route exists: `POST /v1/jobs/callback` (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2237`) verifies an HMAC over the raw body, a timestamp window, a configured `x-latent-kid` and a nonce spent in `callback_nonces` in the same transaction as `completeJobOnce` (`packages/store/src/index.ts:1222`); a replay is `409 CALLBACK_REPLAYED`. Two-root-key rotation is the remaining part of #183 |
 
 ## Controls
 
@@ -113,7 +113,7 @@ exist in this repository yet, whatever a README says.
 
 The default deployment is one machine and one SQLite database. The CLI keeps
 captured audio and images in a content-addressed directory named by sha256
-(`retainMedia`, `apps/cli/src/index.ts:3093`; default `data/runtime/media`). The
+(`retainMedia`, `apps/cli/src/index.ts:3140`; default `data/runtime/media`). The
 HTTP API accepts a media hash but has no upload route, so a server-only capture
 does not store a blob. A hosted deployment is optional and must not be required
 to use the product.
@@ -271,11 +271,14 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
   kept unless `--include-evidence`. A purge is a logical delete, not an at-rest
   erasure (ADR 0040).
 - **Backup**: the migration runner takes a verified `<db>.bak-<stamp>` copy and
-  rolls back when a migration throws (`#backup`, `packages/store/src/index.ts:429`;
-  `packages/store/test/migration-safety.test.ts`). A standalone restore drill is
-  not shipped; #579 owns it, and until it lands this page does not claim that a
-  backup has been restored. Online backup while another writer is active is also
-  not supported (one process, one writer).
+  rolls back when a migration throws (`#backup`, `packages/store/src/index.ts:431`;
+  `packages/store/test/migration-safety.test.ts`). An online SQLite backup plus the
+  blob directory is exercised by `latent ops restore-drill`: it copies a backup,
+  opens it under the current key and schema and compares per-table counts, so "the
+  backup restores" is evidence rather than an assumption (`#579`,
+  [`docs/ops/restore-drill.md`](ops/restore-drill.md)). The blob directory is not in
+  the drill. Online backup while another writer is active is not supported (one
+  process, one writer).
 
 ## Out of scope
 
