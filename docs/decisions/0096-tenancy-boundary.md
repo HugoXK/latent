@@ -158,6 +158,42 @@ deletion tooling; and any route that accepts an owner from request input. Those
 are the follow-up implementation cards, opened only after this decision is
 accepted.
 
+## Table map
+
+Every table created by `packages/store/src/index.ts`, with the scope it has at
+`99d18ae` and the action the boundary needs. "Child" means the row is reachable
+only through a parent that already has an owner; the SQL must scope on that
+parent in the same statement or transaction.
+
+| Table | Owner column now | Scope | Action to close |
+|---|---|---|---|
+| `fragments` | yes (`#165`) | root | none |
+| `ideas` | yes | root | none |
+| `claims` | yes | root/child of `ideas` | none |
+| `gates` | yes | root/child of `ideas` | none |
+| `briefs` | yes | root/child of `ideas` | none |
+| `constraint_states` | yes | root/child of `ideas` | none |
+| `events` | yes | root (audit) | none |
+| `edges` | yes (native) | root (memory) | none |
+| `outcomes` | yes | root/child of `ideas` | none |
+| `snapshots` | yes | shared by hash (item 6) | keep `getSnapshot(hash)`; do not gate on owner |
+| `principals` | yes (native) | root (identity) | none |
+| `jobs` | **no** | root | add `owner_id NOT NULL DEFAULT 'local'`; every read, claim, cancel, retry and dead-letter call takes it |
+| `api_tokens` | no | child of `principals` | join `principals.owner_id` in the token lookup |
+| `model_usage` | no | child of `jobs` | join `jobs.owner_id`; spend is attributed to a workspace |
+| `job_budget` | no | child of `jobs` | join `jobs.owner_id` |
+| `job_retry` | no | child of `jobs` | join `jobs.owner_id` |
+| `dead_letter` | no | child of `jobs` | join `jobs.owner_id`; replay takes an owner |
+| `callback_nonces` | no | child of `jobs` | check the job's owner before spending the nonce |
+| `suggestions` | no | child of `ideas` | `putSuggestion`, `getSuggestion` and `listSuggestions` join `ideas.owner_id` |
+| `idea_followups` | no | child of `ideas` | `recordFollowUp` and `dueFollowUps` join `ideas.owner_id` |
+| `idea_versions` | no | child of `ideas` | already read through an owner-scoped idea; keep it that way |
+| `brief_versions` | no | child of `briefs`/`ideas` | join the parent on `owner_id` |
+| `spec_versions` | no | child of `ideas` | join the parent on `owner_id` |
+| `idempotency_keys` | no | root (request bookkeeping) | add `owner_id`; primary key `(owner_id, key)` |
+| `outbox` | no | deployment-wide delivery | no owner; the dispatcher reads it, callers never do |
+| `keyring` | no | deployment-wide key material | one row per database; a Postgres workspace gets its own key row |
+
 ## Alternatives
 
 - **One database, one owner column, application checks only.** Rejected: a single
