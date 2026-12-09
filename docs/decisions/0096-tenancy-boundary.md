@@ -136,9 +136,13 @@ deleting its database and its backups; there is no soft-delete purgatory in
 **8. Migration keeps the local database valid, and rollback restores the file.**
 
 An existing single-owner database already has `owner_id = 'local'` on every
-scoped row (ADR `0092`). Setting `LATENT_OWNER_ID` renames the workspace the
-deployment serves; it does not rewrite rows. The job owner column is added by a
-new ordered migration with `DEFAULT 'local'`, so an upgraded file keeps working.
+scoped row (ADR `0092`). Setting `LATENT_OWNER_ID` changes which owner the
+process asks for; it does not rewrite rows. An existing file whose rows say
+`local` must therefore be opened as `local`, or its content is not visible: the
+workspace id is a data decision, not a label. The job owner column is added by a
+new ordered migration with `DEFAULT 'local'` in the guarded style
+`#applyOwnerScoping` already uses, so an upgraded file keeps working and a
+rewound `user_version` does not re-run a duplicate `ADD COLUMN`.
 `schema_version` / `user_version` advance normally.
 
 Rollback is the restore path, not a down-migration: the previous build refuses a
