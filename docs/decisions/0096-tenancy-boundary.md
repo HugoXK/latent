@@ -71,7 +71,7 @@ it from the environment it started with.
 | **Root, owner column present** | `fragments`, `ideas`, `claims`, `gates`, `briefs`, `constraint_states`, `events`, `edges`, `outcomes`, `snapshots`, `principals` | already `NOT NULL`; every query filters on it. `snapshots` is the documented content-addressed exception (item 6) |
 | **Root, owner column missing** | `jobs` | gains `owner_id NOT NULL DEFAULT 'local'`; a job is read, claimed, cancelled, retried and dead-lettered only by its owner |
 | **Child, scoped through its parent** | `api_tokens` → `principals`; `idea_versions`, `brief_versions`, `spec_versions`, `suggestions`, `idea_followups` → `ideas`/`briefs`; `model_usage`, `job_budget`, `job_retry`, `dead_letter`, `callback_nonces` → `jobs` | the parent lookup must be owner-scoped in the same statement or an enclosing transaction; a missing row and another owner's row answer the same not-found |
-| **Deployment-wide** | `keyring`, `outbox` | one keyring row per database; the outbox is delivery bookkeeping and is read by the dispatcher, not by callers |
+| **Deployment-wide in SQLite** | `keyring`, `outbox` | one keyring row per database; the outbox is delivery bookkeeping read by the dispatcher, not by callers. In Postgres both carry `workspace_id` (item 4) |
 
 The specific store methods that are not owner-scoped today and must close are:
 `getJob`, `cancelJob`, `resumeJob`, `claimNextJob`, `runningJobCount`,
@@ -191,8 +191,8 @@ parent in the same statement or transaction.
 | `brief_versions` | no | child of `briefs`/`ideas` | join the parent on `owner_id` |
 | `spec_versions` | no | child of `ideas` | join the parent on `owner_id` |
 | `idempotency_keys` | no | root (request bookkeeping) | add `owner_id`; primary key `(owner_id, key)` |
-| `outbox` | no | deployment-wide delivery | no owner; the dispatcher reads it, callers never do |
-| `keyring` | no | deployment-wide key material | one row per database; a Postgres workspace gets its own key row |
+| `outbox` | no | deployment-wide delivery in SQLite | no owner in SQLite; the dispatcher reads it, callers never do. Postgres adds `workspace_id` |
+| `keyring` | no | deployment-wide key material in SQLite | one row per database; a Postgres workspace gets its own key row |
 
 ## Alternatives
 
@@ -233,6 +233,9 @@ parent in the same statement or transaction.
   remains true at the interface, not at the cost.
 - The `snapshots` exception is unchanged, and in `v1.0` it is narrower than it
   looks: content addressing still dedupes inside one workspace.
+- No frozen path is touched. The ledger, the verifiers, the domain gate engine and
+  the promotion rule are unchanged; this ADR decides storage, identity and the
+  route boundary, and nothing here relaxes a hard gate.
 
 ## Risk and rollback
 
