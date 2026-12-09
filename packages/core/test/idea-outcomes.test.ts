@@ -49,6 +49,18 @@ function idea(status: IdeaStatus): Idea {
     ],
     assumptions: [],
     claims: [],
+    // `#158`: parking drops the record from the head and revive restores it from
+    // the history, so a parked `viable` row must have been promotable first.
+    ...(status === "viable" || status === "briefed"
+      ? {
+          promotion: {
+            actor: { kind: "human" as const, id: "fixture" },
+            at: NOW,
+            gate_ids: ["gate_outcome_fixture"],
+            mode: "gates" as const,
+          },
+        }
+      : {}),
     schema_version: "1.0.0",
   };
 }
@@ -154,6 +166,36 @@ test("revive returns to every status an idea can be parked from (#203 finding 2)
     );
     store.close();
   }
+});
+
+test("revive restores the promotion record from the history (#158 AC5)", () => {
+  const { store, app } = setup("viable");
+  const before = store.getIdea("idea_outcome1", "local");
+  assert.ok(before?.promotion, "the fixture starts promoted");
+  app.parkIdea("idea_outcome1", { reason: "revisit next quarter", principal: HUMAN });
+  const parked = store.getIdea("idea_outcome1", "local");
+  assert.equal(parked?.status, "parked");
+  assert.equal(parked?.promotion, undefined, "a parked row carries no promotion");
+  app.reviveIdea("idea_outcome1", { principal: HUMAN });
+  const revived = store.getIdea("idea_outcome1", "local");
+  assert.equal(revived?.status, "viable");
+  assert.deepEqual(revived?.promotion, before?.promotion, "the same record comes back");
+});
+
+test("revive refuses a promoted status whose history has no record (#158 AC5)", () => {
+  const store = new Store(":memory:");
+  // A row parked before #158 carries no promotion in its history; inventing one
+  // would be a second promotion path, so the revive is refused by name.
+  store.putIdea({ ...idea("viable"), promotion: undefined }, "local");
+  const app = createApplication({ store, reconstructor, vertical, clock: () => NOW });
+  store.appendEvent("idea.parked", "idea_outcome1", "local", { from: "viable" }, NOW);
+  store.putIdea(idea("parked"), "local");
+  assert.throws(
+    () => app.reviveIdea("idea_outcome1", { principal: HUMAN }),
+    (error: unknown) =>
+      error instanceof IdeaOutcomeError && error.code === "IDEA_INVALID_TRANSITION",
+  );
+  store.close();
 });
 
 test("parking schedules 30 and 90 day follow-ups (#203 finding 5)", () => {
