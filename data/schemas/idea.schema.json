@@ -60,6 +60,7 @@
       "items": { "type": "string" }
     },
     "brief_ref": { "type": ["string", "null"] },
+    "promotion": { "$ref": "#/$defs/promotion" },
     "created_at": { "type": "string", "format": "date-time" },
     "updated_at": { "type": "string", "format": "date-time" },
     "schema_version": { "const": "1.0.0" }
@@ -129,6 +130,52 @@
           "type": ["string", "number", "boolean", "null"],
           "description": "A scalar answer. Equality is Object.is, so arrays and objects are deliberately not expressible."
         }
+      },
+      "additionalProperties": false
+    },
+    "promotion": {
+      "type": "object",
+      "description": "The gate evidence and the actor that made `viable` reachable. Slice A writes it through `promote()`; the root conditional that requires it while viable or briefed and refuses it otherwise is slice C (#158-c).",
+      "required": ["actor", "at", "gate_ids", "mode"],
+      "properties": {
+        "actor": { "$ref": "#/$defs/actor" },
+        "at": { "type": "string", "format": "date-time" },
+        "gate_ids": {
+          "type": "array",
+          "description": "The gates the promotion rests on. Empty evidence is not evidence, so at least one id is required.",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "mode": { "enum": ["gates", "waiver"] },
+        "reason": { "type": ["string", "null"] }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["mode"],
+            "properties": { "mode": { "const": "waiver" } }
+          },
+          "then": {
+            "required": ["reason"],
+            "properties": {
+              "actor": {
+                "required": ["kind"],
+                "properties": { "kind": { "const": "human" } }
+              },
+              "reason": { "type": "string", "minLength": 1, "pattern": "\\S" }
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "actor": {
+      "type": "object",
+      "description": "Who decided. `kind` is the same union the gate decider uses.",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["rule", "model", "human"] },
+        "id": { "type": "string", "minLength": 1 }
       },
       "additionalProperties": false
     }
