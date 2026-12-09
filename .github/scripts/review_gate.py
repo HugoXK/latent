@@ -742,6 +742,68 @@ def latest_check(head: str) -> dict[str, Any] | None:
     return runs[0] if runs else None
 
 
+CANCELLED_SUITES = {"cancelled", "timed_out"}
+
+
+def readback_conflict(head: str, current: dict[str, Any]) -> str | None:
+    """Why the run `filter=latest` returned may not be the published gate, or None.
+
+    `#607`: the old early return trusted one check-run. That is a statement about
+    a row in the check API, not about what the merge end accepts: `cbe934ae` had
+    a latest SUCCESS in a COMPLETED/SUCCESS suite and the merge endpoint still
+    answered 405 `Required status check "review-gate" is expected.`
+
+    Two conditions the check API can show are falsifiable, so they are checked:
+
+    - `filter=all` has a newer review-gate run than the one `filter=latest`
+      returned;
+    - the newest run lives in a CANCELLED or TIMED_OUT suite, which the merge
+      probe treats as absent (`#572`).
+
+    It does not call the merge endpoint: a probe that succeeded would merge, and
+    a probe that failed is the only signal that would distinguish `cbe934ae` from
+    a healthy head. The PR says that limit instead of pretending this detects it.
+    """
+    data = api(
+        f"/commits/{head}/check-runs?check_name={CHECK_NAME}&filter=all&per_page=100"
+    )
+    runs = data.get("check_runs") or []
+    current_id = str(current.get("id") or "")
+    if not runs:
+        return (
+            f"filter=latest returned check-run {current_id or 'none'} at {head} "
+            "but filter=all returned no review-gate run"
+        )
+    newest = max(
+        runs,
+        key=lambda item: (
+            str(item.get("started_at") or item.get("completed_at") or ""),
+            int(item.get("id") or 0),
+        ),
+    )
+    if current_id and str(newest.get("id") or "") != current_id:
+        return (
+            f"check-run {current_id} is not the newest review-gate run at {head}: "
+            f"check-run {newest.get('id')} ({newest.get('conclusion')}) "
+            f"started {newest.get('started_at')}"
+        )
+    suite = newest.get("check_suite") or {}
+    suite_id = suite.get("id")
+    if not suite_id:
+        return (
+            f"check-run {newest.get('id')} at {head} names no check-suite, "
+            "so the suite's conclusion cannot be read"
+        )
+    suite_info = api(f"/check-suites/{suite_id}")
+    conclusion = str(suite_info.get("conclusion") or "").lower()
+    if conclusion in CANCELLED_SUITES:
+        return (
+            f"check-run {newest.get('id')} lives in {conclusion.upper()} "
+            f"suite {suite_id} at {head}"
+        )
+    return None
+
+
 def publish_check(
     pull: dict[str, Any],
     ok: bool,
@@ -749,6 +811,7 @@ def publish_check(
     fingerprint: str | None = None,
     *,
     require_id: bool = True,
+    readback: bool = False,
 ) -> None:
     head = str(pull["head"]["sha"])
     conclusion = "success" if ok else "failure"
@@ -770,6 +833,14 @@ def publish_check(
             current_output.get("text") or ""
         ) == fingerprint
         if current_summary == detail and same_objects:
+            # `#607`: "already published" is a claim about the check API, not
+            # about what the merge end accepts. Re-read the all-runs list and the
+            # suite before saying it; a conflict is red, not a silent exit 0.
+            if readback:
+                conflict = readback_conflict(head, current)
+                if conflict:
+                    print(f"::error title=review-gate::{conflict}")
+                    sys.exit(1)
             # `#215`: a dispatch that skips and a dispatch that did nothing used
             # to read the same. Name the check, the sha and when it was written,
             # so the log answers "did *this* run post anything" without a second
@@ -862,7 +933,11 @@ def main() -> None:
                 pull, reviewer, policy.get("writers"), dismissed, reviews
             )
             publish_check(
-                pull, ok, detail, review_fingerprint(reviews, dismissed)
+                pull,
+                ok,
+                detail,
+                review_fingerprint(reviews, dismissed),
+                readback=True,
             )
         except RuntimeError as error:
             failures += 1
