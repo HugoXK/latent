@@ -324,6 +324,8 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "decideGate", method: "post", path: "/v1/ideas/{id}/gates/{gateId}/decide" },
   { operationId: "attachClaimSource", method: "post", path: "/v1/ideas/{id}/claims/{claimId}/sources" },
   { operationId: "verifyClaimSources", method: "post", path: "/v1/ideas/{id}/claims/{claimId}/verify" },
+  // #158: promotion is the one gate-backed path to `viable`.
+  { operationId: "promoteIdea", method: "post", path: "/v1/ideas/{id}/promote" },
   { operationId: "compileBrief", method: "post", path: "/v1/ideas/{id}/brief" },
   { operationId: "getBrief", method: "get", path: "/v1/ideas/{id}/brief" },
   // #203: the outcome verbs, human-only; the parity test keeps these aligned
@@ -525,6 +527,22 @@ export class LatentClient {
     return this.#request<{ id: string; status: string }>(
       "POST",
       `/v1/ideas/${encodeURIComponent(id)}/kill`,
+      input,
+    );
+  }
+
+  /**
+   * `#158`: the only client entry that reaches `viable`. `mode: "waiver"` also
+   * needs a `reason` and a human actor; the server refuses anything else, so the
+   * client sends the body rather than deciding on its own.
+   */
+  promoteIdea(
+    id: string,
+    input: { mode?: "gates" | "waiver"; reason?: string | null; actor?: { kind: "rule" | "model" | "human"; id?: string } } = {},
+  ) {
+    return this.#request<{ id: string; status: string; version: number }>(
+      "POST",
+      `/v1/ideas/${encodeURIComponent(id)}/promote`,
       input,
     );
   }

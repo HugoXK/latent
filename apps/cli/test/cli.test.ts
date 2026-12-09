@@ -248,6 +248,20 @@ test("capture -> develop -> confirm -> decide -> brief", () => {
     dataOf(decide.stdout, "decide");
     pinEnvelope("decide");
 
+    // #158: the gate-backed promotion, recorded here so the `--json` table in
+    // docs/api.md and the envelope list cannot drift apart.
+    const promote = run(["promote", idea.id, "--json"]);
+    assert.equal(promote.status, 0, promote.stderr);
+    const promoted = dataOf<{
+      id: string;
+      status: string;
+      promotion: { mode: string; gate_ids: string[] };
+    }>(promote.stdout, "promote");
+    assert.equal(promoted.status, "viable");
+    assert.equal(promoted.promotion.mode, "gates");
+    assert.ok(promoted.promotion.gate_ids.length >= 1);
+    pinEnvelope("promote");
+
     const spec = run(["spec", idea.id]);
     assert.equal(spec.status, 0, spec.stderr);
     assert.match(spec.stdout, /## Tests/);
@@ -2145,6 +2159,59 @@ test("develop --vertical develops against that pack, not the iGEM default", () =
     const unknown = run(["develop", fragmentId, "--vertical", "nope", "--json"]);
     assert.equal(unknown.status, 1);
     assert.equal(failureOf(unknown.stderr).error.code, "UNKNOWN_VERTICAL");
+  } finally {
+    cleanup();
+  }
+});
+
+test("promote is the only path to viable: a blocking gate exits 3 with NOT_PROMOTABLE (#158)", () => {
+  try {
+    const capture = run(["capture", "a soil biosensor for arsenic"]);
+    assert.equal(capture.status, 0, capture.stderr);
+    const fragment = dataOf<{ id: string }>(capture.stdout, "capture");
+
+    const develop = run(["develop", fragment.id]);
+    assert.equal(develop.status, 0, develop.stderr);
+    const idea = dataOf<{ id: string }>(develop.stdout, "develop");
+
+    const answers: Array<[string, string]> = [
+      ["lab.bsl", "1"],
+      ["lab.readers", "plate_reader"],
+      ["time.summer_weeks", "6"],
+      ["success.metric", "detection_limit"],
+    ];
+    for (const [variable, value] of answers) {
+      const answer = run(["answer", idea.id, variable, value]);
+      assert.equal(answer.status, 0, answer.stderr);
+    }
+    const confirm = run(["confirm", idea.id, "--all"]);
+    assert.equal(confirm.status, 0, confirm.stderr);
+
+    const failed = run(["decide", idea.id, "--all", "fail", "--reason", "no pilot data"]);
+    assert.equal(failed.status, 0, failed.stderr);
+
+    const refused = run(["promote", idea.id, "--mode", "gates"]);
+    assert.notEqual(refused.status, 0, "a blocking gate must refuse the promotion");
+    assert.equal(refused.status, 3, refused.stderr);
+    assert.match(refused.stderr, /NOT_PROMOTABLE/);
+    assert.match(refused.stderr, /GATE_BLOCKED/);
+
+    const passed = run(["decide", idea.id, "--all", "pass", "--reason", "pilot data"]);
+    assert.equal(passed.status, 0, passed.stderr);
+
+    const promoted = run(["promote", idea.id, "--mode", "gates"]);
+    assert.equal(promoted.status, 0, promoted.stderr);
+    assert.match(promoted.stdout, /viable/);
+
+    const show = run(["show", idea.id]);
+    assert.equal(show.status, 0, show.stderr);
+    const stored = dataOf<{ idea: { status: string; promotion?: { gate_ids: string[]; mode: string } } }>(
+      show.stdout,
+      "show",
+    );
+    assert.equal(stored.idea.status, "viable");
+    assert.equal(stored.idea.promotion?.mode, "gates");
+    assert.ok((stored.idea.promotion?.gate_ids.length ?? 0) > 0);
   } finally {
     cleanup();
   }

@@ -215,6 +215,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   develop: ["bsl", "preview", "exclude", "vertical"],
   confirm: ["all", "refute"],
   decide: ["all", "reason", "approval-id"],
+  promote: ["mode", "reason"],
   ask: [],
   answer: [],
   constraints: [],
@@ -315,6 +316,9 @@ const VALUE_FLAGS = new Set([
   // `--to` without one is a usage error rather than a boolean.
   "to",
   "reason",
+  // `#158`: `latent promote --mode gates|waiver`; a bare `--mode` is a usage
+  // error, not a boolean the command would read as its default.
+  "mode",
   "depth",
   "bsl",
   "min-score",
@@ -854,6 +858,9 @@ Usage:
   latent decide <idea-id> --all <status>      decide every gate (human)
   latent decide <idea-id> <gate-id> <status>  decide one gate (human)
                                               a waive also needs --reason and --approval-id
+  latent promote <idea-id> [--mode gates|waiver] [--reason "..."]
+                                              the only path to viable: refuses a
+                                              blocking gate, and a waiver needs a person
   latent followup add <idea-id> --due <iso> --note <text>  record a follow-up (a bare date is UTC midnight)
   latent followup list [--now <iso>]           follow-ups that are due
   latent report decisions [--json]             how many ideas reached a decision
@@ -2505,6 +2512,31 @@ async function main(): Promise<number> {
         const report = collisionReport(candidate, graph, { sequenceHits });
         if (format === "md") console.log(renderCollisionMarkdown(report));
         else emit(report);
+        return 0;
+      }
+
+      case "promote": {
+        const ideaId = positionals[0];
+        if (!ideaId) {
+          throw new CliError(
+            "latent promote <idea-id> [--mode gates|waiver] [--reason \"...\"]",
+          );
+        }
+        const rawMode = typeof flags.mode === "string" ? flags.mode : "gates";
+        if (rawMode !== "gates" && rawMode !== "waiver") {
+          throw new CliError(
+            `--mode must be gates or waiver, got "${rawMode}"`,
+          );
+        }
+        const idea = app.promote(ideaId, {
+          mode: rawMode,
+          reason: typeof flags.reason === "string" ? flags.reason : null,
+        });
+        if (jsonOutput) {
+          emit(idea);
+        } else {
+          console.log(`promoted ${idea.id}: ${idea.status} (v${idea.version})`);
+        }
         return 0;
       }
 
