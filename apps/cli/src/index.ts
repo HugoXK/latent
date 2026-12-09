@@ -21,6 +21,8 @@ import {
   assertAdmission,
   BriefValidationError,
   ClaimSourceError,
+  SourceAcquisitionError,
+  acquireSource,
   ConstraintAnswerError,
   ConstraintError,
   DiversityError,
@@ -69,6 +71,7 @@ import type {
   ReplayCase,
   ReplayResult,
   PanelRunRecord,
+  SourceAdapter,
 } from "@latent/core";
 import {
   MediaUnreadable,
@@ -77,8 +80,10 @@ import {
   transcriberFromEnv,
 } from "@latent/adapters";
 import {
+  CrossrefSourceAdapter,
   ModelReconstructor,
   PROMPT_FIELDS,
+  loadFixtureSourceAdapter,
   reconstructorFromEnv,
 } from "@latent/adapters";
 import { RestoreDrillError, Store, auditRetentionDays, restoreDrill } from "@latent/store";
@@ -170,7 +175,12 @@ type CliCode =
   | "BACKUP_INTEGRITY_FAILED"
   | "BACKUP_SCHEMA_TOO_NEW"
   | "BACKUP_RESTORE_MISMATCH"
-  | "ENC_KEY_MISMATCH";
+  | "ENC_KEY_MISMATCH"
+  | "SOURCE_NOT_FOUND"
+  | "SOURCE_AFTER_CUTOFF"
+  | "SOURCE_HASH_MISMATCH"
+  | "SOURCE_URL_MISSING"
+  | "SOURCE_ADAPTER_FAILED";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -209,6 +219,11 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   BACKUP_SCHEMA_TOO_NEW: 1,
   BACKUP_RESTORE_MISMATCH: 1,
   ENC_KEY_MISMATCH: 1,
+  SOURCE_NOT_FOUND: 2,
+  SOURCE_AFTER_CUTOFF: 1,
+  SOURCE_HASH_MISMATCH: 1,
+  SOURCE_URL_MISSING: 1,
+  SOURCE_ADAPTER_FAILED: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -254,6 +269,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
     "accessed-at",
   ],
   "claim verify": [],
+  source: [],
+  "source fetch": ["adapter", "query", "cutoff", "limit", "fixtures", "mailto"],
   show: [],
   list: ["limit"],
   status: [],
@@ -291,6 +308,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 
 const GROUPED_COMMANDS = new Set([
   "claim",
+  "source",
   "followup",
   "list",
   "report",
@@ -370,6 +388,13 @@ const VALUE_FLAGS = new Set([
   // `#579`: the drill names two database paths, not switches.
   "db",
   "backup",
+  // `#573`: the acquisition command names an adapter, a query and a bound.
+  "adapter",
+  "query",
+  "cutoff",
+  "limit",
+  "fixtures",
+  "mailto",
 ]);
 
 interface Parsed {
@@ -889,6 +914,8 @@ Usage:
   latent claim add-source <idea-id> <claim-id> --kind <kind> --url <url> --span <text>
                                               attach a source span and judge it (the only path to verified)
   latent claim verify <idea-id> <claim-id>    re-judge a claim over the sources it holds
+  latent source fetch <idea-id> <claim-id> --query <text> [--adapter fixture|crossref]
+        [--cutoff YYYY-MM-DD] [--limit N] [--fixtures <dir>] [--mailto <email>]  fetch a source and attach its span
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
@@ -2632,6 +2659,95 @@ async function main(): Promise<number> {
         );
       }
 
+      case "source": {
+        const sub = positionals[0];
+        const ideaId = positionals[1];
+        const claimId = positionals[2];
+        const usage =
+          "latent source fetch <idea-id> <claim-id> --query <text> [--adapter fixture|crossref] [--cutoff YYYY-MM-DD] [--limit N] [--fixtures <dir>] [--mailto <email>]";
+        if (sub !== "fetch" || !ideaId || !claimId) throw new CliError(usage);
+        const query = typeof flags.query === "string" ? flags.query.trim() : "";
+        if (query === "") throw new CliError("--query needs a value", "USAGE");
+        const cutoff = typeof flags.cutoff === "string" ? flags.cutoff : null;
+        if (cutoff !== null && !Number.isFinite(Date.parse(cutoff))) {
+          throw new CliError(
+            `--cutoff must be an ISO date or date-time, got "${cutoff}"`,
+            "USAGE",
+          );
+        }
+        const limit = flags.limit === undefined ? 5 : Number(flags.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+          throw new CliError("--limit needs an integer from 1 to 50", "USAGE");
+        }
+        const adapterName =
+          typeof flags.adapter === "string" ? flags.adapter : "fixture";
+        let adapter: SourceAdapter;
+        try {
+          if (adapterName === "fixture") {
+            const dir = resolve(
+              typeof flags.fixtures === "string"
+                ? flags.fixtures
+                : "data/sources/fixtures",
+            );
+            adapter = loadFixtureSourceAdapter(dir);
+          } else if (adapterName === "crossref") {
+            adapter = new CrossrefSourceAdapter({
+              mailto:
+                typeof flags.mailto === "string"
+                  ? flags.mailto
+                  : process.env.LATENT_CROSSREF_MAILTO,
+            });
+          } else {
+            throw new CliError(
+              `unknown source adapter: ${adapterName}`,
+              "USAGE",
+            );
+          }
+        } catch (error) {
+          if (error instanceof CliError) throw error;
+          throw new CliError(
+            error instanceof Error ? error.message : String(error),
+            "USAGE",
+          );
+        }
+        const idea = requireIdea(store, ideaId);
+        const claim = store
+          .listClaims(idea.id, PRINCIPAL.ownerId)
+          .find((item) => item.id === claimId);
+        if (!claim) {
+          throw new CliError(`claim not found: ${claimId}`, "NOT_FOUND");
+        }
+        const result = await acquireSource({
+          claim,
+          adapter,
+          query,
+          cutoff,
+          limit,
+        });
+        // The snapshot is content-addressed; writing it before the claim is
+        // harmless if the claim write refuses, because nothing points at it.
+        store.putSnapshot(result.snapshot);
+        const attached = await app.attachClaimSource(
+          idea.id,
+          claim.id,
+          result.attachInput,
+        );
+        emit({
+          claim_id: attached.claim.id,
+          status: attached.promotion.status,
+          outcome: attached.promotion.outcome,
+          reason: attached.promotion.reason,
+          source: attached.source,
+          snapshot_hash: result.snapshot.hash,
+          candidates: result.candidates.map((candidate) => ({
+            id: candidate.id,
+            url: candidate.url,
+            published_at: candidate.published_at,
+          })),
+        });
+        return 0;
+      }
+
       case "ledger": {
         const sub = positionals[0];
         const ideaId = positionals[1];
@@ -3296,6 +3412,13 @@ function failureOf(error: unknown): Failure {
       code: error.code,
       message: error.message,
       plain: `error: ${error.message}`,
+    };
+  }
+  if (error instanceof SourceAcquisitionError) {
+    return {
+      code: error.code,
+      message: error.message,
+      plain: `error: ${error.code}: ${error.message}`,
     };
   }
   if (error instanceof ClaimSourceError) {

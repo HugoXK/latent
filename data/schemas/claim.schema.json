@@ -91,7 +91,15 @@
           "description": "The exact supporting span, not just a URL."
         },
         "snapshot_hash": { "type": ["string", "null"] },
-        "accessed_at": { "type": "string", "format": "date-time" }
+        "accessed_at": { "type": "string", "format": "date-time" },
+        "published_at": {
+          "type": ["string", "null"],
+          "description": "When the source was published, as the adapter reported it; null means unknown, not the retrieval time."
+        },
+        "license": {
+          "type": ["string", "null"],
+          "description": "The licence the adapter reported for the fetched content, or null when it reported none."
+        }
       },
       "additionalProperties": false
     }

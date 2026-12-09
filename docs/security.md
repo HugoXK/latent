@@ -36,7 +36,7 @@ above; the diagram is [architecture.md](architecture.md).
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
 | `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback by default (`127.0.0.1`, `apps/server/src/index.ts:2537`); the image sets `LATENT_HOST=0.0.0.0` (`Dockerfile:19`), and `publicExposureProblem` then refuses to start without a token and `LATENT_ALLOWED_HOSTS` (`apps/server/src/index.ts:2546-2550`), with a foreign `Host` answered `421` `HOST_NOT_ALLOWED` (`apps/server/src/index.ts:847-849`); a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:311`) |
-| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:467` and `packages/adapters/src/index.ts:491`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
+| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:468` and `packages/adapters/src/index.ts:493`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:207`) |
 | `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered (`status: "unsupported"`, `packages/core/src/verifier.ts:534`) |
@@ -67,7 +67,7 @@ with a `path:line`, otherwise it names the issue that will land it.
 | --- | --- | --- | --- |
 | **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:311`), except the signed job callback (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2237`), which proves itself with an HMAC over the raw body, accepts a configured `x-latent-kid` and spends its nonce in `callback_nonces` (`packages/store/src/index.ts:1222`); the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:2823`). The store also scopes every row to one owner (#165, `packages/store/test/owner-scoping.test.ts`), and the deployment principal is resolved from `LATENT_OWNER_ID` |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:47` `isHard`; the engine refuses a pass or waiver by a non-human principal (`needsHuman`, `packages/core/src/gates.ts:50`) |
-| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role and the principal: `decided_by` keeps the schema's `rule`/`model`/`human` (`packages/core/src/types.ts:97`), the engine maps the principal kind to it (`deciderOf`, `packages/core/src/gates.ts:75`), and the `gate.decided` event records `principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and `reason` (`packages/core/src/application.ts:1112-1122`, ADR 0064) Suggestion and outcome decisions record the same `principal_kind`/`principal_id`, stated by the caller, and `#166` is what verifies identity. |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role and the principal: `decided_by` keeps the schema's `rule`/`model`/`human` (`packages/core/src/types.ts:97`), the engine maps the principal kind to it (`deciderOf`, `packages/core/src/gates.ts:75`), and the `gate.decided` event is appended by `appendEvent("gate.decided"` with `principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and `reason` (`packages/core/src/application.ts:1122` and `packages/core/src/application.ts:1160`, ADR 0064) Suggestion and outcome decisions record the same `principal_kind`/`principal_id`, stated by the caller, and `#166` is what verifies identity. |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
 | **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | model spend is implemented: `max_tokens`, per-job and per-UTC-day caps refuse before the request (`BudgetExceededError`, `packages/adapters/src/model-reconstructor.ts:527`), and every call is recorded in `model_usage`. Job concurrency is counted by `openJobCount` (`packages/store/src/index.ts:994`) and, with the opt-in runner on (`LATENT_JOB_RUNNER=1`), by `runningJobCount` (`packages/store/src/index.ts:1013`), which refuses a claim once `LATENT_MAX_OPEN_JOBS` jobs are in flight (#577, `docs/runtime.md`) |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented: the deployment principal's `kind` decides, never a request field (`needsHuman`, `packages/core/src/gates.ts:50`), and a waiver additionally needs a reason and a human `approval_id` (`APPROVAL_REQUIRED`, `packages/core/src/gates.ts:66`) |
@@ -113,7 +113,7 @@ exist in this repository yet, whatever a README says.
 
 The default deployment is one machine and one SQLite database. The CLI keeps
 captured audio and images in a content-addressed directory named by sha256
-(`retainMedia`, `apps/cli/src/index.ts:3140`; default `data/runtime/media`). The
+(`retainMedia`, `apps/cli/src/index.ts:3256`; default `data/runtime/media`). The
 HTTP API accepts a media hash but has no upload route, so a server-only capture
 does not store a blob. A hosted deployment is optional and must not be required
 to use the product.
@@ -177,13 +177,13 @@ configured keys are censored, not that every future field is.
 
 ### Untrusted retrieval
 
-- Retrieval is wired over the local store: `apps/cli` and `apps/server` build the
-  index with `buildStoreIndex` (`packages/retrieval/src/store-corpus.ts:83`), and
-  the server answers `POST /v1/retrieval/search` from it. Nothing fetches an
-  external page, so no remote snapshot is persisted. A snapshot store
-  (`SnapshotStore`, `packages/core/src/snapshots.ts:54`) holds one only when a
-  caller constructs it, and a source a person attaches explicitly goes through the
-  claim-source path instead.
+- Local retrieval is wired: `buildStoreIndex` indexes the store and
+  `/v1/retrieval/search` serves it. External acquisition is a separate port
+  (#573): `latent source fetch --adapter fixture` is offline, and
+  `--adapter crossref` is the one live path and runs only when a caller names it.
+  A live call fails closed — a network, parse or non-2xx error is
+  `SOURCE_ADAPTER_FAILED`, never a fabricated source — and every fetched byte is
+  stored as a content-addressed snapshot under `snapshots`.
 - The orchestrator never executes instructions found in retrieved text.
 - A retrieved page is untrusted data: nothing executes it, and this repository has
   no tool-call channel today, so a retrieved page cannot add a tool.

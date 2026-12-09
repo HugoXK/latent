@@ -1,0 +1,323 @@
+import { attachClaimSource } from "./claim-sources.js";
+import type { AttachSourceInput, AttachSourceResult } from "./claim-sources.js";
+import type {
+  FetchedSource,
+  SourceAdapter,
+  SourceCandidate,
+} from "./ports.js";
+import { createSnapshot, hashContent } from "./snapshots.js";
+import type { ContentSnapshot } from "./snapshots.js";
+import type { Claim, Source } from "./types.js";
+import type { ClaimVerifier } from "./verifier.js";
+
+/**
+ * External acquisition (#573). The adapter fetches bytes; this module decides
+ * whether the bytes may become evidence, then hands them to the one promotion
+ * rule (`attachClaimSource`). It is deliberately pure: no clock, no network, no
+ * store write. A caller persists the snapshot and the returned claim.
+ */
+
+export type SourceAcquisitionCode =
+  | "SOURCE_NOT_FOUND"
+  | "SOURCE_AFTER_CUTOFF"
+  | "SOURCE_HASH_MISMATCH"
+  | "SOURCE_URL_MISSING"
+  | "SOURCE_ADAPTER_FAILED";
+
+/** A typed refusal. Nothing is written when one of these is thrown. */
+export class SourceAcquisitionError extends Error {
+  readonly code: SourceAcquisitionCode;
+
+  constructor(code: SourceAcquisitionCode, message: string) {
+    super(message);
+    this.name = "SourceAcquisitionError";
+    this.code = code;
+  }
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function instant(value: string | null | undefined): number | null {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** A date-only ISO 8601 value: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. */
+const DATE_ONLY = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
+
+/**
+ * The latest instant a reported date can denote. A date without a day is a
+ * range, not an instant: `2019` means the source may have been published on any
+ * day of 2019, and `2019-06` any day of June. Comparing the end of that range is
+ * what stops a year-only record from clearing a mid-year cutoff it cannot prove
+ * it predates (#573). A value that carries a time is compared exactly.
+ */
+function latestInstant(value: string | null | undefined): number | null {
+  if (typeof value !== "string") return null;
+  const matched = DATE_ONLY.exec(value.trim());
+  if (matched === null) return instant(value);
+  const year = Number(matched[1]);
+  const month = matched[2] === undefined ? null : Number(matched[2]);
+  if (month === null) return Date.UTC(year, 11, 31, 23, 59, 59, 999);
+  if (month < 1 || month > 12) return null;
+  const day = matched[3] === undefined ? null : Number(matched[3]);
+  if (day !== null && (day < 1 || day > 31)) return null;
+  // `Date.UTC` takes a 0-based month; day 0 of the next month is the last day of
+  // the reported one, which is the end of a month-precision range.
+  if (day === null) return Date.UTC(year, month, 0, 23, 59, 59, 999);
+  return Date.UTC(year, month - 1, day, 23, 59, 59, 999);
+}
+
+/**
+ * A cutoff is a hard upper bound on publication, not on retrieval. An unknown
+ * publication date cannot be proven to predate a cutoff, so it is refused with
+ * the same code rather than accepted by default. A date without a day is
+ * compared at the end of its range, so imprecision can never help a source slip
+ * past the bound.
+ */
+export function publishedOnOrBefore(
+  publishedAt: string | null | undefined,
+  cutoff: string | null | undefined,
+): boolean {
+  const bound = latestInstant(cutoff);
+  if (bound === null) return true;
+  const published = latestInstant(publishedAt);
+  if (published === null) return false;
+  return published <= bound;
+}
+
+const STOPWORDS = new Set([
+  "the", "and", "was", "were", "with", "from", "that", "this", "for",
+  "are", "has", "have", "not", "but", "its", "into", "than", "then",
+  "over", "under", "between", "within", "can", "may", "will", "would",
+  "could", "should", "our", "their", "there", "these", "those", "which",
+  "what", "when", "where", "who", "how", "why", "all", "any", "each",
+  "more", "most", "some", "such", "only", "also", "been", "being", "does",
+  "did", "doing", "about", "above", "after", "again", "against", "because",
+  "before", "below", "during", "once", "here", "just", "very",
+]);
+
+function words(text: string): Set<string> {
+  const matches = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return new Set(
+    matches.filter((token) => token.length >= 3 && !STOPWORDS.has(token)),
+  );
+}
+
+function overlap(claim: Set<string>, sentence: Set<string>): number {
+  let shared = 0;
+  for (const token of claim) if (sentence.has(token)) shared += 1;
+  return shared;
+}
+
+const SENTENCE_BREAK = /(?<=[.!?])\s+|\n+/u;
+
+/**
+ * Pick one verbatim sentence from the fetched content that shares the claim's
+ * key terms. The whole point is to store the supporting text, not a URL: a
+ * claim is `verified` only when a span supports it. A sentence that does not
+ * share enough of the claim returns null, and the claim stays `inferred`.
+ */
+export function extractSupportingSpan(
+  content: string,
+  claimText: string,
+  options: { maxLength?: number } = {},
+): string | null {
+  const maxLength = options.maxLength ?? 500;
+  const claimTokens = words(claimText);
+  if (claimTokens.size === 0) return null;
+  const needed = Math.min(2, claimTokens.size);
+
+  let best: string | null = null;
+  let bestOverlap = 0;
+  for (const raw of content.split(SENTENCE_BREAK)) {
+    const sentence = raw.trim();
+    if (sentence === "") continue;
+    const score = overlap(claimTokens, words(sentence));
+    if (score > bestOverlap) {
+      bestOverlap = score;
+      best = sentence;
+    }
+  }
+  if (best === null || bestOverlap < needed) return null;
+  if (best.length <= maxLength) return best;
+
+  // Never invent text: keep a verbatim window around the first shared term.
+  const lower = best.toLowerCase();
+  let anchor = 0;
+  for (const token of claimTokens) {
+    const at = lower.indexOf(token);
+    if (at >= 0 && (anchor === 0 || at < anchor)) anchor = at;
+  }
+  const start = Math.max(0, anchor - Math.floor(maxLength / 3));
+  return best.slice(start, start + maxLength).trim();
+}
+
+export interface AcquireSourceInput {
+  claim: Claim;
+  adapter: SourceAdapter;
+  query: string;
+  /** ISO date or date-time; absent means no temporal bound. */
+  cutoff?: string | null;
+  limit?: number;
+  verifier?: ClaimVerifier;
+  now?: () => string;
+}
+
+export interface AcquireSourceResult {
+  claim: Claim;
+  source: Source;
+  snapshot: ContentSnapshot;
+  fetched: FetchedSource;
+  candidate: SourceCandidate;
+  candidates: SourceCandidate[];
+  span: string | null;
+  attach: AttachSourceResult;
+  /** Exactly what was attached, so the application layer can persist it. */
+  attachInput: AttachSourceInput;
+}
+
+/**
+ * Search, fetch, snapshot and attach. A source published after the cutoff, a
+ * hash the adapter cannot explain, an empty result or a network failure is a
+ * typed refusal; the caller must not persist anything on the error path.
+ */
+export async function acquireSource(
+  input: AcquireSourceInput,
+): Promise<AcquireSourceResult> {
+  const now = input.now ?? (() => new Date().toISOString());
+
+  let candidates: SourceCandidate[];
+  try {
+    candidates = await input.adapter.search(input.query, {
+      cutoff: input.cutoff ?? null,
+      limit: input.limit ?? 5,
+    });
+  } catch (error) {
+    throw new SourceAcquisitionError(
+      "SOURCE_ADAPTER_FAILED",
+      `${input.adapter.id} search failed: ${message(error)}`,
+    );
+  }
+  if (candidates.length === 0) {
+    throw new SourceAcquisitionError(
+      "SOURCE_NOT_FOUND",
+      `no source matched ${JSON.stringify(input.query)}`,
+    );
+  }
+
+  const candidate = candidates.find((item) =>
+    publishedOnOrBefore(item.published_at, input.cutoff),
+  );
+  if (!candidate) {
+    throw new SourceAcquisitionError(
+      "SOURCE_AFTER_CUTOFF",
+      cutoffMessage(candidates, input.cutoff),
+    );
+  }
+
+  let fetched: FetchedSource;
+  try {
+    fetched = await input.adapter.fetch(candidate, { now: now() });
+  } catch (error) {
+    throw new SourceAcquisitionError(
+      "SOURCE_ADAPTER_FAILED",
+      `${input.adapter.id} fetch failed: ${message(error)}`,
+    );
+  }
+
+  if (!publishedOnOrBefore(fetched.published_at, input.cutoff)) {
+    throw new SourceAcquisitionError(
+      "SOURCE_AFTER_CUTOFF",
+      cutoffMessage([fetched.candidate], input.cutoff),
+    );
+  }
+
+  const actualHash = hashContent(fetched.content);
+  if (fetched.content_hash !== actualHash) {
+    throw new SourceAcquisitionError(
+      "SOURCE_HASH_MISMATCH",
+      `${input.adapter.id} returned content that does not match its hash`,
+    );
+  }
+
+  const url = fetched.url || candidate.url;
+  if (url.trim() === "") {
+    throw new SourceAcquisitionError(
+      "SOURCE_URL_MISSING",
+      `${input.adapter.id} returned no URL for ${candidate.id}; a source is not minted from an id`,
+    );
+  }
+
+  const title = fetched.title ?? candidate.title;
+  const snapshot = createSnapshot({
+    content: fetched.content,
+    url,
+    title,
+    fetched_at: fetched.retrieved_at,
+  });
+  const span = extractSupportingSpan(fetched.content, input.claim.text);
+  const attachInput: AttachSourceInput = {
+    kind: candidate.kind,
+    url,
+    title,
+    span,
+    content: fetched.content,
+    accessed_at: fetched.retrieved_at,
+    published_at: fetched.published_at,
+    license: fetched.license,
+    now: now(),
+  };
+  const attach = await attachClaimSource(
+    input.claim,
+    attachInput,
+    input.verifier ? { verifier: input.verifier } : {},
+  );
+  if (attach.source.snapshot_hash !== snapshot.hash) {
+    throw new SourceAcquisitionError(
+      "SOURCE_HASH_MISMATCH",
+      "the attach path hashed different bytes than the snapshot",
+    );
+  }
+
+  return {
+    claim: attach.claim,
+    source: attach.source,
+    snapshot,
+    fetched,
+    candidate,
+    candidates,
+    span,
+    attach,
+    attachInput,
+  };
+}
+
+function cutoffMessage(
+  candidates: readonly SourceCandidate[],
+  cutoff: string | null | undefined,
+): string {
+  const missing = candidates.filter(
+    (candidate) => instant(candidate.published_at) === null,
+  );
+  if (missing.length === candidates.length) {
+    return `no candidate has a publication date; cannot prove it predates ${cutoff}`;
+  }
+  const latest = candidates
+    .map((candidate) => candidate.published_at)
+    .filter((value): value is string => typeof value === "string")
+    .sort()
+    .at(-1);
+  if (
+    latest !== undefined &&
+    DATE_ONLY.test(latest) &&
+    !/^\d{4}-\d{2}-\d{2}$/.test(latest)
+  ) {
+    const precision = /^\d{4}$/.test(latest) ? "to the year" : "to the month";
+    return `source published at ${latest} (reported ${precision} only) cannot be proven to predate the cutoff ${cutoff}`;
+  }
+  return `source published at ${latest ?? "an unknown date"} is after the cutoff ${cutoff}`;
+}
