@@ -19,7 +19,10 @@ will be agreed with you.
 In scope:
 
 - authentication, sessions, CSRF and token handling;
-- encryption at rest for fragments, blobs and provider keys (planned #168; nothing in this repository encrypts today);
+- encryption at rest for store payloads (fragments, ideas, claims, events and
+  idea versions) shipped in #168; captured media blobs are not encrypted yet
+  (#582), and provider keys are read from the environment and written to no
+  table;
 - the claim ledger, verifiers and gate engine (including bypasses);
 - provider consent and the redaction of private data;
 - prompt injection through retrieved content;

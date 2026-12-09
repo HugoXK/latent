@@ -276,3 +276,33 @@ test("a claimed retry forgets its old delay instead of reusing it", () => {
     store.close();
   }
 });
+
+test("runningJobCount counts work in flight, not the backlog (#577)", () => {
+  const store = new Store(":memory:");
+  assert.equal(store.runningJobCount(), 0);
+  // Distinct instants: `claimNextJob` orders by `created_at, id`, and two rows
+  // submitted in the same millisecond are ordered by their random ids, so a test
+  // that names the claimed job has to place them a second apart (#601 CI).
+  const first = store.submitJob({
+    kind: "incubate",
+    key: "kc-first",
+    at: new Date("2026-12-06T00:00:00.000Z"),
+  });
+  store.submitJob({
+    kind: "incubate",
+    key: "kc-second",
+    at: new Date("2026-12-06T00:00:01.000Z"),
+  });
+  // Two rows are open, none is running: a claim cap read from `openJobCount()`
+  // would refuse here, which is the bug this number exists to avoid.
+  assert.equal(store.openJobCount(), 2);
+  assert.equal(store.runningJobCount(), 0);
+
+  assert.equal(store.claimNextJob()?.id, first.id);
+  assert.equal(store.runningJobCount(), 1);
+  assert.equal(store.openJobCount(), 2, "claiming does not change the open set");
+
+  store.completeJob(first.id);
+  assert.equal(store.runningJobCount(), 0);
+  assert.equal(store.openJobCount(), 1);
+});

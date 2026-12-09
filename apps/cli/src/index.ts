@@ -37,11 +37,18 @@ import {
   GATE_AGREEMENT_THRESHOLD,
   IdeaOutcomeError,
   exportBriefHtml,
+  blockingGates,
   findQuestion,
   questionKind,
   renderBriefMarkdown,
   renderReplayMarkdown,
   renderSuiteSummaryMarkdown,
+  buildPanelExport,
+  parsePanelScoreLine,
+  summarizePanel,
+  renderPanelMarkdown,
+  renderPanelCardsMarkdown,
+  PanelScoreError,
   renderSpecMarkdown,
   runReplayCase,
   summarizeReplaySuite,
@@ -59,6 +66,7 @@ import type {
   QuestionDefinition,
   ReplayCase,
   ReplayResult,
+  PanelRunRecord,
 } from "@latent/core";
 import {
   MediaUnreadable,
@@ -112,6 +120,9 @@ const BOOLEAN_FLAGS = new Set([
   "yes",
   "include-evidence",
   "preview",
+  // `#574`: `eval panel export --force` overwrites an existing run; it is a
+  // switch, not a value, so a bare `--force` must set true.
+  "force",
 ]);
 
 /**
@@ -129,6 +140,7 @@ type CliCode =
   | "INVALID_ANSWER"
   | "INVALID_REPLAY_CASE"
   | "INVALID_LABELS"
+  | "INVALID_PANEL_SCORE"
   | "INVALID_CANDIDATE"
   | "INVALID_PRIOR"
   | "NEEDS_TTY"
@@ -140,6 +152,7 @@ type CliCode =
   | "DIVERSITY_BLOCKED"
   | "FRAGMENT_IN_USE"
   | "NOT_FOUND"
+  | "NO_BRIEF"
   | "GATE_BLOCKED"
   | "CONSTRAINT_BLOCKED"
   | "SPEC_BLOCKED"
@@ -160,6 +173,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_ANSWER: 1,
   INVALID_REPLAY_CASE: 1,
   INVALID_LABELS: 1,
+  INVALID_PANEL_SCORE: 1,
   INVALID_CANDIDATE: 1,
   INVALID_PRIOR: 1,
   NEEDS_TTY: 1,
@@ -171,6 +185,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   DIVERSITY_BLOCKED: 3,
   FRAGMENT_IN_USE: 1,
   NOT_FOUND: 2,
+  NO_BRIEF: 2,
   GATE_BLOCKED: 3,
   CONSTRAINT_BLOCKED: 3,
   SPEC_BLOCKED: 3,
@@ -201,11 +216,13 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   answer: [],
   constraints: [],
   brief: ["format", "verify", "to"],
+  verify: [],
   spec: ["format"],
   ledger: [],
   followup: [],
-  park: ["reason"],
-  kill: ["reason"],
+  park: ["reason", "yes"],
+  kill: ["reason", "yes"],
+  incubate: ["yes"],
   revive: [],
   report: [],
   "report decisions": [],
@@ -224,6 +241,9 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   ],
   "claim verify": [],
   show: [],
+  list: ["limit"],
+  status: [],
+  export: ["format", "out"],
   search: ["min-score"],
   interview: [],
   eval: [],
@@ -232,6 +252,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval collisions": ["labels", "cases", "format"],
   "eval calibration": ["format"],
   "eval report": ["format", "suite"],
+  "eval panel": ["suite", "out", "seed", "run-id", "force", "run", "scores", "format"],
   "eval reconstruction": ["days"],
   novelty: [],
   variant: ["diff-size"],
@@ -255,6 +276,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
 const GROUPED_COMMANDS = new Set([
   "claim",
   "followup",
+  "list",
   "report",
   "memory",
   "eval",
@@ -281,6 +303,7 @@ const REPEATABLE_FLAGS = new Set(["exclude"]);
  * it was written before that merge.
  */
 const VALUE_FLAGS = new Set([
+  "limit",
   "owner",
   "format",
   // `brief undo --to <version>` (#191): a version number is a value, so a bare
@@ -300,6 +323,11 @@ const VALUE_FLAGS = new Set([
   // error rather than a boolean the branch would read as `true`.
   "suite",
   "out",
+  // `#574`: the panel kit names a run directory, a score sheet and a seed.
+  "run",
+  "scores",
+  "seed",
+  "run-id",
   "prior",
   "blast",
   "url",
@@ -390,6 +418,14 @@ function parseArgs(args: string[]): Parsed {
       flags.help = true;
       continue;
     }
+    // `-o` is the one short flag a person types without thinking (`-o -`).
+    // Aliased to the long name so the registry, validation and docs keep one
+    // spelling of the flag.
+    if (arg === "-o") {
+      args[i] = "--out";
+      i -= 1;
+      continue;
+    }
     if (arg.startsWith("--")) {
       const body = arg.slice(2);
       const at = body.indexOf("=");
@@ -460,6 +496,56 @@ function openStore(): Store {
     mkdirSync(dirname(resolve(dbPath)), { recursive: true });
   }
   return new Store(dbPath);
+}
+
+/**
+ * #187 AC6: park, kill and incubate change an idea for good, so they ask before
+ * doing it. `--yes` is the scripted answer; with no TTY there is nobody to ask,
+ * and pretending the change was confirmed is worse than refusing.
+ */
+async function confirmChange(
+  flags: Record<string, string | boolean>,
+  what: string,
+): Promise<void> {
+  if (flags.yes === true) return;
+  if (process.stdin.isTTY !== true) {
+    throw new CliError(
+      `refusing to ${what} without confirmation; re-run with --yes`,
+      "NEEDS_TTY",
+    );
+  }
+  const rl = createInterface({
+    input: process.stdin,
+    output: flags.json === true ? process.stderr : process.stdout,
+  });
+  try {
+    const answer = (await rl.question(`really ${what}? [y/N] `)).trim().toLowerCase();
+    if (answer !== "y" && answer !== "yes") {
+      throw new CliError(`${what} cancelled: no confirmation`);
+    }
+  } finally {
+    rl.close();
+  }
+}
+
+/**
+ * One line for an error that has to travel in a document rather than on stderr.
+ * The name or `code` goes first: `Blocking constraints are unanswered: …` alone
+ * does not say which refusal it was, and `CONSTRAINT_BLOCKED` does.
+ */
+function describeError(error: unknown): string {
+  const record = error as { code?: unknown; name?: unknown; message?: unknown };
+  const label =
+    typeof record.code === "string"
+      ? record.code
+      : typeof record.name === "string" && record.name !== "Error"
+        ? record.name
+        : null;
+  const message =
+    error instanceof Error && error.message
+      ? error.message
+      : String(error);
+  return label === null ? message : `${label}: ${message}`;
 }
 
 function print(value: unknown): void {
@@ -772,9 +858,10 @@ Usage:
   latent followup add <idea-id> --due <iso> --note <text>  record a follow-up (a bare date is UTC midnight)
   latent followup list [--now <iso>]           follow-ups that are due
   latent report decisions [--json]             how many ideas reached a decision
-  latent park <idea-id> [--reason "..."]       park an idea (human); revive returns it
-  latent kill <idea-id> [--reason "..."]       kill an idea (human); terminal
+  latent park <idea-id> --reason "..." [--yes] park an idea (human); asks without --yes
+  latent kill <idea-id> --reason "..." [--yes] kill an idea (human); terminal, asks without --yes
   latent revive <idea-id>                      bring a parked idea back (human)
+  latent incubate <idea-id> [--yes]            schedule an incubation job (needs a runtime)
   latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked);
                                                   'brief undo <idea-id> [--to <version>]' appends a stored version
   latent spec <idea-id> [--format md|json]            compile an implementation spec
@@ -786,6 +873,8 @@ Usage:
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
   latent eval report --suite <dir> [--format json|md]  agreement with a 95% interval
+  latent eval panel export --suite <dir> --out <dir> [--seed <n>]  de-identified expert cards + run record
+  latent eval panel score --run <run.json> --scores <sheet.jsonl>  panel agreement, interval and disagreements
   latent eval collisions --labels <file> [--cases <dir>] [--format md|json]  collision recall/false positives
   latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
@@ -803,6 +892,11 @@ Usage:
   latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
+  latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
+  latent status <idea-id>                     one line: status, open assumptions, blocking gates, spend
+  latent export <idea-id> [--format md|json|html] [-o file]
+                                              write the brief/spec package; -o - is stdout
+  latent verify <idea-id>                     re-check the ledger and count the claims
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -1121,11 +1215,13 @@ async function main(): Promise<number> {
       case "park":
       case "kill": {
         const ideaId = positionals[0];
-        if (!ideaId) throw new CliError(`latent ${command} <idea-id> [--reason "..."]`);
+        const usage = `latent ${command} <idea-id> --reason "..." [--yes]`;
+        if (!ideaId) throw new CliError(usage);
         const reason = typeof flags.reason === "string" ? flags.reason.trim() : "";
         if (reason === "") {
-          throw new CliError(`--reason is required: latent ${command} <idea-id> --reason "..."`);
+          throw new CliError(`--reason is required: ${usage}`);
         }
+        await confirmChange(flags, `${command} ${ideaId}`);
         const options = {
           reason,
           principal: { kind: "human" as const, id: "cli" },
@@ -1133,6 +1229,15 @@ async function main(): Promise<number> {
         const updated =
           command === "park" ? app.parkIdea(ideaId, options) : app.killIdea(ideaId, options);
         emit({ id: updated.id, status: updated.status });
+        return 0;
+      }
+
+      case "incubate": {
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent incubate <idea-id> [--yes]");
+        await confirmChange(flags, `incubate ${ideaId}`);
+        const result = await app.startIncubation(ideaId);
+        emit({ idea_id: ideaId, job_id: result.job_id, ref: result.ref });
         return 0;
       }
 
@@ -1370,6 +1475,91 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "export": {
+        // #187 AC4: the loop should end in a document someone else can read.
+        const ideaId = positionals[0];
+        if (!ideaId) {
+          throw new CliError(
+            "latent export <idea-id> [--format md|json|html] [-o file]",
+          );
+        }
+        const format = typeof flags.format === "string" ? flags.format : undefined;
+        if (format !== undefined && !["md", "json", "html"].includes(format)) {
+          throw new CliError(
+            `--format must be one of md, json, html, got "${format}"`,
+          );
+        }
+        const target = typeof flags.out === "string" ? flags.out : "-";
+
+        // `compileBrief` is the one compiler: an export that compiled its own
+        // document would be a second source of truth for the same brief.
+        const view = app.getIdeaView(ideaId);
+        let brief: unknown = null;
+        let briefError: string | null = null;
+        try {
+          brief = await app.compileBrief(ideaId);
+        } catch (error) {
+          // A brief that cannot compile is a fact about this idea. JSON reports
+          // it (`brief: null`, `brief_error`), because refusing would hide the
+          // ledger and gates that are perfectly exportable.
+          briefError = describeError(error);
+        }
+
+        if (format !== undefined && format !== "json" && brief === null) {
+          // A document export needs a document. Refusing names the next step
+          // instead of writing an empty file that looks like a real brief.
+          throw new CliError(
+            `no brief to export: ${briefError ?? "not compiled"}\nrun "latent brief ${ideaId}" once the blocking constraints are answered`,
+            "NO_BRIEF",
+          );
+        }
+
+        let spec: unknown = null;
+        let specError: string | null = null;
+        try {
+          spec = compileSpec({
+            idea: view.idea,
+            claims: view.claims,
+            gates: view.gates,
+          });
+        } catch (error) {
+          specError = describeError(error);
+        }
+
+        const bundle = {
+          idea: view.idea,
+          claims: view.claims,
+          gates: view.gates,
+          brief,
+          brief_error: briefError,
+          spec,
+          spec_error: specError,
+        };
+        // `--json` alone asks for the envelope (the JSON package inside it),
+        // `--format json` prints that package as the document. Same rule as
+        // `brief`, so a caller does not learn two behaviours for one flag.
+        if (format === undefined && jsonOutput) {
+          emit(bundle);
+          return 0;
+        }
+        const document =
+          format === "json"
+            ? JSON.stringify(bundle, null, 2)
+            : format === "html"
+              ? exportBriefHtml(brief as Parameters<typeof exportBriefHtml>[0])
+              : renderBriefMarkdown(brief as Parameters<typeof renderBriefMarkdown>[0]);
+
+        if (target === "-") {
+          console.log(document);
+          return 0;
+        }
+        writeFileSync(target, document.endsWith("\n") ? document : `${document}\n`);
+        // The confirmation goes to stderr so a caller that redirects stdout gets
+        // the document and nothing else.
+        console.error(`wrote ${target}`);
+        return 0;
+      }
+
       case "brief": {
         // `latent brief undo <idea-id> [--to <version>]` (#191 AC3). The subcommand
         // form is checked first because `undo` is a legal idea id otherwise, and a
@@ -1420,9 +1610,34 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "verify": {
+        // #187 AC3: verification is a question about the ledger, not a reason to
+        // compile a document. An unsupported or contradicted claim is exit 3,
+        // the same refusal a brief would answer, so a script can gate on it.
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent verify <idea-id>");
+        const result = await app.verifyIdea(ideaId);
+        if (jsonOutput) {
+          emit(result);
+        } else {
+          const { verified, inferred, unsupported, contradicted, unknown } =
+            result.counts;
+          console.log(
+            `verify ${ideaId}: ${result.total} claim(s) — verified ${verified}, inferred ${inferred}, unsupported ${unsupported}, contradicted ${contradicted}, unknown ${unknown}`,
+          );
+          for (const item of result.changed) {
+            console.error(`changed ${item.id}: ${item.from} -> ${item.to}`);
+          }
+        }
+        return result.counts.unsupported > 0 || result.counts.contradicted > 0
+          ? 3
+          : 0;
+      }
+
       case "eval": {
         const sub = positionals[0];
-        const file = positionals[1];
+        const panelSub = sub === "panel" ? positionals[1] : undefined;
+        const file = sub === "panel" ? undefined : positionals[1];
         const casesDir =
           typeof flags.cases === "string" ? flags.cases : undefined;
         const format = typeof flags.format === "string" ? flags.format : undefined;
@@ -1431,7 +1646,9 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json]";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
+        const panelUsage =
+          "latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
         if (sub === "collisions") {
           // `latent eval collisions --labels <file> [--cases <dir>]` (#193 AC4).
           // The labels are ground truth and the engine's own report is the
@@ -1692,11 +1909,30 @@ async function main(): Promise<number> {
           sub !== "validate" &&
           sub !== "replay" &&
           sub !== "report" &&
-          sub !== "collisions"
+          sub !== "collisions" &&
+          sub !== "panel"
         ) {
           throw new CliError(evalUsage);
         }
-        if (sub === "report") {
+        if (sub === "panel") {
+          if (panelSub !== "export" && panelSub !== "score") {
+            throw new CliError(panelUsage);
+          }
+          if (casesDir !== undefined || file !== undefined) {
+            throw new CliError(panelUsage);
+          }
+          if (panelSub === "export") {
+            if (format !== undefined || flags.run !== undefined || flags.scores !== undefined) {
+              throw new CliError(
+                "latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>]",
+              );
+            }
+          } else if (flags.suite !== undefined || flags.out !== undefined || flags.seed !== undefined || flags["run-id"] !== undefined) {
+            throw new CliError(
+              "latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]",
+            );
+          }
+        } else if (sub === "report") {
           // Validated above; the run happens after `readCase` is in scope.
         } else if (casesDir !== undefined) {
           if (sub !== "replay") throw new CliError(evalUsage);
@@ -1749,6 +1985,183 @@ async function main(): Promise<number> {
           }
           return value as ReplayCase;
         };
+
+        // `#574`: the panel kit. Cards are built from validated replay cases,
+        // and the score sheet is read through the same protocol the document
+        // defines; neither branch runs a reconstruction or re-judges a case.
+        if (sub === "panel") {
+          if (panelSub === "export") {
+            const outDir = typeof flags.out === "string" ? flags.out : undefined;
+            const suite = typeof flags.suite === "string" ? flags.suite : undefined;
+            if (outDir === undefined || suite === undefined) throw new CliError(panelUsage);
+            const seedRaw = flags.seed;
+            let seed: number;
+            if (seedRaw === undefined) {
+              seed = Math.floor(Date.now() / 1000) >>> 0;
+            } else {
+              const parsed = Number(seedRaw);
+              if (!Number.isInteger(parsed) || parsed < 0 || parsed > 0xffff_ffff) {
+                throw new CliError("--seed must be an unsigned 32-bit integer");
+              }
+              seed = parsed;
+            }
+            const runId =
+              typeof flags["run-id"] === "string"
+                ? flags["run-id"]
+                : `panel-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${seed}`;
+            if (!/^[a-z0-9][a-z0-9-]{2,63}$/.test(runId)) {
+              throw new CliError(
+                "--run-id must be 3-64 lowercase letters, digits or hyphens and start with a letter or digit",
+              );
+            }
+            const dir = resolve(suite);
+            let names: string[];
+            try {
+              names = readdirSync(dir)
+                .filter((name) => name.endsWith(".json"))
+                .sort();
+            } catch {
+              throw new CliError(`replay suite not found: ${suite}`, "NOT_FOUND");
+            }
+            if (names.length === 0) {
+              throw new CliError(`replay suite has no cases: ${suite}`, "INVALID_REPLAY_CASE");
+            }
+            const cases = names.map((name) => readCase(join(dir, name), name));
+            const exported = buildPanelExport(cases, {
+              runId,
+              seed,
+              suite: dir,
+              now: new Date().toISOString(),
+            });
+            if (exported.cards.length === 0) {
+              throw new CliError(
+                "no eligible panel cases: every case in the suite is illustrative",
+                "INVALID_REPLAY_CASE",
+              );
+            }
+            const out = resolve(outDir);
+            const runPath = join(out, "run.json");
+            mkdirSync(out, { recursive: true });
+            // `wx` creates and fails if the file exists, so a concurrent export
+            // cannot slip between the check and the write (CodeQL js/file-system-race).
+            // `--force` is the explicit overwrite path and keeps `w`.
+            try {
+              writeFileSync(runPath, `${JSON.stringify(exported.run, null, 2)}\n`, {
+                flag: flags.force === true ? "w" : "wx",
+              });
+            } catch (error) {
+              if (
+                flags.force !== true &&
+                (error as NodeJS.ErrnoException).code === "EEXIST"
+              ) {
+                throw new CliError(
+                  `panel run already exists: ${runPath} (choose another --out, or pass --force)`,
+                  "INVALID_PANEL_SCORE",
+                );
+              }
+              throw error;
+            }
+            writeFileSync(
+              join(out, "cards.jsonl"),
+              `${exported.cards.map((card) => JSON.stringify(card)).join("\n")}\n`,
+            );
+            writeFileSync(join(out, "cards.md"), renderPanelCardsMarkdown(exported));
+            const summary = {
+              run_id: exported.run.run_id,
+              seed: exported.run.seed,
+              out,
+              cases: exported.cards.length,
+              excluded: exported.run.excluded,
+            };
+            if (jsonOutput) emit(summary);
+            else {
+              console.log(`run: ${summary.run_id}`);
+              console.log(`seed: ${summary.seed}`);
+              console.log(`cards: ${summary.cases}`);
+              console.log(`excluded: ${summary.excluded.length}`);
+              console.log(`out: ${summary.out}`);
+            }
+            return 0;
+          }
+
+          const runPath = typeof flags.run === "string" ? flags.run : undefined;
+          const scoresPath = typeof flags.scores === "string" ? flags.scores : undefined;
+          if (runPath === undefined || scoresPath === undefined) throw new CliError(panelUsage);
+          if (format !== undefined && !["md", "json"].includes(format)) {
+            throw new CliError(`--format must be one of md, json, got "${format}"`);
+          }
+          const readPanelJson = (path: string, label: string): unknown => {
+            let raw: string;
+            try {
+              raw = readFileSync(resolve(path), "utf8");
+            } catch {
+              throw new CliError(`${label} not found: ${path}`, "NOT_FOUND");
+            }
+            try {
+              return JSON.parse(raw) as unknown;
+            } catch {
+              throw new CliError(`${label} is not valid JSON: ${path}`, "INVALID_JSON");
+            }
+          };
+          const runValue = readPanelJson(runPath, "panel run");
+          if (
+            typeof runValue !== "object" ||
+            runValue === null ||
+            typeof (runValue as { run_id?: unknown }).run_id !== "string" ||
+            !Array.isArray((runValue as { cases?: unknown }).cases) ||
+            !(runValue as { cases: unknown[] }).cases.every(
+              (entry) =>
+                typeof entry === "object" &&
+                entry !== null &&
+                typeof (entry as { case_id?: unknown }).case_id === "string" &&
+                Number.isInteger((entry as { order?: unknown }).order),
+            )
+          ) {
+            throw new CliError("panel run is not a run record", "INVALID_PANEL_SCORE");
+          }
+          const run = runValue as PanelRunRecord;
+          let sheetText: string;
+          try {
+            sheetText = readFileSync(resolve(scoresPath), "utf8");
+          } catch {
+            throw new CliError(`score sheet not found: ${scoresPath}`, "NOT_FOUND");
+          }
+          const sheet = sheetText
+            .split("\n")
+            .map((line) => line.trim())
+            .filter((line) => line !== "");
+          try {
+            const parsed = sheet.map((line) => {
+              let value: unknown;
+              try {
+                value = JSON.parse(line) as unknown;
+              } catch {
+                throw new PanelScoreError("PANEL_LINE_INVALID", `score line is not JSON: ${line}`);
+              }
+              return parsePanelScoreLine(value, run);
+            });
+            const summary = summarizePanel(run, parsed);
+            if (format === "md") {
+              console.log(renderPanelMarkdown(summary));
+            } else if (format === "json" || jsonOutput) {
+              emit(summary);
+            } else {
+              console.log(`cases: ${summary.cases}`);
+              console.log(`scored: ${summary.scored}`);
+              console.log(
+                `agreement: ${(summary.agreement * 100).toFixed(1)}% (95% CI ${(summary.wilson.low * 100).toFixed(1)}%-${(summary.wilson.high * 100).toFixed(1)}%)`,
+              );
+              console.log(`disagreements: ${summary.disagreements.length}`);
+              console.log(`unresolved: ${summary.unresolved}`);
+            }
+            return 0;
+          } catch (error) {
+            if (error instanceof PanelScoreError) {
+              throw new CliError(error.message, "INVALID_PANEL_SCORE", { code: error.code });
+            }
+            throw error;
+          }
+        }
 
         // One loader for both directory commands: `eval replay --cases` and
         // `eval report --suite` must agree on what a suite is, so a report can
@@ -2149,6 +2562,97 @@ async function main(): Promise<number> {
           for (const claim of claims) console.log(JSON.stringify(claim));
         } else {
           emit({ claims });
+        }
+        return 0;
+      }
+
+      case "status": {
+        // #187 AC2: what the operator needs before deciding where to look next.
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent status <idea-id>");
+        const view = app.getIdeaView(ideaId);
+        const blocking = blockingGates(view.gates);
+        // "Open" is `unconfirmed` in the schema; the word on the line is the
+        // operator's, the enum stays the schema's.
+        const openAssumptions = view.idea.assumptions.filter(
+          (assumption) => assumption.status === "unconfirmed",
+        ).length;
+        // The usage rows carry a job id, not an idea id, so this is the
+        // process-wide recorded spend and says so: a per-idea number would be
+        // invented. "0" means nothing was metered, not that the idea is free.
+        const spend = store.totals();
+        if (jsonOutput) {
+          emit({
+            id: view.idea.id,
+            status: view.idea.status,
+            title: view.idea.title,
+            open_assumptions: openAssumptions,
+            assumptions: view.idea.assumptions.length,
+            blocking_gates: blocking.length,
+            blocking_questions: view.blocking,
+            gates: view.gates.length,
+            spend: { cost_cny: spend.cost_cny, calls: spend.calls },
+          });
+          return 0;
+        }
+        console.log(
+          `${view.idea.status} · ${openAssumptions} open assumption${openAssumptions === 1 ? "" : "s"} · ` +
+            `${blocking.length} blocking gate${blocking.length === 1 ? "" : "s"} · ` +
+            `spent ¥${spend.cost_cny.toFixed(2)}`,
+        );
+        return 0;
+      }
+
+      case "list": {
+        // #187 AC1: the loop cannot be run by someone who has to remember ids.
+        const subject = positionals[0] ?? "ideas";
+        if (subject !== "ideas" && subject !== "fragments") {
+          throw new CliError(`latent list [fragments|ideas] [--limit N]\nunknown subject: ${subject}`);
+        }
+        const rawLimit = flags.limit;
+        let limit = 20;
+        if (rawLimit !== undefined) {
+          if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit)) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+          limit = Number(rawLimit);
+          if (limit < 1 || limit > 200) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+        }
+        if (subject === "fragments") {
+          const items = store.listFragments(PRINCIPAL.ownerId, limit);
+          if (jsonOutput) {
+            emit({ items });
+            return 0;
+          }
+          if (items.length === 0) {
+            console.log("no fragments");
+            return 0;
+          }
+          for (const fragment of items) {
+            console.log(`${fragment.id}  ${fragment.kind ?? "text"}  ${fragment.content.slice(0, 60)}`);
+          }
+          return 0;
+        }
+        // `store.listIdeas()` orders by id; the card asks for created_at, so the
+        // sort happens here rather than changing an ordering other callers rely on.
+        const items = [...store.listIdeas(PRINCIPAL.ownerId)]
+          .sort((left, right) => {
+            const byTime = (right.created_at ?? "").localeCompare(left.created_at ?? "");
+            return byTime !== 0 ? byTime : right.id.localeCompare(left.id);
+          })
+          .slice(0, limit);
+        if (jsonOutput) {
+          emit({ items });
+          return 0;
+        }
+        if (items.length === 0) {
+          console.log("no ideas");
+          return 0;
+        }
+        for (const idea of items) {
+          console.log(`${idea.id}  ${idea.status}  ${idea.title}`);
         }
         return 0;
       }

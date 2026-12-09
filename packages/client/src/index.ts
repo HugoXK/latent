@@ -127,6 +127,20 @@ export interface ListResponse<T> {
   next_cursor: string | null;
 }
 
+/** One row of the incubation queue, as `GET /v1/jobs` reports it (#575). */
+export interface Job {
+  id: string;
+  kind: string;
+  key: string;
+  status: "queued" | "running" | "paused" | "done" | "failed" | "cancelled";
+  attempts: number;
+  checkpoint: string | null;
+  created_at: string;
+  updated_at: string;
+  error: string | null;
+  not_before: string | null;
+}
+
 /** One event-log row, as the audit view returns it (#360). */
 export interface AuditTransition {
   id: string;
@@ -300,6 +314,9 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "listIdeas", method: "get", path: "/v1/ideas" },
   { operationId: "developIdea", method: "post", path: "/v1/ideas" },
   { operationId: "getIdea", method: "get", path: "/v1/ideas/{id}" },
+  // #575: the read-only queue view; there is deliberately no create/cancel row.
+  { operationId: "listJobs", method: "get", path: "/v1/jobs" },
+  { operationId: "getJob", method: "get", path: "/v1/jobs/{id}" },
   { operationId: "getIdeaPlan", method: "get", path: "/v1/ideas/{id}/plan" },
   { operationId: "getConstraints", method: "get", path: "/v1/ideas/{id}/constraints" },
   { operationId: "answerConstraint", method: "post", path: "/v1/ideas/{id}/constraints/answer" },
@@ -449,6 +466,22 @@ export class LatentClient {
     const encoded = query.toString();
     const suffix = encoded ? `?${encoded}` : "";
     return this.#request<ListResponse<Idea>>("GET", `/v1/ideas${suffix}`);
+  }
+
+  listJobs(
+    input: { status?: Job["status"]; limit?: number; before?: string } = {},
+  ): Promise<ListResponse<Job>> {
+    const query = new URLSearchParams();
+    if (input.status !== undefined) query.set("status", input.status);
+    if (input.limit !== undefined) query.set("limit", String(input.limit));
+    if (input.before !== undefined) query.set("before", input.before);
+    const encoded = query.toString();
+    const suffix = encoded ? `?${encoded}` : "";
+    return this.#request<ListResponse<Job>>("GET", `/v1/jobs${suffix}`);
+  }
+
+  getJob(id: string): Promise<Job> {
+    return this.#request<Job>("GET", `/v1/jobs/${encodeURIComponent(id)}`);
   }
 
   getConstraints(id: string): Promise<ConstraintResponse> {

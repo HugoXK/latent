@@ -99,7 +99,23 @@ function checkDoc(docPath: string): DocResult {
   const targets = new Set<string>();
   let citations = 0;
 
-  proseLines(docPath).forEach(({ text: line, line: docLine }) => {
+  let lines: Array<{ text: string; line: number }>;
+  try {
+    lines = proseLines(docPath);
+  } catch (error) {
+    // A manifest entry is edited by hand, so a typo must read as the same
+    // E-NOFILE the citation path already produces, not as a Node stack (#565).
+    failures.push({
+      code: "E-NOFILE",
+      doc: docPath,
+      docLine: 1,
+      cited: docPath,
+      detail: `cannot read document: ${error instanceof Error ? error.message : String(error)}`,
+    });
+    return { failures, citations, targets };
+  }
+
+  lines.forEach(({ text: line, line: docLine }) => {
     const lineSpans = spans(line);
     for (const anchor of anchorsOn(line)) {
       citations += 1;
@@ -202,7 +218,27 @@ function selfTest(): number {
       console.log(`  FAIL ${name}: want ${want.join(",") || "0 failed"}, got ${got.join(",") || "0 failed"}`);
     }
   }
-  console.log(`doc-anchors self-test: ${fixtures.length} fixtures / ${asExpected} as expected / ${unexpected} unexpected`);
+  // #565: a manifest entry that names no file used to throw ENOENT from
+  // `proseLines` before any `::error` line. The synthetic case pins the shape
+  // that a hand-edited `scripts/doc-anchors.json` depends on.
+  const manifestCase = {
+    name: "(manifest) missing document",
+    got: checkDoc(`${FIXTURE_DIR}/not-a-manifest-entry.md`)
+      .failures.map((f) => f.code)
+      .sort(),
+    want: ["E-NOFILE"],
+  };
+  if (JSON.stringify(manifestCase.got) === JSON.stringify(manifestCase.want)) {
+    asExpected += 1;
+    console.log(`  ok   ${manifestCase.name}: ${manifestCase.got.join(",")}`);
+  } else {
+    unexpected += 1;
+    console.log(
+      `  FAIL ${manifestCase.name}: want ${manifestCase.want.join(",") || "0 failed"}, got ${manifestCase.got.join(",") || "0 failed"}`,
+    );
+  }
+  const cases = fixtures.length + 1;
+  console.log(`doc-anchors self-test: ${cases} fixtures / ${asExpected} as expected / ${unexpected} unexpected`);
   return unexpected === 0 ? 0 : 1;
 }
 

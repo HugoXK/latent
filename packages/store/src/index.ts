@@ -237,6 +237,20 @@ export class SchemaVersionError extends Error {
   }
 }
 
+export interface JobListOptions {
+  readonly status?: JobStatus;
+  readonly limit?: number;
+  readonly before?: { readonly updated_at: string; readonly id: string };
+}
+
+/** The store's own ceiling; a direct caller cannot ask for the whole table. */
+const JOB_LIST_MAX = 200;
+
+function clampJobLimit(rawLimit: number | undefined): number {
+  const raw = rawLimit ?? 50;
+  return Number.isFinite(raw) ? Math.min(JOB_LIST_MAX, Math.max(1, Math.trunc(raw))) : 50;
+}
+
 export class Store {
   readonly #db: DatabaseSync;
   /** Non-null once this store has a key: every write seals, every read unseals. */
@@ -810,6 +824,52 @@ export class Store {
   }
 
   /**
+   * `#575`: the read surface over the queue the server exposes. The sort key is
+   * `(updated_at, id)` and the cursor is the last row a caller saw, so two jobs
+   * written in the same millisecond are still paged without a duplicate or a
+   * skip. The limit is clamped here as well as at the HTTP edge: a direct store
+   * caller must not be able to ask for the whole table.
+   */
+  listJobs(options: JobListOptions = {}): Job[] {
+    return this.#selectJobs(options, clampJobLimit(options.limit));
+  }
+
+  /**
+   * One page plus whether a further row exists, decided here rather than at the
+   * HTTP edge. `#575` review: the handler probes with `limit + 1`, but a probe of
+   * `201` clamps to `200`, so a full page reported `next_cursor: null` while one
+   * row was still unread. The extra row has to be fetched inside the clamp.
+   */
+  listJobsPage(options: JobListOptions = {}): { jobs: Job[]; has_more: boolean } {
+    const limit = clampJobLimit(options.limit);
+    const rows = this.#selectJobs(options, limit + 1);
+    return { jobs: rows.slice(0, limit), has_more: rows.length > limit };
+  }
+
+  #selectJobs(options: JobListOptions, limit: number): Job[] {
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (options.status !== undefined) {
+      where.push("status = ?");
+      params.push(options.status);
+    }
+    if (options.before !== undefined) {
+      where.push("(updated_at < ? OR (updated_at = ? AND id < ?))");
+      params.push(options.before.updated_at, options.before.updated_at, options.before.id);
+    }
+    const clause = where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`;
+    const rows = this.#db
+      .prepare(
+        `SELECT jobs.*, (SELECT not_before FROM job_retry WHERE job_id = jobs.id) AS not_before
+           FROM jobs ${clause}
+          ORDER BY updated_at DESC, id DESC
+          LIMIT ?`,
+      )
+      .all(...params, limit) as unknown as JobRow[];
+    return rows.map(rowToJob);
+  }
+
+  /**
    * Move a job along the state machine. An edge that is not in
    * `JOB_TRANSITIONS` is refused with `JOB_INVALID_TRANSITION`, which is a
    * store error rather than a silent no-op: a caller that asks a finished job to
@@ -934,6 +994,23 @@ export class Store {
       .prepare(
         "SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued', 'running', 'paused')",
       )
+      .get() as unknown as { n: number };
+    return Number(row.n);
+  }
+
+  /**
+   * How many jobs are `running` right now — the number a claim cap reads
+   * (`#577`).
+   *
+   * `openJobCount()` counts `queued` and `paused` rows too, so a runner that
+   * refused to claim while more rows were open than the cap would stop the
+   * moment a backlog existed and never drain it. The cap is about work in
+   * flight, which is this number; the open count stays the submission guard it
+   * already was.
+   */
+  runningJobCount(): number {
+    const row = this.#db
+      .prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'running'")
       .get() as unknown as { n: number };
     return Number(row.n);
   }

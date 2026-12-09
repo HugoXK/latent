@@ -79,7 +79,7 @@ export const INVARIANTS: readonly Invariant[] = [
       guard: "packages/core/src/verifier.ts",
       guardNeedle: "!result.supported",
       caller: "packages/core/src/application.ts",
-      callerNeedle: "verifyEvidence(store.listClaims",
+      callerNeedle: "verifyEvidence(rows,",
     },
     status: "enforced",
     entries: ["core", "server", "cli"],
@@ -150,7 +150,7 @@ export const INVARIANTS: readonly Invariant[] = [
       caller: "apps/cli/src/index.ts",
       callerNeedle: "const PRINCIPAL = resolvePrincipal(process.env);",
     },
-    // #165 (W2-02) landed as `0061-store-owner-scoping.md`.
+    // #165 (W2-02) landed as `0092-store-owner-scoping.md`.
     status: "enforced",
     entries: ["store", "server", "cli"],
   },

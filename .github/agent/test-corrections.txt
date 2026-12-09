@@ -26,3 +26,4 @@
 .github/scripts/test_review_gate.py docs/decisions/0050-gate-verdict-quality.md 386
 .github/scripts/test_review_gate.py docs/decisions/0062-review-gate-body-sha.md 429
 .github/scripts/test_review_gate_dismissal.py docs/decisions/0085-review-gate-post-visibility.md 215
+.github/scripts/test_review_gate.py docs/decisions/0090-comment-changes-requested-is-not-a-block.md 479

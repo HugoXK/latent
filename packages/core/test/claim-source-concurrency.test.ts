@@ -160,3 +160,97 @@ test("#546 a re-judge racing an attach does not drop the attached source", async
     store.close();
   }
 });
+
+/**
+ * `#546` on `verifyIdea`. It reads the ledger through `verifiedClaims`, awaits
+ * the verifier and then writes every claim it read, so a source attached in
+ * that window used to be written away and the attach's transition was reported
+ * as the verify's own. The write now compares the ledger with the rows the
+ * verifier judged and retries; `changed` is read from those rows.
+ *
+ * The concurrent write is injected at the transaction boundary — the window the
+ * verifier await creates — so the assertion does not depend on which of two
+ * promises the event loop runs first.
+ */
+test("#546 a verify racing an attach keeps the source and does not claim its move", async () => {
+  const store = new Store(":memory:");
+  const app = createApplication({
+    store,
+    reconstructor: new TemplateReconstructor(),
+    vertical: igem,
+  });
+  try {
+    const fragment = app.capture("soil biosensor for arsenic");
+    const developed = await app.develop(fragment.id);
+    const [first] = store.listClaims(developed.idea.id, "local");
+    assert.ok(first);
+    const supporting = {
+      kind: "web" as const,
+      url: "https://example.org/support",
+      title: null,
+      span: "the limit of detection is 10 ng/mL",
+      snapshot_hash: spanHashless("support"),
+      accessed_at: NOW,
+    };
+    const claim: Claim = {
+      ...first,
+      text: "The limit of detection is 10 ng/mL.",
+      status: "inferred",
+      confidence_basis: "B",
+      sources: [supporting],
+      contradictions: [],
+      verifier: null,
+      verified_at: null,
+    };
+    store.putClaims(developed.idea.id, [claim], "local");
+
+    const added = {
+      ...supporting,
+      url: "https://example.org/second",
+      snapshot_hash: spanHashless("second"),
+    };
+    const original = store.transaction;
+    let injected = false;
+    store.transaction = function <T>(this: Store, fn: () => T): T {
+      if (!injected) {
+        injected = true;
+        const [row] = store.listClaims(developed.idea.id, "local");
+        assert.ok(row);
+        store.putClaims(
+          developed.idea.id,
+          [
+            {
+              ...row,
+              status: "verified",
+              verifier: "deterministic-span-v1",
+              verified_at: NOW,
+              sources: [...row.sources, added],
+            },
+          ],
+          "local",
+        );
+      }
+      return original.call(store, fn as never) as T;
+    } as unknown as typeof store.transaction;
+
+    const result = await app.verifyIdea(developed.idea.id);
+
+    const stored = store
+      .listClaims(developed.idea.id, "local")
+      .find((item) => item.id === claim.id);
+    assert.ok(stored);
+    assert.equal(stored.sources.length, 2, `sources: ${stored.sources.length}`);
+    assert.deepEqual(
+      stored.sources.map((item) => item.url).sort(),
+      ["https://example.org/second", "https://example.org/support"],
+    );
+    assert.equal(stored.status, "verified");
+    assert.equal(
+      result.changed.some((entry) => entry.id === claim.id),
+      false,
+      `changed: ${JSON.stringify(result.changed)}`,
+    );
+  } finally {
+    store.close();
+  }
+});

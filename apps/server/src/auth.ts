@@ -280,6 +280,8 @@ export const ROUTE_SCOPES: Readonly<Record<string, string>> = {
   "GET /v1/ideas/:id/outcome": "outcomes:read",
   "POST /v1/ideas/:id/outcome": "outcomes:write",
   "POST /v1/retrieval/search": "retrieval:read",
+  "GET /v1/jobs": "jobs:read",
+  "GET /v1/jobs/:id": "jobs:read",
   "GET /v1/verticals": "ideas:read",
   "POST /v1/verticals/igem/components": "ideas:read",
   "GET /v1/ideas/:id/plan": "ideas:read",

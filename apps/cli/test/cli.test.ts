@@ -555,6 +555,49 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.equal(opsRefusal.error.code, "UNREACHABLE");
     pinEnvelope("ops slo");
 
+    // #187: `list` is the way back into the loop, so its envelope is pinned
+    // here even though its behaviour is tested in `loop.test.ts`.
+    const listed = run(["list", "ideas", "--json"]);
+    assert.equal(listed.status, 0, listed.stderr);
+    const listedBody = dataOf<{ items: Array<{ id: string }> }>(listed.stdout, "list ideas");
+    assert.ok(
+      listedBody.items.some((item) => item.id === ideaId),
+      "the idea just developed is in the list",
+    );
+    pinEnvelope("list");
+
+    const status = run(["status", ideaId, "--json"]);
+    assert.equal(status.status, 0, status.stderr);
+    const statusBody = dataOf<{ id: string; spend: { cost_cny: number } }>(
+      status.stdout,
+      "status",
+    );
+    assert.equal(statusBody.id, ideaId);
+    assert.equal(statusBody.spend.cost_cny, 0);
+    pinEnvelope("status");
+
+    // `export --json` is the envelope form (`--format json` is the document
+    // form); the probe uses a missing idea so it needs no brief.
+    const exportProbe = run(["export", "idea_does_not_exist", "--json"]);
+    assert.equal(exportProbe.status, 2, exportProbe.stderr);
+    assert.equal(failureOf(exportProbe.stderr).error.code, "NOT_FOUND");
+    pinEnvelope("export");
+
+    // #187 AC3: verify answers about the ledger, not a document.
+    const verified = run(["verify", ideaId, "--json"]);
+    assert.equal(verified.status, 0, verified.stderr);
+    const verifyBody = dataOf<{
+      idea_id: string;
+      total: number;
+      counts: Record<string, number>;
+    }>(verified.stdout, "verify");
+    assert.equal(verifyBody.idea_id, ideaId);
+    assert.equal(
+      Object.values(verifyBody.counts).reduce((sum, n) => sum + n, 0),
+      verifyBody.total,
+    );
+    pinEnvelope("verify");
+
     const shown = run(["show", ideaId, "--json"]);
     assert.equal(shown.status, 0, shown.stderr);
     const shownBody = dataOf<{ idea: { id: string } }>(shown.stdout, "show");
@@ -896,7 +939,7 @@ test("park, revive and kill answer envelopes (#203 AC1)", () => {
   };
 
   const parkedId = idea("An idea to park from the CLI");
-  const parked = run(["park", parkedId, "--reason", "waiting on the lab", "--json"]);
+  const parked = run(["park", parkedId, "--reason", "waiting on the lab", "--yes", "--json"]);
   assert.equal(parked.status, 0, parked.stderr);
   assert.deepEqual(dataOf<{ id: string; status: string }>(parked.stdout, "park"), {
     id: parkedId,
@@ -910,10 +953,31 @@ test("park, revive and kill answer envelopes (#203 AC1)", () => {
   pinEnvelope("revive");
 
   const killedId = idea("An idea to kill from the CLI");
-  const killed = run(["kill", killedId, "--reason", "the assumption was refuted", "--json"]);
+  const killed = run(["kill", killedId, "--reason", "the assumption was refuted", "--yes", "--json"]);
   assert.equal(killed.status, 0, killed.stderr);
   assert.equal(dataOf<{ status: string }>(killed.stdout, "kill").status, "killed");
   pinEnvelope("kill");
+});
+
+test("incubate answers a refusal envelope when no runtime is configured (#187 AC6)", () => {
+  const captured = run(["capture", "An idea to incubate from the CLI", "--json"]);
+  assert.equal(captured.status, 0, captured.stderr);
+  const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+  const developed = run(["develop", fragmentId, "--json"]);
+  assert.equal(developed.status, 0, developed.stderr);
+  const ideaId = dataOf<{ id: string }>(developed.stdout, "develop").id;
+
+  // The command is wired to `startIncubation`; without a runtime it refuses in
+  // the same envelope instead of pretending a job exists.
+  const refused = run(["incubate", ideaId, "--yes", "--json"]);
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.equal(refused.stdout, "", "a refusal writes nothing to stdout");
+  const failure = failureOf(refused.stderr);
+  assert.equal(failure.ok, false);
+  assert.equal(failure.command, "incubate");
+  assert.equal(failure.error.code, "USAGE");
+  assert.match(failure.error.message, /no agent runtime is configured/);
+  pinEnvelope("incubate");
 });
 
 test("report decisions answers an envelope (#203 AC4)", () => {
@@ -985,6 +1049,38 @@ test("eval collisions answers an envelope with the labelled baseline (#193 AC4)"
   assert.equal(payload.n, 36);
   assert.equal(payload.recall, 0.714);
   pinEnvelope("eval collisions");
+});
+
+test("eval panel answers its envelope on export and score", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-panel-envelope-"));
+  try {
+    const out = join(dir, "run");
+    const exported = run([
+      "eval",
+      "panel",
+      "export",
+      "--suite",
+      "data/replay/fixtures/valid",
+      "--out",
+      out,
+      "--seed",
+      "5",
+      "--run-id",
+      "panel-envelope-5",
+      "--json",
+    ]);
+    assert.equal(exported.status, 0, exported.stderr);
+    const summary = dataOf<{ run_id: string; cases: number; excluded: unknown[] }>(
+      exported.stdout,
+      "eval panel",
+    );
+    assert.equal(summary.run_id, "panel-envelope-5");
+    assert.equal(summary.cases, 16);
+    assert.equal(summary.excluded.length, 4);
+    pinEnvelope("eval panel");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("envelope: every command in HELP is covered", () => {

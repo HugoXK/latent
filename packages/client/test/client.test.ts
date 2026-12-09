@@ -147,6 +147,24 @@ test("getIdeaAudit reads the audit route", async () => {
   ]);
 });
 
+test("listJobs passes the queue filters and returns the cursor", async () => {
+  const urls: string[] = [];
+  const client = new LatentClient({
+    token: "test-token",
+    baseUrl: "http://127.0.0.1:4310",
+    fetchImpl: async (url) => {
+      urls.push(String(url));
+      return jsonResponse({ items: [], next_cursor: "next" });
+    },
+  });
+
+  const page = await client.listJobs({ status: "running", limit: 2, before: "a,b" });
+  assert.equal(page.next_cursor, "next");
+  assert.deepEqual(urls, [
+    "http://127.0.0.1:4310/v1/jobs?status=running&limit=2&before=a%2Cb",
+  ]);
+});
+
 test("a base URL with many trailing slashes is normalized without backtracking", async () => {
   const urls: string[] = [];
   const client = new LatentClient({
