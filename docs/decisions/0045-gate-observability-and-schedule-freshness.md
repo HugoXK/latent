@@ -10,8 +10,9 @@
 `review-gate` is the approval check, and today it cannot say what it did. Every
 `file:line` below was read at `0e209fc` (main, 2026-12-04).
 
-1. `publish_check` (`.github/scripts/review_gate.py:740-784`) returns early at
-   `:752-764` when a completed `review-gate` check on the same head already carries
+1. `publish_check` (`.github/scripts/review_gate.py:807-873`, repointed after
+   `#607`; the paragraph describes `0e209fc`) returns early at `:835-852` when a
+   completed `review-gate` check on the same head already carries
    the same conclusion and summary, and prints only
    `review-gate: <sha7> already <conclusion>` — no check id, no timestamp, no run
    link. A dispatch that succeeds and writes nothing, and a dispatch that found the
