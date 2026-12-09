@@ -42,6 +42,23 @@ test("#567 generate without root refuses before creating anything", () => {
   }
 });
 
+test("#567 an empty or whitespace root is not a boundary", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "latent-auth-emptyroot-"));
+  try {
+    for (const root of ["", "   "]) {
+      assert.throws(
+        () => resolveAuthFromEnv({}, { cwd, root, generate: true }),
+        (error: unknown) =>
+          error instanceof Error && codeOf(error) === "AUTH_ROOT_REQUIRED",
+        `root ${JSON.stringify(root)} must not fall back to cwd`,
+      );
+    }
+    assert.equal(existsSync(join(cwd, "data")), false, "nothing may be created");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("#567 a root that does not contain cwd still refuses the write", () => {
   const cwd = mkdtempSync(join(tmpdir(), "latent-auth-outside-"));
   const root = mkdtempSync(join(tmpdir(), "latent-auth-root-"));

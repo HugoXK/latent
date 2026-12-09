@@ -115,7 +115,10 @@ export function resolveAuthFromEnv(
   // read returns above and stays root-free; an existing default-path token is
   // read only when the caller stated the root, so the rule is about the write
   // and never leaves a guard that cannot fire.
-  if (options.generate !== false && options.root === undefined) {
+  if (
+    options.generate !== false &&
+    (options.root === undefined || options.root.trim() === "")
+  ) {
     throw new AuthError(
       "AUTH_ROOT_REQUIRED",
       `refusing to generate ${DEFAULT_TOKEN_PATH} without a \`root\`; pass the directory the token must stay inside`,

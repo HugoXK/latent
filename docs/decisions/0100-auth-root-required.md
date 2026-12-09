@@ -23,7 +23,8 @@ A guard whose default makes it vacuous is worse than no guard: a caller reads
 ## Decision
 
 **A write requires a stated boundary.** When a default-path token would be
-generated and `options.root` is absent, `resolveAuthFromEnv` throws
+generated and `options.root` is absent, empty or whitespace, `resolveAuthFromEnv`
+throws
 `AuthError("AUTH_ROOT_REQUIRED")` before it reads the default path or creates a
 directory. `AUTH_ROOT_REQUIRED` is a member of `AuthErrorCode`.
 
