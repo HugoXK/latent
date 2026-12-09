@@ -850,7 +850,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
 | an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
 | `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
-| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:646` (`#encode(idea)`) and `:1593` (`#encode(claim)`) |
+| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:646` (`#encode(idea)`) and `packages/store/src/index.ts:1670` (`#encode(claim)`) || encryption at rest for captured media blobs | not implemented: blobs are plaintext under `data/runtime/media` | #582 |
 | encryption at rest for captured media blobs | not implemented: blobs are plaintext under `data/runtime/media` | #582 |
 | provider keys stored in the database | not applicable: keys are read from the environment and written to no table | `packages/store/src/crypto.ts:52` (`loadKek`) |
 | owner scoping on every read and write | implemented | `packages/store/test/owner-scoping.test.ts` |
