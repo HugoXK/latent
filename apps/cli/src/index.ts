@@ -908,7 +908,7 @@ Usage:
                                               attach a source span and judge it (the only path to verified)
   latent claim verify <idea-id> <claim-id>    re-judge a claim over the sources it holds
   latent source fetch <idea-id> <claim-id> --query <text> [--adapter fixture|crossref]
-        [--cutoff YYYY-MM-DD] [--limit N] [--fixtures <dir>]  fetch a source and attach its span
+        [--cutoff YYYY-MM-DD] [--limit N] [--fixtures <dir>] [--mailto <email>]  fetch a source and attach its span
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
@@ -2632,7 +2632,7 @@ async function main(): Promise<number> {
         const ideaId = positionals[1];
         const claimId = positionals[2];
         const usage =
-          "latent source fetch <idea-id> <claim-id> --query <text> [--adapter fixture|crossref] [--cutoff YYYY-MM-DD] [--limit N] [--fixtures <dir>]";
+          "latent source fetch <idea-id> <claim-id> --query <text> [--adapter fixture|crossref] [--cutoff YYYY-MM-DD] [--limit N] [--fixtures <dir>] [--mailto <email>]";
         if (sub !== "fetch" || !ideaId || !claimId) throw new CliError(usage);
         const query = typeof flags.query === "string" ? flags.query.trim() : "";
         if (query === "") throw new CliError("--query needs a value", "USAGE");
