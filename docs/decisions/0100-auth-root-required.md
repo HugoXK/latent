@@ -28,12 +28,14 @@ throws
 `AuthError("AUTH_ROOT_REQUIRED")` before it reads the default path or creates a
 directory. `AUTH_ROOT_REQUIRED` is a member of `AuthErrorCode`.
 
-**Only the generation path changes.** `LATENT_AUTH=off`, an explicit
-`LATENT_AUTH_TOKEN`, a `LATENT_AUTH_TOKEN_FILE` (including `/run/secrets/...`),
-and `generate: false` keep their existing behaviour. A token that already exists
-at the default path is read when a root is supplied, never rewritten; the
-`AUTH_TOKEN_FILE_OUTSIDE_ROOT` guard still fires when the root does not contain
-`cwd`.
+**With generation enabled the default path also requires a root; configured
+reads stay root-free.** `LATENT_AUTH=off`, an explicit `LATENT_AUTH_TOKEN`, a
+`LATENT_AUTH_TOKEN_FILE` (including `/run/secrets/...`) and `generate: false`
+keep their existing behaviour. With generation enabled the default path is read
+only when a root is stated: without one the call throws `AUTH_ROOT_REQUIRED`
+before it reads, because that path is the one this function writes and the
+caller has named no boundary to contain it. A token that already exists is never
+rewritten, and `AUTH_TOKEN_FILE_OUTSIDE_ROOT` still fires only when creating.
 
 **The server does not change.** `apps/server/src/index.ts` already passes
 `REPO_ROOT`, which contains the repository's `cwd`; only an embedder that forgot
@@ -49,9 +51,10 @@ started.
   Rejected: `resolveAuthFromEnv` lives in a library module without a repository
   identity, and inventing one would make the boundary depend on installation
   layout rather than on the caller's stated intent.
-- **Require `root` on every branch, including reads.** Rejected: a token mounted
-  at `/run/secrets/...` is a working deployment and a read has no containment
-  decision to make. This would turn a documented deployment into an outage.
+- **Require `root` on every read, including a configured token file.** Rejected:
+  a token mounted at `/run/secrets/...` is a working deployment the caller
+  deliberately placed, and this ADR keeps that read root-free; only the default
+  path -- the one this function writes -- is gated.
 - **Physical containment (`realpathSync` of the parent).** Out of scope; `#549`
   records the lexical check as a known, documented limit.
 
