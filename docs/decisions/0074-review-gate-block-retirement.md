@@ -92,6 +92,6 @@ message on a blocked PR names both, so the author is told what to ask for.
   (`APPROVED`, 00:23:49Z), both `commit_id = 5910e040…`; merged 00:25:36Z.
 - `.github/scripts/review_gate.py` — `newest_verdict` sorted and took the last
   verdict before this record.
-- `docs/review.md:37-38` — the two contradictory sentences.
+- `docs/review.md:69-73` (`retired by two`) — the rule that replaced the two contradictory sentences.
 - `#278` — the thirteen cases in `.github/scripts/test_review_gate_supersede.py`;
   the red half is in the pull request body.
