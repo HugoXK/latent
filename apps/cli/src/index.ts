@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -173,6 +174,7 @@ type CliCode =
   | "UNREACHABLE"
   | "TRANSCRIBER_UNAVAILABLE"
   | "MEDIA_UNREADABLE"
+  | "ENC_KEY_MISSING"
   | "INVALID_PRIVACY"
   | "IDEA_INVALID_TRANSITION"
   | "HUMAN_REQUIRED"
@@ -221,6 +223,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   BRIEF_BLOCKED: 3,
   TRANSCRIBER_UNAVAILABLE: 1,
   MEDIA_UNREADABLE: 1,
+  ENC_KEY_MISSING: 1,
   INVALID_PRIVACY: 1,
   IDEA_INVALID_TRANSITION: 1,
   TASTE_UNKNOWN_SIGNAL: 1,
@@ -304,7 +307,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "suggestions decide": [],
   variant: ["diff-size"],
   "novelty check": ["prior", "blast", "format"],
-  ops: ["url"],
+  ops: ["url", "dry-run"],
   "ops restore-drill": ["db", "backup"],
   memory: [],
   "memory search": ["owner"],
@@ -1008,7 +1011,7 @@ Usage:
                                               delete events past the window and their outbox rows
   latent token list [--owner <id>] [--json]   token rows: id, owner, kind and timestamps (never the secret)
   latent token revoke <id> [--owner <id>] [--json]  revoke one token by id; other tokens keep working
-  latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
+  latent ops slo [--url <base-url>]           SLO scrape; see also media-check and encrypt-media
   latent ops restore-drill --db <path> --backup <path> [--json]
                                               prove a backup restores under this key and schema
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
@@ -1198,7 +1201,7 @@ async function main(): Promise<number> {
           media = createHash("sha256")
             .update(readFileSync(mediaArgument))
             .digest("hex");
-          retainMedia(mediaArgument, media);
+          retainMedia(store, mediaArgument, media);
           if (kind === "voice" || kind === "image" || kind === "sketch") {
             const recovered =
               kind === "voice"
@@ -3153,6 +3156,22 @@ async function main(): Promise<number> {
           console.log(`temporary copy removed: ${String(report.temporary_removed)}`);
           return 0;
         }
+        if (sub === "media-check") {
+          if (positionals.length > 1) {
+            throw new CliError(
+              `latent ops media-check\nunexpected argument: ${positionals[1]}`,
+            );
+          }
+          return opsMediaCheck(store);
+        }
+        if (sub === "encrypt-media") {
+          if (positionals.length > 1) {
+            throw new CliError(
+              `latent ops encrypt-media [--dry-run]\nunexpected argument: ${positionals[1]}`,
+            );
+          }
+          return opsEncryptMedia(store, flags["dry-run"] === true);
+        }
         const usage = "latent ops slo [--url http://127.0.0.1:4310] [--json]";
         if (sub !== "slo") throw new CliError(usage);
         if (positionals.length > 1) {
@@ -3425,14 +3444,33 @@ function mediaDirOf(env: Record<string, string | undefined> = process.env): stri
 
 /**
  * Copy a capture's original beside the database, named by its sha256 so the
- * same file twice is one blob (`#190 E1`). The transcript is the fragment's
- * content; the file is kept so `memory delete` can remove it later.
+ * same file twice is one blob (`#190 E1`). When the store has an open key the
+ * blob is sealed under the same DEK as the rows (`#582`); without a key the
+ * deployment is plaintext end to end and the copy stays a plain copy. The
+ * transcript is the fragment's content; the file is kept so `memory delete` can
+ * remove it later.
  */
-function retainMedia(path: string, sha256: string): string {
+function retainMedia(store: Store, path: string, sha256: string): string {
   const dir = mediaDirOf();
   mkdirSync(dir, { recursive: true });
   const target = join(dir, `${sha256}${extname(path).toLowerCase()}`);
-  if (!existsSync(target)) copyFileSync(path, target);
+  // Write once through a private temp file and rename. A content-addressed
+  // target may already exist (the same bytes twice is one blob, #190 E1), and
+  // checking first then writing is a check-then-use race; the rename is the
+  // atomic publish and a concurrent writer with the same hash wins harmlessly
+  // with identical plaintext (or a second valid envelope of it).
+  const temp = join(dir, `.tmp-${process.pid}-${randomUUID()}`);
+  try {
+    if (store.hasDataKey()) {
+      writeFileSync(temp, store.sealBlob(readFileSync(path)), { mode: 0o600 });
+    } else {
+      copyFileSync(path, temp);
+    }
+    renameSync(temp, target);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
   return target;
 }
 
@@ -3440,7 +3478,7 @@ function retainMedia(path: string, sha256: string): string {
 function retainedMedia(sha256: string): string | null {
   const dir = mediaDirOf();
   if (!existsSync(dir)) return null;
-  const name = readdirSync(dir).find((entry) => entry.startsWith(`${sha256}.`));
+  const name = readdirSync(dir).find((entry) => !entry.startsWith(".tmp-") && entry.startsWith(`${sha256}.`));
   return name === undefined ? null : join(dir, name);
 }
 
@@ -3624,3 +3662,148 @@ main()
     }
     process.exit(EXIT_BY_CODE[failure.code]);
   });
+
+/**
+ * `#582`: the read side of the media envelope. A blob that starts with `v1:` is
+ * sealed and must open with the current key; anything else is a legacy
+ * plaintext blob the migration command has to name. `plaintext_bytes` is `null`
+ * when the blob could not be opened, so a caller cannot mistake ciphertext for
+ * content.
+ */
+function opsMediaReport(store: Store): {
+  dir: string;
+  blobs: Array<{
+    name: string;
+    status: "sealed" | "plaintext";
+    bytes: number;
+    plaintext_bytes: number | null;
+    error: string | null;
+  }>;
+  counts: { sealed: number; plaintext: number; unreadable: number };
+  ok: boolean;
+} {
+  const dir = mediaDirOf();
+  const names = existsSync(dir)
+    ? readdirSync(dir)
+        .filter((name) => {
+          if (name.startsWith(".tmp-")) return false;
+          try {
+            return statSync(join(dir, name)).isFile();
+          } catch {
+            return false;
+          }
+        })
+        .sort()
+    : [];
+  const blobs = names.map((name) => {
+    const stored = readFileSync(join(dir, name));
+    if (stored.subarray(0, 3).toString("utf8") !== "v1:") {
+      return {
+        name,
+        status: "plaintext" as const,
+        bytes: stored.length,
+        plaintext_bytes: stored.length,
+        error: null,
+      };
+    }
+    try {
+      const plaintext = store.openBlob(stored);
+      return {
+        name,
+        status: "sealed" as const,
+        bytes: stored.length,
+        plaintext_bytes: plaintext.length,
+        error: null,
+      };
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      return {
+        name,
+        status: "sealed" as const,
+        bytes: stored.length,
+        plaintext_bytes: null,
+        error: typeof code === "string" ? code : "DECRYPT_FAILED",
+      };
+    }
+  });
+  const counts = {
+    sealed: blobs.filter((blob) => blob.status === "sealed").length,
+    plaintext: blobs.filter((blob) => blob.status === "plaintext").length,
+    unreadable: blobs.filter((blob) => blob.error !== null).length,
+  };
+  return {
+    dir,
+    blobs,
+    counts,
+    ok: counts.plaintext === 0 && counts.unreadable === 0,
+  };
+}
+
+/** Exit `1` when any blob is plaintext or cannot be opened; the report is the data. */
+function opsMediaCheck(store: Store): number {
+  const report = opsMediaReport(store);
+  emit(report);
+  return report.ok ? 0 : 1;
+}
+
+/**
+ * `#582` scope 4: migrate legacy plaintext blobs, never silently. The command
+ * refuses before touching the directory when no key is open, so a dry run and a
+ * real run agree about whether migration is possible. `--dry-run` writes
+ * nothing and reports what would move.
+ */
+function opsEncryptMedia(store: Store, dryRun: boolean): number {
+  if (!store.hasDataKey()) {
+    throw new CliError(
+      "ENC_KEY_MISSING: set LATENT_STORE_KEK or LATENT_STORE_KEK_FILE before migrating media blobs",
+      "ENC_KEY_MISSING",
+    );
+  }
+  const dir = mediaDirOf();
+  const names = existsSync(dir)
+    ? readdirSync(dir)
+        .filter((name) => {
+          if (name.startsWith(".tmp-")) return false;
+          try {
+            return statSync(join(dir, name)).isFile();
+          } catch {
+            return false;
+          }
+        })
+        .sort()
+    : [];
+  let migrated = 0;
+  let alreadySealed = 0;
+  let failed = 0;
+  for (const name of names) {
+    const path = join(dir, name);
+    const stored = readFileSync(path);
+    if (stored.subarray(0, 3).toString("utf8") === "v1:") {
+      alreadySealed += 1;
+      continue;
+    }
+    if (dryRun) {
+      migrated += 1;
+      continue;
+    }
+    const temp = join(dir, `.tmp-${String(process.pid)}-${name}`);
+    try {
+      writeFileSync(temp, store.sealBlob(stored), { mode: 0o600 });
+      renameSync(temp, path);
+      migrated += 1;
+    } catch {
+      rmSync(temp, { force: true });
+      failed += 1;
+    }
+  }
+  const report = {
+    dir,
+    dry_run: dryRun,
+    migrated,
+    already_sealed: alreadySealed,
+    failed,
+  };
+  emit(report);
+  return failed === 0 ? 0 : 1;
+}
+
