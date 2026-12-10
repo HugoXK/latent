@@ -116,10 +116,60 @@ function overlap(claim: Set<string>, sentence: Set<string>): number {
 const SENTENCE_BREAK = /(?<=[.!?])\s+|\n+/u;
 
 /**
+ * True when the claim carries at least one term the sentence scorer can use.
+ * A claim made only of short tokens or stopwords (`pH 7`, `n = 3`) has none:
+ * it can still be found verbatim, but never by term overlap (#624).
+ */
+export function hasIndexableTokens(claimText: string): boolean {
+  return words(claimText).size > 0;
+}
+
+/** Keep a verbatim window around `anchor` when the sentence is longer than the cap. */
+function window(sentence: string, anchor: number, maxLength: number): string {
+  if (sentence.length <= maxLength) return sentence;
+  const start = Math.max(0, anchor - Math.floor(maxLength / 3));
+  return sentence.slice(start, start + maxLength).trim();
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * A claim with no indexable token can still be supported verbatim: take the
+ * sentence that carries it as whole words. The match is on a word boundary, so
+ * `pH 7` does not match inside `pH 70`, and the returned text is the sentence
+ * itself — never a rewrite (#624).
+ */
+function verbatimShortTokenSpan(
+  content: string,
+  claimText: string,
+  maxLength: number,
+): string | null {
+  const needle = claimText.trim().toLowerCase();
+  if (needle === "") return null;
+  const boundary = new RegExp(
+    `(?<![\\p{L}\\p{N}])${escapeRegExp(needle)}(?![\\p{L}\\p{N}])`,
+    "u",
+  );
+  for (const raw of content.split(SENTENCE_BREAK)) {
+    const sentence = raw.trim();
+    if (sentence === "") continue;
+    const at = sentence.toLowerCase().search(boundary);
+    if (at >= 0) return window(sentence, at, maxLength);
+  }
+  return null;
+}
+
+/**
  * Pick one verbatim sentence from the fetched content that shares the claim's
  * key terms. The whole point is to store the supporting text, not a URL: a
  * claim is `verified` only when a span supports it. A sentence that does not
  * share enough of the claim returns null, and the claim stays `inferred`.
+ *
+ * A claim with no indexable token does not skip this step: it falls back to a
+ * verbatim, whole-word search, so `pH 7` can be supported by the sentence that
+ * states it and still report null when no sentence carries it (#624).
  */
 export function extractSupportingSpan(
   content: string,
@@ -128,7 +178,9 @@ export function extractSupportingSpan(
 ): string | null {
   const maxLength = options.maxLength ?? 500;
   const claimTokens = words(claimText);
-  if (claimTokens.size === 0) return null;
+  if (claimTokens.size === 0) {
+    return verbatimShortTokenSpan(content, claimText, maxLength);
+  }
   const needed = Math.min(2, claimTokens.size);
 
   let best: string | null = null;
@@ -143,7 +195,6 @@ export function extractSupportingSpan(
     }
   }
   if (best === null || bestOverlap < needed) return null;
-  if (best.length <= maxLength) return best;
 
   // Never invent text: keep a verbatim window around the first shared term.
   const lower = best.toLowerCase();
@@ -152,8 +203,7 @@ export function extractSupportingSpan(
     const at = lower.indexOf(token);
     if (at >= 0 && (anchor === 0 || at < anchor)) anchor = at;
   }
-  const start = Math.max(0, anchor - Math.floor(maxLength / 3));
-  return best.slice(start, start + maxLength).trim();
+  return window(best, anchor, maxLength);
 }
 
 export interface AcquireSourceInput {
@@ -167,6 +217,14 @@ export interface AcquireSourceInput {
   now?: () => string;
 }
 
+/**
+ * Why a span-less acquisition is span-less, when the reason is the claim
+ * rather than the source. The promoter is frozen, so this names the refusal
+ * instead of changing it: "the claim cannot be indexed" and "the source does
+ * not carry the claim" must not print the same silence (#624).
+ */
+export type SpanRefusal = "SOURCE_SPAN_UNSUPPORTED";
+
 export interface AcquireSourceResult {
   claim: Claim;
   source: Source;
@@ -175,9 +233,30 @@ export interface AcquireSourceResult {
   candidate: SourceCandidate;
   candidates: SourceCandidate[];
   span: string | null;
+  /**
+   * `SOURCE_SPAN_UNSUPPORTED` when no span was found *because* the claim text
+   * carries no key term of three or more characters, so no sentence can be
+   * scored; `null` when a span was found or the content genuinely does not
+   * carry a matching sentence.
+   */
+  span_refusal: SpanRefusal | null;
   attach: AttachSourceResult;
   /** Exactly what was attached, so the application layer can persist it. */
   attachInput: AttachSourceInput;
+}
+
+/**
+ * The reason a caller reports for a span-less acquisition. A refusal is a
+ * property of the claim, so it replaces the promoter's "no source span"
+ * instead of being folded into it; without a refusal the promoter's own reason
+ * is returned untouched.
+ */
+export function spanRefusalReason(
+  refusal: SpanRefusal | null,
+  promotionReason: string,
+): string {
+  if (refusal === null) return promotionReason;
+  return `${refusal}: the claim text has no key term of three or more characters after stopword removal, so no sentence in the fetched content can be scored`;
 }
 
 /**
@@ -260,6 +339,10 @@ export async function acquireSource(
     fetched_at: fetched.retrieved_at,
   });
   const span = extractSupportingSpan(fetched.content, input.claim.text);
+  const spanRefusal: SpanRefusal | null =
+    span === null && !hasIndexableTokens(input.claim.text)
+      ? "SOURCE_SPAN_UNSUPPORTED"
+      : null;
   const attachInput: AttachSourceInput = {
     kind: candidate.kind,
     url,
@@ -291,6 +374,7 @@ export async function acquireSource(
     candidate,
     candidates,
     span,
+    span_refusal: spanRefusal,
     attach,
     attachInput,
   };
