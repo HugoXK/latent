@@ -100,7 +100,7 @@ viable ──outcome──► learned
 | `captured` | `developed` | ≥ 1 hypothesis, an assumption ledger, ≥ 1 question | `Idea` v1 |
 | `developed` | `incubating` | The user opts in, or a schedule is set | `Idea` v2, schedule |
 | `incubating` | `verifying` | A candidate has no load-bearing unconfirmed assumption | `Idea` v3, `Gate` set |
-| `verifying` | `viable` | Every blocking gate is `pass` or explicitly `waived` by a human | `Gate` results |
+| `verifying` | `viable` | Every blocking gate is `pass` or explicitly `waived` by a human, recorded through `promote()` with the gate ids and the actor | `Idea` version + `promotion`, `idea.promoted` |
 | `verifying` | `parked` | A gate is `unknown` and more work is not justified | `Gate` results |
 | `verifying` | `killed` | A gate is `fail` and no allowed fallback applies | `Gate` results |
 | `viable` | `briefed` | The compiler passes all validators | `Brief` |
@@ -108,6 +108,10 @@ viable ──outcome──► learned
 
 **Rules**
 
+- `viable` has one entry point: `promote()` records the gates, the actor and the
+  mode, `transition()` refuses the move with `PROMOTION_REQUIRED`, and the idea
+  schema requires a `promotion` record while the row is `viable` or `briefed`
+  (ADR 0084).
 - A state transition is atomic with its event; a failed transition leaves the prior
   state and writes a `transition_rejected` event with the reason.
 - A new version of an idea never mutates an old version. Versions are immutable.

@@ -4,6 +4,7 @@ import {
   ApplicationNotFoundError,
   ApplicationValidationError,
   BriefValidationError,
+  TransitionError,
   createApplication,
 } from "../src/index.js";
 import type {
@@ -666,4 +667,23 @@ test("diff_size on a decision that is not an edit is refused, not ignored (#194)
       error instanceof ApplicationValidationError && error.code === "INVALID_DIFF_SIZE",
   );
   assert.equal(store.events.length, before);
+});
+
+test("compileBrief refuses an idea with no gates instead of writing a bare viable row (#158)", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  app.answerConstraint(idea.id, "lab.bsl", 1);
+  app.decideAssumptions(idea.id, { all: true });
+  // A developed idea whose gates were never recorded: the old chain wrote
+  // `viable` with no evidence, the promotion rule refuses it by name.
+  store.putGates(idea.id, [], "local");
+  await assert.rejects(
+    () => app.compileBrief(idea.id),
+    (error: unknown) =>
+      error instanceof TransitionError &&
+      error.code === "NOT_PROMOTABLE" &&
+      /at least one gate/.test(error.message),
+  );
+  assert.equal(store.getIdea(idea.id, "local")?.status, "developed");
 });
