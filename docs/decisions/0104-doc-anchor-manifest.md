@@ -66,6 +66,18 @@ is no state in which a page is neither checked nor a known failure.
   not whether a needle resolves. The judgement order and the needle rule are
   unchanged, and their self-test fixtures are untouched.
 
+## Tier
+
+T2 (`risk:T2`): this changes which pages the doc-anchor gate reads and wires the
+manifest check into `pnpm check`, so it carries the ADR obligation. It is not a
+frozen path (ledger, verifier, gate engine, promotion rule), so owner approval
+beyond the ADR review is not required. The frozen "gate engine" is the decision
+engine in `packages/core`; what this change adds is the CI doc-anchor manifest
+check (`scripts/check-doc-anchor-manifest.ts` over `scripts/doc-anchors.json`), a
+publication-side completeness check that never votes on a gate verdict. The
+anchor gate's judgement order and needle rule are unchanged; no page's citation
+verdict moves except the eight stale pages this change repairs.
+
 ## Not decided here
 
 - Whether the anchor gate should also read `verticals/**/*.md` or the repository
