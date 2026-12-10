@@ -113,7 +113,7 @@ exist in this repository yet, whatever a README says.
 
 The default deployment is one machine and one SQLite database. The CLI keeps
 captured audio and images in a content-addressed directory named by sha256
-(`retainMedia`, `apps/cli/src/index.ts:3485`; default `data/runtime/media`). When
+(`retainMedia`, `apps/cli/src/index.ts:3491`; default `data/runtime/media`). When
 the store has an open data key the blob is sealed under the same DEK as the rows;
 without one the deployment is plaintext end to end and the copy is a plain copy.
 The HTTP API accepts a media hash but has no upload route, so a server-only

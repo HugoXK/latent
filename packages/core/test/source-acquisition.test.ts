@@ -6,6 +6,7 @@ import {
   extractSupportingSpan,
   hashContent,
   publishedOnOrBefore,
+  spanRefusalReason,
 } from "../src/index.js";
 import type {
   Claim,
@@ -232,4 +233,121 @@ test("extractSupportingSpan keeps a verbatim window when a sentence is long", ()
   assert.ok(span.length <= 120);
   assert.ok(span.includes("readout"));
   assert.ok(longSentence.includes(span as string));
+});
+
+test("extractSupportingSpan matches a claim made only of short tokens verbatim", () => {
+  const content =
+    "At 37 °C the strain grew well. The buffer was held at pH 7 for an hour.";
+  // `pH 7` carries no token of three or more characters, so the sentence
+  // scorer sees an empty claim token set. The verbatim sentence is still the
+  // span; today it returns null and the source is attached with no evidence.
+  assert.equal(
+    extractSupportingSpan(content, "pH 7"),
+    "The buffer was held at pH 7 for an hour.",
+  );
+  // Verbatim means on a boundary: `pH 7` must not match inside `pH 70`.
+  assert.equal(
+    extractSupportingSpan("The pH 70 stock was diluted.", "pH 7"),
+    null,
+  );
+  assert.equal(extractSupportingSpan("The weather was mild.", "pH 7"), null);
+});
+
+test("a short-token claim that is verbatim in the content attaches its span", async () => {
+  const sentence = "The buffer was held at pH 7 for an hour.";
+  const result = await acquireSource({
+    claim: claim({ text: "pH 7" }),
+    adapter: adapter({ content: sentence }),
+    query: "buffer",
+  });
+  assert.equal(result.span, sentence);
+  assert.equal(result.source.span, sentence);
+  assert.equal(result.span_refusal, null);
+  assert.equal(result.source.snapshot_hash, result.snapshot.hash);
+});
+
+test("a short-token claim with no verbatim sentence refuses by a distinct code", async () => {
+  const silent = await acquireSource({
+    claim: claim({ text: "n = 3" }),
+    adapter: adapter({ content: "The weather was mild and the sea was calm." }),
+    query: "weather",
+  });
+  assert.equal(silent.span, null);
+  assert.equal(silent.span_refusal, "SOURCE_SPAN_UNSUPPORTED");
+
+  // The same content against a claim the scorer can index keeps the old
+  // silence: "no source span" means the source really does not carry it.
+  const ordinary = await acquireSource({
+    claim: claim(),
+    adapter: adapter({ content: "The weather was mild and the sea was calm." }),
+    query: "readout",
+  });
+  assert.equal(ordinary.span, null);
+  assert.equal(ordinary.span_refusal, null);
+  assert.equal(ordinary.attach.promotion.outcome, "unchanged");
+  assert.equal(ordinary.attach.promotion.reason, "no source span");
+
+  const shortReason = spanRefusalReason(
+    silent.span_refusal,
+    silent.attach.promotion.reason,
+  );
+  assert.match(shortReason, /^SOURCE_SPAN_UNSUPPORTED: /);
+  assert.notEqual(shortReason, ordinary.attach.promotion.reason);
+});
+
+test("a short-token claim does not match inside a longer numeric value", async () => {
+  // Reviewer 1 (#654, 15:48Z): the verbatim boundary ended at a letter or
+  // digit only, so `pH 7` matched inside `pH 7.4` and `n = 3` inside `n = 3–5`,
+  // storing a sentence that states a different value. Each of the three
+  // continuations has to end the match: a decimal point, a decimal zero and an
+  // en dash range.
+  const cases = [
+    { claim: "pH 7", content: "The buffer was held at pH 7.4 for an hour." },
+    { claim: "pH 7", content: "The buffer was held at pH 7.40 for an hour." },
+    { claim: "n = 3", content: "We used n = 3–5 replicates per condition." },
+  ];
+  for (const item of cases) {
+    const result = await acquireSource({
+      claim: claim({ text: item.claim }),
+      adapter: adapter({ content: item.content }),
+      query: "protocol",
+    });
+    assert.equal(result.span, null, `${item.claim} must not match inside ${item.content}`);
+    assert.equal(result.span_refusal, "SOURCE_SPAN_UNSUPPORTED");
+  }
+
+  // The exact value still matches, so the boundary is tighter, not broken.
+  const exact = await acquireSource({
+    claim: claim({ text: "pH 7" }),
+    adapter: adapter({ content: "The buffer was held at pH 7 for an hour." }),
+    query: "protocol",
+  });
+  assert.equal(exact.span, "The buffer was held at pH 7 for an hour.");
+});
+
+test("a short-token claim does not match inside a longer numeric value from the left", () => {
+  // Reviewer 1 (#654, 16:30Z): the right boundary was fixed, the left one was
+  // not. `5 mg` still matched inside `3.5 mg` — the preceding `.` passes a
+  // "not a letter or digit" lookbehind — and a bare `5` inside `n = 3–5`.
+  const cases = [
+    { claim: "5 mg", blocked: "3.5 mg", content: "The dose was 3.5 mg per kg." },
+    { claim: "5 mg", blocked: "3,5 mg", content: "The dose was 3,5 mg per kg." },
+    { claim: "5", blocked: "3–5", content: "Diluted to n = 3–5 before use." },
+    { claim: "5", blocked: "3-5", content: "We used n = 3-5 replicates." },
+    { claim: "5", blocked: "3—5", content: "We used n = 3—5 replicates." },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match inside ${item.blocked}`,
+    );
+  }
+
+  // A value that stands alone still matches: the left boundary is tighter,
+  // not broken.
+  assert.equal(
+    extractSupportingSpan("The dose was 5 mg per kg.", "5 mg"),
+    "The dose was 5 mg per kg.",
+  );
 });
