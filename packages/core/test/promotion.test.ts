@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   PromotionError,
   SchemaValidationError,
@@ -220,3 +224,102 @@ test("the waiver record is structurally constrained by the schema (AC6)", () => 
   }
 });
 
+test("the application promotes once and appends one idea.promoted event", async () => {
+  const store = new Store(":memory:");
+  try {
+    const app = createApplication({ store, reconstructor: new TemplateReconstructor(), vertical: igem });
+    const fragment = app.capture("a soil biosensor for arsenic");
+    const { idea: developed } = await app.develop(fragment.id);
+    app.answerConstraint(developed.id, "lab.bsl", 1);
+    app.decideAssumptions(developed.id, { all: true });
+    app.decideGates(developed.id, "pass", { reason: "pilot data" });
+
+    const promoted = app.promote(developed.id, { actor: human });
+    assert.equal(promoted.status, "viable");
+    assert.equal(promoted.promotion?.mode, "gates");
+
+    const events = store
+      .listEvents("local", developed.id)
+      .filter((event) => event.type === "idea.promoted");
+    assert.equal(events.length, 1);
+    const payload = events[0]?.data as { gate_ids?: string[]; mode?: string; actor_kind?: string };
+    assert.equal(payload.mode, "gates");
+    assert.equal(payload.actor_kind, "human");
+    assert.deepEqual(payload.gate_ids, promoted.promotion?.gate_ids);
+    assert.deepEqual(store.getIdea(developed.id, "local"), promoted);
+  } finally {
+    store.close();
+  }
+});
+
+test("compiling a legacy viable row refuses with PROMOTION_REQUIRED, not a schema error", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-158-legacy-"));
+  const path = join(dir, "latent.sqlite");
+  const store = new Store(path);
+  try {
+    // A row promoted before #158 is readable but carries no record. `putIdea`
+    // now refuses the shape, so the old row is seeded as the store would have
+    // written it. Compiling it would rewrite it without the record, and it
+    // cannot be re-promoted (`viable` has no edge back), so the refusal is named.
+    const legacy = idea({ status: "viable", id: "idea_legacy001" });
+    const raw = new DatabaseSync(path);
+    try {
+      raw
+        .prepare("INSERT INTO ideas (id, status, version, data, owner_id) VALUES (?, ?, ?, ?, ?)")
+        .run(legacy.id, legacy.status, legacy.version, JSON.stringify(legacy), "local");
+      raw
+        .prepare("INSERT INTO idea_versions (idea_id, version, data) VALUES (?, ?, ?)")
+        .run(legacy.id, legacy.version, JSON.stringify(legacy));
+    } finally {
+      raw.close();
+    }
+    const app = createApplication({ store, reconstructor: new TemplateReconstructor(), vertical: igem });
+    await assert.rejects(
+      () => app.compileBrief("idea_legacy001"),
+      (error: unknown) => error instanceof PromotionError && error.code === "PROMOTION_REQUIRED",
+    );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the deployment principal cannot record a human waiver", async () => {
+  const store = new Store(":memory:");
+  try {
+    const app = createApplication({
+      store,
+      reconstructor: new TemplateReconstructor(),
+      vertical: igem,
+      principal: { id: "model-router", kind: "agent", ownerId: "local" },
+    });
+    // Two separate developed ideas: promotion is one-way, so the waiver refusal
+    // cannot be asked of the idea that is already `viable`.
+    const prepare = async (text: string): Promise<string> => {
+      const fragment = app.capture(text);
+      const { idea: developed } = await app.develop(fragment.id);
+      app.answerConstraint(developed.id, "lab.bsl", 1);
+      app.decideAssumptions(developed.id, { all: true });
+      store.putGates(
+        developed.id,
+        store
+          .listGates(developed.id, "local")
+          .map((item) => ({ ...item, status: "pass" as const, decided_by: "human" as const })),
+        "local",
+      );
+      return developed.id;
+    };
+
+    const promoted = app.promote(await prepare("a soil biosensor for arsenic"));
+    assert.equal(promoted.promotion?.mode, "gates");
+    assert.deepEqual(promoted.promotion?.actor, { kind: "model", id: "model-router" });
+
+    const second = await prepare("a second soil biosensor");
+    assert.throws(
+      () => app.promote(second, { mode: "waiver", reason: "the model says so" }),
+      (error: unknown) => error instanceof PromotionError && error.code === "HUMAN_REQUIRED",
+    );
+  } finally {
+    store.close();
+  }
+});
