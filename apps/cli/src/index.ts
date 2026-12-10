@@ -3454,12 +3454,22 @@ function retainMedia(store: Store, path: string, sha256: string): string {
   const dir = mediaDirOf();
   mkdirSync(dir, { recursive: true });
   const target = join(dir, `${sha256}${extname(path).toLowerCase()}`);
-  if (!existsSync(target)) {
+  // Write once through a private temp file and rename. A content-addressed
+  // target may already exist (the same bytes twice is one blob, #190 E1), and
+  // checking first then writing is a check-then-use race; the rename is the
+  // atomic publish and a concurrent writer with the same hash wins harmlessly
+  // with identical plaintext (or a second valid envelope of it).
+  const temp = join(dir, `.tmp-${process.pid}-${randomUUID()}`);
+  try {
     if (store.hasDataKey()) {
-      writeFileSync(target, store.sealBlob(readFileSync(path)), { mode: 0o600 });
+      writeFileSync(temp, store.sealBlob(readFileSync(path)), { mode: 0o600 });
     } else {
-      copyFileSync(path, target);
+      copyFileSync(path, temp);
     }
+    renameSync(temp, target);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
   }
   return target;
 }
