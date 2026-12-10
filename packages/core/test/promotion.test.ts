@@ -5,14 +5,11 @@ import {
   SchemaValidationError,
   TransitionError,
   assertValid,
-  createApplication,
   decideGate,
   promote,
   transition,
 } from "../src/index.js";
 import type { Gate, Idea, Promotion, PromotionActor } from "../src/index.js";
-import { Store } from "../../store/src/index.js";
-import { TemplateReconstructor } from "../../adapters/src/index.js";
 import { igem } from "../../vertical-igem/src/index.js";
 
 /**
