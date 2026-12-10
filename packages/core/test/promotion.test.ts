@@ -12,6 +12,7 @@ import {
   createApplication,
   decideGate,
   promote,
+  repairPromotion,
   transition,
 } from "../src/index.js";
 import type { Gate, Idea, Promotion, PromotionActor } from "../src/index.js";
@@ -278,6 +279,86 @@ test("compiling a legacy viable row refuses with PROMOTION_REQUIRED, not a schem
       () => app.compileBrief("idea_legacy001"),
       (error: unknown) => error instanceof PromotionError && error.code === "PROMOTION_REQUIRED",
     );
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("repairPromotion keeps the status and refuses a row that already has a record", () => {
+  const legacy = idea({ status: "viable", id: "idea_repair001" });
+  const repaired = repairPromotion(legacy, [gate()], human, { now: AT });
+  assert.equal(repaired.status, "viable");
+  assert.equal(repaired.version, legacy.version + 1);
+  assert.equal(repaired.promotion?.mode, "gates");
+  assert.deepEqual(repaired.promotion?.gate_ids, ["gate_promote001"]);
+  assert.equal(repaired.promotion?.at, AT);
+  assert.throws(
+    () => repairPromotion(repaired, [gate()], human, { now: AT }),
+    (error: unknown) =>
+      error instanceof PromotionError && error.code === "REPAIR_NOT_APPLICABLE",
+  );
+  assert.throws(
+    () => repairPromotion(idea({ status: "verifying" }), [gate()], human),
+    (error: unknown) =>
+      error instanceof PromotionError && error.code === "REPAIR_NOT_APPLICABLE",
+  );
+});
+
+test("a legacy viable row refuses an assumption decision, then promote repairs it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-158-repair-"));
+  const path = join(dir, "latent.sqlite");
+  const store = new Store(path);
+  try {
+    // A row promoted before #158: readable, no record. The store validates on
+    // write only, so it is seeded the way the old code wrote it.
+    const legacy = idea({
+      status: "viable",
+      id: "idea_legacy002",
+      assumptions: [
+        { id: "asm_1", statement: "The readout is quantitative.", status: "unconfirmed", risk: "high" },
+      ],
+    });
+    const raw = new DatabaseSync(path);
+    try {
+      raw
+        .prepare("INSERT INTO ideas (id, status, version, data, owner_id) VALUES (?, ?, ?, ?, ?)")
+        .run(legacy.id, legacy.status, legacy.version, JSON.stringify(legacy), "local");
+      raw
+        .prepare("INSERT INTO idea_versions (idea_id, version, data) VALUES (?, ?, ?)")
+        .run(legacy.id, legacy.version, JSON.stringify(legacy));
+    } finally {
+      raw.close();
+    }
+    const app = createApplication({ store, reconstructor: new TemplateReconstructor(), vertical: igem });
+
+    // 1. The decision is refused by the rule, not by the store's schema check.
+    assert.throws(
+      () => app.decideAssumptions("idea_legacy002", { all: true }),
+      (error: unknown) =>
+        error instanceof PromotionError &&
+        error.code === "PROMOTION_REQUIRED" &&
+        /latent promote idea_legacy002/.test(error.message) &&
+        !(error instanceof SchemaValidationError),
+    );
+
+    // 2. The repair is the ordinary promote verb: it keeps the status and
+    // records the promotion from the gates the store already holds.
+    store.putGates("idea_legacy002", [gate({ id: "gate_legacy001", evidence: ["pilot run 3"] })], "local");
+    const repaired = app.promote("idea_legacy002", { actor: human });
+    assert.equal(repaired.status, "viable");
+    assert.equal(repaired.promotion?.mode, "gates");
+    assert.deepEqual(repaired.promotion?.gate_ids, ["gate_legacy001"]);
+    assert.deepEqual(store.getIdea("idea_legacy002", "local"), repaired);
+    assert.equal(
+      store.listEvents("local", "idea_legacy002").filter((event) => event.type === "idea.promoted").length,
+      1,
+    );
+
+    // 3. After the repair the same decision is an ordinary write.
+    const decided = app.decideAssumptions("idea_legacy002", { all: true });
+    assert.equal(decided.assumptions[0]?.status, "confirmed");
+    assert.equal(store.getIdea("idea_legacy002", "local")?.promotion?.mode, "gates");
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

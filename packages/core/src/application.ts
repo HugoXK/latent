@@ -47,6 +47,7 @@ import {
   PromotionError,
   TransitionError,
   promote as applyPromotion,
+  repairPromotion as applyPromotionRepair,
   transition,
 } from "./state.js";
 import type { TasteSignal } from "./taste.js";
@@ -860,6 +861,24 @@ export function createApplication(options: ApplicationOptions): Application {
         throw new ApplicationNotFoundError("assumption", target);
       }
     }
+    // ADR 0102, migration boundary: a row written before `#158` is `viable` or
+    // `briefed` with no promotion record, and the root schema refuses every
+    // write of that shape. Without this guard the store's `assertValid` turns
+    // the caller's decision into `400 SCHEMA_INVALID` for a row it did not
+    // create; name the rule and the repair instead. `promote` repairs the row
+    // (it keeps the status and records the promotion now) after which the same
+    // decision is an ordinary write.
+    if (
+      (idea.status === "viable" || idea.status === "briefed") &&
+      idea.promotion === undefined
+    ) {
+      throw new PromotionError(
+        "PROMOTION_REQUIRED",
+        `Idea ${idea.id} is ${idea.status} without a promotion record (it predates #158); ` +
+          `record one before deciding its assumptions: run "latent promote ${idea.id} --reason <why>" ` +
+          "(or --mode waiver), then retry.",
+      );
+    }
     const status = refute ? "refuted" : "confirmed";
     const updated: Idea = {
       ...idea,
@@ -1672,13 +1691,29 @@ export function createApplication(options: ApplicationOptions): Application {
       const idea = requireIdea(ideaId);
       const at = now();
       const gates = store.listGates(idea.id, ownerId);
+      // A row written before `#158` is `viable`/`briefed` with no record. It has
+      // no edge back to `verifying`, so this is the repair the ADR promises: it
+      // keeps the status and records the promotion now, with the same gate and
+      // waiver rules. A row that already carries a record is not repairable and
+      // goes through the ordinary transition below.
+      const legacy =
+        (idea.status === "viable" || idea.status === "briefed") &&
+        idea.promotion === undefined;
       // A developed idea has not been put under verification yet. The gate
       // refusal is the interesting answer, so the use case walks the one legal
       // step first instead of failing as an illegal transition and hiding which
       // gate blocked it. The assumption check on `verifying` still runs.
       const current =
-        idea.status === "developed" ? transition(idea, "verifying", at) : idea;
-      const next = applyPromotion(current, gates, actorOf(options), {
+        !legacy && idea.status === "developed"
+          ? transition(idea, "verifying", at)
+          : idea;
+      const next = legacy
+        ? applyPromotionRepair(current, gates, actorOf(options), {
+            mode: options.mode,
+            reason: options.reason,
+            now: at,
+          })
+        : applyPromotion(current, gates, actorOf(options), {
         mode: options.mode,
         reason: options.reason,
         now: at,

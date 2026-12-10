@@ -78,20 +78,23 @@ export interface PromoteOptions {
  * A gate that is `fail` or `unknown` is waived through `decideGate`, which
  * requires a human and a reason of its own.
  */
-export function promote(
-  idea: Idea,
-  gates: Gate[],
-  actor: PromotionActor,
-  options: PromoteOptions = {},
-): Idea {
+interface PromotionDecision {
+  mode: PromotionMode;
+  at: string;
+  reason: string | null;
+}
+
+/**
+ * The option half of the rule. `options.reason` comes from JSON or argv, so its
+ * *type* is a runtime fact; a non-string would reach `reason.trim()` below as a
+ * TypeError and the HTTP edge would answer 500, so it is refused here as the
+ * same rule refusal a blank reason gets. Shared by `promote()` and
+ * `repairPromotion()` so both entries are admitted by one implementation.
+ */
+function readPromotionOptions(options: PromoteOptions): PromotionDecision {
   const mode: PromotionMode = options.mode ?? "gates";
   const at = options.now ?? new Date().toISOString();
   const reason = options.reason ?? null;
-
-  // `options.reason` comes from JSON or argv, so its *type* is a runtime fact.
-  // A non-string would reach `reason.trim()` below as a TypeError and the HTTP
-  // edge would answer 500; refuse it here as the same rule refusal a blank
-  // reason gets, so every caller (CLI, HTTP, embedder) sees one code.
   if (reason !== null && typeof reason !== "string") {
     throw new PromotionError(
       "REASON_REQUIRED",
@@ -104,26 +107,30 @@ export function promote(
       `promotion mode must be "gates" or "waiver", got "${String(mode)}"`,
     );
   }
-  if (!canTransition(idea.status, "viable")) {
-    throw new TransitionError(
-      "ILLEGAL_TRANSITION",
-      `Cannot move from ${idea.status} to viable`,
+  return { mode, at, reason };
+}
+
+function assertWaiverAllowed(
+  actor: PromotionActor,
+  mode: PromotionMode,
+  reason: string | null,
+): void {
+  if (mode !== "waiver") return;
+  if (actor.kind !== "human") {
+    throw new PromotionError(
+      "HUMAN_REQUIRED",
+      `A promotion waiver needs a human actor, got "${actor.kind}".`,
     );
   }
-  if (mode === "waiver") {
-    if (actor.kind !== "human") {
-      throw new PromotionError(
-        "HUMAN_REQUIRED",
-        `A promotion waiver needs a human actor, got "${actor.kind}".`,
-      );
-    }
-    if (reason === null || reason.trim() === "") {
-      throw new PromotionError(
-        "REASON_REQUIRED",
-        "A promotion waiver needs a reason.",
-      );
-    }
+  if (reason === null || reason.trim() === "") {
+    throw new PromotionError(
+      "REASON_REQUIRED",
+      "A promotion waiver needs a reason.",
+    );
   }
+}
+
+function assertPromotable(gates: Gate[]): void {
   // `gatesPromote` (not a local filter) so the rule has exactly one
   // implementation: the predicate the compiler and the readiness projection
   // already use.
@@ -143,22 +150,79 @@ export function promote(
       "A promotion needs at least one gate: no gate evidence was recorded.",
     );
   }
+}
 
+function withPromotion(
+  idea: Idea,
+  gates: Gate[],
+  actor: PromotionActor,
+  status: IdeaStatus,
+  decision: PromotionDecision,
+): Idea {
   return {
     ...idea,
-    status: "viable",
+    status,
     version: idea.version + 1,
-    updated_at: at,
+    updated_at: decision.at,
     promotion: {
       actor,
-      at,
+      at: decision.at,
       gate_ids: gates.map((gate) => gate.id),
-      mode,
-      reason,
+      mode: decision.mode,
+      reason: decision.reason,
     },
   };
 }
 
+export function promote(
+  idea: Idea,
+  gates: Gate[],
+  actor: PromotionActor,
+  options: PromoteOptions = {},
+): Idea {
+  const decision = readPromotionOptions(options);
+  if (!canTransition(idea.status, "viable")) {
+    throw new TransitionError(
+      "ILLEGAL_TRANSITION",
+      `Cannot move from ${idea.status} to viable`,
+    );
+  }
+  assertWaiverAllowed(actor, decision.mode, decision.reason);
+  assertPromotable(gates);
+  return withPromotion(idea, gates, actor, "viable", decision);
+}
+
+/**
+ * ADR 0102, migration boundary (#641): a row written before `#158` is `viable`
+ * or `briefed` with no promotion record, and the root schema now refuses every
+ * write of that shape. `applyAssumptionDecision` used to rewrite such a row, so
+ * the caller saw a raw schema error (`400 SCHEMA_INVALID`) for a row it did not
+ * create. This is the honest repair: the caller records the promotion now, from
+ * the gate results the store already holds, under the same human/waiver rules
+ * as a first promotion, and the status stays where it is. A row that already
+ * carries a record is refused — this is not a second promotion path.
+ */
+export function repairPromotion(
+  idea: Idea,
+  gates: Gate[],
+  actor: PromotionActor,
+  options: PromoteOptions = {},
+): Idea {
+  if (
+    (idea.status !== "viable" && idea.status !== "briefed") ||
+    idea.promotion !== undefined
+  ) {
+    throw new PromotionError(
+      "REPAIR_NOT_APPLICABLE",
+      `Idea ${idea.id} is ${idea.status}${idea.promotion === undefined ? "" : " with a promotion record"}; ` +
+        "only a viable or briefed row written before #158 (no record) can be repaired.",
+    );
+  }
+  const decision = readPromotionOptions(options);
+  assertWaiverAllowed(actor, decision.mode, decision.reason);
+  assertPromotable(gates);
+  return withPromotion(idea, gates, actor, idea.status, decision);
+}
 const RESTORED_ACTOR_KINDS: readonly PromotionActor["kind"][] = [
   "rule",
   "model",

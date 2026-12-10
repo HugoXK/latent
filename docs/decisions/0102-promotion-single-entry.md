@@ -2,8 +2,9 @@
 
 - Status: accepted
 - Date: 2026-12-09
-- Amended: 2026-12-09 — the root schema conditional and the invariant pin ship in
-  slice C (`#599`); the "does not claim" section below describes slice A's tip.
+- Amended: 2026-12-11 — the root schema conditional, the invariant pin and the
+  legacy-row repair ship in the same diff; "What this tip claims" below describes
+  what actually lands, not slice A's earlier tip.
 - Decision owner: Latent Dev, on the Owner ruling recorded in #158
 - Context issues: #158, #597
 - Supersedes part of: #545
@@ -79,23 +80,41 @@ invalid ships as `#599`.
    drift. The nullable `promotion` field is readable on old rows; nothing is
    backfilled.
 
-## What slice A does not claim
+## What this tip claims
 
-At slice A's tip, `store.putIdea({...idea, status: "viable"})` is still accepted
-by the schema: the root conditional that requires `promotion` for
-`viable`/`briefed` is slice C (`#599`). Slice A claims the application layer has
-one creation path and that a regression test pins the refusal. Slice C adds the
-structural condition, so after it lands the same bare write is refused by
-`assertValid` and the invariant ledger records `promotion` as `enforced`.
+The rule and the structural condition ship together: `promote()` is the only
+writer of `viable`, `transition()` refuses a bare move to it, and the root
+conditional in `data/schemas/idea.schema.json` requires `promotion` exactly
+while a row is `viable`/`briefed` and forbids it elsewhere. A bare
+`store.putIdea({...idea, status: "viable"})` is therefore refused by
+`assertValid`, and the invariant ledger records `promotion` as `enforced`
+(slice C, `#599`).
+
+A row written before `#158` is readable but carries no record. Every write that
+would otherwise rebuild it is guarded:
+
+- `applyAssumptionDecision` refuses with `PROMOTION_REQUIRED` naming the repair,
+  instead of letting the store answer `400 SCHEMA_INVALID` for a row the caller
+  did not create;
+- `compileBrief` refuses with the same code;
+- `promote()` is the repair. On a legacy `viable`/`briefed` row with no record it
+  records the promotion now, from the gate results the store already holds,
+  keeps the status, and appends one `idea.promoted` event. Any other row is
+  refused with `REPAIR_NOT_APPLICABLE`, so this is not a second promotion path.
+
+The repair records the human who ran it and the gates as they stand *now*; it
+does not reconstruct what the old writer believed at the time, and this record
+does not claim it does.
 
 ## Consequences
 
 - The promotion rule has a production caller and a named refusal for every way
   it can fail. A regression test pins the refusal at `transition()` and the
   success path through `application.promote()`.
-- A legacy `viable` row with no record is readable but cannot be compiled: the
-  compiler refuses with `PROMOTION_REQUIRED` instead of writing a row the schema
-  will later reject.
+- A legacy `viable`/`briefed` row with no record is readable, refuses an
+  assumption decision and a compile with `PROMOTION_REQUIRED` (not a schema
+  error), and is repaired in product by `promote`: the record is written now,
+  the status stays, and one `idea.promoted` event explains the change.
 - The record answers who promoted an idea and on which gates, but it does not
   prove the gates were honest. Gate decisions remain the place where evidence is
   judged, and the schema check remains structural.

@@ -541,6 +541,13 @@ only when it matches (`400 ACTOR_KIND_MISMATCH` otherwise), so a `service` or
 actor is not `human` or whose reason is blank, which closes the `putIdea` path
 around this route.
 
+A row written before `#158` carries no record and cannot be rewritten as it
+stands: deciding one of its assumptions answers `422 PROMOTION_REQUIRED` naming
+the repair, instead of surfacing a store schema error. The repair is this same
+route (and `latent promote`): on a `viable` or `briefed` row with no record it
+records the promotion from the gates the store already holds and keeps the
+status; any other row answers `422 REPAIR_NOT_APPLICABLE`.
+
 This route requires `ideas:write`, the same scope as editing an idea's text,
 while deciding a gate requires `gates:write`. Promoting does not decide a gate:
 it records that the gates a person already decided are not blocking, so the
