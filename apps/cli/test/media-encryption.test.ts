@@ -254,3 +254,41 @@ test("#582 migration keeps the fragment's media hash", () => {
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
+
+test("#646 a retain without a key cannot replace an already sealed blob", () => {
+  const box = sandbox();
+  try {
+    // First capture seals the content-addressed blob under KEK_A.
+    capture(box, { LATENT_STORE_KEK: KEK_A });
+    const blob = onlyBlob(box.media);
+    const sealedBytes = readFileSync(blob);
+    assert.equal(sealedBytes.subarray(0, 3).toString("utf8"), "v1:", "the first blob is sealed");
+
+    // The same content and the same media directory, but a deployment that has
+    // no key: the second store is a fresh database (a no-key process cannot even
+    // open the sealed one — `ENC_KEY_MISSING`), and the target path is derived
+    // from the content hash alone, so the sealed blob is already there.
+    const plaintextBox = { db: join(box.dir, "plaintext.sqlite"), media: box.media };
+    const again = capture(plaintextBox, { LATENT_STORE_KEK: "" });
+    assert.equal(again.length > 0, true, "the second capture still succeeds");
+
+    const after = readFileSync(blob);
+    assert.deepEqual(
+      after,
+      sealedBytes,
+      "sealing is monotonic: a no-key retain must not put plaintext where a sealed blob already is",
+    );
+    assert.equal(onlyBlob(box.media), blob, "still one blob, under the same name");
+
+    // And the read side still sees a sealed blob, not a plaintext one.
+    const check = run(box, ["ops", "media-check", "--json"], { LATENT_STORE_KEK: KEK_A });
+    assert.equal(check.status, 0, check.stderr);
+    const report = data<{ counts: { sealed: number; plaintext: number; unreadable: number } }>(
+      check.stdout,
+    );
+    assert.equal(report.counts.sealed, 1, "the blob is still sealed");
+    assert.equal(report.counts.plaintext, 0, "no plaintext blob appeared");
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});

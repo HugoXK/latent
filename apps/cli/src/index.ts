@@ -3463,6 +3463,14 @@ function retainMedia(store: Store, path: string, sha256: string): string {
   try {
     if (store.hasDataKey()) {
       writeFileSync(temp, store.sealBlob(readFileSync(path)), { mode: 0o600 });
+    } else if (existsSync(target)) {
+      // Sealing is monotonic (`#646`). The name is the content hash alone, so an
+      // existing blob at this path already holds these bytes; without a key this
+      // process cannot tell whether they are sealed, and a plaintext copy here
+      // would replace a sealed envelope with the original. Leave it untouched:
+      // the same content twice is still one blob, and a deployment that lost its
+      // key does not silently decrypt what it wrote when it had one.
+      return target;
     } else {
       copyFileSync(path, temp);
     }
