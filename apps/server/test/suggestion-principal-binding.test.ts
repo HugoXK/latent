@@ -187,3 +187,185 @@ test("#581 a malformed body principal is still a 400, not a mismatch", async () 
     store.close();
   }
 });
+
+
+let ideaSeq = 0;
+
+/** A developed idea, written straight to the store so the outcome verbs have a target. */
+function createdIdea(store: Store): string {
+  ideaSeq += 1;
+  const suffix = String(ideaSeq).padStart(8, "0");
+  const id = `idea_${suffix}`;
+  store.putIdea(
+    {
+      id,
+      version: 1,
+      title: "soil arsenic reporter",
+      one_liner: "A whole-cell reporter for arsenic in soil.",
+      status: "developed",
+      hypotheses: [
+        {
+          id: `hyp_${suffix}`,
+          variant: "conservative",
+          statement: "A whole-cell arsenic reporter with a low-copy plasmid.",
+          confidence: 0.4,
+          confidence_basis: "C",
+        },
+      ],
+      assumptions: [],
+      claims: [],
+      schema_version: "1.0.0",
+    },
+    "local",
+  );
+  return id;
+}
+
+test("#640 an agent token cannot park as a human principal", async () => {
+  const { app, store, agentToken } = secured();
+  try {
+    const id = createdIdea(store);
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${id}/park`,
+      headers: bearer(agentToken),
+      payload: { reason: "spoof", principal: HUMAN },
+    });
+    assert.equal(res.statusCode, 403);
+    assert.equal(
+      (res.json() as { error: { code: string } }).error.code,
+      "PRINCIPAL_MISMATCH",
+    );
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("#640 an agent token cannot park by naming another principal of its own kind", async () => {
+  const { app, store, agentToken } = secured();
+  try {
+    const id = createdIdea(store);
+    // `kind` alone would let this through: the body agrees it is an agent, so a
+    // half lock hands the core an agent principal and the refusal comes back as
+    // `HUMAN_REQUIRED`. The identity half has to name the real reason first.
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${id}/park`,
+      headers: bearer(agentToken),
+      payload: {
+        reason: "borrowed id",
+        principal: { id: "prn_other_agent", kind: "agent" },
+      },
+    });
+    assert.equal(res.statusCode, 403);
+    assert.equal(
+      (res.json() as { error: { code: string } }).error.code,
+      "PRINCIPAL_MISMATCH",
+      "the lock has to compare the id, not only the kind",
+    );
+    assert.equal(store.getIdea(id, "local")?.status, "developed");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("#640 an agent token cannot kill as a human principal", async () => {
+  const { app, store, agentToken } = secured();
+  try {
+    const id = createdIdea(store);
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${id}/kill`,
+      headers: bearer(agentToken),
+      payload: { reason: "spoof", principal: HUMAN },
+    });
+    assert.equal(res.statusCode, 403);
+    assert.equal(
+      (res.json() as { error: { code: string } }).error.code,
+      "PRINCIPAL_MISMATCH",
+    );
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("#640 an agent token cannot revive as a human principal", async () => {
+  const { app, store, humanToken, agentToken } = secured();
+  try {
+    const id = createdIdea(store);
+    const parked = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${id}/park`,
+      headers: bearer(humanToken),
+      payload: { reason: "human park", principal: HUMAN },
+    });
+    assert.equal(parked.statusCode, 200);
+
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${id}/revive`,
+      headers: bearer(agentToken),
+      payload: { principal: HUMAN },
+    });
+    assert.equal(res.statusCode, 403);
+    assert.equal(
+      (res.json() as { error: { code: string } }).error.code,
+      "PRINCIPAL_MISMATCH",
+    );
+    assert.equal(store.getIdea(id, "local")?.status, "parked");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("#640 a human restating its own principal may park and revive", async () => {
+  const { app, store, humanToken } = secured();
+  try {
+    const id = createdIdea(store);
+    const parked = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${id}/park`,
+      headers: bearer(humanToken),
+      payload: { reason: "self restated", principal: HUMAN },
+    });
+    assert.equal(parked.statusCode, 200);
+    assert.equal(store.getIdea(id, "local")?.status, "parked");
+
+    const revived = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${id}/revive`,
+      headers: bearer(humanToken),
+      payload: { principal: HUMAN },
+    });
+    assert.equal(revived.statusCode, 200);
+    assert.notEqual(store.getIdea(id, "local")?.status, "parked");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("#640 a nonsense body principal is a 400, not a 500", async () => {
+  const { app, store, humanToken } = secured();
+  try {
+    const id = createdIdea(store);
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${id}/park`,
+      headers: bearer(humanToken),
+      payload: { reason: "nonsense", principal: { kind: "nonsense" } },
+    });
+    assert.equal(res.statusCode, 400);
+    assert.equal(
+      (res.json() as { error: { code: string } }).error.code,
+      "INVALID_PRINCIPAL",
+    );
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
