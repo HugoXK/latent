@@ -89,10 +89,20 @@ test("#582 a captured voice note is sealed on disk when a store key is open", ()
     assert.equal(check.status, 0, check.stderr);
     const report = data<{
       ok: boolean;
+      blobs: { plaintext_bytes: number | null; bytes: number }[];
       counts: { sealed: number; plaintext: number; unreadable: number };
     }>(check.stdout);
     assert.equal(report.ok, true);
     assert.deepEqual(report.counts, { sealed: 1, plaintext: 0, unreadable: 0 });
+    assert.equal(
+      report.blobs[0]?.plaintext_bytes,
+      plaintext.length,
+      "the envelope opens to the original bytes, not a base64 rendering of them",
+    );
+    assert.ok(
+      (report.blobs[0]?.bytes ?? Infinity) < plaintext.length * 1.4 + 64,
+      "the blob is one envelope, not base64-of-base64",
+    );
 
     // Delete removes the sealed blob, not only the row.
     const deleted = run(box, ["memory", "delete", id, "--json"], {

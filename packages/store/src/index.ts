@@ -1,4 +1,4 @@
-import { StoreCryptoError, generateDek, isSealed, loadKek, seal, unseal } from "./crypto.js";
+import { StoreCryptoError, generateDek, isSealed, loadKek, openBytes, seal, sealBytes, unseal } from "./crypto.js";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -17,7 +17,7 @@ import {
   normaliseScopes,
 } from "@latent/core";
 
-export { KEK_BYTES, SEALED_PREFIX, StoreCryptoError, generateDek, isSealed, loadKek, seal, unseal } from "./crypto.js";
+export { KEK_BYTES, SEALED_PREFIX, StoreCryptoError, generateDek, isSealed, loadKek, openBytes, seal, sealBytes, unseal } from "./crypto.js";
 export type { StoreCryptoCode } from "./crypto.js";
 import type {
   Brief,
@@ -2907,7 +2907,7 @@ export class Store {
         "sealing a media blob needs an open store key; set LATENT_STORE_KEK first",
       );
     }
-    return Buffer.from(seal(this.#cipher.dek, plaintext.toString("base64")), "utf8");
+    return Buffer.from(sealBytes(this.#cipher.dek, plaintext), "utf8");
   }
 
   /**
@@ -2922,7 +2922,7 @@ export class Store {
         "this media blob is sealed but the store opened without a key",
       );
     }
-    return Buffer.from(unseal(this.#cipher.dek, stored.toString("utf8")), "base64");
+    return openBytes(this.#cipher.dek, stored.toString("utf8"));
   }
 }
 

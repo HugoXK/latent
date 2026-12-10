@@ -19,9 +19,11 @@ and no command reported that state.
 **One key lifecycle.** A retained blob is sealed under the store's existing DEK,
 with the same AES-256-GCM construction and the same `v1:` envelope the row
 encoder writes. `Store.sealBlob` and `Store.openBlob` are the only read/write
-pair; the CLI never reaches into the keyring. The file name stays the plaintext
-sha256 plus the original extension, so dedupe and the fragment's `media` field
-are unchanged.
+pair; the CLI never reaches into the keyring. The envelope encrypts the original
+bytes directly (`sealBytes`/`openBytes`) rather than their base64 text, so a
+blob grows by one base64 expansion plus the nonce and tag, not two. The file name
+stays the plaintext sha256 plus the original extension, so dedupe and the
+fragment's `media` field are unchanged.
 
 **A key decides the posture, not the file type.** When `LATENT_STORE_KEK` (or
 `LATENT_STORE_KEK_FILE`) is set, a new capture is sealed before it is written and
