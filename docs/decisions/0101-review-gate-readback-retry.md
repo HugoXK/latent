@@ -54,7 +54,7 @@ believed*, not what a run is published as.
 - A defect of the same shape as `#616` — the head is green, the job is red — no
   longer needs a human to re-run it.
 - Two dispatches for one head no longer make the older one red: both find their
-  own id in the all-runs list. `review-gate.yml:33-35` gives a `schedule` run its
+  own id in the all-runs list. `.github/workflows/review-gate.yml:33-35` (`run_id`) gives a `schedule` run its
   own concurrency group (it has no pull-request number), so overlap is expected,
   not exceptional; this change makes it safe instead of changing the schedule.
 - This does not make a red `review-gate-runner` job line green retroactively; the

@@ -16,7 +16,7 @@ A public bind is only acceptable if it cannot become an unauthenticated store.
 The process therefore refuses to start when the bind is not loopback unless the
 operator supplied a bearer token. "Supplied" is the narrow rule: the startup
 guard asks `configuredAuthToken`, which calls `resolveAuthFromEnv` with
-`generate: false` (`apps/server/src/auth.ts:186-192`, `configuredAuthToken`). A token this process
+`generate: false` (`apps/server/src/auth.ts:185-192`, `configuredAuthToken`). A token this process
 generated for itself is not an operator decision and does not satisfy the guard;
 `LATENT_AUTH=off` does not either. The refusal is `publicExposureProblem`
 (`apps/server/src/index.ts:2506-2511`, `publicExposureProblem`), run before the
@@ -29,7 +29,7 @@ rebinding (`apps/server/src/index.ts:843-852`, `HOST_NOT_ALLOWED`). The same rou
 token gate enforces carries the new console routes:
 `ROUTE_SCOPES` maps `GET /v1/verticals` and
 `POST /v1/verticals/igem/components` to `ideas:read`
-(`apps/server/src/auth.ts:280-310`, `ROUTE_SCOPES`). The route's admission and its scope are one
+(`apps/server/src/auth.ts:280-311`, `ROUTE_SCOPES`). The route's admission and its scope are one
 decision, reviewed together.
 
 ## Decision

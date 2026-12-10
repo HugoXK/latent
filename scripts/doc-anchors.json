@@ -1,432 +1,128 @@
 {
-"files": [
-"docs/security.md",
-"docs/decisions/0046-verifier-ensemble.md",
-"docs/api.md",
-"docs/decisions/0036-contradicted-claim-blocks-brief.md",
-"docs/decisions/0033-verifier-numeric-parity.md",
-"docs/decisions/0029-close-record-fence-opener-column.md",
-"docs/decisions/0042-existence-cache.md",
-"docs/decisions/0037-hard-gate-and-verified-span.md",
-"docs/decisions/0071-verifier-ensemble.md",
-"docs/decisions/0081-claim-source-attach.md",
-"LESSONS.md",
-"CHANGELOG.md",
-"docs/decisions/0026-review-policy-authors.md",
-"docs/decisions/0030-tilde-fence-unwrap.md",
-"docs/decisions/0035-spend-accounting.md",
-"docs/decisions/0045-gate-observability-and-schedule-freshness.md",
-"docs/decisions/0051-calibration-v2.md",
-"docs/decisions/0054-api-idempotency-and-paging.md",
-"docs/decisions/0061-suggestion-state-machine.md",
-"docs/decisions/0070-review-gate-t3-seats.md",
-"docs/decisions/0086-auth-token-containment.md",
-"docs/decisions/0083-server-exposure.md"
-],
-"exclude": [
-{
-"path": "docs/architecture.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/baseline-parity.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/blast.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/code-standards.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/corpus.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0001-name.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0002-stack.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0003-evidence-ledger.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0004-human-in-the-loop.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0005-ecosystem.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0006-model-adapter.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0007-replay-case.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0008-memory-graph.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0009-brief-collisions.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0010-docs-only-auto-pass-withdrawn.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0013-outcome-backed-priors.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0015-ci-trust.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0016-release-process.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0017-collision-evidence.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0019-runtime-contract.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0020-biosafety-before-reconstruction.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0021-generated-schema-types.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0022-conditional-questions.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0023-secret-scan-scope.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0024-memory-edge-identity.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0025-review-gate-tilde-fence.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0027-close-record-html-blocks.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0028-review-gate-indented-opener.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0031-codeql-required-gate.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0032-application-service-layer.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0034-reconstruct-output-schema.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0038-taste-model.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0039-state-and-event-atomicity.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0040-audit-retention-purge.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0041-provider-identity-and-seed.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0043-content-snapshots.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0044-append-only-outcomes.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0047-collision-semantics.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0048-build-artefacts.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0049-observability.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0050-gate-verdict-quality.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0052-job-state-machine.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0053-timeouts-and-shutdown.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0055-persistent-retrieval-index.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0056-reject-duplicate-idempotency-headers.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0057-local-transcription-and-media-retention.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0058-expert-panel-protocol.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0059-spec-schema-contract.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0060-brief-diversity.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0062-review-gate-body-sha.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0063-biosafety-admission-policy.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0064-gate-principal-and-step-up.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0067-replay-case-provenance.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0072-one-invariant-one-enforcement-point.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0073-key-export-guard-fixtures.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0074-review-gate-block-retirement.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0075-dependency-review-required-context.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0076-local-api-principal.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0077-job-queue-and-budget-ledger.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0079-reconstruction-event-retention.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0080-review-gate-head-binding.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0082-many-vertical-packs.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0085-review-gate-post-visibility.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0087-claim-attach-atomic.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0088-owner-approval-not-edited.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0089-claim-source-revalidation.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0090-comment-changes-requested-is-not-a-block.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0091-owner-approval-binds-head.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0092-store-owner-scoping.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0093-store-encryption-at-rest.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0094-source-acquisition-port.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0095-job-runner.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0096-read-only-jobs-view.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0097-tenancy-boundary.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0098-review-gate-readback.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0100-auth-root-required.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/0101-review-gate-readback-retry.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/decisions/README.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/eval/collision.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/eval/expert-panel.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/eval/reconstruction.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/eval/replay-report.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/examples/igem-brief.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/glossary.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/invariants.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/novelty.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/ops/restore-drill.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/ops/slo.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/perf/README.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/perf/baseline-2026-12-02.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/prior-art.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/release.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/releases/README.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/replay-plan.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/retrieval.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/review.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/roadmap.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/runtime.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/vertical-igem.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/vertical-pack.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-},
-{
-"path": "docs/vision.md",
-"why": "anchors not measured yet; pulling the remaining decision records in at once would turn `main` red, so that is the measurement-and-grouping card's job, not #642's (non-goal)"
-}
-]
+  "files": [
+    "docs/security.md",
+    "docs/decisions/0046-verifier-ensemble.md",
+    "docs/api.md",
+    "docs/decisions/0036-contradicted-claim-blocks-brief.md",
+    "docs/decisions/0033-verifier-numeric-parity.md",
+    "docs/decisions/0029-close-record-fence-opener-column.md",
+    "docs/decisions/0042-existence-cache.md",
+    "docs/decisions/0037-hard-gate-and-verified-span.md",
+    "docs/decisions/0071-verifier-ensemble.md",
+    "docs/decisions/0081-claim-source-attach.md",
+    "LESSONS.md",
+    "CHANGELOG.md",
+    "docs/decisions/0026-review-policy-authors.md",
+    "docs/decisions/0030-tilde-fence-unwrap.md",
+    "docs/decisions/0035-spend-accounting.md",
+    "docs/decisions/0045-gate-observability-and-schedule-freshness.md",
+    "docs/decisions/0051-calibration-v2.md",
+    "docs/decisions/0054-api-idempotency-and-paging.md",
+    "docs/decisions/0061-suggestion-state-machine.md",
+    "docs/decisions/0070-review-gate-t3-seats.md",
+    "docs/decisions/0086-auth-token-containment.md",
+    "docs/decisions/0083-server-exposure.md",
+    "docs/architecture.md",
+    "docs/baseline-parity.md",
+    "docs/blast.md",
+    "docs/code-standards.md",
+    "docs/corpus.md",
+    "docs/decisions/0001-name.md",
+    "docs/decisions/0002-stack.md",
+    "docs/decisions/0003-evidence-ledger.md",
+    "docs/decisions/0004-human-in-the-loop.md",
+    "docs/decisions/0005-ecosystem.md",
+    "docs/decisions/0006-model-adapter.md",
+    "docs/decisions/0007-replay-case.md",
+    "docs/decisions/0008-memory-graph.md",
+    "docs/decisions/0009-brief-collisions.md",
+    "docs/decisions/0010-docs-only-auto-pass-withdrawn.md",
+    "docs/decisions/0013-outcome-backed-priors.md",
+    "docs/decisions/0015-ci-trust.md",
+    "docs/decisions/0016-release-process.md",
+    "docs/decisions/0017-collision-evidence.md",
+    "docs/decisions/0019-runtime-contract.md",
+    "docs/decisions/0020-biosafety-before-reconstruction.md",
+    "docs/decisions/0021-generated-schema-types.md",
+    "docs/decisions/0022-conditional-questions.md",
+    "docs/decisions/0023-secret-scan-scope.md",
+    "docs/decisions/0024-memory-edge-identity.md",
+    "docs/decisions/0025-review-gate-tilde-fence.md",
+    "docs/decisions/0027-close-record-html-blocks.md",
+    "docs/decisions/0028-review-gate-indented-opener.md",
+    "docs/decisions/0031-codeql-required-gate.md",
+    "docs/decisions/0032-application-service-layer.md",
+    "docs/decisions/0034-reconstruct-output-schema.md",
+    "docs/decisions/0038-taste-model.md",
+    "docs/decisions/0039-state-and-event-atomicity.md",
+    "docs/decisions/0040-audit-retention-purge.md",
+    "docs/decisions/0041-provider-identity-and-seed.md",
+    "docs/decisions/0043-content-snapshots.md",
+    "docs/decisions/0044-append-only-outcomes.md",
+    "docs/decisions/0047-collision-semantics.md",
+    "docs/decisions/0048-build-artefacts.md",
+    "docs/decisions/0049-observability.md",
+    "docs/decisions/0050-gate-verdict-quality.md",
+    "docs/decisions/0052-job-state-machine.md",
+    "docs/decisions/0053-timeouts-and-shutdown.md",
+    "docs/decisions/0055-persistent-retrieval-index.md",
+    "docs/decisions/0056-reject-duplicate-idempotency-headers.md",
+    "docs/decisions/0057-local-transcription-and-media-retention.md",
+    "docs/decisions/0058-expert-panel-protocol.md",
+    "docs/decisions/0059-spec-schema-contract.md",
+    "docs/decisions/0060-brief-diversity.md",
+    "docs/decisions/0062-review-gate-body-sha.md",
+    "docs/decisions/0063-biosafety-admission-policy.md",
+    "docs/decisions/0064-gate-principal-and-step-up.md",
+    "docs/decisions/0067-replay-case-provenance.md",
+    "docs/decisions/0072-one-invariant-one-enforcement-point.md",
+    "docs/decisions/0073-key-export-guard-fixtures.md",
+    "docs/decisions/0074-review-gate-block-retirement.md",
+    "docs/decisions/0075-dependency-review-required-context.md",
+    "docs/decisions/0076-local-api-principal.md",
+    "docs/decisions/0077-job-queue-and-budget-ledger.md",
+    "docs/decisions/0079-reconstruction-event-retention.md",
+    "docs/decisions/0080-review-gate-head-binding.md",
+    "docs/decisions/0082-many-vertical-packs.md",
+    "docs/decisions/0085-review-gate-post-visibility.md",
+    "docs/decisions/0087-claim-attach-atomic.md",
+    "docs/decisions/0088-owner-approval-not-edited.md",
+    "docs/decisions/0089-claim-source-revalidation.md",
+    "docs/decisions/0090-comment-changes-requested-is-not-a-block.md",
+    "docs/decisions/0091-owner-approval-binds-head.md",
+    "docs/decisions/0092-store-owner-scoping.md",
+    "docs/decisions/0093-store-encryption-at-rest.md",
+    "docs/decisions/0094-source-acquisition-port.md",
+    "docs/decisions/0095-job-runner.md",
+    "docs/decisions/0096-read-only-jobs-view.md",
+    "docs/decisions/0097-tenancy-boundary.md",
+    "docs/decisions/0098-review-gate-readback.md",
+    "docs/decisions/0100-auth-root-required.md",
+    "docs/decisions/0101-review-gate-readback-retry.md",
+    "docs/decisions/README.md",
+    "docs/eval/collision.md",
+    "docs/eval/expert-panel.md",
+    "docs/eval/reconstruction.md",
+    "docs/eval/replay-report.md",
+    "docs/examples/igem-brief.md",
+    "docs/glossary.md",
+    "docs/invariants.md",
+    "docs/novelty.md",
+    "docs/ops/restore-drill.md",
+    "docs/ops/slo.md",
+    "docs/perf/README.md",
+    "docs/perf/baseline-2026-12-02.md",
+    "docs/prior-art.md",
+    "docs/release.md",
+    "docs/releases/README.md",
+    "docs/replay-plan.md",
+    "docs/retrieval.md",
+    "docs/review.md",
+    "docs/roadmap.md",
+    "docs/runtime.md",
+    "docs/vertical-igem.md",
+    "docs/vertical-pack.md",
+    "docs/vision.md",
+    "docs/decisions/0103-doc-anchor-manifest.md"
+  ]
 }

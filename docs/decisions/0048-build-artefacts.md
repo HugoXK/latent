@@ -11,7 +11,7 @@
 ## Context
 
 Every package's `main` and `exports` pointed at `./src/index.ts`
-(`packages/core/package.json:6-8` had the same shape in all of them), and the
+(`packages/core/package.json:6-8`, `exports` had the same shape in all of them), and the
 only runner was `tsx`. That works while the repository is the deployment unit and
 fails the moment it is not:
 
