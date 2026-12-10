@@ -27,8 +27,8 @@ The generated-token branch is contained. `resolveAuthFromEnv` takes an explicit
 not `root` or below it, with `AUTH_TOKEN_FILE_OUTSIDE_ROOT`
 (`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:155-160`). The server passes its repository root, the
 directory holding `pnpm-workspace.yaml`, computed from the module location
-(`REPO_ROOT`, `apps/server/src/index.ts:177`) at the one startup call
-(`resolveAuthFromEnv`, `apps/server/src/index.ts:2564`).
+(`REPO_ROOT`, `apps/server/src/index.ts:178`) at the one startup call
+(`resolveAuthFromEnv`, `apps/server/src/index.ts:2582`).
 
 **Amended by `0100` (`#567`):** an embedder
 that omits `root` no longer keeps `cwd` as a silent fallback -- that fallback was

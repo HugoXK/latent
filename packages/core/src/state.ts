@@ -41,9 +41,18 @@ export class TransitionError extends Error {
  * happen; the code carries the distinction.
  */
 export class PromotionError extends TransitionError {
-  constructor(code: string, message: string) {
+  /**
+   * The issue list the HTTP edge answers in `details`. It carries the same
+   * `BLOCKING_GATES: <ids>` string the brief compiler used to raise for the
+   * gate case, so the status and the body shape a caller already handles do
+   * not move when the refusal starts in the rule instead of the compiler.
+   */
+  readonly details: string[];
+
+  constructor(code: string, message: string, details: string[] = []) {
     super(code, message);
     this.name = "PromotionError";
+    this.details = details;
   }
 }
 
@@ -123,6 +132,7 @@ export function promote(
     throw new PromotionError(
       "NOT_PROMOTABLE",
       `Blocking gates: ${blocking.map((gate) => gate.id).join(", ")}`,
+      [`BLOCKING_GATES: ${blocking.map((gate) => gate.id).join(", ")}`],
     );
   }
   // A viable row without gate ids is refused by the schema (`minItems: 1`), so

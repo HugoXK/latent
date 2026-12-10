@@ -1,4 +1,4 @@
-# 0101 — one writer for `viable`: the promotion rule in core
+# 0102 — one writer for `viable`: the promotion rule in core
 
 - Status: accepted
 - Date: 2026-12-09

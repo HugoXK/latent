@@ -83,9 +83,10 @@ export interface Idea {
   gate_ids?: string[];
   brief_ref?: string | null;
   /**
-   * `#158`: the gate evidence and the actor that made `viable` reachable. The
-   * schema requires it exactly while the idea is viable or briefed, and
-   * `promote()` is the only writer.
+   * `#158`: the gate evidence and the actor that made `viable` reachable.
+   * `promote()` is the only writer. The schema conditional that requires this
+   * field exactly while the idea is viable or briefed is `#599` and is not
+   * enforced at this tip: here the record is readable but still optional.
    */
   promotion?: Promotion;
   created_at?: string;
