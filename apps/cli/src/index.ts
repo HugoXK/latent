@@ -3478,7 +3478,7 @@ function retainMedia(store: Store, path: string, sha256: string): string {
 function retainedMedia(sha256: string): string | null {
   const dir = mediaDirOf();
   if (!existsSync(dir)) return null;
-  const name = readdirSync(dir).find((entry) => entry.startsWith(`${sha256}.`));
+  const name = readdirSync(dir).find((entry) => !entry.includes(".tmp-") && entry.startsWith(`${sha256}.`));
   return name === undefined ? null : join(dir, name);
 }
 
