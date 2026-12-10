@@ -69,10 +69,12 @@ export interface PromoteOptions {
 }
 
 /**
- * `#158`: the only path to `viable`. Structure is enforced by the idea schema
- * (a viable row without `promotion` fails `assertValid`); this function is the
- * semantics — the gates must actually pass, and a waiver needs a human and a
- * reason.
+ * `#158`: the only path to `viable`. This function is the semantics — the gates
+ * must actually pass, and a waiver needs a human and a reason. Structure is not
+ * enforced at this tip: the schema conditional that requires `promotion`
+ * exactly while the idea is viable or briefed is `#599`, so a viable row
+ * without the record is readable today (see `Idea.promotion` in `types.ts`;
+ * `idea-outcomes.test.ts` covers exactly that row).
  *
  * A waiver records *who* took the decision; it does not waive a blocking gate.
  * A gate that is `fail` or `unknown` is waived through `decideGate`, which
