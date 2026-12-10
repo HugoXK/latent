@@ -10,7 +10,7 @@
 `resolveAuthFromEnv` has three sources for the local bearer token: the
 `LATENT_AUTH_TOKEN` value, the file named by `LATENT_AUTH_TOKEN_FILE`, and a
 generated file at `data/runtime/auth-token` relative to the process `cwd`
-(`DEFAULT_TOKEN_PATH`, `apps/server/src/auth.ts:108-136`). The first two are operator decisions. The
+(`DEFAULT_TOKEN_PATH`, `apps/server/src/auth.ts:20`; the containment guard that consumes it, `apps/server/src/auth.ts:108-136`). The first two are operator decisions. The
 third is not: it is a branch that *writes*, and it follows whatever `cwd` the
 process happened to start in.
 
