@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -59,7 +59,7 @@ function capture(box: { db: string; media: string }): { id: string; blob: string
     { LATENT_STORE_KEK: KEK, LATENT_WHISPER_BIN: join(fixtures, "fake-whisper.sh") },
   );
   assert.equal(captured.status, 0, captured.stderr);
-  const names = readdirSync(box.media).filter((name) => !name.includes(".tmp-"));
+  const names = readdirSync(box.media).filter((name) => !name.startsWith(".tmp-"));
   assert.equal(names.length, 1, `expected one blob, saw ${names.join(", ")}`);
   return { id: data<{ id: string }>(captured.stdout).id, blob: join(box.media, names[0]!) };
 }
@@ -68,11 +68,12 @@ test("#615 a staging file alone is not the blob a delete resolves", () => {
   const box = sandbox();
   try {
     const { id, blob } = capture(box);
-    // The blob is gone, and the only entry matching the `<sha256>.` prefix is a
-    // temp an interrupted `ops encrypt-media` left behind. Removing the blob
-    // first makes this the only candidate, so readdir order cannot hide the bug.
+    // The blob is gone, and the only remaining entry is a temp an interrupted
+    // `ops encrypt-media` left behind: a leading-dot name that repeats the
+    // blob it was sealing. Removing the blob first makes this the only
+    // candidate, so readdir order cannot hide the bug.
     rmSync(blob);
-    const staging = `${blob}.tmp-4242`;
+    const staging = join(box.media, `.tmp-4242-${basename(blob)}`);
     writeFileSync(staging, "half-written envelope");
 
     const deleted = run(box, ["memory", "delete", id, "--json"], {
@@ -115,6 +116,73 @@ test("#615 a blob and its staging file in one directory resolve to the blob", ()
       String(data<{ media?: string }>(deleted.stdout).media ?? ""),
       /^removed \d+$/,
       "the report names a removal that happened",
+    );
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+test("#615 a blob whose own extension is .tmp-<n> is not staging", () => {
+  const box = sandbox();
+  try {
+    // `extname("voice.tmp-9")` is `.tmp-9`, so a caller can mint a real blob
+    // named `<sha256>.tmp-9`. Only a *leading* `.tmp-` is a staging file: if
+    // the readers test the substring instead, this blob is invisible to
+    // `memory delete` (file stays at rest, delete reports success), to
+    // `ops media-check` (`blobs: []`) and to `ops encrypt-media --dry-run`
+    // (`migrated: 0`). The staging half is the second test below.
+    const named = join(box.dir, "voice.tmp-9");
+    copyFileSync(join(fixtures, "capture.wav"), named);
+    const captured = run(
+      box,
+      ["capture", "--kind", "text", "--media", named, "a note beside a recording"],
+      { LATENT_STORE_KEK: KEK },
+    );
+    assert.equal(captured.status, 0, captured.stderr);
+    const id = data<{ id: string }>(captured.stdout).id;
+    const names = readdirSync(box.media);
+    assert.equal(names.length, 1, `expected one blob, saw ${names.join(", ")}`);
+    assert.match(
+      names[0]!,
+      /^[0-9a-f]{64}\.tmp-9$/,
+      "the blob keeps the caller's extension after the content hash",
+    );
+
+    // The blob is sealed under the open key: `media-check` must see the file at
+    // all (before the fix it reported `blobs: []`), and the migration dry run
+    // must count it as already sealed rather than as absent.
+    const checked = run(box, ["ops", "media-check", "--json"], { LATENT_STORE_KEK: KEK });
+    assert.equal(checked.status, 0, checked.stderr);
+    const report = data<{
+      blobs: Array<{ name: string; status: string }>;
+      counts: { sealed: number; plaintext: number; unreadable: number };
+    }>(checked.stdout);
+    assert.equal(
+      report.blobs.some(
+        (blob) => blob.name === names[0] && blob.status === "sealed",
+      ),
+      true,
+      "a blob whose extension is .tmp-<n> is not a staging file and must be reported",
+    );
+    assert.equal(report.counts.sealed, 1, JSON.stringify(report.counts));
+
+    const dry = run(box, ["ops", "encrypt-media", "--dry-run", "--json"], {
+      LATENT_STORE_KEK: KEK,
+    });
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.equal(
+      data<{ already_sealed: number }>(dry.stdout).already_sealed,
+      1,
+      "the dry run must count this blob, not treat it as staging",
+    );
+
+    const deleted = run(box, ["memory", "delete", id, "--json"], { LATENT_STORE_KEK: KEK });
+    assert.equal(deleted.status, 0, deleted.stderr);
+    assert.equal(existsSync(join(box.media, names[0]!)), false, "the blob is gone from disk");
+    assert.match(
+      String(data<{ media?: string }>(deleted.stdout).media ?? ""),
+      /^removed \d+$/,
+      "the delete names the removal it performed",
     );
   } finally {
     rmSync(box.dir, { recursive: true, force: true });

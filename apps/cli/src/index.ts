@@ -3478,7 +3478,7 @@ function retainMedia(store: Store, path: string, sha256: string): string {
 function retainedMedia(sha256: string): string | null {
   const dir = mediaDirOf();
   if (!existsSync(dir)) return null;
-  const name = readdirSync(dir).find((entry) => !entry.includes(".tmp-") && entry.startsWith(`${sha256}.`));
+  const name = readdirSync(dir).find((entry) => !entry.startsWith(".tmp-") && entry.startsWith(`${sha256}.`));
   return name === undefined ? null : join(dir, name);
 }
 
@@ -3686,7 +3686,7 @@ function opsMediaReport(store: Store): {
   const names = existsSync(dir)
     ? readdirSync(dir)
         .filter((name) => {
-          if (name.includes(".tmp-")) return false;
+          if (name.startsWith(".tmp-")) return false;
           try {
             return statSync(join(dir, name)).isFile();
           } catch {
@@ -3763,7 +3763,7 @@ function opsEncryptMedia(store: Store, dryRun: boolean): number {
   const names = existsSync(dir)
     ? readdirSync(dir)
         .filter((name) => {
-          if (name.includes(".tmp-")) return false;
+          if (name.startsWith(".tmp-")) return false;
           try {
             return statSync(join(dir, name)).isFile();
           } catch {
@@ -3786,7 +3786,7 @@ function opsEncryptMedia(store: Store, dryRun: boolean): number {
       migrated += 1;
       continue;
     }
-    const temp = `${path}.tmp-${String(process.pid)}`;
+    const temp = join(dir, `.tmp-${String(process.pid)}-${name}`);
     try {
       writeFileSync(temp, store.sealBlob(stored), { mode: 0o600 });
       renameSync(temp, path);
