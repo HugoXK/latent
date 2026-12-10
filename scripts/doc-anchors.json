@@ -101,6 +101,7 @@
     "docs/decisions/0100-auth-root-required.md",
     "docs/decisions/0101-review-gate-readback-retry.md",
     "docs/decisions/0102-promotion-single-entry.md",
+    "docs/decisions/0103-span-acquisition-short-token-refusal.md",
     "docs/decisions/0104-doc-anchor-manifest.md",
     "docs/decisions/README.md",
     "docs/eval/collision.md",
