@@ -106,7 +106,7 @@ export const INVARIANTS: readonly Invariant[] = [
       guardNeedle: "gatesPromote",
       // `promote()` is the caller: the edge stayed in the table, the *check*
       // moved into the function, so the pin names the refusal rather than the
-      // adjacency the transition table already had (#158, ADR 0101).
+      // adjacency the transition table already had (#158, ADR 0102).
       caller: "packages/core/src/state.ts",
       callerNeedle: "!gatesPromote(gates)",
     },

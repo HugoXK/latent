@@ -668,7 +668,7 @@ export function createApplication(options: ApplicationOptions): Application {
   const now = (): string => options.clock?.() ?? new Date().toISOString();
 
   /**
-   * `#158`/ADR 0101: the actor a promotion records when the caller did not name
+   * `#158`/ADR 0102: the actor a promotion records when the caller did not name
    * one. It is the deployment principal, never a hardcoded "human": a CLI or
    * server configured as `model`/`service` must not be able to record a human
    * waiver. `deciderOf` maps the principal kind onto the schema's
@@ -1503,7 +1503,7 @@ export function createApplication(options: ApplicationOptions): Application {
     ): Promise<Brief> {
       const idea = requireIdea(ideaId);
       const at = now();
-      // ADR 0101, migration boundary: a row written before `#158` is readable
+      // ADR 0102, migration boundary: a row written before `#158` is readable
       // but carries no promotion record. Compiling it would write the row back,
       // and the schema refuses a viable/briefed row without a promotion, so the
       // refusal is named here instead of surfacing as a store schema error. An
