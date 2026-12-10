@@ -33,11 +33,14 @@ def run(head=HEAD, conclusion="success", response=None, all_rows=None, previous_
     sleeps: list[float] = []
     out = io.StringIO()
     code = 0
-    # `create=True` because the unmodified tip has no `time` import: the red run
-    # must fail on the re-read, not on the mock refusing to stand in for a
-    # missing attribute.
+    # `create=True` because the unmodified tip has no `time` import and no
+    # `posted_checks` helper: the red run must fail on the re-read, not on the
+    # mock refusing to stand in for a missing attribute (review `6274409624`).
     with patch.object(review_gate, "time", create=True) as clock, patch.object(
-        review_gate, "posted_checks", return_value=[] if all_rows is None else all_rows
+        review_gate,
+        "posted_checks",
+        create=True,
+        return_value=[] if all_rows is None else all_rows,
     ):
         clock.sleep.side_effect = sleeps.append
         try:
