@@ -29,6 +29,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -742,6 +743,12 @@ def latest_check(head: str) -> dict[str, Any] | None:
     return runs[0] if runs else None
 
 
+# `#631`: how long `verify_posted` keeps re-reading after a write before it
+# calls the write lost. 10 x 3s = 30s, well inside the workflow's
+# `timeout-minutes: 5`.
+VERIFY_READBACK_ATTEMPTS = 10
+VERIFY_READBACK_INTERVAL_SECONDS = 3.0
+
 CANCELLED_SUITES = {"cancelled", "timed_out"}
 
 
@@ -855,7 +862,13 @@ def publish_check(
             method="PATCH",
             data={"output": output},
         )
-        verify_posted(head, conclusion, patched, require_id=require_id)
+        verify_posted(
+            head,
+            conclusion,
+            patched,
+            require_id=require_id,
+            previous_id=current.get("id"),
+        )
         print(f"review-gate: {head[:7]} refreshed — {detail}")
         return
     posted = api(
@@ -879,6 +892,7 @@ def verify_posted(
     response: object = None,
     *,
     require_id: bool = True,
+    previous_id: object = None,
 ) -> None:
     """`#215`: a POST that the API accepted is not a check the head carries.
 
@@ -898,18 +912,40 @@ def verify_posted(
             "so the run cannot verify what it posted"
         )
         sys.exit(1)
-    posted = latest_check(head)
-    if posted is None or posted.get("conclusion") != conclusion:
-        found = "none" if posted is None else str(posted.get("conclusion"))
-        print(
-            f"::error title=review-gate::no check posted for {head} "
-            f"(expected {conclusion}, found {found})"
+    written = response.get("id") if isinstance(response, dict) else None
+    # A PATCH answers with the row it updated; a run that already existed keeps
+    # its own id, which need not be the one the write response echoes (`#607`
+    # test doubles model exactly that). Either id is the row this run wrote.
+    expected = {value for value in (written, previous_id) if value is not None}
+    seen: list[str] = []
+    for attempt in range(1, VERIFY_READBACK_ATTEMPTS + 1):
+        posted = latest_check(head)
+        if (
+            posted is not None
+            and posted.get("conclusion") == conclusion
+            and (not expected or posted.get("id") in expected)
+        ):
+            print(
+                f"review-gate: posted {conclusion} at {head} "
+                f"(check id {posted.get('id')}, updated {posted.get('updated_at')})"
+            )
+            return
+        seen.append(
+            "none"
+            if posted is None
+            else f"{posted.get('id')}/{posted.get('conclusion')}"
         )
-        sys.exit(1)
+        if attempt < VERIFY_READBACK_ATTEMPTS:
+            # `#631`: `filter=latest` is eventually consistent. `#616` posted at
+            # 14:30:05 and read back the 11:20:26 failure in the same second, so
+            # a single read reports "not posted" for a run that is posted.
+            time.sleep(VERIFY_READBACK_INTERVAL_SECONDS)
     print(
-        f"review-gate: posted {conclusion} at {head} "
-        f"(check id {posted.get('id')}, updated {posted.get('updated_at')})"
+        f"::error title=review-gate::no check posted for {head} "
+        f"(expected {conclusion} with id {written}, read {', '.join(seen[:3])} "
+        f"over {len(seen)} attempts)"
     )
+    sys.exit(1)
 
 
 def main() -> None:
