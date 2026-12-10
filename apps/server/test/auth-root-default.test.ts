@@ -15,9 +15,11 @@ import { DEFAULT_TOKEN_PATH, resolveAuthFromEnv } from "../src/auth.js";
  * decision is to refuse the write outright (`AUTH_ROOT_REQUIRED`) rather than
  * document a guard that cannot fire.
  *
- * The configured-token read and an existing default-path token stay readable:
- * the rule guards a write, and an established deployment must not lose its
- * credential at startup.
+ * The guard gates the default path only: a configured `LATENT_AUTH_TOKEN_FILE`
+ * is read without a root, `generate: false` keeps the read path, and
+ * `LATENT_AUTH=off` needs no boundary. With generation enabled, the default
+ * path is read only when a root is stated -- it is the path this function
+ * writes, and `#629` records that rule in ADR 0100.
  */
 
 const strong = randomBytes(32).toString("base64url");
@@ -96,5 +98,94 @@ test("#567 an existing token outside root is read, not refused", () => {
   } finally {
     rmSync(cwd, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// `#629` AC3: the six call shapes the ADR talks about, each with an example.
+// The rows above cover `no root / empty dir`, `empty root` and
+// `existing token + root`; the rows below pin the remaining four so a future
+// move of the guard cannot change a read shape without failing here.
+test("#629 an existing default-path token without a root refuses before the read", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "latent-auth-existing-noroot-"));
+  try {
+    const path = join(cwd, DEFAULT_TOKEN_PATH);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${strong}\n`, { mode: 0o600 });
+    assert.throws(
+      () => resolveAuthFromEnv({}, { cwd, generate: true }),
+      (error: unknown) =>
+        error instanceof Error && codeOf(error) === "AUTH_ROOT_REQUIRED",
+      "generation enabled plus no root still has no boundary to read inside",
+    );
+    assert.equal(
+      readFileSync(path, "utf8"),
+      `${strong}\n`,
+      "the refusal is a read, not a rewrite",
+    );
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("#629 generate: false reads an existing default-path token without a root", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "latent-auth-generateoff-"));
+  try {
+    const path = join(cwd, DEFAULT_TOKEN_PATH);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${strong}\n`, { mode: 0o600 });
+    const resolved = resolveAuthFromEnv({}, { cwd, generate: false });
+    assert.equal(resolved.mode, "token");
+    if (resolved.mode === "token") {
+      assert.equal(resolved.token, strong);
+      assert.equal(resolved.source, "generated");
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("#629 generate: false with nothing configured refuses as unconfigured", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "latent-auth-unconfigured-"));
+  try {
+    assert.throws(
+      () => resolveAuthFromEnv({}, { cwd, generate: false }),
+      (error: unknown) =>
+        error instanceof Error && codeOf(error) === "AUTH_NOT_CONFIGURED",
+    );
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("#629 a configured token file is read without a root", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "latent-auth-tokenfile-"));
+  const secrets = mkdtempSync(join(tmpdir(), "latent-auth-secret-"));
+  try {
+    const path = join(secrets, "auth-token");
+    writeFileSync(path, `${strong}\n`, { mode: 0o600 });
+    const resolved = resolveAuthFromEnv(
+      { LATENT_AUTH_TOKEN_FILE: path },
+      { cwd, generate: true },
+    );
+    assert.equal(resolved.mode, "token");
+    if (resolved.mode === "token") {
+      assert.equal(resolved.token, strong);
+      assert.equal(resolved.source, "file");
+      assert.equal(resolved.path, path);
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(secrets, { recursive: true, force: true });
+  }
+});
+
+test("#629 LATENT_AUTH=off needs no root", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "latent-auth-off-"));
+  try {
+    assert.deepEqual(resolveAuthFromEnv({ LATENT_AUTH: "off" }, { cwd }), {
+      mode: "off",
+    });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
   }
 });

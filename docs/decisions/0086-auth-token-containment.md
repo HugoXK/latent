@@ -25,7 +25,7 @@ accident of process startup.
 The generated-token branch is contained. `resolveAuthFromEnv` takes an explicit
 `root`; before it creates any directory or file it refuses a default path that is
 not `root` or below it, with `AUTH_TOKEN_FILE_OUTSIDE_ROOT`
-(`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:151-155`). The server passes its repository root, the
+(`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:155-160`). The server passes its repository root, the
 directory holding `pnpm-workspace.yaml`, computed from the module location
 (`REPO_ROOT`, `apps/server/src/index.ts:177`) at the one startup call
 (`resolveAuthFromEnv`, `apps/server/src/index.ts:2564`).
@@ -36,9 +36,10 @@ a guard that could never fire. A generation call without `root` is refused with
 `AUTH_ROOT_REQUIRED` before the default path is read or anything is written.
 
 The refusal sits inside the "nothing is there yet" branch, not above it
-(`readTokenFileIfPresent`, `apps/server/src/auth.ts:138`). A token that already
+(`readTokenFileIfPresent`, `apps/server/src/auth.ts:143`). A token that already
 exists is read, not created, so a deployment that already has
-`data/runtime/auth-token` under a `cwd` outside `root` keeps starting. Refusing
+`data/runtime/auth-token` under a `cwd` outside `root` keeps starting when it
+states that `root`; `0100` records the no-root case. Refusing
 it would be an outage in exactly the deployments this guard exists to protect,
 and reading a file needs no containment decision.
 
