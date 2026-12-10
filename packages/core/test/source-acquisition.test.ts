@@ -294,3 +294,33 @@ test("a short-token claim with no verbatim sentence refuses by a distinct code",
   assert.match(shortReason, /^SOURCE_SPAN_UNSUPPORTED: /);
   assert.notEqual(shortReason, ordinary.attach.promotion.reason);
 });
+
+test("a short-token claim does not match inside a longer numeric value", async () => {
+  // Reviewer 1 (#654, 15:48Z): the verbatim boundary ended at a letter or
+  // digit only, so `pH 7` matched inside `pH 7.4` and `n = 3` inside `n = 3–5`,
+  // storing a sentence that states a different value. Each of the three
+  // continuations has to end the match: a decimal point, a decimal zero and an
+  // en dash range.
+  const cases = [
+    { claim: "pH 7", content: "The buffer was held at pH 7.4 for an hour." },
+    { claim: "pH 7", content: "The buffer was held at pH 7.40 for an hour." },
+    { claim: "n = 3", content: "We used n = 3–5 replicates per condition." },
+  ];
+  for (const item of cases) {
+    const result = await acquireSource({
+      claim: claim({ text: item.claim }),
+      adapter: adapter({ content: item.content }),
+      query: "protocol",
+    });
+    assert.equal(result.span, null, `${item.claim} must not match inside ${item.content}`);
+    assert.equal(result.span_refusal, "SOURCE_SPAN_UNSUPPORTED");
+  }
+
+  // The exact value still matches, so the boundary is tighter, not broken.
+  const exact = await acquireSource({
+    claim: claim({ text: "pH 7" }),
+    adapter: adapter({ content: "The buffer was held at pH 7 for an hour." }),
+    query: "protocol",
+  });
+  assert.equal(exact.span, "The buffer was held at pH 7 for an hour.");
+});

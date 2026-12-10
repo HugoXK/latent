@@ -30,10 +30,15 @@ a span it cannot support still leaves the claim where it was.
 1. `extractSupportingSpan` keeps the term-overlap scorer for a claim with at
    least one indexable token. When the token set is empty it falls back to a
    **verbatim, whole-word** search: the first sentence that contains the claim
-   text as a substring bounded by non-letter/non-digit characters is the span.
-   The match is case-insensitive and the returned text is the sentence itself,
-   never a rewrite; it is windowed by `maxLength` like any other span. `pH 7`
-   does not match inside `pH 70`.
+   text as a substring bounded on both sides is the span. The left boundary is
+   "not a letter or digit". The right boundary is "not a letter or digit, and
+   not a numeric continuation": a decimal point or comma followed by a digit
+   (`pH 7.4`, `pH 7,4`), or an en/em dash or hyphen followed by a digit
+   (`n = 3–5`), also ends the match. The match is case-insensitive and the
+   returned text is the sentence itself, never a rewrite; it is windowed by
+   `maxLength` like any other span. So `pH 7` matches inside `pH 7` but not
+   inside `pH 70`, `pH 7.4`, `pH 7.40` or `n = 3–5`; a claim that only matches
+   those longer values stores no span and reports `SOURCE_SPAN_UNSUPPORTED`.
 2. A claim with no indexable token that matches no sentence still yields
    `null`, and `AcquireSourceResult` carries `span_refusal:
    "SOURCE_SPAN_UNSUPPORTED"` so the caller can say **why** the acquisition is
