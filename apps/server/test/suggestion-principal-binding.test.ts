@@ -272,7 +272,7 @@ test("#640 an agent token cannot park by naming another principal of its own kin
 });
 
 test("#640 an agent token cannot kill as a human principal", async () => {
-  const { app, store, humanToken, agentToken } = secured();
+  const { app, store, agentToken } = secured();
   try {
     const id = createdIdea(store);
     const res = await app.inject({
