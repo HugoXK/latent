@@ -85,7 +85,7 @@ exist in this repository yet, whatever a README says.
 
 | T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
-| auth | **S** — Spoofing, and the cross-tenant abuse case | implemented for the local API: a bearer token resolves to a principal, the route's scope is enforced, failed attempts are rate-limited, and an unconfigured server refuses to start (`installAuth`, `apps/server/src/auth.ts:317`); the token it *generates* may only be created inside the repository root (`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:155-160`), while a `LATENT_AUTH_TOKEN_FILE` mounted outside it is still read and a token already present at the default path is read, never refused, when the caller states a root (generation without one refuses with `AUTH_ROOT_REQUIRED`); the callback route is deliberately outside that gate and carries an HMAC instead (`verifyJobCallback`, `packages/adapters/src/index.ts`) |
+| auth | **S** — Spoofing, and the cross-tenant abuse case | implemented for the local API: a bearer token resolves to a principal, the route's scope is enforced, failed attempts are rate-limited (`installAuth`, `apps/server/src/auth.ts:317`), and an unconfigured server refuses to start (`resolveAuthFromEnv`, `apps/server/src/auth.ts:123-131`, called before `listen` at `apps/server/src/index.ts:2621`); the token it *generates* may only be created inside the repository root (`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:155-160`), while a `LATENT_AUTH_TOKEN_FILE` mounted outside it is still read and a token already present at the default path is read, never refused, when the caller states a root (generation without one refuses with `AUTH_ROOT_REQUIRED`); the callback route is deliberately outside that gate and carries an HMAC instead (`verifyJobCallback`, `packages/adapters/src/index.ts`) |
 | encryption | **I** — Information disclosure | implemented for store payloads and retained media blobs: AES-256-GCM under a per-database DEK wrapped by a KEK outside the database (`packages/store/src/crypto.ts`), `ENC_KEY_MISSING` without the key and `DECRYPT_FAILED` on tamper; ADR 0093 records the store boundary and ADR 0099 the media boundary. Model/provider keys are read from the environment and stored in no table |
 | promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`needsHuman`, `packages/core/src/gates.ts:50`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
 | frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`, and the gate-engine change here is ADR 0064. A change needs an ADR and owner approval |
@@ -113,7 +113,7 @@ exist in this repository yet, whatever a README says.
 
 The default deployment is one machine and one SQLite database. The CLI keeps
 captured audio and images in a content-addressed directory named by sha256
-(`retainMedia`, `apps/cli/src/index.ts:3485`; default `data/runtime/media`). When
+(`retainMedia`, `apps/cli/src/index.ts:3491`; default `data/runtime/media`). When
 the store has an open data key the blob is sealed under the same DEK as the rows;
 without one the deployment is plaintext end to end and the copy is a plain copy.
 The HTTP API accepts a media hash but has no upload route, so a server-only
