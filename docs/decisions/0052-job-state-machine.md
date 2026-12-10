@@ -17,7 +17,7 @@ observed, let alone fixed.
 **The card's "现状" does not match this tip, and that changes AC4.** There is no
 `incubate` command and no `MAX_OPEN_JOBS` anywhere in `packages/`, `apps/` or
 `docs/` at `0281f49` (`grep -rn "MAX_OPEN_JOBS|incubate" …` returns nothing);
-`docs/api.md:876` lists `latent job list` as `planned #187`. So this record
+`docs/api.md:883` lists `latent job list` as `planned #187`. So this record
 delivers the storage half the rest depends on — the state machine, the recovery
 pass, the idempotency key and the cancel — and refuses to invent a cap constant
 that nothing reads. AC4 is expressed as `openJobCount()`, the set a future cap

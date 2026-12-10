@@ -1,4 +1,4 @@
-# 0103 — The doc-anchor manifest lists every page, with no waiver list
+# 0104 — The doc-anchor manifest lists every page, with no waiver list
 
 - **Status:** proposed (lands with the change it describes)
 - **Date:** 2026-12-10

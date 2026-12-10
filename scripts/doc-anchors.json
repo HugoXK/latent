@@ -97,8 +97,11 @@
     "docs/decisions/0096-read-only-jobs-view.md",
     "docs/decisions/0097-tenancy-boundary.md",
     "docs/decisions/0098-review-gate-readback.md",
+    "docs/decisions/0099-media-blob-envelope.md",
     "docs/decisions/0100-auth-root-required.md",
     "docs/decisions/0101-review-gate-readback-retry.md",
+    "docs/decisions/0102-promotion-single-entry.md",
+    "docs/decisions/0104-doc-anchor-manifest.md",
     "docs/decisions/README.md",
     "docs/eval/collision.md",
     "docs/eval/expert-panel.md",
@@ -122,7 +125,6 @@
     "docs/runtime.md",
     "docs/vertical-igem.md",
     "docs/vertical-pack.md",
-    "docs/vision.md",
-    "docs/decisions/0103-doc-anchor-manifest.md"
+    "docs/vision.md"
   ]
 }
