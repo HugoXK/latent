@@ -324,3 +324,30 @@ test("a short-token claim does not match inside a longer numeric value", async (
   });
   assert.equal(exact.span, "The buffer was held at pH 7 for an hour.");
 });
+
+test("a short-token claim does not match inside a longer numeric value from the left", () => {
+  // Reviewer 1 (#654, 16:30Z): the right boundary was fixed, the left one was
+  // not. `5 mg` still matched inside `3.5 mg` — the preceding `.` passes a
+  // "not a letter or digit" lookbehind — and a bare `5` inside `n = 3–5`.
+  const cases = [
+    { claim: "5 mg", blocked: "3.5 mg", content: "The dose was 3.5 mg per kg." },
+    { claim: "5 mg", blocked: "3,5 mg", content: "The dose was 3,5 mg per kg." },
+    { claim: "5", blocked: "3–5", content: "Diluted to n = 3–5 before use." },
+    { claim: "5", blocked: "3-5", content: "We used n = 3-5 replicates." },
+    { claim: "5", blocked: "3—5", content: "We used n = 3—5 replicates." },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match inside ${item.blocked}`,
+    );
+  }
+
+  // A value that stands alone still matches: the left boundary is tighter,
+  // not broken.
+  assert.equal(
+    extractSupportingSpan("The dose was 5 mg per kg.", "5 mg"),
+    "The dose was 5 mg per kg.",
+  );
+});

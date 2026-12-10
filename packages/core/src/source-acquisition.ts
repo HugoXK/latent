@@ -137,9 +137,10 @@ function escapeRegExp(value: string): string {
 
 /**
  * A claim with no indexable token can still be supported verbatim: take the
- * sentence that carries it as whole words. The match is on a word boundary, so
- * `pH 7` does not match inside `pH 70`, `pH 7.4` or `n = 3–5`, and the
- * returned text is the sentence itself — never a rewrite (#624).
+ * sentence that carries it as whole words. The match is on a word boundary on
+ * both sides, so `pH 7` does not match inside `pH 70`, `pH 7.4` or `n = 3–5`,
+ * and `5 mg` does not match inside `3.5 mg`; the returned text is the sentence
+ * itself — never a rewrite (#624).
  */
 function verbatimShortTokenSpan(
   content: string,
@@ -149,7 +150,8 @@ function verbatimShortTokenSpan(
   const needle = claimText.trim().toLowerCase();
   if (needle === "") return null;
   const boundary = new RegExp(
-    `(?<![\\p{L}\\p{N}])${escapeRegExp(needle)}` +
+    `(?<![\\p{L}\\p{N}])(?<![\\p{N}][.,])(?<![\\p{N}][\u2013\u2014-])` +
+      `${escapeRegExp(needle)}` +
       `(?![\\p{L}\\p{N}]|[.,]\\p{N}|[\u2013\u2014-]\\p{N})`,
     "u",
   );
