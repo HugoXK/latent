@@ -634,6 +634,9 @@ latent list [fragments|ideas] [--limit N] [--json]   # newest first, default 20
 latent status <idea-id> [--json]    # status, open assumptions, blocking gates, spend
 latent export <idea-id> [--format md|json|html] [-o file]   # the brief/spec package
 latent verify <idea-id> [--json]    # re-check the ledger; unsupported or contradicted exits 3
+latent redteam <idea-id> [--json]   # propose risks, falsifiers and counterexamples; it cannot accept them
+latent suggestions <idea-id> [--json]          # proposals for an idea
+latent suggestions decide <suggestion-id> <accepted|rejected|withdrawn> [--json]   # the human decision
 latent show <id>
 latent eval validate <fixture.json>
 latent eval replay <fixture.json> [--format md|json]       # one case
@@ -710,7 +713,8 @@ table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_REPLAY_CASE`,
 `FRAGMENT_IN_USE` and `UNREACHABLE` exit `1`; `NOT_FOUND` exits `2`; and
 `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `CONSTRAINT_BLOCKED`,
-`SPEC_BLOCKED` and `DIVERSITY_BLOCKED` exit `3`.
+`SPEC_BLOCKED` and `DIVERSITY_BLOCKED` exit `3`; `MODEL_UNAVAILABLE` is pinned at
+exit `1` by `apps/cli/test/redteam.test.ts`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
 `MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`, and
 `apps/cli/test/diversity-brief.test.ts` pins `DIVERSITY_BLOCKED` at exit `3` with
@@ -797,6 +801,9 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas, media?}`; `media` is `removed <bytes>` when a retained blob was removed | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent digest [--json]` | `data: {items, generated_at}` | each item is a `rankResurfacing()` recommendation; `off` returns `items: []`, exit `0`, and an unknown frequency is `INVALID_FREQUENCY`, exit `1` |
+| `latent redteam <idea-id> [--json]` | `data: {idea_id, created, skipped, findings}` where `created` is the proposed suggestion rows and `skipped` their ids | the deterministic rules need no model or network; every row is `proposed` and the idea/gate/claim rows are untouched. `--model` is `MODEL_UNAVAILABLE`, exit `1`, until a model port is wired |
+| `latent suggestions <idea-id> [--json]` | `data: {items}` | read-only; an unknown idea is `NOT_FOUND`, exit `2` |
+| `latent suggestions decide <id> <accepted\|rejected\|withdrawn> [--json]` | `data` is the decided suggestion | the local principal is human; an illegal edge is `SUGGESTION_INVALID_TRANSITION` and a non-human accept is `HUMAN_REQUIRED` |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
 | `latent token list [--owner <id>] --json` | `data: {owner_id, tokens}`, where a token is `{id, principalId, ownerId, kind, createdAt, lastUsedAt, revokedAt}` | never carries the token, its prefix or its verifier; `--owner` narrows the list to one owner |
 | `latent token revoke <id> [--owner <id>] --json` | `data: {id, revoked, revoked_at}`; `revoked` is `false` when the row was already revoked | an unknown id, or one outside `--owner`, is `NOT_FOUND`, exit `2`, empty stdout |
@@ -840,7 +847,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
 | `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/test/cli.test.ts:167-247` (`develop`, `ask`, `confirm`, `decide`) |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2163-2168` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2233-2235` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/test/interview.test.ts:351-392` (`runInterview`, `prompts`) |
 | `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:845` (`CONSTRAINT_BLOCKED`) |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
@@ -851,7 +858,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/test/cli.test.ts:372-391` (`LATENT_OWNER_ID`, `hits`) |
 | `latent eval validate` validates a replay fixture | implemented | `apps/cli/test/cli.test.ts:113-139` (`INVALID_REPLAY_CASE`) |
 | a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/test/cli.test.ts:326-341` (`envelope.error.code`) |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1317-1323` (`idea_nope`, `frg_nope`) |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1384-1390` (`idea_nope`, `frg_nope`) |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |

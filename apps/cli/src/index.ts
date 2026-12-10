@@ -28,6 +28,7 @@ import {
   DiversityError,
   SpecValidationError,
   GateError,
+  SuggestionError,
   TransitionError,
   screenBiosafety,
   createApplication,
@@ -60,6 +61,9 @@ import {
   rankResurfacing,
   TasteError,
   TasteModel,
+  proposeRedTeam,
+  renderRedTeamMarkdown,
+  SuggestionBook,
 } from "@latent/core";
 import type {
   CalibrationReport,
@@ -67,6 +71,7 @@ import type {
   FragmentKind,
   Idea,
   MemoryNodeType,
+  Suggestion,
   QuestionDefinition,
   ReplayCase,
   ReplayResult,
@@ -130,6 +135,7 @@ const BOOLEAN_FLAGS = new Set([
   // `#574`: `eval panel export --force` overwrites an existing run; it is a
   // switch, not a value, so a bare `--force` must set true.
   "force",
+  "model",
 ]);
 
 /**
@@ -171,6 +177,10 @@ type CliCode =
   | "IDEA_INVALID_TRANSITION"
   | "HUMAN_REQUIRED"
   | "TASTE_UNKNOWN_SIGNAL"
+  | "MODEL_UNAVAILABLE"
+  | "SUGGESTION_INVALID_TRANSITION"
+  | "SUGGESTION_NO_CHANGE"
+  | "NOT_PROPOSAL_AUTHOR"
   | "BACKUP_NOT_FOUND"
   | "BACKUP_INTEGRITY_FAILED"
   | "BACKUP_SCHEMA_TOO_NEW"
@@ -214,6 +224,10 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_PRIVACY: 1,
   IDEA_INVALID_TRANSITION: 1,
   TASTE_UNKNOWN_SIGNAL: 1,
+  MODEL_UNAVAILABLE: 1,
+  SUGGESTION_INVALID_TRANSITION: 1,
+  SUGGESTION_NO_CHANGE: 1,
+  NOT_PROPOSAL_AUTHOR: 1,
   BACKUP_NOT_FOUND: 2,
   BACKUP_INTEGRITY_FAILED: 1,
   BACKUP_SCHEMA_TOO_NEW: 1,
@@ -285,6 +299,9 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval panel": ["suite", "out", "seed", "run-id", "force", "run", "scores", "format"],
   "eval reconstruction": ["days"],
   novelty: [],
+  redteam: ["model"],
+  suggestions: [],
+  "suggestions decide": [],
   variant: ["diff-size"],
   "novelty check": ["prior", "blast", "format"],
   ops: ["url"],
@@ -303,6 +320,17 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "token list": ["owner"],
   "token revoke": ["owner"],
   help: [],
+};
+
+/**
+ * Commands whose first positional is a subcommand only for a known word. The
+ * rest of the grouped commands (`memory`, `eval`, …) always group, because
+ * their first positional is never an id. `suggestions <idea-id>` and
+ * `suggestions decide <id>` share a command, so grouping has to look at the
+ * word; otherwise the idea id becomes part of the envelope's command name.
+ */
+const GROUPED_SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
+  suggestions: ["decide"],
 };
 
 const GROUPED_COMMANDS = new Set([
@@ -589,6 +617,52 @@ function describeError(error: unknown): string {
   return label === null ? message : `${label}: ${message}`;
 }
 
+/**
+ * The suggestion state machine is in memory, so every CLI invocation rebuilds
+ * it from the durable rows (#201, #447 finding 1). One helper for `redteam` and
+ * `suggestions` keeps the rehydration and the audit sink identical.
+ */
+function openSuggestionBook(store: Store): SuggestionBook {
+  return new SuggestionBook({
+    initial: store.listSuggestions().map(({ edit_diff, ...row }) => ({
+      ...row,
+      status: row.status as Suggestion["status"],
+      ...(edit_diff ? { edit_diff } : {}),
+    })),
+    appendEvent: (event) => {
+      store.appendEvent(
+        event.type,
+        event.suggestion_id,
+        PRINCIPAL.ownerId,
+        {
+          idea_id: event.idea_id,
+          principal_id: event.principal_id,
+          principal_kind: event.principal_kind,
+          ...(event.edit_diff ? { edit_diff: event.edit_diff } : {}),
+        },
+        event.at,
+      );
+    },
+  });
+}
+
+/** Persist a decided or proposed row; the book owns the transition, not this. */
+function persistSuggestion(store: Store, suggestion: Suggestion): void {
+  store.putSuggestion({
+    id: suggestion.id,
+    idea_id: suggestion.idea_id,
+    kind: suggestion.kind,
+    payload: suggestion.payload,
+    status: suggestion.status,
+    proposed_by: suggestion.proposed_by,
+    decided_by: suggestion.decided_by,
+    decided_at: suggestion.decided_at,
+    edit_diff: suggestion.edit_diff ?? null,
+    created_at: suggestion.created_at,
+    updated_at: suggestion.updated_at,
+  });
+}
+
 function print(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
 }
@@ -604,6 +678,11 @@ function emit(data: unknown): void {
 }
 
 function commandLabel(command: string, positionals: string[]): string {
+  const subcommands = GROUPED_SUBCOMMANDS[command];
+  if (subcommands !== undefined) {
+    const sub = positionals[0];
+    return sub !== undefined && subcommands.includes(sub) ? `${command} ${sub}` : command;
+  }
   if (!GROUPED_COMMANDS.has(command)) return command;
   const sub = positionals[0];
   return sub === undefined ? command : `${command} ${sub}`;
@@ -939,6 +1018,10 @@ Usage:
   latent export <idea-id> [--format md|json|html] [-o file]
                                               write the brief/spec package; -o - is stdout
   latent verify <idea-id>                     re-check the ledger and count the claims
+  latent redteam <idea-id> [--json]           propose adversarial risks, falsifiers and counterexamples
+  latent suggestions <idea-id> [--json]       list the proposals for an idea
+  latent suggestions decide <suggestion-id> <accepted|rejected|withdrawn>
+                                              the human decision; a model may not accept or reject
   latent taste show [--json]                   learned preferences: feature, weight, sample count
                                               clear|enable|disable reset the window or switch learning off
   latent show <id>                            show a fragment, idea or brief
@@ -3222,6 +3305,98 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "redteam": {
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent redteam <idea-id> [--json]");
+        if (flags.model === true) {
+          throw new CliError(
+            "error: MODEL_UNAVAILABLE: the deterministic critic is the only producer wired; " +
+              "unset --model (a model-backed critic is tracked in #576)",
+            "MODEL_UNAVAILABLE",
+          );
+        }
+        const idea = store.getIdea(ideaId, PRINCIPAL.ownerId);
+        if (!idea) throw new CliError(`idea not found: ${ideaId}`, "NOT_FOUND");
+        const book = openSuggestionBook(store);
+        const result = proposeRedTeam(
+          book,
+          {
+            idea,
+            claims: store.listClaims(idea.id, PRINCIPAL.ownerId),
+            gates: store.listGates(idea.id, PRINCIPAL.ownerId),
+            constraint: store.getConstraintState(idea.id, PRINCIPAL.ownerId),
+          },
+          // The producer is not the human: it proposes as an agent, so the
+          // suggestion machine refuses an accept from this identity.
+          { id: "producer:redteam:deterministic", kind: "agent" },
+        );
+        for (const proposal of result.created) persistSuggestion(store, proposal.suggestion);
+        if (jsonOutput) {
+          emit({
+            idea_id: result.idea_id,
+            created: result.created.map((proposal) => proposal.suggestion),
+            skipped: result.skipped.map((proposal) => proposal.suggestion.id),
+            findings: result.findings,
+          });
+          return 0;
+        }
+        console.log(renderRedTeamMarkdown(result));
+        for (const proposal of result.created) {
+          console.log(
+            `Decide: latent suggestions decide ${proposal.suggestion.id} accepted`,
+          );
+        }
+        return 0;
+      }
+
+      case "suggestions": {
+        if (positionals[0] === "decide") {
+          const id = positionals[1];
+          const decision = positionals[2];
+          if (!id || !decision) {
+            throw new CliError(
+              "latent suggestions decide <suggestion-id> <accepted|rejected|withdrawn>",
+            );
+          }
+          if (!["accepted", "rejected", "withdrawn"].includes(decision)) {
+            throw new CliError(
+              `decision must be accepted, rejected or withdrawn, got "${decision}"`,
+            );
+          }
+          const book = openSuggestionBook(store);
+          const suggestion = book.decide(
+            id,
+            decision as "accepted" | "rejected" | "withdrawn",
+            PRINCIPAL,
+          );
+          persistSuggestion(store, suggestion);
+          if (jsonOutput) {
+            emit(suggestion);
+          } else {
+            console.log(`${suggestion.id}: ${suggestion.status} by ${suggestion.decided_by}`);
+          }
+          return 0;
+        }
+
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent suggestions <idea-id> [--json]");
+        const idea = store.getIdea(ideaId, PRINCIPAL.ownerId);
+        if (!idea) throw new CliError(`idea not found: ${ideaId}`, "NOT_FOUND");
+        const items = store.listSuggestions(idea.id);
+        if (jsonOutput) {
+          emit({ items });
+          return 0;
+        }
+        if (items.length === 0) {
+          console.log(`No suggestions for ${idea.id}`);
+          return 0;
+        }
+        for (const item of items) {
+          console.log(`${item.id}  ${item.status}  ${item.kind}  ${String(item.payload["title"] ?? "")}`);
+        }
+        return 0;
+      }
+
       default:
         throw new CliError(`unknown command: ${command}\n\n${HELP}`, "UNKNOWN_COMMAND");
     }
@@ -3388,6 +3563,15 @@ function failureOf(error: unknown): Failure {
       message: error.message,
       plain: `error: ${error.code}: ${error.message}`,
     };
+  }
+  if (error instanceof SuggestionError) {
+    // Keep the suggestion machine's code instead of collapsing it into
+    // `INTERNAL`: a script deciding on `HUMAN_REQUIRED` or an illegal edge
+    // should read the same string the API answers.
+    if (error.code === "SUGGESTION_NOT_FOUND") {
+      return { code: "NOT_FOUND", message: error.message };
+    }
+    return { code: error.code, message: error.message };
   }
   if (error instanceof ClaimSourceError) {
     return { code: "USAGE", message: `${error.code}: ${error.message}` };
