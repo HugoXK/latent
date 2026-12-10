@@ -2,7 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
 import {
   ApplicationNotFoundError,
   ApplicationValidationError,
@@ -14,6 +18,7 @@ import {
   ConstraintAnswerError,
   ConstraintError,
   GateError,
+  PromotionError,
   SuggestionBook,
   IdeaOutcomeError,
   SuggestionError,
@@ -22,6 +27,7 @@ import {
   assertAdmission,
   calibrationFromOutcomes,
   createApplication,
+  deciderOf,
   observationsFromOutcomes,
   questionPriors,
   resolvePrincipal,
@@ -1503,6 +1509,49 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
+  app.post("/v1/ideas/:id/promote", { schema: { body: { type: ["object", "null"] } } }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = req.body as
+      | { mode?: string; reason?: string; actor?: { kind?: string; id?: string } }
+      | null;
+    const mode = body?.mode ?? "gates";
+    if (mode !== "gates" && mode !== "waiver") {
+      return reply.code(400).send({
+        error: {
+          code: "INVALID_PROMOTION_MODE",
+          message: "mode must be gates or waiver",
+        },
+      });
+    }
+    // `#158`/ADR 0084: the actor is the *authenticated* caller, never a request
+    // field. The token principal installed by `installAuth` wins over the
+    // deployment principal. A body that claims a different kind is refused
+    // instead of silently recorded, so a `service`/`agent` token cannot label
+    // its own waiver "human" and take the idea to viable.
+    const caller =
+      (req as FastifyRequest & { principal?: Principal }).principal ?? principal;
+    const actorKind = deciderOf(caller.kind);
+    const claimed = body?.actor?.kind;
+    if (claimed !== undefined && claimed !== actorKind) {
+      return reply.code(400).send({
+        error: {
+          code: "ACTOR_KIND_MISMATCH",
+          message: `actor.kind must match the authenticated principal (${actorKind}) or be omitted`,
+        },
+      });
+    }
+    // The route is the same entry point as the CLI, and the refusal names the
+    // rule (`NOT_PROMOTABLE`) instead of a generic conflict. The body never
+    // decides a gate; a waiver carries the operator's reason under the
+    // principal's own kind and id.
+    const idea = service.promote(id, {
+      mode,
+      reason: body?.reason ?? null,
+      actor: { kind: actorKind, id: caller.id },
+    });
+    return reply.code(200).send(idea);
+  });
+
   app.post("/v1/ideas/:id/brief", { schema: { body: { type: ["object", "null"] } } }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const idea = options.store.getIdea(id, principal.ownerId);
@@ -1893,6 +1942,24 @@ export function buildServer(options: ServerOptions): FastifyInstance {
             requested_cny: error.requestedCny,
             cap_cny: error.capCny,
           },
+        },
+      });
+    }
+    // `#158`: a refused promotion is a rule refusal about the record, not a
+    // conflict with the current state, so it answers 422 with its own code. It
+    // has to be tested before `TransitionError`, which it extends.
+    if (error instanceof PromotionError) {
+      // ADR 0102 §1: a refusal from the promotion rule is the 422 the brief
+      // compiler already answered for the same request on the base path, with
+      // the issue list in `details` (`BLOCKING_GATES: <ids>` for a blocked
+      // gate). `viable` has one writer, so the refusal now starts in the rule
+      // and no longer reaches the compiler; the status and the body shape stay
+      // where callers already found them.
+      return reply.code(422).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          details: error.details,
         },
       });
     }
