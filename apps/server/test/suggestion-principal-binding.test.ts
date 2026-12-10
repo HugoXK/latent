@@ -242,6 +242,35 @@ test("#640 an agent token cannot park as a human principal", async () => {
   }
 });
 
+test("#640 an agent token cannot park by naming another principal of its own kind", async () => {
+  const { app, store, agentToken } = secured();
+  try {
+    const id = createdIdea(store);
+    // `kind` alone would let this through: the body agrees it is an agent, so a
+    // half lock hands the core an agent principal and the refusal comes back as
+    // `HUMAN_REQUIRED`. The identity half has to name the real reason first.
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${id}/park`,
+      headers: bearer(agentToken),
+      payload: {
+        reason: "borrowed id",
+        principal: { id: "prn_other_agent", kind: "agent" },
+      },
+    });
+    assert.equal(res.statusCode, 403);
+    assert.equal(
+      (res.json() as { error: { code: string } }).error.code,
+      "PRINCIPAL_MISMATCH",
+      "the lock has to compare the id, not only the kind",
+    );
+    assert.equal(store.getIdea(id, "local")?.status, "developed");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
 test("#640 an agent token cannot kill as a human principal", async () => {
   const { app, store, humanToken, agentToken } = secured();
   try {
