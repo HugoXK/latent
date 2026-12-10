@@ -23,20 +23,30 @@ WRITTEN_ID = 148376076134
 STALE_ID = 148255936291
 
 
-def run(head=HEAD, conclusion="success", response=None):
-    """Call `verify_posted`, returning (exit_code, captured stdout, sleeps)."""
+def run(head=HEAD, conclusion="success", response=None, all_rows=None, previous_id=None):
+    """Call `verify_posted`, returning (exit_code, captured stdout, sleeps).
+
+    `all_rows` is the second read shape: the all-runs list (`#631`). The list
+    read only runs when the newest row is not this write, so a test that wants
+    to model a concurrent dispatch states the rows explicitly.
+    """
     sleeps: list[float] = []
     out = io.StringIO()
     code = 0
     # `create=True` because the unmodified tip has no `time` import: the red run
     # must fail on the re-read, not on the mock refusing to stand in for a
     # missing attribute.
-    with patch.object(review_gate, "time", create=True) as clock:
+    with patch.object(review_gate, "time", create=True) as clock, patch.object(
+        review_gate, "posted_checks", return_value=[] if all_rows is None else all_rows
+    ):
         clock.sleep.side_effect = sleeps.append
         try:
             with redirect_stdout(out):
                 review_gate.verify_posted(
-                    head, conclusion, response if response is not None else {"id": WRITTEN_ID}
+                    head,
+                    conclusion,
+                    response if response is not None else {"id": WRITTEN_ID},
+                    previous_id=previous_id,
                 )
         except SystemExit as exit_:
             code = int(exit_.code or 0)
@@ -117,6 +127,52 @@ class VerifyPostedReadbackTest(unittest.TestCase):
 
         self.assertEqual(code, 0, out)
         self.assertEqual(calls["n"], 2)
+
+
+    def test_a_concurrent_dispatch_newer_than_this_one_does_not_fail_the_older(self) -> None:
+        """`#631`: two dispatches for one head both wrote `success`.
+
+        `filter=latest` returns the dispatch that wrote second, so the first
+        dispatch's id is not the newest row's id. It is still in the all-runs
+        list, and the head is green — exiting 1 would be a false red.
+        """
+        other = {"id": 222, "conclusion": "success", "updated_at": "2026-12-10T04:00:00Z"}
+        ours = {"id": WRITTEN_ID, "conclusion": "success", "updated_at": "2026-12-10T03:59:59Z"}
+
+        with patch.object(review_gate, "latest_check", return_value=other):
+            code, out, sleeps = run(all_rows=[other, ours])
+
+        self.assertEqual(code, 0, out)
+        self.assertIn(str(WRITTEN_ID), out, "the accepted row is this dispatch's")
+        self.assertEqual(sleeps, [], "one read of each shape is enough")
+
+    def test_a_stale_success_with_a_foreign_id_still_fails_closed(self) -> None:
+        """The id binding the readback keeps: a same-conclusion row is not enough.
+
+        Without this case, deleting `posted.get("id") in expected` leaves the
+        suite green — the predicate would accept any older `success` for the
+        head, including one this dispatch did not write.
+        """
+        foreign = {"id": STALE_ID, "conclusion": "success", "updated_at": "2026-12-09T11:20:26Z"}
+
+        with patch.object(review_gate, "latest_check", return_value=foreign):
+            code, out, sleeps = run(all_rows=[foreign])
+
+        self.assertEqual(code, 1, out)
+        self.assertIn("::error title=review-gate::", out)
+        self.assertIn(str(WRITTEN_ID), out, "the error names what was written")
+        self.assertIn(str(STALE_ID), out, "and the foreign row it refused")
+        self.assertEqual(len(sleeps), review_gate.VERIFY_READBACK_ATTEMPTS - 1)
+
+    def test_the_error_names_a_previous_id_when_a_patch_was_matched(self) -> None:
+        """Finding 5: the predicate consults `previous_id`, so the log must show it."""
+        stale = {"id": STALE_ID, "conclusion": "failure"}
+
+        with patch.object(review_gate, "latest_check", return_value=stale):
+            code, out, _sleeps = run(previous_id=99)
+
+        self.assertEqual(code, 1, out)
+        self.assertIn("previous id 99", out)
 
 
 if __name__ == "__main__":
