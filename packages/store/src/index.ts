@@ -3869,8 +3869,14 @@ export class RestoreDrillError extends Error {
 export interface RestoreDrillReport {
   db: string;
   backup: string;
-  /** Source and restored `PRAGMA user_version`; equal on a successful drill. */
-  schema_version: { source: number; restored: number };
+  /**
+   * `PRAGMA user_version` at three points: the source copy taken for the drill,
+   * the backup as it was found, and the restored copy after `Store` opened it.
+   * `migrated` is `true` when the backup was one or more migrations behind this
+   * build and the copy was brought up by the open — the source is untouched, so
+   * that is a recorded fact, not a refusal (`#623`).
+   */
+  schema_version: { source: number; backup: number; restored: number; migrated: boolean };
   /** Per-table row counts on both files; every entry is equal on success. */
   tables: Record<string, { source: number; restored: number }>;
   integrity: { source: "ok"; backup: "ok"; restored: "ok" };
@@ -4060,13 +4066,17 @@ export function restoreDrill(options: {
         );
       }
 
+      // Compare against the backup, never against the source: opening the copy
+      // migrates it to this build, so a source-based baseline reports a pair that
+      // is merely one migration behind as "changed during the drill" (`#623`).
       const restoredVersion = restored.schemaVersion();
-      if (restoredVersion !== sourceVersion) {
+      if (restoredVersion !== SCHEMA_VERSION) {
         throw new RestoreDrillError(
           "BACKUP_RESTORE_MISMATCH",
-          `schema version changed during the drill: ${String(sourceVersion)} -> ${String(restoredVersion)}`,
+          `the restored copy is at schema version ${String(restoredVersion)} but this build supports ${String(SCHEMA_VERSION)}; the backup was at ${String(backupVersion)}`,
         );
       }
+      const migrated = restoredVersion !== backupVersion;
 
       let representative: RestoreDrillReport["representative"] = null;
       const source = drillOpen(sourceCopy, options.db);
@@ -4098,7 +4108,12 @@ export function restoreDrill(options: {
       report = {
         db: options.db,
         backup: options.backup,
-        schema_version: { source: sourceVersion, restored: restoredVersion },
+        schema_version: {
+          source: sourceVersion,
+          backup: backupVersion,
+          restored: restoredVersion,
+          migrated,
+        },
         tables,
         integrity: { source: "ok", backup: "ok", restored: "ok" },
         representative,
