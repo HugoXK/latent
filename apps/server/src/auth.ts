@@ -111,10 +111,15 @@ export function resolveAuthFromEnv(
   // used to default to `cwd` -- a boundary that always contains the path it
   // guards. An embedder that forgot `root` therefore held protection that
   // could not fire. A write needs a stated boundary, so generation without one
-  // refuses before the default path is even read. The `LATENT_AUTH_TOKEN_FILE`
-  // read returns above and stays root-free; an existing default-path token is
-  // read only when the caller stated the root, so the rule is about the write
-  // and never leaves a guard that cannot fire.
+  // refuses before the default path is even read.
+  //
+  // Reading the default path without a root is refused on purpose (`#629`):
+  // that path is exactly where this function writes, so a token there is
+  // trusted only when the caller stated the boundary it must stay inside. The
+  // configured `LATENT_AUTH_TOKEN_FILE` read returns above and stays root-free
+  // -- a mounted secret is a deployment the caller already placed -- and
+  // `generate: false` skips this guard, because a call that cannot write needs
+  // no boundary.
   if (
     options.generate !== false &&
     (options.root === undefined || options.root.trim() === "")
