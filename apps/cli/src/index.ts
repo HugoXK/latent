@@ -24,6 +24,7 @@ import {
   ClaimSourceError,
   SourceAcquisitionError,
   acquireSource,
+  spanRefusalReason,
   ConstraintAnswerError,
   ConstraintError,
   DiversityError,
@@ -2790,7 +2791,12 @@ async function main(): Promise<number> {
           claim_id: attached.claim.id,
           status: attached.promotion.status,
           outcome: attached.promotion.outcome,
-          reason: attached.promotion.reason,
+          // A claim the scorer cannot index refuses for its own reason, so the
+          // two silences do not print the same string (#624).
+          reason: spanRefusalReason(
+            result.span_refusal,
+            attached.promotion.reason,
+          ),
           source: attached.source,
           snapshot_hash: result.snapshot.hash,
           candidates: result.candidates.map((candidate) => ({
