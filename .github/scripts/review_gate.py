@@ -29,6 +29,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -742,6 +743,88 @@ def latest_check(head: str) -> dict[str, Any] | None:
     return runs[0] if runs else None
 
 
+def posted_checks(head: str) -> list[dict[str, Any]]:
+    """Every `review-gate` row at `head`, not only the newest one (`#631`).
+
+    `#616`'s readback race and a second dispatch for the same head look the same
+    to `filter=latest`: the newest row can belong to the other dispatch. The id
+    this run wrote is only observable in the full list, and the id — not the
+    conclusion — is the property that names *this* dispatch's row.
+    """
+    data = api(
+        f"/commits/{head}/check-runs?check_name={CHECK_NAME}&filter=all&per_page=100"
+    )
+    return list(data.get("check_runs", []))
+
+
+# `#631`: how long `verify_posted` keeps re-reading after a write before it
+# calls the write lost. 10 x 3s = 30s, well inside the workflow's
+# `timeout-minutes: 5`.
+VERIFY_READBACK_ATTEMPTS = 10
+VERIFY_READBACK_INTERVAL_SECONDS = 3.0
+
+CANCELLED_SUITES = {"cancelled", "timed_out"}
+
+
+def readback_conflict(head: str, current: dict[str, Any]) -> str | None:
+    """Why the run `filter=latest` returned may not be the published gate, or None.
+
+    `#607`: the old early return trusted one check-run. That is a statement about
+    a row in the check API, not about what the merge end accepts: `cbe934ae` had
+    a latest SUCCESS in a COMPLETED/SUCCESS suite and the merge endpoint still
+    answered 405 `Required status check "review-gate" is expected.`
+
+    Two conditions the check API can show are falsifiable, so they are checked:
+
+    - `filter=all` has a newer review-gate run than the one `filter=latest`
+      returned;
+    - the newest run lives in a CANCELLED or TIMED_OUT suite, which the merge
+      probe treats as absent (`#572`).
+
+    It does not call the merge endpoint: a probe that succeeded would merge, and
+    a probe that failed is the only signal that would distinguish `cbe934ae` from
+    a healthy head. The PR says that limit instead of pretending this detects it.
+    """
+    data = api(
+        f"/commits/{head}/check-runs?check_name={CHECK_NAME}&filter=all&per_page=100"
+    )
+    runs = data.get("check_runs") or []
+    current_id = str(current.get("id") or "")
+    if not runs:
+        return (
+            f"filter=latest returned check-run {current_id or 'none'} at {head} "
+            "but filter=all returned no review-gate run"
+        )
+    newest = max(
+        runs,
+        key=lambda item: (
+            str(item.get("started_at") or item.get("completed_at") or ""),
+            int(item.get("id") or 0),
+        ),
+    )
+    if current_id and str(newest.get("id") or "") != current_id:
+        return (
+            f"check-run {current_id} is not the newest review-gate run at {head}: "
+            f"check-run {newest.get('id')} ({newest.get('conclusion')}) "
+            f"started {newest.get('started_at')}"
+        )
+    suite = newest.get("check_suite") or {}
+    suite_id = suite.get("id")
+    if not suite_id:
+        return (
+            f"check-run {newest.get('id')} at {head} names no check-suite, "
+            "so the suite's conclusion cannot be read"
+        )
+    suite_info = api(f"/check-suites/{suite_id}")
+    conclusion = str(suite_info.get("conclusion") or "").lower()
+    if conclusion in CANCELLED_SUITES:
+        return (
+            f"check-run {newest.get('id')} lives in {conclusion.upper()} "
+            f"suite {suite_id} at {head}"
+        )
+    return None
+
+
 def publish_check(
     pull: dict[str, Any],
     ok: bool,
@@ -749,6 +832,7 @@ def publish_check(
     fingerprint: str | None = None,
     *,
     require_id: bool = True,
+    readback: bool = False,
 ) -> None:
     head = str(pull["head"]["sha"])
     conclusion = "success" if ok else "failure"
@@ -770,6 +854,14 @@ def publish_check(
             current_output.get("text") or ""
         ) == fingerprint
         if current_summary == detail and same_objects:
+            # `#607`: "already published" is a claim about the check API, not
+            # about what the merge end accepts. Re-read the all-runs list and the
+            # suite before saying it; a conflict is red, not a silent exit 0.
+            if readback:
+                conflict = readback_conflict(head, current)
+                if conflict:
+                    print(f"::error title=review-gate::{conflict}")
+                    sys.exit(1)
             # `#215`: a dispatch that skips and a dispatch that did nothing used
             # to read the same. Name the check, the sha and when it was written,
             # so the log answers "did *this* run post anything" without a second
@@ -784,7 +876,13 @@ def publish_check(
             method="PATCH",
             data={"output": output},
         )
-        verify_posted(head, conclusion, patched, require_id=require_id)
+        verify_posted(
+            head,
+            conclusion,
+            patched,
+            require_id=require_id,
+            previous_id=current.get("id"),
+        )
         print(f"review-gate: {head[:7]} refreshed — {detail}")
         return
     posted = api(
@@ -808,6 +906,7 @@ def verify_posted(
     response: object = None,
     *,
     require_id: bool = True,
+    previous_id: object = None,
 ) -> None:
     """`#215`: a POST that the API accepted is not a check the head carries.
 
@@ -820,6 +919,10 @@ def verify_posted(
     check. `require_id` is the only way past that, and it exists for a test
     double that models a write as `{}`: no production caller passes it, so a
     live dispatch cannot reach a success-without-verification branch.
+
+    Two reads, both bounded: `filter=latest` for the common case, and the
+    all-runs list when the newest row is not this write (`#631`). The list read
+    keeps the id binding valid when two dispatches publish for one head.
     """
     if require_id and (not isinstance(response, dict) or not response.get("id")):
         print(
@@ -827,18 +930,58 @@ def verify_posted(
             "so the run cannot verify what it posted"
         )
         sys.exit(1)
-    posted = latest_check(head)
-    if posted is None or posted.get("conclusion") != conclusion:
-        found = "none" if posted is None else str(posted.get("conclusion"))
-        print(
-            f"::error title=review-gate::no check posted for {head} "
-            f"(expected {conclusion}, found {found})"
+    written = response.get("id") if isinstance(response, dict) else None
+    # A PATCH answers with the row it updated; a run that already existed keeps
+    # its own id, which need not be the one the write response echoes (`#607`
+    # test doubles model exactly that). Either id is the row this run wrote.
+    expected = {value for value in (written, previous_id) if value is not None}
+    seen: list[str] = []
+    for attempt in range(1, VERIFY_READBACK_ATTEMPTS + 1):
+        posted = latest_check(head)
+        if (
+            posted is not None
+            and posted.get("conclusion") == conclusion
+            and (not expected or posted.get("id") in expected)
+        ):
+            print(
+                f"review-gate: posted {conclusion} at {head} "
+                f"(check id {posted.get('id')}, updated {posted.get('updated_at')})"
+            )
+            return
+        # `#631`: the newest row may belong to a concurrent dispatch for the same
+        # head (`review-gate.yml` runs a cron pass beside a per-PR pass, so two
+        # dispatches can overlap). The newest row cannot show this dispatch's id;
+        # the all-runs list can. Without this read, the dispatch that wrote the
+        # *older* of two identical successes exits 1 on a head that is green.
+        match = None
+        if expected:
+            for row in posted_checks(head):
+                if row.get("conclusion") == conclusion and row.get("id") in expected:
+                    match = row
+                    break
+        if match is not None:
+            print(
+                f"review-gate: posted {conclusion} at {head} "
+                f"(check id {match.get('id')}, updated {match.get('updated_at')})"
+            )
+            return
+        seen.append(
+            "none"
+            if posted is None
+            else f"{posted.get('id')}/{posted.get('conclusion')}"
         )
-        sys.exit(1)
+        if attempt < VERIFY_READBACK_ATTEMPTS:
+            # `#631`: `filter=latest` is eventually consistent. `#616` posted at
+            # 14:30:05 and read back the 11:20:26 failure in the same second, so
+            # a single read reports "not posted" for a run that is posted.
+            time.sleep(VERIFY_READBACK_INTERVAL_SECONDS)
     print(
-        f"review-gate: posted {conclusion} at {head} "
-        f"(check id {posted.get('id')}, updated {posted.get('updated_at')})"
+        f"::error title=review-gate::no check posted for {head} "
+        f"(expected {conclusion} with id {written}"
+        f"{'' if previous_id is None else f' or previous id {previous_id}'}, "
+        f"read {', '.join(seen[:3])} over {len(seen)} attempts)"
     )
+    sys.exit(1)
 
 
 def main() -> None:
@@ -862,7 +1005,11 @@ def main() -> None:
                 pull, reviewer, policy.get("writers"), dismissed, reviews
             )
             publish_check(
-                pull, ok, detail, review_fingerprint(reviews, dismissed)
+                pull,
+                ok,
+                detail,
+                review_fingerprint(reviews, dismissed),
+                readback=True,
             )
         except RuntimeError as error:
             failures += 1

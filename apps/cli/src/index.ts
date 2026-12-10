@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -21,11 +22,14 @@ import {
   assertAdmission,
   BriefValidationError,
   ClaimSourceError,
+  SourceAcquisitionError,
+  acquireSource,
   ConstraintAnswerError,
   ConstraintError,
   DiversityError,
   SpecValidationError,
   GateError,
+  SuggestionError,
   TransitionError,
   screenBiosafety,
   createApplication,
@@ -56,6 +60,11 @@ import {
   calibrationFromOutcomes,
   blocksBrief,
   rankResurfacing,
+  TasteError,
+  TasteModel,
+  proposeRedTeam,
+  renderRedTeamMarkdown,
+  SuggestionBook,
 } from "@latent/core";
 import type {
   CalibrationReport,
@@ -63,10 +72,12 @@ import type {
   FragmentKind,
   Idea,
   MemoryNodeType,
+  Suggestion,
   QuestionDefinition,
   ReplayCase,
   ReplayResult,
   PanelRunRecord,
+  SourceAdapter,
 } from "@latent/core";
 import {
   MediaUnreadable,
@@ -75,11 +86,13 @@ import {
   transcriberFromEnv,
 } from "@latent/adapters";
 import {
+  CrossrefSourceAdapter,
   ModelReconstructor,
   PROMPT_FIELDS,
+  loadFixtureSourceAdapter,
   reconstructorFromEnv,
 } from "@latent/adapters";
-import { Store, auditRetentionDays } from "@latent/store";
+import { RestoreDrillError, Store, auditRetentionDays, restoreDrill } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import { research } from "@latent/vertical-research";
@@ -123,6 +136,7 @@ const BOOLEAN_FLAGS = new Set([
   // `#574`: `eval panel export --force` overwrites an existing run; it is a
   // switch, not a value, so a bare `--force` must set true.
   "force",
+  "model",
 ]);
 
 /**
@@ -160,9 +174,25 @@ type CliCode =
   | "UNREACHABLE"
   | "TRANSCRIBER_UNAVAILABLE"
   | "MEDIA_UNREADABLE"
+  | "ENC_KEY_MISSING"
   | "INVALID_PRIVACY"
   | "IDEA_INVALID_TRANSITION"
-  | "HUMAN_REQUIRED";
+  | "HUMAN_REQUIRED"
+  | "TASTE_UNKNOWN_SIGNAL"
+  | "MODEL_UNAVAILABLE"
+  | "SUGGESTION_INVALID_TRANSITION"
+  | "SUGGESTION_NO_CHANGE"
+  | "NOT_PROPOSAL_AUTHOR"
+  | "BACKUP_NOT_FOUND"
+  | "BACKUP_INTEGRITY_FAILED"
+  | "BACKUP_SCHEMA_TOO_NEW"
+  | "BACKUP_RESTORE_MISMATCH"
+  | "ENC_KEY_MISMATCH"
+  | "SOURCE_NOT_FOUND"
+  | "SOURCE_AFTER_CUTOFF"
+  | "SOURCE_HASH_MISMATCH"
+  | "SOURCE_URL_MISSING"
+  | "SOURCE_ADAPTER_FAILED";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -193,8 +223,24 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   BRIEF_BLOCKED: 3,
   TRANSCRIBER_UNAVAILABLE: 1,
   MEDIA_UNREADABLE: 1,
+  ENC_KEY_MISSING: 1,
   INVALID_PRIVACY: 1,
   IDEA_INVALID_TRANSITION: 1,
+  TASTE_UNKNOWN_SIGNAL: 1,
+  MODEL_UNAVAILABLE: 1,
+  SUGGESTION_INVALID_TRANSITION: 1,
+  SUGGESTION_NO_CHANGE: 1,
+  NOT_PROPOSAL_AUTHOR: 1,
+  BACKUP_NOT_FOUND: 2,
+  BACKUP_INTEGRITY_FAILED: 1,
+  BACKUP_SCHEMA_TOO_NEW: 1,
+  BACKUP_RESTORE_MISMATCH: 1,
+  ENC_KEY_MISMATCH: 1,
+  SOURCE_NOT_FOUND: 2,
+  SOURCE_AFTER_CUTOFF: 1,
+  SOURCE_HASH_MISMATCH: 1,
+  SOURCE_URL_MISSING: 1,
+  SOURCE_ADAPTER_FAILED: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -240,6 +286,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
     "accessed-at",
   ],
   "claim verify": [],
+  source: [],
+  "source fetch": ["adapter", "query", "cutoff", "limit", "fixtures", "mailto"],
   show: [],
   list: ["limit"],
   status: [],
@@ -255,9 +303,13 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval panel": ["suite", "out", "seed", "run-id", "force", "run", "scores", "format"],
   "eval reconstruction": ["days"],
   novelty: [],
+  redteam: ["model"],
+  suggestions: [],
+  "suggestions decide": [],
   variant: ["diff-size"],
   "novelty check": ["prior", "blast", "format"],
-  ops: ["url"],
+  ops: ["url", "dry-run"],
+  "ops restore-drill": ["db", "backup"],
   memory: [],
   "memory search": ["owner"],
   "memory connect": ["owner", "depth"],
@@ -265,6 +317,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "memory delete": ["owner", "mark"],
   audit: [],
   digest: [],
+  taste: [],
   "audit retention": [],
   "audit purge": ["dry-run", "yes", "include-evidence"],
   token: [],
@@ -273,8 +326,20 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   help: [],
 };
 
+/**
+ * Commands whose first positional is a subcommand only for a known word. The
+ * rest of the grouped commands (`memory`, `eval`, …) always group, because
+ * their first positional is never an id. `suggestions <idea-id>` and
+ * `suggestions decide <id>` share a command, so grouping has to look at the
+ * word; otherwise the idea id becomes part of the envelope's command name.
+ */
+const GROUPED_SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
+  suggestions: ["decide"],
+};
+
 const GROUPED_COMMANDS = new Set([
   "claim",
+  "source",
   "followup",
   "list",
   "report",
@@ -283,6 +348,7 @@ const GROUPED_COMMANDS = new Set([
   "ledger",
   "audit",
   "token",
+  "taste",
   "novelty",
   "ops",
 ]);
@@ -350,6 +416,16 @@ const VALUE_FLAGS = new Set([
   "content-file",
   "snapshot-hash",
   "accessed-at",
+  // `#579`: the drill names two database paths, not switches.
+  "db",
+  "backup",
+  // `#573`: the acquisition command names an adapter, a query and a bound.
+  "adapter",
+  "query",
+  "cutoff",
+  "limit",
+  "fixtures",
+  "mailto",
 ]);
 
 interface Parsed {
@@ -548,6 +624,52 @@ function describeError(error: unknown): string {
   return label === null ? message : `${label}: ${message}`;
 }
 
+/**
+ * The suggestion state machine is in memory, so every CLI invocation rebuilds
+ * it from the durable rows (#201, #447 finding 1). One helper for `redteam` and
+ * `suggestions` keeps the rehydration and the audit sink identical.
+ */
+function openSuggestionBook(store: Store): SuggestionBook {
+  return new SuggestionBook({
+    initial: store.listSuggestions().map(({ edit_diff, ...row }) => ({
+      ...row,
+      status: row.status as Suggestion["status"],
+      ...(edit_diff ? { edit_diff } : {}),
+    })),
+    appendEvent: (event) => {
+      store.appendEvent(
+        event.type,
+        event.suggestion_id,
+        PRINCIPAL.ownerId,
+        {
+          idea_id: event.idea_id,
+          principal_id: event.principal_id,
+          principal_kind: event.principal_kind,
+          ...(event.edit_diff ? { edit_diff: event.edit_diff } : {}),
+        },
+        event.at,
+      );
+    },
+  });
+}
+
+/** Persist a decided or proposed row; the book owns the transition, not this. */
+function persistSuggestion(store: Store, suggestion: Suggestion): void {
+  store.putSuggestion({
+    id: suggestion.id,
+    idea_id: suggestion.idea_id,
+    kind: suggestion.kind,
+    payload: suggestion.payload,
+    status: suggestion.status,
+    proposed_by: suggestion.proposed_by,
+    decided_by: suggestion.decided_by,
+    decided_at: suggestion.decided_at,
+    edit_diff: suggestion.edit_diff ?? null,
+    created_at: suggestion.created_at,
+    updated_at: suggestion.updated_at,
+  });
+}
+
 function print(value: unknown): void {
   console.log(JSON.stringify(value, null, 2));
 }
@@ -563,6 +685,11 @@ function emit(data: unknown): void {
 }
 
 function commandLabel(command: string, positionals: string[]): string {
+  const subcommands = GROUPED_SUBCOMMANDS[command];
+  if (subcommands !== undefined) {
+    const sub = positionals[0];
+    return sub !== undefined && subcommands.includes(sub) ? `${command} ${sub}` : command;
+  }
   if (!GROUPED_COMMANDS.has(command)) return command;
   const sub = positionals[0];
   return sub === undefined ? command : `${command} ${sub}`;
@@ -869,6 +996,8 @@ Usage:
   latent claim add-source <idea-id> <claim-id> --kind <kind> --url <url> --span <text>
                                               attach a source span and judge it (the only path to verified)
   latent claim verify <idea-id> <claim-id>    re-judge a claim over the sources it holds
+  latent source fetch <idea-id> <claim-id> --query <text> [--adapter fixture|crossref]
+        [--cutoff YYYY-MM-DD] [--limit N] [--fixtures <dir>] [--mailto <email>]  fetch a source and attach its span
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
   latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
@@ -889,7 +1018,9 @@ Usage:
                                               delete events past the window and their outbox rows
   latent token list [--owner <id>] [--json]   token rows: id, owner, kind and timestamps (never the secret)
   latent token revoke <id> [--owner <id>] [--json]  revoke one token by id; other tokens keep working
-  latent ops slo [--url <base-url>]          read /metrics and compare it to the SLO targets
+  latent ops slo [--url <base-url>]           SLO scrape; see also media-check and encrypt-media
+  latent ops restore-drill --db <path> --backup <path> [--json]
+                                              prove a backup restores under this key and schema
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
   latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
@@ -897,6 +1028,12 @@ Usage:
   latent export <idea-id> [--format md|json|html] [-o file]
                                               write the brief/spec package; -o - is stdout
   latent verify <idea-id>                     re-check the ledger and count the claims
+  latent redteam <idea-id> [--json]           propose adversarial risks, falsifiers and counterexamples
+  latent suggestions <idea-id> [--json]       list the proposals for an idea
+  latent suggestions decide <suggestion-id> <accepted|rejected|withdrawn>
+                                              the human decision; a model may not accept or reject
+  latent taste show [--json]                   learned preferences: feature, weight, sample count
+                                              clear|enable|disable reset the window or switch learning off
   latent show <id>                            show a fragment, idea or brief
   latent help                                 this text
 
@@ -918,6 +1055,7 @@ Environment:
   LATENT_AUDIT_RETENTION_DAYS  audit-event window in days (default: 90)
   LATENT_DIGEST_FREQUENCY  digest frequency: off | daily (default) | weekly
   LATENT_NOW       ISO 8601 timestamp that replaces the system clock (digest)
+  LATENT_TASTE     off disables taste learning without touching the stored marker
 `;
 
 /**
@@ -1000,12 +1138,26 @@ async function main(): Promise<number> {
     },
     budget: store,
   });
+  // `#200`: one model instance serves both the decision hook and `latent
+  // taste`, so `show` reads exactly the rows the hook left. The store adapter
+  // is the store's own append path — there is no preferences table.
+  const taste = new TasteModel({
+    store: {
+      appendEvent: (type, subject, owner, data, at) =>
+        store.appendEvent(type, subject, owner, data, at),
+      listEvents: (owner) => store.listEvents(owner),
+      getIdea: (id, owner) => store.getIdea(id, owner),
+    },
+    ownerId: PRINCIPAL.ownerId,
+    env: process.env,
+  });
   const app = createApplication({
     store,
     reconstructor,
     vertical: igem,
     verticals: [igem, research, startup, grant],
     principal: PRINCIPAL,
+    taste,
   });
 
   try {
@@ -1056,7 +1208,7 @@ async function main(): Promise<number> {
           media = createHash("sha256")
             .update(readFileSync(mediaArgument))
             .digest("hex");
-          retainMedia(mediaArgument, media);
+          retainMedia(store, mediaArgument, media);
           if (kind === "voice" || kind === "image" || kind === "sketch") {
             const recovered =
               kind === "voice"
@@ -2357,6 +2509,60 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "taste": {
+        // `#200`: preferences a person can look at and switch off. `show` is a
+        // pure read of the events; `clear` moves the baseline, it does not
+        // rewrite history; `disable` is a stored marker that also stops writes.
+        const sub = positionals[0];
+        const usage = "latent taste <show|clear|enable|disable>";
+        if (!sub) throw new CliError(usage);
+        if (positionals.length > 1) {
+          throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
+        }
+        if (sub === "show") {
+          const shown = taste.show();
+          if (jsonOutput) {
+            emit(shown);
+            return 0;
+          }
+          if (!shown.enabled) {
+            console.log("taste: disabled (LATENT_TASTE=off or `latent taste disable`)");
+            return 0;
+          }
+          console.log(`enabled: yes`);
+          console.log(`samples: ${shown.samples}`);
+          for (const row of shown.features) {
+            const sign = row.weight >= 0 ? "+" : "";
+            console.log(`  ${row.name.padEnd(12)} ${sign}${row.weight.toFixed(4)}`);
+          }
+          if (shown.samples === 0) {
+            console.log("(cold-start default: no keep/edit/delete signal yet)");
+          }
+          return 0;
+        }
+        if (sub === "clear") {
+          const result = taste.clear();
+          if (jsonOutput) emit(result);
+          else console.log("cleared the learned preferences (the history is kept)");
+          return 0;
+        }
+        if (sub === "disable") {
+          const result = taste.disable();
+          if (jsonOutput) emit(result);
+          else console.log("taste disabled: no signal is written from now on");
+          return 0;
+        }
+        if (sub === "enable") {
+          const result = taste.enable();
+          if (jsonOutput) emit(result);
+          else console.log("taste enabled: keep/edit/delete signals are learned again");
+          return 0;
+        }
+        // `#608` AC2: an unknown subcommand is the model's own signal code, not
+        // a generic usage error; the exit map puts it at 1.
+        throw new TasteError("TASTE_UNKNOWN_SIGNAL", `${usage}\nunknown subcommand: ${sub}`);
+      }
+
       case "novelty": {
         const sub = positionals[0];
         const file = positionals[1];
@@ -2537,6 +2743,95 @@ async function main(): Promise<number> {
         throw new CliError(
           "latent claim add-source|verify <idea-id> <claim-id>",
         );
+      }
+
+      case "source": {
+        const sub = positionals[0];
+        const ideaId = positionals[1];
+        const claimId = positionals[2];
+        const usage =
+          "latent source fetch <idea-id> <claim-id> --query <text> [--adapter fixture|crossref] [--cutoff YYYY-MM-DD] [--limit N] [--fixtures <dir>] [--mailto <email>]";
+        if (sub !== "fetch" || !ideaId || !claimId) throw new CliError(usage);
+        const query = typeof flags.query === "string" ? flags.query.trim() : "";
+        if (query === "") throw new CliError("--query needs a value", "USAGE");
+        const cutoff = typeof flags.cutoff === "string" ? flags.cutoff : null;
+        if (cutoff !== null && !Number.isFinite(Date.parse(cutoff))) {
+          throw new CliError(
+            `--cutoff must be an ISO date or date-time, got "${cutoff}"`,
+            "USAGE",
+          );
+        }
+        const limit = flags.limit === undefined ? 5 : Number(flags.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+          throw new CliError("--limit needs an integer from 1 to 50", "USAGE");
+        }
+        const adapterName =
+          typeof flags.adapter === "string" ? flags.adapter : "fixture";
+        let adapter: SourceAdapter;
+        try {
+          if (adapterName === "fixture") {
+            const dir = resolve(
+              typeof flags.fixtures === "string"
+                ? flags.fixtures
+                : "data/sources/fixtures",
+            );
+            adapter = loadFixtureSourceAdapter(dir);
+          } else if (adapterName === "crossref") {
+            adapter = new CrossrefSourceAdapter({
+              mailto:
+                typeof flags.mailto === "string"
+                  ? flags.mailto
+                  : process.env.LATENT_CROSSREF_MAILTO,
+            });
+          } else {
+            throw new CliError(
+              `unknown source adapter: ${adapterName}`,
+              "USAGE",
+            );
+          }
+        } catch (error) {
+          if (error instanceof CliError) throw error;
+          throw new CliError(
+            error instanceof Error ? error.message : String(error),
+            "USAGE",
+          );
+        }
+        const idea = requireIdea(store, ideaId);
+        const claim = store
+          .listClaims(idea.id, PRINCIPAL.ownerId)
+          .find((item) => item.id === claimId);
+        if (!claim) {
+          throw new CliError(`claim not found: ${claimId}`, "NOT_FOUND");
+        }
+        const result = await acquireSource({
+          claim,
+          adapter,
+          query,
+          cutoff,
+          limit,
+        });
+        // The snapshot is content-addressed; writing it before the claim is
+        // harmless if the claim write refuses, because nothing points at it.
+        store.putSnapshot(result.snapshot);
+        const attached = await app.attachClaimSource(
+          idea.id,
+          claim.id,
+          result.attachInput,
+        );
+        emit({
+          claim_id: attached.claim.id,
+          status: attached.promotion.status,
+          outcome: attached.promotion.outcome,
+          reason: attached.promotion.reason,
+          source: attached.source,
+          snapshot_hash: result.snapshot.hash,
+          candidates: result.candidates.map((candidate) => ({
+            id: candidate.id,
+            url: candidate.url,
+            published_at: candidate.published_at,
+          })),
+        });
+        return 0;
       }
 
       case "ledger": {
@@ -2862,6 +3157,53 @@ async function main(): Promise<number> {
 
       case "ops": {
         const sub = positionals[0];
+        if (sub === "restore-drill") {
+          const usage =
+            "latent ops restore-drill --db <path> --backup <path> [--json]";
+          const db = flags.db;
+          const backup = flags.backup;
+          if (typeof db !== "string" || typeof backup !== "string") {
+            throw new CliError(usage);
+          }
+          if (positionals.length > 1) {
+            throw new CliError(`${usage}\nunexpected argument: ${positionals[1]}`);
+          }
+          const report = restoreDrill({ db, backup });
+          if (jsonOutput) {
+            emit(report);
+            return 0;
+          }
+          console.log(
+            `restored ${report.backup} -> ${report.db}: ` +
+              `${String(report.tables["ideas"]?.restored ?? 0)} ideas, ` +
+              `${String(report.tables["claims"]?.restored ?? 0)} claims, ` +
+              `schema ${String(report.schema_version.restored)}`,
+          );
+          if (report.representative !== null) {
+            console.log(
+              `read ${report.representative.idea_id}: ` +
+                `${report.representative.claims} claims, ${report.representative.events} events`,
+            );
+          }
+          console.log(`temporary copy removed: ${String(report.temporary_removed)}`);
+          return 0;
+        }
+        if (sub === "media-check") {
+          if (positionals.length > 1) {
+            throw new CliError(
+              `latent ops media-check\nunexpected argument: ${positionals[1]}`,
+            );
+          }
+          return opsMediaCheck(store);
+        }
+        if (sub === "encrypt-media") {
+          if (positionals.length > 1) {
+            throw new CliError(
+              `latent ops encrypt-media [--dry-run]\nunexpected argument: ${positionals[1]}`,
+            );
+          }
+          return opsEncryptMedia(store, flags["dry-run"] === true);
+        }
         const usage = "latent ops slo [--url http://127.0.0.1:4310] [--json]";
         if (sub !== "slo") throw new CliError(usage);
         if (positionals.length > 1) {
@@ -3014,6 +3356,98 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "redteam": {
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent redteam <idea-id> [--json]");
+        if (flags.model === true) {
+          throw new CliError(
+            "error: MODEL_UNAVAILABLE: the deterministic critic is the only producer wired; " +
+              "unset --model (a model-backed critic is tracked in #576)",
+            "MODEL_UNAVAILABLE",
+          );
+        }
+        const idea = store.getIdea(ideaId, PRINCIPAL.ownerId);
+        if (!idea) throw new CliError(`idea not found: ${ideaId}`, "NOT_FOUND");
+        const book = openSuggestionBook(store);
+        const result = proposeRedTeam(
+          book,
+          {
+            idea,
+            claims: store.listClaims(idea.id, PRINCIPAL.ownerId),
+            gates: store.listGates(idea.id, PRINCIPAL.ownerId),
+            constraint: store.getConstraintState(idea.id, PRINCIPAL.ownerId),
+          },
+          // The producer is not the human: it proposes as an agent, so the
+          // suggestion machine refuses an accept from this identity.
+          { id: "producer:redteam:deterministic", kind: "agent" },
+        );
+        for (const proposal of result.created) persistSuggestion(store, proposal.suggestion);
+        if (jsonOutput) {
+          emit({
+            idea_id: result.idea_id,
+            created: result.created.map((proposal) => proposal.suggestion),
+            skipped: result.skipped.map((proposal) => proposal.suggestion.id),
+            findings: result.findings,
+          });
+          return 0;
+        }
+        console.log(renderRedTeamMarkdown(result));
+        for (const proposal of result.created) {
+          console.log(
+            `Decide: latent suggestions decide ${proposal.suggestion.id} accepted`,
+          );
+        }
+        return 0;
+      }
+
+      case "suggestions": {
+        if (positionals[0] === "decide") {
+          const id = positionals[1];
+          const decision = positionals[2];
+          if (!id || !decision) {
+            throw new CliError(
+              "latent suggestions decide <suggestion-id> <accepted|rejected|withdrawn>",
+            );
+          }
+          if (!["accepted", "rejected", "withdrawn"].includes(decision)) {
+            throw new CliError(
+              `decision must be accepted, rejected or withdrawn, got "${decision}"`,
+            );
+          }
+          const book = openSuggestionBook(store);
+          const suggestion = book.decide(
+            id,
+            decision as "accepted" | "rejected" | "withdrawn",
+            PRINCIPAL,
+          );
+          persistSuggestion(store, suggestion);
+          if (jsonOutput) {
+            emit(suggestion);
+          } else {
+            console.log(`${suggestion.id}: ${suggestion.status} by ${suggestion.decided_by}`);
+          }
+          return 0;
+        }
+
+        const ideaId = positionals[0];
+        if (!ideaId) throw new CliError("latent suggestions <idea-id> [--json]");
+        const idea = store.getIdea(ideaId, PRINCIPAL.ownerId);
+        if (!idea) throw new CliError(`idea not found: ${ideaId}`, "NOT_FOUND");
+        const items = store.listSuggestions(idea.id);
+        if (jsonOutput) {
+          emit({ items });
+          return 0;
+        }
+        if (items.length === 0) {
+          console.log(`No suggestions for ${idea.id}`);
+          return 0;
+        }
+        for (const item of items) {
+          console.log(`${item.id}  ${item.status}  ${item.kind}  ${String(item.payload["title"] ?? "")}`);
+        }
+        return 0;
+      }
+
       default:
         throw new CliError(`unknown command: ${command}\n\n${HELP}`, "UNKNOWN_COMMAND");
     }
@@ -3042,14 +3476,33 @@ function mediaDirOf(env: Record<string, string | undefined> = process.env): stri
 
 /**
  * Copy a capture's original beside the database, named by its sha256 so the
- * same file twice is one blob (`#190 E1`). The transcript is the fragment's
- * content; the file is kept so `memory delete` can remove it later.
+ * same file twice is one blob (`#190 E1`). When the store has an open key the
+ * blob is sealed under the same DEK as the rows (`#582`); without a key the
+ * deployment is plaintext end to end and the copy stays a plain copy. The
+ * transcript is the fragment's content; the file is kept so `memory delete` can
+ * remove it later.
  */
-function retainMedia(path: string, sha256: string): string {
+function retainMedia(store: Store, path: string, sha256: string): string {
   const dir = mediaDirOf();
   mkdirSync(dir, { recursive: true });
   const target = join(dir, `${sha256}${extname(path).toLowerCase()}`);
-  if (!existsSync(target)) copyFileSync(path, target);
+  // Write once through a private temp file and rename. A content-addressed
+  // target may already exist (the same bytes twice is one blob, #190 E1), and
+  // checking first then writing is a check-then-use race; the rename is the
+  // atomic publish and a concurrent writer with the same hash wins harmlessly
+  // with identical plaintext (or a second valid envelope of it).
+  const temp = join(dir, `.tmp-${process.pid}-${randomUUID()}`);
+  try {
+    if (store.hasDataKey()) {
+      writeFileSync(temp, store.sealBlob(readFileSync(path)), { mode: 0o600 });
+    } else {
+      copyFileSync(path, temp);
+    }
+    renameSync(temp, target);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
   return target;
 }
 
@@ -3057,7 +3510,7 @@ function retainMedia(path: string, sha256: string): string {
 function retainedMedia(sha256: string): string | null {
   const dir = mediaDirOf();
   if (!existsSync(dir)) return null;
-  const name = readdirSync(dir).find((entry) => entry.startsWith(`${sha256}.`));
+  const name = readdirSync(dir).find((entry) => !entry.startsWith(".tmp-") && entry.startsWith(`${sha256}.`));
   return name === undefined ? null : join(dir, name);
 }
 
@@ -3135,6 +3588,11 @@ function failureOf(error: unknown): Failure {
       },
     };
   }
+  if (error instanceof TasteError) {
+    // `#200`: the code is the model's own (`TASTE_UNKNOWN_SIGNAL`), so a
+    // script keying on it needs no prose.
+    return { code: error.code, message: error.message };
+  }
   if (error instanceof TransitionError) {
     return { code: "GATE_BLOCKED", message: `${error.code}: ${error.message}` };
   }
@@ -3159,6 +3617,31 @@ function failureOf(error: unknown): Failure {
       message: error.message,
       plain: `error: ${error.code}: ${error.message}`,
     };
+  }
+  if (error instanceof RestoreDrillError) {
+    // The error already carries `CODE: text`; a plain without the prefix would
+    // print the code twice (`BACKUP_NOT_FOUND: BACKUP_NOT_FOUND: …`).
+    return {
+      code: error.code,
+      message: error.message,
+      plain: `error: ${error.message}`,
+    };
+  }
+  if (error instanceof SourceAcquisitionError) {
+    return {
+      code: error.code,
+      message: error.message,
+      plain: `error: ${error.code}: ${error.message}`,
+    };
+  }
+  if (error instanceof SuggestionError) {
+    // Keep the suggestion machine's code instead of collapsing it into
+    // `INTERNAL`: a script deciding on `HUMAN_REQUIRED` or an illegal edge
+    // should read the same string the API answers.
+    if (error.code === "SUGGESTION_NOT_FOUND") {
+      return { code: "NOT_FOUND", message: error.message };
+    }
+    return { code: error.code, message: error.message };
   }
   if (error instanceof ClaimSourceError) {
     return { code: "USAGE", message: `${error.code}: ${error.message}` };
@@ -3211,3 +3694,148 @@ main()
     }
     process.exit(EXIT_BY_CODE[failure.code]);
   });
+
+/**
+ * `#582`: the read side of the media envelope. A blob that starts with `v1:` is
+ * sealed and must open with the current key; anything else is a legacy
+ * plaintext blob the migration command has to name. `plaintext_bytes` is `null`
+ * when the blob could not be opened, so a caller cannot mistake ciphertext for
+ * content.
+ */
+function opsMediaReport(store: Store): {
+  dir: string;
+  blobs: Array<{
+    name: string;
+    status: "sealed" | "plaintext";
+    bytes: number;
+    plaintext_bytes: number | null;
+    error: string | null;
+  }>;
+  counts: { sealed: number; plaintext: number; unreadable: number };
+  ok: boolean;
+} {
+  const dir = mediaDirOf();
+  const names = existsSync(dir)
+    ? readdirSync(dir)
+        .filter((name) => {
+          if (name.startsWith(".tmp-")) return false;
+          try {
+            return statSync(join(dir, name)).isFile();
+          } catch {
+            return false;
+          }
+        })
+        .sort()
+    : [];
+  const blobs = names.map((name) => {
+    const stored = readFileSync(join(dir, name));
+    if (stored.subarray(0, 3).toString("utf8") !== "v1:") {
+      return {
+        name,
+        status: "plaintext" as const,
+        bytes: stored.length,
+        plaintext_bytes: stored.length,
+        error: null,
+      };
+    }
+    try {
+      const plaintext = store.openBlob(stored);
+      return {
+        name,
+        status: "sealed" as const,
+        bytes: stored.length,
+        plaintext_bytes: plaintext.length,
+        error: null,
+      };
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      return {
+        name,
+        status: "sealed" as const,
+        bytes: stored.length,
+        plaintext_bytes: null,
+        error: typeof code === "string" ? code : "DECRYPT_FAILED",
+      };
+    }
+  });
+  const counts = {
+    sealed: blobs.filter((blob) => blob.status === "sealed").length,
+    plaintext: blobs.filter((blob) => blob.status === "plaintext").length,
+    unreadable: blobs.filter((blob) => blob.error !== null).length,
+  };
+  return {
+    dir,
+    blobs,
+    counts,
+    ok: counts.plaintext === 0 && counts.unreadable === 0,
+  };
+}
+
+/** Exit `1` when any blob is plaintext or cannot be opened; the report is the data. */
+function opsMediaCheck(store: Store): number {
+  const report = opsMediaReport(store);
+  emit(report);
+  return report.ok ? 0 : 1;
+}
+
+/**
+ * `#582` scope 4: migrate legacy plaintext blobs, never silently. The command
+ * refuses before touching the directory when no key is open, so a dry run and a
+ * real run agree about whether migration is possible. `--dry-run` writes
+ * nothing and reports what would move.
+ */
+function opsEncryptMedia(store: Store, dryRun: boolean): number {
+  if (!store.hasDataKey()) {
+    throw new CliError(
+      "ENC_KEY_MISSING: set LATENT_STORE_KEK or LATENT_STORE_KEK_FILE before migrating media blobs",
+      "ENC_KEY_MISSING",
+    );
+  }
+  const dir = mediaDirOf();
+  const names = existsSync(dir)
+    ? readdirSync(dir)
+        .filter((name) => {
+          if (name.startsWith(".tmp-")) return false;
+          try {
+            return statSync(join(dir, name)).isFile();
+          } catch {
+            return false;
+          }
+        })
+        .sort()
+    : [];
+  let migrated = 0;
+  let alreadySealed = 0;
+  let failed = 0;
+  for (const name of names) {
+    const path = join(dir, name);
+    const stored = readFileSync(path);
+    if (stored.subarray(0, 3).toString("utf8") === "v1:") {
+      alreadySealed += 1;
+      continue;
+    }
+    if (dryRun) {
+      migrated += 1;
+      continue;
+    }
+    const temp = join(dir, `.tmp-${String(process.pid)}-${name}`);
+    try {
+      writeFileSync(temp, store.sealBlob(stored), { mode: 0o600 });
+      renameSync(temp, path);
+      migrated += 1;
+    } catch {
+      rmSync(temp, { force: true });
+      failed += 1;
+    }
+  }
+  const report = {
+    dir,
+    dry_run: dryRun,
+    migrated,
+    already_sealed: alreadySealed,
+    failed,
+  };
+  emit(report);
+  return failed === 0 ? 0 : 1;
+}
+

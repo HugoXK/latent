@@ -714,7 +714,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       updated_at: suggestion.updated_at,
     });
   };
-  /** The principal is stated by the caller until #166 lands; see ADR 0061. */
+  /** The stated principal is the only source when `auth: "off"`; #581 binds the rest. */
   const principalFrom = (value: unknown): PrincipalRef => {
     const candidate = value as { id?: unknown; kind?: unknown } | null;
     if (
@@ -1592,7 +1592,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
       const idea = service.parkIdea(id, {
         reason: body.reason,
-        principal: principalFrom(body?.principal),
+        principal: principalFor(req, body?.principal, principalFrom),
       });
       return { id: idea.id, status: idea.status };
     },
@@ -1617,7 +1617,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
       const idea = service.killIdea(id, {
         reason: body.reason,
-        principal: principalFrom(body?.principal),
+        principal: principalFor(req, body?.principal, principalFrom),
       });
       return { id: idea.id, status: idea.status };
     },
@@ -1637,7 +1637,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     async (req) => {
       const { id } = req.params as { id: string };
       const body = req.body as { principal?: unknown } | null;
-      const idea = service.reviveIdea(id, { principal: principalFrom(body?.principal) });
+      const idea = service.reviveIdea(id, { principal: principalFor(req, body?.principal, principalFrom) });
       return { id: idea.id, status: idea.status };
     },
   );
@@ -1764,7 +1764,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       idea_id: id,
       kind: body.kind,
       payload: body.payload as Record<string, unknown>,
-      principal: principalFrom(body.principal),
+      principal: principalFor(req, body.principal, principalFrom),
     });
     persistSuggestion(suggestion);
     return reply.code(201).send({ suggestion });
@@ -1796,7 +1796,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         "decision must be accepted, rejected or withdrawn",
       );
     }
-    const suggestion = suggestions.decide(id, decision, principalFrom(body?.principal));
+    const suggestion = suggestions.decide(id, decision, principalFor(req, body?.principal, principalFrom));
     persistSuggestion(suggestion);
     return { suggestion };
   });
@@ -1824,7 +1824,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const suggestion = suggestions.edit(
       id,
       body.payload as Record<string, unknown>,
-      principalFrom(body?.principal),
+      principalFor(req, body?.principal, principalFrom),
     );
     persistSuggestion(suggestion);
     return { suggestion };
@@ -2658,4 +2658,50 @@ if (isMain) {
     });
 
   installShutdownHandlers(app, store, runner ?? undefined);
+}
+
+/**
+ * `#581`: a body may restate the bearer identity, never replace it. The status
+ * and code are read by the generic 4xx branch in the error handler, so the
+ * refusal keeps `PRINCIPAL_MISMATCH` and does not collapse into `500 INTERNAL`.
+ * Declared after `buildServer` so adding it does not move the file's doc anchors.
+ */
+class PrincipalMismatchError extends Error {
+  readonly statusCode = 403;
+  readonly code = "PRINCIPAL_MISMATCH";
+
+  constructor(
+    stated: PrincipalRef,
+    authenticated: PrincipalRef,
+  ) {
+    super(
+      `body principal ${stated.kind}:${stated.id} does not match the authenticated ` +
+        `${authenticated.kind}:${authenticated.id}`,
+    );
+    this.name = "PrincipalMismatchError";
+  }
+}
+
+/**
+ * The write-side identity rule. `installAuth` attaches the token's principal to
+ * the request; a body may restate the same principal, but a well-formed body
+ * that names a different one is a 403, not a silent override. In `auth: "off"`
+ * mode there is no token, so `parse` (the caller's `principalFrom`) stays the
+ * only source and the local opt-out keeps working.
+ */
+function principalFor(
+  req: unknown,
+  stated: unknown,
+  parse: (value: unknown) => PrincipalRef,
+): PrincipalRef {
+  const authenticated = (req as { principal?: Principal }).principal;
+  if (authenticated === undefined) return parse(stated);
+  const declared = stated === undefined || stated === null ? null : parse(stated);
+  if (
+    declared !== null &&
+    (declared.id !== authenticated.id || declared.kind !== authenticated.kind)
+  ) {
+    throw new PrincipalMismatchError(declared, authenticated);
+  }
+  return { id: authenticated.id, kind: authenticated.kind };
 }
