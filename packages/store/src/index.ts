@@ -2886,6 +2886,44 @@ export class Store {
       };
     });
   }
+
+  /**
+   * `#582`: retained media blobs follow the same posture as the rows. `true`
+   * once a data key is open, so the CLI knows whether it can seal a capture.
+   */
+  hasDataKey(): boolean {
+    return this.#cipher !== null;
+  }
+
+  /**
+   * `#582`: seal a blob under the store's DEK. The envelope is the same `v1:`
+   * string the row encoder writes, so `isSealed` tells a sealed blob from a
+   * legacy plaintext file without a second format probe.
+   */
+  sealBlob(plaintext: Buffer): Buffer {
+    if (this.#cipher === null) {
+      throw new StoreCryptoError(
+        "ENC_KEY_MISSING",
+        "sealing a media blob needs an open store key; set LATENT_STORE_KEK first",
+      );
+    }
+    return Buffer.from(seal(this.#cipher.dek, plaintext.toString("base64")), "utf8");
+  }
+
+  /**
+   * `#582`: the read half. A sealed blob with no key is refused rather than
+   * returned, and a tampered one throws `DECRYPT_FAILED`; neither path ever
+   * hands the caller ciphertext.
+   */
+  openBlob(stored: Buffer): Buffer {
+    if (this.#cipher === null) {
+      throw new StoreCryptoError(
+        "ENC_KEY_MISSING",
+        "this media blob is sealed but the store opened without a key",
+      );
+    }
+    return Buffer.from(unseal(this.#cipher.dek, stored.toString("utf8")), "base64");
+  }
 }
 
 /**
