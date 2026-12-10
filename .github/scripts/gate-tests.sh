@@ -7,7 +7,55 @@
 # usage: gate-tests.sh <base-sha-or-ref>
 set -euo pipefail
 
-BASE="${1:?base sha or ref required}"
+BASE="${1-}"
+if [ -z "$BASE" ]; then
+  # `#632`: CI passes an empty BASE_SHA on `workflow_dispatch`, because the step's
+  # env reads `pull_request.base.sha || event.before` and a dispatch has neither.
+  # The resolution cannot live in ci.yml: ADR 0015 section 3 publishes
+  # `ci-ok-published` red for any pull request whose head ci.yml differs from the
+  # default branch. So resolve here from the event payload CI already exports, and
+  # only when the argument was passed but empty — no argument is still an error,
+  # so nothing gets an implicit base by forgetting to ask for one.
+  if [ "$#" -eq 0 ]; then
+    echo "gate-tests.sh: base sha or ref required (usage: gate-tests.sh <base-sha-or-ref>)" >&2
+    exit 1
+  fi
+  resolved=""
+  from_source="event payload"
+  if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "${GITHUB_EVENT_PATH}" ]; then
+    resolved="$(python3 - "${GITHUB_EVENT_PATH}" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        event = json.load(handle)
+except (OSError, ValueError):
+    event = {}
+if not isinstance(event, dict):
+    event = {}
+pull_request = event.get("pull_request") or {}
+base = pull_request.get("base") if isinstance(pull_request, dict) else None
+sha = (base or {}).get("sha") if isinstance(base, dict) else ""
+before = event.get("before") or ""
+if sha:
+    print(sha)
+elif before and before.strip("0"):
+    print(before)
+PY
+)"
+  fi
+  if [ -z "$resolved" ]; then
+    resolved="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+    from_source="merge-base origin/main HEAD"
+  fi
+  if [ -z "$resolved" ]; then
+    echo "::error title=ci::gate-tests could not resolve a base sha (event=${GITHUB_EVENT_NAME:-unknown}, head=$(git rev-parse HEAD 2>/dev/null || echo unknown))" >&2
+    exit 1
+  fi
+  printf 'gate-tests base: %s (from %s)\n' "$resolved" "$from_source"
+  BASE="$resolved"
+fi
 DIR=".github/scripts"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

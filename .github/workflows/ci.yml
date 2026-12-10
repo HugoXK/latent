@@ -5,13 +5,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      # `#632`: a dispatch has neither `pull_request.base.sha` nor `before`, so
-      # `gate-tests` needs a way to be told which base to test against.
-      base:
-        description: "Base sha or ref for gate-tests (default: merge-base with origin/main)"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -171,49 +164,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      # `#632`: `BASE_SHA` used to be a step-level `env:` reading
-      # `pull_request.base.sha || before`. A dispatch payload has neither, so the
-      # value arrived empty and `gate-tests.sh:10` exited before running a test.
-      # The value now comes from `$GITHUB_ENV`; a step-level `env:` would shadow
-      # it and reproduce the bug.
-      - name: Resolve the base sha
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          DISPATCH_BASE: ${{ inputs.base }}
-        run: |
-          set -euo pipefail
-          tried=()
-          resolved=""
-          if [ -n "${PR_BASE}" ]; then
-            resolved="${PR_BASE}"
-            tried+=("pull_request.base.sha")
-          fi
-          if [ -z "${resolved}" ] && [ -n "${PUSH_BEFORE}" ] \
-            && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
-            resolved="${PUSH_BEFORE}"
-            tried+=("event.before")
-          fi
-          if [ -z "${resolved}" ] && [ -n "${DISPATCH_BASE}" ]; then
-            if ! resolved="$(git rev-parse --verify "${DISPATCH_BASE}^{commit}" 2>/dev/null)"; then
-              echo "::error title=ci::gate-tests could not resolve a base sha (event=${EVENT_NAME}, head=$(git rev-parse HEAD)): input '${DISPATCH_BASE}' is not a commit in this checkout"
-              exit 1
-            fi
-            tried+=("dispatch input base")
-          fi
-          if [ -z "${resolved}" ]; then
-            resolved="$(git merge-base origin/main HEAD || true)"
-            if [ -n "${resolved}" ]; then tried+=("merge-base origin/main HEAD"); fi
-          fi
-          if [ -z "${resolved}" ]; then
-            echo "::error title=ci::gate-tests could not resolve a base sha (event=${EVENT_NAME}, head=$(git rev-parse HEAD)); tried: ${tried[*]:-nothing}"
-            exit 1
-          fi
-          echo "BASE_SHA=${resolved}" >> "$GITHUB_ENV"
-          echo "gate-tests base: ${resolved} (from ${tried[*]:-nothing})"
-
       - name: Unit-test the gate scripts from the base branch
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: bash .github/scripts/gate-tests.sh "$BASE_SHA"
 
   # Require the `CodeQL` check-run for this pull request head. The codeql
