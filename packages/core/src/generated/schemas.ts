@@ -173,9 +173,14 @@ export interface Idea {
   open_questions?: IdeaQuestion[];
   gate_ids?: string[];
   brief_ref?: string | null;
+  promotion?: IdeaPromotion;
   created_at?: string;
   updated_at?: string;
   schema_version?: "1.0.0";
+}
+export interface IdeaActor {
+  kind: "rule" | "model" | "human";
+  id?: string;
 }
 export interface IdeaAssumption {
   id: string;
@@ -193,6 +198,13 @@ export interface IdeaHypothesis {
   confidence_basis: "A" | "B" | "C" | "expert";
   assumption_ids?: string[];
   claim_ids?: string[];
+}
+export interface IdeaPromotion {
+  actor: IdeaActor;
+  at: string;
+  gate_ids: string[];
+  mode: "gates" | "waiver";
+  reason?: string | null;
 }
 export interface IdeaQuestion {
   id: string;
