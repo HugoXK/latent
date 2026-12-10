@@ -321,3 +321,31 @@ test("legacy rows still load and the same shapes are refused on write", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("refuses a bare viable written straight through putIdea (#158)", () => {
+  // The schema is the structural half of the promotion rule: a viable row that
+  // carries no gate evidence is refused at the store boundary, so no embedder can
+  // reach `viable` with one `putIdea`.
+  const store = new Store(":memory:");
+  try {
+    const legacy = fixture("migration/158-legacy-viable.json") as Idea;
+    assert.throws(
+      () => store.putIdea(legacy, "local"),
+      (error: unknown) => {
+        assert.ok(error instanceof SchemaValidationError);
+        assert.ok(
+          error.errors.some(
+            (issue) =>
+              issue.keyword === "required" &&
+              issue.params?.missingProperty === "promotion",
+          ),
+          `expected a missing promotion, got ${JSON.stringify(error.errors)}`,
+        );
+        return true;
+      },
+    );
+    assert.equal(store.getIdea(legacy.id, "local"), null, "a refused write stores nothing");
+  } finally {
+    store.close();
+  }
+});

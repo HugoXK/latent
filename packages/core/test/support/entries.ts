@@ -25,13 +25,17 @@ import {
   BriefValidationError,
   DeterministicClaimVerifier,
   GateError,
+  PromotionError,
   SchemaValidationError,
   SpecValidationError,
+  canTransition,
   compileBrief,
   compileSpec,
   createApplication,
   decideGate,
   isValid,
+  promote,
+  transition,
   verifyEvidence,
 } from "../../src/index.js";
 import type { Claim, Fragment, Gate, Idea, Source } from "../../src/index.js";
@@ -44,6 +48,8 @@ import { igem } from "../../../vertical-igem/src/index.js";
 import { buildServer } from "../../../../apps/server/src/index.js";
 
 export const AT = "2026-12-01T00:00:00.000Z";
+/** The single owner a local install has (`LOCAL_PRINCIPAL.ownerId`). */
+const OWNER = "local";
 export const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const CLI = join(ROOT, "apps/cli/src/index.ts");
 
@@ -406,6 +412,99 @@ export const REJECTIONS: Readonly<
         }
       } finally {
         place.cleanup();
+      }
+    },
+  },
+
+  // #158 (W1-01): one promotion rule. The core and store surfaces ship here;
+  // the server and CLI drivers land with their routes in the next slice. Every
+  // driver first shows the refusal, then a control that the same input promotes
+  // when the gates pass — a rule that refuses everything would fail the control.
+  promotion: {
+    core: async () => {
+      const failing = [gate({ status: "fail", decided_by: "human" })];
+      const passing = [gate({ status: "pass", decided_by: "human" })];
+      const verifying = idea({ status: "verifying", version: 3 });
+      // The adjacent edge is still in the transition table; `transition()`
+      // refuses it because only `promote()` may carry the gate evidence.
+      assert.equal(canTransition("verifying", "viable"), true);
+      assert.throws(
+        () => transition(verifying, "viable", AT),
+        (error: unknown) =>
+          error instanceof PromotionError && error.code === "PROMOTION_REQUIRED",
+      );
+      // A failed hard gate blocks the promotion and names the gate that did.
+      assert.throws(
+        () => promote(verifying, failing, { kind: "human" }, { now: AT }),
+        (error: unknown) =>
+          error instanceof PromotionError &&
+          error.code === "NOT_PROMOTABLE" &&
+          error.message.includes("gate_invariant1"),
+      );
+      // A waiver records the decision; it does not bypass the gate, and a model
+      // cannot take it.
+      assert.throws(
+        () => promote(verifying, failing, { kind: "model" }, {
+          mode: "waiver",
+          reason: "the model says so",
+          now: AT,
+        }),
+        (error: unknown) =>
+          error instanceof PromotionError && error.code === "HUMAN_REQUIRED",
+      );
+      assert.throws(
+        () => promote(verifying, failing, { kind: "human" }, {
+          mode: "waiver",
+          reason: "we accept the risk",
+          now: AT,
+        }),
+        (error: unknown) =>
+          error instanceof PromotionError && error.code === "NOT_PROMOTABLE",
+      );
+      // Control: passing gates promote, and the stored promotion names them.
+      const promoted = promote(verifying, passing, { kind: "human" }, { now: AT });
+      assert.equal(promoted.status, "viable");
+      assert.equal(promoted.version, verifying.version + 1);
+      assert.deepEqual(promoted.promotion?.gate_ids, ["gate_invariant1"]);
+      assert.equal(promoted.promotion?.mode, "gates");
+      assert.equal(promoted.promotion?.at, AT);
+    },
+
+    store: async () => {
+      const store = new Store(":memory:");
+      try {
+        const seeded = await seedDecidedIdea(store);
+        const stored = store.getIdea(seeded.ideaId, OWNER);
+        assert.ok(stored);
+        const verifying = transition(stored, "verifying", AT);
+        // A bare `viable` written straight through the store fails the schema:
+        // the row has no promotion and the schema is the structural half of the
+        // rule, so no caller can persist the bypass.
+        assert.throws(
+          () =>
+            store.putIdea({
+              ...verifying,
+              status: "viable",
+              version: verifying.version + 1,
+            }, OWNER),
+          (error: unknown) => error instanceof SchemaValidationError,
+        );
+        assert.equal(store.getIdea(seeded.ideaId, OWNER)?.status, "developed");
+        // Control: the row `promote()` builds is accepted, promotion included.
+        store.putIdea(
+          promote(verifying, store.listGates(seeded.ideaId, OWNER), { kind: "human" }, {
+            now: AT,
+          }),
+          OWNER,
+        );
+        const written = store.getIdea(seeded.ideaId, OWNER);
+        assert.equal(written?.status, "viable");
+        assert.deepEqual(
+          [...(written?.promotion?.gate_ids ?? [])].sort(),
+          [...seeded.gateIds].sort(),
+        );
+      } finally {
+        store.close();
       }
     },
   },
@@ -786,30 +885,6 @@ export const REJECTIONS: Readonly<
  * the rejection tests to be written.
  */
 export const FEATURE_TESTS: Readonly<Record<string, Rejection>> = {
-  // pending:#158 (W1-01) closes this: only a gate-backed promote() may reach viable.
-  promotion: async () => {
-    const store = new Store(":memory:");
-    try {
-      const seeded = await seedDecidedIdea(store);
-      // A failed hard gate does not stop a direct write to `viable`.
-      const failed = store
-        .listGates(seeded.ideaId, "local")
-        .map((item) => ({ ...item, status: "fail" as const }));
-      store.putGates(seeded.ideaId, failed, "local");
-      const stored = store.getIdea(seeded.ideaId, "local");
-      assert.ok(stored);
-      store.putIdea({ ...stored, status: "viable", version: stored.version + 1 }, "local");
-      assert.equal(store.getIdea(seeded.ideaId, "local")?.status, "viable");
-      // And the transition table itself accepts the edge without a gate.
-      assert.equal(
-        (await import("../../src/index.js")).canTransition("verifying", "viable"),
-        true,
-      );
-    } finally {
-      store.close();
-    }
-  },
-
   // pending:#161 (W1-04) closed this: the row is enforced above, and its
   // rejection drivers live in REJECTIONS.contradiction.
 };
