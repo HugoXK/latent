@@ -1949,8 +1949,18 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     // conflict with the current state, so it answers 422 with its own code. It
     // has to be tested before `TransitionError`, which it extends.
     if (error instanceof PromotionError) {
+      // ADR 0102 §1: a refusal from the promotion rule is the 422 the brief
+      // compiler already answered for the same request on the base path, with
+      // the issue list in `details` (`BLOCKING_GATES: <ids>` for a blocked
+      // gate). `viable` has one writer, so the refusal now starts in the rule
+      // and no longer reaches the compiler; the status and the body shape stay
+      // where callers already found them.
       return reply.code(422).send({
-        error: { code: error.code, message: error.message },
+        error: {
+          code: error.code,
+          message: error.message,
+          details: error.details,
+        },
       });
     }
     if (error instanceof TransitionError) {
