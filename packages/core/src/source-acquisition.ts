@@ -62,7 +62,7 @@ const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 function isRealDay(year: number, month: number, day: number): boolean {
   if (month < 1 || month > 12 || day < 1) return false;
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const limit = month === 2 && leap ? 29 : MONTH_DAYS[month - 1];
+  const limit = month === 2 && leap ? 29 : (MONTH_DAYS[month - 1] ?? 31);
   return day <= limit;
 }
 
