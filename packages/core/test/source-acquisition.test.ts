@@ -168,6 +168,13 @@ test("a cutoff naming a day the month does not have is refused, not widened (#65
   // A real leap day still works: the fix may not reject 29-31 across the board.
   assert.equal(publishedOnOrBefore("2020-02-29", "2020-02-29"), true);
   assert.equal(publishedOnOrBefore("2020-03-01", "2020-02-29"), false);
+  // The calendar rule belongs to the date, not to the syntax: a value that
+  // carries a time leaves through `Date.parse`, which also rolls an impossible
+  // day forward (`2019-04-31T00:00:00Z` -> May 1). Measured on node v22.23.5.
+  assert.equal(publishedOnOrBefore("2019-05-01T00:00:00Z", "2019-04-31T00:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01T00:00:00Z", "2019-02-30T00:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01", "2019-02-30T00:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2020-02-29T00:00:00Z", "2020-02-29T00:00:00Z"), true);
 });
 
 test("a year-only candidate is refused by a mid-year cutoff, not accepted", async () => {
