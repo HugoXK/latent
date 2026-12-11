@@ -157,6 +157,26 @@ test("a year-only date is judged by the latest day it can denote (#573)", () => 
   assert.equal(publishedOnOrBefore("2019-12", "2019-12-01"), false);
 });
 
+test("a cutoff naming a day the month does not have is refused, not widened (#658)", () => {
+  // `2019-04-31` is not a date. `Date.UTC` rolls it forward to May 1, which
+  // widens the bound: a source published in early May then "predates" a cutoff
+  // of April 31. The cutoff is the thing that must hold, so an unusable one is
+  // refused rather than repaired, the same way `isIsoDateTime` refuses it.
+  assert.equal(publishedOnOrBefore("2019-05-01", "2019-04-31"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01", "2019-02-30"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01", "2019-02-29"), false);
+  // A real leap day still works: the fix may not reject 29-31 across the board.
+  assert.equal(publishedOnOrBefore("2020-02-29", "2020-02-29"), true);
+  assert.equal(publishedOnOrBefore("2020-03-01", "2020-02-29"), false);
+  // The calendar rule belongs to the date, not to the syntax: a value that
+  // carries a time leaves through `Date.parse`, which also rolls an impossible
+  // day forward (`2019-04-31T00:00:00Z` -> May 1). Measured on node v22.23.5.
+  assert.equal(publishedOnOrBefore("2019-05-01T00:00:00Z", "2019-04-31T00:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01T00:00:00Z", "2019-02-30T00:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01", "2019-02-30T00:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2020-02-29T00:00:00Z", "2020-02-29T00:00:00Z"), true);
+});
+
 test("a year-only candidate is refused by a mid-year cutoff, not accepted", async () => {
   await assert.rejects(
     acquireSource({

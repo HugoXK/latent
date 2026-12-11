@@ -48,6 +48,24 @@ function instant(value: string | null | undefined): number | null {
 /** A date-only ISO 8601 value: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. */
 const DATE_ONLY = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
 
+/** The leading `YYYY-MM-DD` of a value that also carries a time or an offset. */
+const LEADING_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]|$)/;
+
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * Whether `year-month-day` names a day the month has. Arithmetic, not
+ * `Date.UTC`, because `Date.UTC` rolls an impossible day forward and treats a
+ * year in `0..99` as `19xx`; both would answer about a date other than the one
+ * it was given (#658).
+ */
+function isRealDay(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const limit = month === 2 && leap ? 29 : (MONTH_DAYS[month - 1] ?? 31);
+  return day <= limit;
+}
+
 /**
  * The latest instant a reported date can denote. A date without a day is a
  * range, not an instant: `2019` means the source may have been published on any
@@ -57,14 +75,30 @@ const DATE_ONLY = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
  */
 function latestInstant(value: string | null | undefined): number | null {
   if (typeof value !== "string") return null;
-  const matched = DATE_ONLY.exec(value.trim());
-  if (matched === null) return instant(value);
+  const trimmed = value.trim();
+  const matched = DATE_ONLY.exec(trimmed);
+  if (matched === null) {
+    // A value that carries a time (`2019-04-31T00:00:00Z`) leaves through
+    // `Date.parse`, which rolls the impossible day forward too, so the calendar
+    // rule has to be applied to the leading date before the parser sees it
+    // (#658). Otherwise the guard covers only the date-only syntax.
+    const leading = LEADING_DATE.exec(trimmed);
+    if (leading !== null) {
+      if (!isRealDay(Number(leading[1]), Number(leading[2]), Number(leading[3]))) {
+        return null;
+      }
+    }
+    return instant(value);
+  }
   const year = Number(matched[1]);
   const month = matched[2] === undefined ? null : Number(matched[2]);
   if (month === null) return Date.UTC(year, 11, 31, 23, 59, 59, 999);
   if (month < 1 || month > 12) return null;
   const day = matched[3] === undefined ? null : Number(matched[3]);
-  if (day !== null && (day < 1 || day > 31)) return null;
+  // A cutoff that moves is a cutoff that can be passed by a source it should
+  // refuse: `2019-04-31` must not become May 1 (#658), the same class of value
+  // `isIsoDateTime` in `apps/server/src/index.ts` refuses.
+  if (day !== null && !isRealDay(year, month, day)) return null;
   // `Date.UTC` takes a 0-based month; day 0 of the next month is the last day of
   // the reported one, which is the end of a month-precision range.
   if (day === null) return Date.UTC(year, month, 0, 23, 59, 59, 999);
@@ -83,7 +117,14 @@ export function publishedOnOrBefore(
   cutoff: string | null | undefined,
 ): boolean {
   const bound = latestInstant(cutoff);
-  if (bound === null) return true;
+  // An absent cutoff is no bound at all, and everything predates it. A cutoff
+  // that is present but cannot be read is a different thing: the caller asked
+  // for a bound the code cannot honour, and `latestInstant` refuses exactly the
+  // values that would widen it (#658). Passing those through as "no bound"
+  // re-opens the hole one level up, so a present-but-unreadable cutoff refuses.
+  if (bound === null) {
+    return typeof cutoff !== "string" || cutoff.trim() === "";
+  }
   const published = latestInstant(publishedAt);
   if (published === null) return false;
   return published <= bound;
