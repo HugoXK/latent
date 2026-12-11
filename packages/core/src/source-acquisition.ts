@@ -65,6 +65,13 @@ function latestInstant(value: string | null | undefined): number | null {
   if (month < 1 || month > 12) return null;
   const day = matched[3] === undefined ? null : Number(matched[3]);
   if (day !== null && (day < 1 || day > 31)) return null;
+  // `Date.UTC` rolls an impossible day forward (`2019-04-31` becomes May 1), and
+  // a cutoff that moves is a cutoff that can be passed by a source it should
+  // refuse (#658). Reject the day the month does not have, like `isIsoDateTime`
+  // in `apps/server/src/index.ts` does for the same class of value.
+  if (day !== null && new Date(Date.UTC(year, month - 1, day)).getUTCDate() !== day) {
+    return null;
+  }
   // `Date.UTC` takes a 0-based month; day 0 of the next month is the last day of
   // the reported one, which is the end of a month-precision range.
   if (day === null) return Date.UTC(year, month, 0, 23, 59, 59, 999);
@@ -83,7 +90,14 @@ export function publishedOnOrBefore(
   cutoff: string | null | undefined,
 ): boolean {
   const bound = latestInstant(cutoff);
-  if (bound === null) return true;
+  // An absent cutoff is no bound at all, and everything predates it. A cutoff
+  // that is present but cannot be read is a different thing: the caller asked
+  // for a bound the code cannot honour, and `latestInstant` refuses exactly the
+  // values that would widen it (#658). Passing those through as "no bound"
+  // re-opens the hole one level up, so a present-but-unreadable cutoff refuses.
+  if (bound === null) {
+    return cutoff === null || cutoff === undefined || cutoff.trim() === "";
+  }
   const published = latestInstant(publishedAt);
   if (published === null) return false;
   return published <= bound;
