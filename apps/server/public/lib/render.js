@@ -138,10 +138,162 @@ export function createRenderers(doc = globalThis.document, translate = DEFAULT_T
     return block;
   }
 
+  /* ------------------------------------------------------- evidence entry */
+
+  // `#665`: the seven kinds `claim.schema.json` accepts. The browser bundle
+  // cannot import `@latent/core`, so the list is repeated here; the server still
+  // validates the kind, so a drift is refused instead of stored.
+  const SOURCE_KINDS = [
+    "paper",
+    "registry",
+    "wiki",
+    "dataset",
+    "web",
+    "expert",
+    "experiment",
+  ];
+  const PROMOTION_OUTCOMES = new Set([
+    "verified",
+    "contradicted",
+    "unsupported",
+    "unchanged",
+  ]);
+
+  // The outcome of the last attach/re-check. It is rendered inside the ledger
+  // rather than as a toast so a person can read the reason next to the claim
+  // that moved.
+  function promotionBanner(outcome) {
+    if (!outcome || !PROMOTION_OUTCOMES.has(outcome.outcome)) return null;
+    return el("p", {
+      class: "claim-promotion",
+      dataset: { outcome: outcome.outcome },
+      role: "status",
+    },
+      el("strong", { text: tr(`promotion.${outcome.outcome}`) }),
+      outcome.reason ? ` ${outcome.reason}` : "",
+    );
+  }
+
+  // The form is only offered when the caller can actually write; a read-only
+  // render (the default) keeps the old ledger exactly.
+  function sourceForm(claim, actions) {
+    if (typeof actions.attachSource !== "function") return null;
+    const kind = el(
+      "select",
+      { name: "kind", "aria-label": tr("source.kind") },
+      ...SOURCE_KINDS.map((value) =>
+        el("option", { value, text: tr(`source.kind.${value}`) }),
+      ),
+    );
+    kind.value = "paper";
+    const url = el("input", {
+      name: "url",
+      type: "url",
+      required: true,
+      placeholder: "https://…",
+      "aria-label": tr("source.url"),
+    });
+    const title = el("input", {
+      name: "title",
+      type: "text",
+      "aria-label": tr("source.title"),
+    });
+    const span = el("textarea", {
+      name: "span",
+      rows: "2",
+      placeholder: tr("source.spanPlaceholder"),
+      "aria-label": tr("source.span"),
+    });
+    const status = el("p", {
+      class: "claim-source-status",
+      role: "status",
+      "aria-live": "polite",
+    });
+    const submit = el("button", {
+      type: "submit",
+      class: "btn btn--small",
+      text: tr("source.submit"),
+    });
+    const form = el(
+      "form",
+      { class: "claim-source-form" },
+      el(
+        "div",
+        { class: "claim-source-grid" },
+        el("label", {}, el("span", { text: tr("source.kind") }), kind),
+        el("label", {}, el("span", { text: tr("source.url") }), url),
+        el("label", {}, el("span", { text: tr("source.title") }), title),
+        el("label", {}, el("span", { text: tr("source.span") }), span),
+      ),
+      el("div", { class: "claim-source-actions" }, submit),
+      status,
+    );
+    form.addEventListener("submit", async (event) => {
+      event?.preventDefault?.();
+      if (String(url.value ?? "").trim() === "") {
+        status.textContent = tr("source.urlRequired");
+        status.dataset.error = "true";
+        url.focus?.();
+        return;
+      }
+      submit.disabled = true;
+      status.textContent = tr("source.saving");
+      status.dataset.error = "false";
+      try {
+        await actions.attachSource(claim.id, {
+          kind: kind.value,
+          url: String(url.value).trim(),
+          title: String(title.value ?? "").trim() || null,
+          span: String(span.value ?? "").trim() || null,
+        });
+      } catch (error) {
+        status.textContent = error?.message ?? tr("source.failed");
+        status.dataset.error = "true";
+        submit.disabled = false;
+      }
+    });
+    return el(
+      "details",
+      { class: "claim-add-source" },
+      el("summary", { text: tr("source.add") }),
+      el("p", { class: "hint", text: tr("source.hint") }),
+      form,
+    );
+  }
+
+  function recheckButton(claim, actions) {
+    if (typeof actions.verifyClaim !== "function") return null;
+    const status = el("p", {
+      class: "claim-source-status",
+      role: "status",
+      "aria-live": "polite",
+    });
+    const button = el("button", {
+      type: "button",
+      class: "btn btn--small",
+      text: tr("source.recheck"),
+    });
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      status.textContent = tr("source.checking");
+      status.dataset.error = "false";
+      try {
+        await actions.verifyClaim(claim.id);
+      } catch (error) {
+        status.textContent = error?.message ?? tr("source.failed");
+        status.dataset.error = "true";
+        button.disabled = false;
+      }
+    });
+    return el("div", { class: "claim-recheck" }, button, status);
+  }
+
   /* ---------------------------------------------------------------- ledger */
 
-  function renderLedger(claims, brief = null) {
+  function renderLedger(claims, brief = null, actions = {}) {
     const box = clear(doc.querySelector("#tab-ledger"));
+    const banner = promotionBanner(actions?.outcome);
+    if (banner) box.append(banner);
     const unknowns = Array.isArray(brief?.unknowns) ? brief.unknowns : [];
     const counts = doc.querySelector("#ledger-counts");
     if (counts) {
@@ -160,6 +312,8 @@ export function createRenderers(doc = globalThis.document, translate = DEFAULT_T
             el("p", { text: claim.text }),
             sourcesSummary(claim),
             evidence(claim),
+            sourceForm(claim, actions),
+            recheckButton(claim, actions),
           ),
           el("span", { class: "claim-conf" }, num(claim.confidence), el("small", { text: ` ${claim.confidence_basis || ""}` })),
         ),

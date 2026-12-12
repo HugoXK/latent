@@ -2117,6 +2117,51 @@
         "x-latent-scope": "priors:read"
       }
     },
+    "/v1/runtime": {
+      "get": {
+        "tags": [
+          "runtime"
+        ],
+        "operationId": "getRuntime",
+        "summary": "The reconstruction engine the server is running, without credentials",
+        "responses": {
+          "200": {
+            "description": "The active engine and whether it is a scaffold",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["version", "engine", "auth"],
+                  "properties": {
+                    "version": { "type": "string" },
+                    "engine": {
+                      "type": "object",
+                      "required": ["mode", "model", "scaffolding"],
+                      "properties": {
+                        "mode": { "type": "string", "enum": ["template", "model", "custom"] },
+                        "model": { "type": ["string", "null"] },
+                        "scaffolding": { "type": "boolean" }
+                      }
+                    },
+                    "auth": {
+                      "type": "object",
+                      "required": ["mode"],
+                      "properties": {
+                        "mode": { "type": "string", "enum": ["token", "off"] }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "429": { "$ref": "#/components/responses/RateLimitedAuth" }
+        },
+        "x-latent-scope": "ideas:read"
+      }
+    },
     "/v1/calibration": {
       "get": {
         "tags": [

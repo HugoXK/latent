@@ -1187,6 +1187,78 @@ a:hover { color: var(--accent); }
 .claim-unknowns { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--rule); }
 .claim-unknowns ul { margin: 0; padding-left: 16px; font-family: var(--mono); font-size: 10px; }
 
+/* --------------------------------------------------------- evidence entry */
+
+/* `#665`: the ledger accepts a source in the page, so the form must read as a
+   quiet addition to the claim rather than a second column. */
+.claim-add-source { margin-top: 8px; }
+.claim-add-source > summary {
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.claim-add-source > summary:hover { color: var(--ink); }
+.claim-source-form { margin-top: 8px; padding: 10px; border: 1px solid var(--rule); background: var(--paper-deep); }
+.claim-source-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.claim-source-grid label { display: grid; gap: 3px; font-family: var(--mono); font-size: 8.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--faint); }
+.claim-source-grid label:last-child { grid-column: 1 / -1; }
+.claim-source-grid input,
+.claim-source-grid select,
+.claim-source-grid textarea {
+  width: 100%;
+  padding: 6px 7px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.claim-source-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+.claim-source-status { margin: 6px 0 0; font-family: var(--mono); font-size: 9px; color: var(--faint); }
+.claim-source-status[data-error="true"] { color: var(--accent); }
+.claim-recheck { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.claim-recheck .claim-source-status { margin: 0; }
+.claim-promotion {
+  margin: 0 0 10px;
+  padding: 7px 9px;
+  border-left: 2px solid var(--rule-strong);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.claim-promotion[data-outcome="verified"] { border-color: var(--verify); }
+.claim-promotion[data-outcome="contradicted"] { border-color: var(--accent); }
+.btn--small {
+  padding: 4px 9px;
+  font-size: 9px;
+}
+
+/* A template reading is scaffold text, so the exposure block says so and the
+   confidence bars are not drawn as if they were measured. */
+.engine-badge {
+  display: inline-block;
+  vertical-align: middle;
+  padding: 1px 6px;
+  border: 1px dashed var(--rule-strong);
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 8px;
+  font-weight: 400;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--graphite);
+}
+.engine-badge[data-mode="template"] { color: var(--accent); border-color: var(--accent); }
+.engine-note { color: var(--ink-soft); }
+.exposures.is-scaffold { border-color: var(--rule-strong); }
+
 /* ------------------------------------------------------------------ gates */
 
 .gate {

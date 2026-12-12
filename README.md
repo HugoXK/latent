@@ -325,6 +325,15 @@ would collapse the most uncertainty, a pack-aware **Plan** tab, and the
 back through the constraint route, so the sheet is a record of what was decided,
 not a dashboard of what exists.
 
+The page asks the server what produced a reading (`GET /v1/runtime`). When the
+deterministic template is active it says so on the exposures block, labels each
+confidence value as a placeholder and draws no confidence bars: a template
+reading is scaffolding, not model analysis. Each claim in the ledger can take a
+source the person actually read — kind, URL, title and the exact span — through
+the same attach route the CLI uses, and the page shows whether the claim was
+promoted, contradicted, left unsupported or unchanged, with the verifier's
+reason. **Re-check sources** re-judges the sources already attached.
+
 The capture form picks a scenario: **iGEM season**, **research study**, **startup
 validation** or **grant proposal**. The pack is stored on the idea, so the same
 store can hold all four and each idea keeps its own interviewer, gates and brief

@@ -38,8 +38,8 @@ The store could not answer either: nothing recorded a request key, and
    the first request owns the row, a concurrent one polls it until the owner fills
    in the answer and then replays that answer, and work that throws deletes the
    reservation so the next retry can own the key. Both write routes release in
-   their catch: `apps/server/src/index.ts:1192` (`releaseIdempotency`, fragments)
-   and `apps/server/src/index.ts:1272` (`releaseIdempotency`, ideas).
+   their catch: `apps/server/src/index.ts:1225` (`releaseIdempotency`, fragments)
+   and `apps/server/src/index.ts:1305` (`releaseIdempotency`, ideas).
    A `capture` that throws is covered too — the first version released only on
    `develop`, and a retry of the failed write waited out the TTL for a `409`.
    Reserving after the work — the first version of this change — let two
