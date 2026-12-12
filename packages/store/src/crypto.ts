@@ -88,14 +88,25 @@ export function generateDek(): Buffer {
 }
 
 /** `v1:` + base64(nonce ‖ tag ‖ ciphertext), one random nonce per call. */
-export function seal(key: Buffer, plaintext: string): string {
+export function sealBytes(key: Buffer, plaintext: Buffer): string {
   const nonce = randomBytes(NONCE_BYTES);
   const cipher = createCipheriv("aes-256-gcm", key, nonce);
-  const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   return SEALED_PREFIX + Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]).toString("base64");
 }
 
-export function unseal(key: Buffer, sealed: string): string {
+/** The string form used by row payloads; the envelope is byte-identical. */
+export function seal(key: Buffer, plaintext: string): string {
+  return sealBytes(key, Buffer.from(plaintext, "utf8"));
+}
+
+/**
+ * The binary half of the envelope (`#582`). A retained media blob is raw bytes,
+ * so encrypting its base64 text would expand it twice; this keeps the envelope
+ * at one `v1:` layer and returns the original bytes without an intermediate
+ * string.
+ */
+export function openBytes(key: Buffer, sealed: string): Buffer {
   if (!isSealed(sealed)) {
     throw new StoreCryptoError("DECRYPT_FAILED", "value is not a v1 envelope");
   }
@@ -109,7 +120,7 @@ export function unseal(key: Buffer, sealed: string): string {
   try {
     const decipher = createDecipheriv("aes-256-gcm", key, nonce);
     decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   } catch {
     // Never echo the ciphertext or the key: a tampered row is only "it did not
     // authenticate", and the caller must not receive a partial field.
@@ -118,4 +129,8 @@ export function unseal(key: Buffer, sealed: string): string {
       "the row did not authenticate; it was tampered with or encrypted under another key",
     );
   }
+}
+
+export function unseal(key: Buffer, sealed: string): string {
+  return openBytes(key, sealed).toString("utf8");
 }

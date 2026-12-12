@@ -1,7 +1,9 @@
-import { StoreCryptoError, generateDek, isSealed, loadKek, seal, unseal } from "./crypto.js";
+import { StoreCryptoError, generateDek, isSealed, loadKek, openBytes, seal, sealBytes, unseal } from "./crypto.js";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { copyFileSync, existsSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import {
   MemoryEdgeError,
   PrincipalError,
@@ -15,7 +17,7 @@ import {
   normaliseScopes,
 } from "@latent/core";
 
-export { KEK_BYTES, SEALED_PREFIX, StoreCryptoError, generateDek, isSealed, loadKek, seal, unseal } from "./crypto.js";
+export { KEK_BYTES, SEALED_PREFIX, StoreCryptoError, generateDek, isSealed, loadKek, openBytes, seal, sealBytes, unseal } from "./crypto.js";
 export type { StoreCryptoCode } from "./crypto.js";
 import type {
   Brief,
@@ -2884,6 +2886,44 @@ export class Store {
       };
     });
   }
+
+  /**
+   * `#582`: retained media blobs follow the same posture as the rows. `true`
+   * once a data key is open, so the CLI knows whether it can seal a capture.
+   */
+  hasDataKey(): boolean {
+    return this.#cipher !== null;
+  }
+
+  /**
+   * `#582`: seal a blob under the store's DEK. The envelope is the same `v1:`
+   * string the row encoder writes, so `isSealed` tells a sealed blob from a
+   * legacy plaintext file without a second format probe.
+   */
+  sealBlob(plaintext: Buffer): Buffer {
+    if (this.#cipher === null) {
+      throw new StoreCryptoError(
+        "ENC_KEY_MISSING",
+        "sealing a media blob needs an open store key; set LATENT_STORE_KEK first",
+      );
+    }
+    return Buffer.from(sealBytes(this.#cipher.dek, plaintext), "utf8");
+  }
+
+  /**
+   * `#582`: the read half. A sealed blob with no key is refused rather than
+   * returned, and a tampered one throws `DECRYPT_FAILED`; neither path ever
+   * hands the caller ciphertext.
+   */
+  openBlob(stored: Buffer): Buffer {
+    if (this.#cipher === null) {
+      throw new StoreCryptoError(
+        "ENC_KEY_MISSING",
+        "this media blob is sealed but the store opened without a key",
+      );
+    }
+    return openBytes(this.#cipher.dek, stored.toString("utf8"));
+  }
 }
 
 /**
@@ -3839,4 +3879,279 @@ function storeTxError(message: string): Error & { code: string } {
   const error = new Error(message) as Error & { code: string };
   error.code = "STORE_TX_ASYNC";
   return error;
+}
+
+/**
+ * `#579`: a restore drill is the only proof that a backup is readable under the
+ * current key and schema. The command never touches the source: it copies the
+ * backup to a temporary directory, opens that copy through the real store (so
+ * the KEK and the migrations are exercised, not simulated), compares the rows,
+ * reads one idea back, and removes the copy in a `finally`.
+ */
+export type RestoreDrillCode =
+  | "BACKUP_NOT_FOUND"
+  | "BACKUP_INTEGRITY_FAILED"
+  | "BACKUP_SCHEMA_TOO_NEW"
+  | "BACKUP_RESTORE_MISMATCH"
+  | "ENC_KEY_MISMATCH";
+
+export class RestoreDrillError extends Error {
+  readonly code: RestoreDrillCode;
+  constructor(code: RestoreDrillCode, message: string) {
+    super(`${code}: ${message}`);
+    this.name = "RestoreDrillError";
+    this.code = code;
+  }
+}
+
+export interface RestoreDrillReport {
+  db: string;
+  backup: string;
+  /** Source and restored `PRAGMA user_version`; equal on a successful drill. */
+  schema_version: { source: number; restored: number };
+  /** Per-table row counts on both files; every entry is equal on success. */
+  tables: Record<string, { source: number; restored: number }>;
+  integrity: { source: "ok"; backup: "ok"; restored: "ok" };
+  /** One real read through the restored store, when the backup has an idea. */
+  representative: {
+    idea_id: string;
+    found: boolean;
+    claims: number;
+    events: number;
+  } | null;
+  temporary_removed: boolean;
+}
+
+function drillOpen(path: string, display: string = path): DatabaseSync {
+  try {
+    // Probes only, and read-only so the payload is never written: an rw
+    // connection lets SQLite checkpoint a WAL file on close. Read-only is not
+    // side-effect free, though — SQLite creates `-shm`/`-wal` next to any WAL
+    // database it opens — so the probe always runs on a copy inside the drill's
+    // temporary directory, never on the backup itself.
+    return new DatabaseSync(path, { readOnly: true });
+  } catch (error) {
+    throw new RestoreDrillError(
+      "BACKUP_INTEGRITY_FAILED",
+      `${display} is not a readable SQLite file: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+function drillIntegrity(path: string, display: string = path): number {
+  const db = drillOpen(path, display);
+  try {
+    const check = db.prepare("PRAGMA integrity_check").get() as
+      | { integrity_check?: string }
+      | undefined;
+    if (check?.integrity_check !== "ok") {
+      throw new RestoreDrillError(
+        "BACKUP_INTEGRITY_FAILED",
+        `${display} failed integrity_check: ${String(check?.integrity_check)}`,
+      );
+    }
+    const version = db.prepare("PRAGMA user_version").get() as
+      | { user_version?: number }
+      | undefined;
+    return Number(version?.user_version ?? 0);
+  } catch (error) {
+    if (error instanceof RestoreDrillError) throw error;
+    // SQLite defers the header check until the first statement, so "not a
+    // database" arrives here rather than from the constructor.
+    throw new RestoreDrillError(
+      "BACKUP_INTEGRITY_FAILED",
+      `${path} is not a readable SQLite file: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+function drillTableCounts(path: string, display: string = path): Record<string, number> {
+  const db = drillOpen(path, display);
+  try {
+    const tables = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      )
+      .all() as Array<{ name: string }>;
+    const counts: Record<string, number> = {};
+    for (const { name } of tables) {
+      // Table names come from the file's own schema, not from a caller; quote
+      // the identifier so a name with punctuation still counts as one table.
+      const quoted = `"${name.replaceAll('"', '""')}"`;
+      const row = db.prepare(`SELECT COUNT(*) AS n FROM ${quoted}`).get() as
+        | { n?: number }
+        | undefined;
+      counts[name] = Number(row?.n ?? 0);
+    }
+    return counts;
+  } finally {
+    db.close();
+  }
+}
+
+export function restoreDrill(options: {
+  db: string;
+  backup: string;
+  kek?: Buffer | null;
+  /** Injected by tests so the temporary directory is observable. */
+  tmpDir?: string;
+}): RestoreDrillReport {
+  for (const path of [options.db, options.backup]) {
+    if (!existsSync(path)) {
+      throw new RestoreDrillError("BACKUP_NOT_FOUND", `no such database file: ${path}`);
+    }
+  }
+
+  const dir = mkdtempSync(join(options.tmpDir ?? tmpdir(), "latent-restore-"));
+  let report: RestoreDrillReport | null = null;
+  try {
+    // Copy first, probe second — for both files. Opening a database in place,
+    // even read-only, creates `-shm`/`-wal` beside it: that dirties the operator's
+    // directory and, on read-only media, turns an intact file into
+    // BACKUP_INTEGRITY_FAILED (#593). Each copy gets its own directory because
+    // the two inputs may share a basename.
+    const backupDir = join(dir, "backup");
+    const sourceDir = join(dir, "source");
+    mkdirSync(backupDir);
+    mkdirSync(sourceDir);
+    const temp = join(backupDir, basename(options.backup));
+    try {
+      copyFileSync(options.backup, temp);
+      for (const suffix of ["-wal", "-shm"]) {
+        if (existsSync(`${options.backup}${suffix}`)) {
+          copyFileSync(`${options.backup}${suffix}`, `${temp}${suffix}`);
+        }
+      }
+    } catch (error) {
+      throw new RestoreDrillError(
+        "BACKUP_INTEGRITY_FAILED",
+        `${options.backup} could not be copied for the drill: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    const backupVersion = drillIntegrity(temp, options.backup);
+    if (backupVersion > SCHEMA_VERSION) {
+      throw new RestoreDrillError(
+        "BACKUP_SCHEMA_TOO_NEW",
+        `${options.backup} is at schema version ${String(backupVersion)} but this build supports ${String(SCHEMA_VERSION)}`,
+      );
+    }
+
+    const sourceCopy = join(sourceDir, basename(options.db));
+    try {
+      copyFileSync(options.db, sourceCopy);
+      for (const suffix of ["-wal", "-shm"]) {
+        if (existsSync(`${options.db}${suffix}`)) {
+          copyFileSync(`${options.db}${suffix}`, `${sourceCopy}${suffix}`);
+        }
+      }
+    } catch (error) {
+      throw new RestoreDrillError(
+        "BACKUP_INTEGRITY_FAILED",
+        `${options.db} could not be copied for the drill: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    const sourceVersion = drillIntegrity(sourceCopy, options.db);
+    const sourceCounts = drillTableCounts(sourceCopy, options.db);
+
+    let restored: Store;
+    try {
+      restored = new Store(temp, { kek: options.kek });
+    } catch (error) {
+      if (error instanceof StoreCryptoError) {
+        throw new RestoreDrillError(
+          "ENC_KEY_MISMATCH",
+          `the backup did not open with this key (${error.code})`,
+        );
+      }
+      if (error instanceof SchemaVersionError) {
+        throw new RestoreDrillError(
+          "BACKUP_SCHEMA_TOO_NEW",
+          `the backup did not open: ${error.message}`,
+        );
+      }
+      throw error;
+    }
+
+    try {
+      const restoredCounts = drillTableCounts(temp);
+      const names = [
+        ...new Set([...Object.keys(sourceCounts), ...Object.keys(restoredCounts)]),
+      ].sort();
+      const tables: Record<string, { source: number; restored: number }> = {};
+      const mismatched: string[] = [];
+      for (const name of names) {
+        const source = sourceCounts[name] ?? 0;
+        const restoredCount = restoredCounts[name] ?? 0;
+        tables[name] = { source, restored: restoredCount };
+        if (source !== restoredCount) {
+          mismatched.push(`${name}: ${String(source)} -> ${String(restoredCount)}`);
+        }
+      }
+      if (mismatched.length > 0) {
+        throw new RestoreDrillError(
+          "BACKUP_RESTORE_MISMATCH",
+          `the restored copy differs from the source (${mismatched.join(", ")})`,
+        );
+      }
+
+      const restoredVersion = restored.schemaVersion();
+      if (restoredVersion !== sourceVersion) {
+        throw new RestoreDrillError(
+          "BACKUP_RESTORE_MISMATCH",
+          `schema version changed during the drill: ${String(sourceVersion)} -> ${String(restoredVersion)}`,
+        );
+      }
+
+      let representative: RestoreDrillReport["representative"] = null;
+      const source = drillOpen(sourceCopy, options.db);
+      try {
+        const columns = source.prepare("PRAGMA table_info(ideas)").all() as Array<{
+          name: string;
+        }>;
+        const ownerSelect = columns.some((column) => column.name === "owner_id")
+          ? "owner_id"
+          : "'local' AS owner_id";
+        const row = source
+          .prepare(`SELECT id, ${ownerSelect} FROM ideas ORDER BY id LIMIT 1`)
+          .get() as { id: string; owner_id: string } | undefined;
+        if (row !== undefined) {
+          const idea = restored.getIdea(row.id, row.owner_id);
+          const claims = restored.listClaims(row.id, row.owner_id);
+          const events = restored.listEvents(row.owner_id, row.id);
+          representative = {
+            idea_id: row.id,
+            found: idea !== null,
+            claims: claims.length,
+            events: events.length,
+          };
+        }
+      } finally {
+        source.close();
+      }
+
+      report = {
+        db: options.db,
+        backup: options.backup,
+        schema_version: { source: sourceVersion, restored: restoredVersion },
+        tables,
+        integrity: { source: "ok", backup: "ok", restored: "ok" },
+        representative,
+        temporary_removed: false,
+      };
+    } finally {
+      restored.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    if (report !== null) report.temporary_removed = !existsSync(dir);
+  }
+
+  if (report === null) {
+    throw new RestoreDrillError("BACKUP_RESTORE_MISMATCH", "the drill produced no report");
+  }
+  return report;
 }

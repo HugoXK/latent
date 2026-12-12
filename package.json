@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test packages/*/test/*.test.ts apps/*/test/*.test.ts && tsx scripts/check-doc-anchors.ts --self-test && tsx scripts/check-doc-anchors.ts",
+    "test": "node --import tsx --test packages/*/test/*.test.ts apps/*/test/*.test.ts && tsx scripts/check-doc-anchors.ts --self-test && tsx scripts/check-doc-anchors.ts && tsx scripts/check-doc-anchor-manifest.ts --self-test && tsx scripts/check-doc-anchor-manifest.ts",
     "doc-anchors": "tsx scripts/check-doc-anchors.ts",
     "doc-anchors:selftest": "tsx scripts/check-doc-anchors.ts --self-test",
     "check": "pnpm typecheck && pnpm test",

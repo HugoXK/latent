@@ -52,8 +52,8 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 
   | Status | `code` | Named by |
   |---|---|---|
-  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE`, `APPROVAL_REQUIRED` | the route or the use case that read the argument; the gate engine for a waiver missing its reason or its approval id |
-  | 403 | `HUMAN_REQUIRED` | the gate engine, when a non-human principal tries to pass or waive a gate, and the biosafety admission for a non-human override |
+  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE`, `APPROVAL_REQUIRED`, `INVALID_PRINCIPAL` | the route or the use case that read the argument; the gate engine for a waiver missing its reason or its approval id; the suggestion routes, when a body `principal` is malformed |
+  | 403 | `HUMAN_REQUIRED`, `PRINCIPAL_MISMATCH` | the gate engine, when a non-human principal tries to pass or waive a gate, and the biosafety admission for a non-human override; the suggestion routes, when a well-formed body principal disagrees with the bearer token |
   | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
   | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the model budget, the idempotency key |
   | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED`, `DIVERSITY_TOO_LOW`, `DUPLICATE_VARIANTS` | the biosafety verdict, the brief compiler, the diversity gate |
@@ -214,8 +214,14 @@ Idempotency-Key: 8f2c...
 
 A media capture copies the original to `LATENT_MEDIA_DIR` (default
 `data/runtime/media/`) as `<sha256><ext>`; the same bytes twice is one blob, and
-`latent memory delete` removes it. The directory is runtime data, not a database
-table — see ADR 0057.
+`latent memory delete` removes it. When `LATENT_STORE_KEK` is set the file is
+sealed under the store's DEK (`v1:` envelope) before it is written, so the
+original bytes are not on disk; without a key the deployment is plaintext end to
+end. `latent ops media-check [--json]` reports every blob as `sealed`,
+`plaintext` or unreadable and exits `1` while the directory is not clean;
+`latent ops encrypt-media [--dry-run] [--json]` seals legacy plaintext blobs and
+refuses with `ENC_KEY_MISSING` before writing when no key is open. The directory
+is runtime data, not a database table — see ADR 0057.
 
 ```json
 {
@@ -647,16 +653,23 @@ latent park <idea-id> --reason "..." [--json]   # a human parks an idea; revive 
 latent kill <idea-id> --reason "..." [--json]   # a human kills an idea; terminal
 latent revive <idea-id> [--json]                # only a parked idea can be revived
 latent incubate <idea-id> [--yes] [--json]       # starts incubation; --yes skips the confirmation prompt
+latent taste show [--json]                   # learned preferences: feature, weight, sample count
 latent ledger export <idea-id> [--format jsonl|md] [--json]
 latent claim add-source <idea-id> <claim-id> --kind <paper|registry|wiki|dataset|web|expert|experiment> --url <url> --span <text> [--title <t>] [--content-file <path>] [--snapshot-hash <sha256>] [--accessed-at <iso>] [--json]
 latent claim verify <idea-id> <claim-id> [--json]
+latent source fetch <idea-id> <claim-id> --query <text> [--adapter fixture|crossref] [--cutoff <iso>] [--limit N] [--fixtures <dir>] [--mailto <email>] [--json]
+                                            # fetch a source, store its snapshot and attach the supporting span
 latent ops slo [--url <base-url>] [--json]   # reads /metrics; a dead endpoint is UNREACHABLE
+latent ops restore-drill --db <path> --backup <path> [--json]   # proves a backup restores under this key and schema
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
 latent digest [--json]              # unresolved ideas, most urgent first
 latent list [fragments|ideas] [--limit N] [--json]   # newest first, default 20
 latent status <idea-id> [--json]    # status, open assumptions, blocking gates, spend
 latent export <idea-id> [--format md|json|html] [-o file]   # the brief/spec package
 latent verify <idea-id> [--json]    # re-check the ledger; unsupported or contradicted exits 3
+latent redteam <idea-id> [--json]   # propose risks, falsifiers and counterexamples; it cannot accept them
+latent suggestions <idea-id> [--json]          # proposals for an idea
+latent suggestions decide <suggestion-id> <accepted|rejected|withdrawn> [--json]   # the human decision
 latent show <id>
 latent eval validate <fixture.json>
 latent eval replay <fixture.json> [--format md|json]       # one case
@@ -714,7 +727,7 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `INVALID_PRIVACY` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`), an `ops encrypt-media` run without a store key (`ENC_KEY_MISSING`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `ENC_KEY_MISSING`, `INVALID_PRIVACY` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, a biosafety refusal (#167), or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `DIVERSITY_BLOCKED` |
 | `4` | Auth error — not produced today; a CLI auth failure surfaces as `1` | — |
@@ -733,9 +746,11 @@ table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_REPLAY_CASE`,
 `FRAGMENT_IN_USE` and `UNREACHABLE` exit `1`; `NOT_FOUND` exits `2`; and
 `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `CONSTRAINT_BLOCKED`,
-`SPEC_BLOCKED` and `DIVERSITY_BLOCKED` exit `3`.
+`SPEC_BLOCKED` and `DIVERSITY_BLOCKED` exit `3`; `MODEL_UNAVAILABLE` is pinned at
+exit `1` by `apps/cli/test/redteam.test.ts`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
-`MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`, and
+`MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`;
+`apps/cli/test/media-encryption.test.ts` pins `ENC_KEY_MISSING` at exit `1`, and
 `apps/cli/test/diversity-brief.test.ts` pins `DIVERSITY_BLOCKED` at exit `3` with
 `details.diversity_code`, `details.score` and `details.floor`. `INVALID_JSON`,
 `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
@@ -784,6 +799,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent kill <idea-id> --reason "…" --json` | `data: {id, status}` | terminal: a later park is `IDEA_INVALID_TRANSITION`, exit `1` |
 | `latent incubate <idea-id> [--yes] --json` | `data: {idea_id, job_id, ref}` | `--yes` is the non-TTY confirmation; without it a prompt without a TTY is refused |
 | `latent revive <idea-id> --json` | `data: {id, status}` | returns to the last `idea.parked` event's `from`; a non-parked idea refuses |
+| `latent taste show --json` | `data: {enabled, samples, features}` | a pure read of the stored keep/edit/delete signals; `LATENT_TASTE=off` reports `enabled: false` |
 | `latent report decisions --json` | `data: {total, parked, killed, briefed, decided_share}` | `decided_share = (parked+killed)/total` to three decimals; an empty store is `0`, not `NaN` |
 | `latent confirm <idea-id> --all [--refute] --json` | `data: {id, assumptions}` | a human decision; the audit event records it |
 | `latent decide <idea-id> --all <status> --json` | `data: {id, gates}`, `--reason "…"`, `--approval-id <id>` | a human decision; `decided_by` is `human` for a human principal, and a `waive` without both `--reason` and `--approval-id` is `APPROVAL_REQUIRED`, exit `3` (#166) |
@@ -796,6 +812,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent ledger export <idea-id> --json` | `data: {claims}` | JSONL is still the default, `--format md` a table |
 | `latent claim add-source <idea-id> <claim-id> --kind <kind> --url <url> --span <text> --json` | `data: {claim, source, verification, promotion, snapshot_basis}` | the only path that can make a claim `verified`: a supporting span plus a snapshot hash promotes; a vetoing span demotes to `contradicted`; a grade-C claim stays `unchanged` with `C_CANNOT_BE_VERIFIED`; `--content-file` supplies the full text whose sha256 becomes the snapshot, otherwise the span is hashed and `snapshot_basis` says which |
 | `latent claim verify <idea-id> <claim-id> --json` | `data: {claim, verification, promotion}` | re-judges the sources the claim already holds; a claim that was `verified` and no longer has support is demoted to `unsupported`; a verdict that changes nothing writes no event |
+| `latent source fetch <idea-id> <claim-id> --query <text> --json` | `data: {claim_id, status, outcome, reason, source, snapshot_hash, candidates}` | searches the named adapter (`fixture` by default, `crossref` only when named), stores the content-addressed snapshot, then attaches the supporting span through `attachClaimSource`; `--mailto <email>` (or `LATENT_CROSSREF_MAILTO`) is the polite-pool contact the `crossref` adapter sends; `--cutoff <iso>` refuses a source published after it with `SOURCE_AFTER_CUTOFF`, exit `1`, and writes nothing; a source with no supporting span is attached without promoting the claim, and a claim made only of short tokens is first matched verbatim against the sentence — when no sentence carries it the `reason` is `SOURCE_SPAN_UNSUPPORTED`, not `no source span` (#624) |
 | `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency, corpus_truncated}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0`; a capped index prints `Corpus truncated to the newest 200 fragments; older fragments were not searched.` before the result |
 | `latent list <ideas\|fragments> [--limit N] [--json]` | `data: {items}`, newest first (default 20, `--limit` 1..200) | without `--json` one line per item; an empty database prints `no ideas` / `no fragments` and exits `0` |
 | `latent status <idea-id> [--json]` | `data: {id, status, title, open_assumptions, assumptions, blocking_gates, blocking_questions, gates, spend: {cost_cny, calls}}` | without `--json` one line: status, open assumptions, blocking gates, spend; `spend` is the recorded model spend for the whole database, because usage rows carry a job id and not an idea id; an unknown id is `NOT_FOUND`, exit `2` |
@@ -818,10 +835,14 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas, media?}`; `media` is `removed <bytes>` when a retained blob was removed | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent digest [--json]` | `data: {items, generated_at}` | each item is a `rankResurfacing()` recommendation; `off` returns `items: []`, exit `0`, and an unknown frequency is `INVALID_FREQUENCY`, exit `1` |
+| `latent redteam <idea-id> [--json]` | `data: {idea_id, created, skipped, findings}` where `created` is the proposed suggestion rows and `skipped` their ids | the deterministic rules need no model or network; every row is `proposed` and the idea/gate/claim rows are untouched. `--model` is `MODEL_UNAVAILABLE`, exit `1`, until a model port is wired |
+| `latent suggestions <idea-id> [--json]` | `data: {items}` | read-only; an unknown idea is `NOT_FOUND`, exit `2` |
+| `latent suggestions decide <id> <accepted\|rejected\|withdrawn> [--json]` | `data` is the decided suggestion | the local principal is human; an illegal edge is `SUGGESTION_INVALID_TRANSITION` and a non-human accept is `HUMAN_REQUIRED` |
 | `latent audit purge --dry-run --json` | `data` is the purge summary | a purge without `--yes` is `USAGE`, exit `1` |
 | `latent token list [--owner <id>] --json` | `data: {owner_id, tokens}`, where a token is `{id, principalId, ownerId, kind, createdAt, lastUsedAt, revokedAt}` | never carries the token, its prefix or its verifier; `--owner` narrows the list to one owner |
 | `latent token revoke <id> [--owner <id>] --json` | `data: {id, revoked, revoked_at}`; `revoked` is `false` when the row was already revoked | an unknown id, or one outside `--owner`, is `NOT_FOUND`, exit `2`, empty stdout |
 | `latent ops slo [--url <base-url>] [--json]` | `data: {window: {scraped_at}, requests, availability, error_rate, p95_ms, cost_cny, targets}` | one envelope with or without `--json`; `availability` and `error_rate` are `null` when nothing was served, `p95_ms` is `null` past the last bucket, and a dead endpoint is `UNREACHABLE`, exit `1`, empty stdout |
+| `latent ops restore-drill --db <path> --backup <path> [--json]` | `data: {db, backup, schema_version: {source, restored}, tables, integrity, representative, temporary_removed}` | copies the backup to a temporary directory, opens that copy through the real store, compares every table's row count and `PRAGMA user_version`, reads one idea back, and removes the copy in a `finally`; the source database is never written and the backup file is never opened, so nothing is created beside it. A corrupt file is `BACKUP_INTEGRITY_FAILED`, a newer schema `BACKUP_SCHEMA_TOO_NEW`, a differing restore `BACKUP_RESTORE_MISMATCH`, a wrong key `ENC_KEY_MISMATCH` (all exit `1`), and an absent path `BACKUP_NOT_FOUND` (exit `2`) |
 | any command, missing id | — | exit `2`, empty stdout, `NOT_FOUND: idea not found: <id>` / `NOT_FOUND: fragment not found: <id>` on stderr |
 
 The matching tests are `apps/cli/test/cli.test.ts` › *every command answers the
@@ -859,17 +880,19 @@ with the issue that will do it, or `removed` if this repository will not do it.
 |---|---|---|
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/src/index.ts:1089` |
-| `latent constraints` prints state, blocking set and next question (`nextQuestion`) | implemented | `apps/cli/src/index.ts:1461` |
-| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/src/index.ts:1338` |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/src/index.ts:1562` |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/test/cli.test.ts:167-247` (`develop`, `ask`, `confirm`, `decide`) |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2233-2235` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
+| `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/test/interview.test.ts:351-392` (`runInterview`, `prompts`) |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:845` (`CONSTRAINT_BLOCKED`) |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`, `SPEC_BLOCKED`) | implemented | `apps/cli/src/index.ts:3051` |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/src/index.ts:2515` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/src/index.ts:2663` |
-| `latent eval validate` validates a replay fixture (`replay.metadata`) | implemented | `apps/cli/src/index.ts:2289` |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/src/index.ts:3077` |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1149` |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:850` (`SPEC_BLOCKED`) |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/test/cli.test.ts:179-184` (`clm_`) |
+| `latent source fetch` fetches through one `SourceAdapter`, stores the snapshot and attaches the supporting span | implemented | `packages/core/test/source-acquisition.test.ts`, `packages/adapters/test/crossref-source.test.ts` |
+| a source published after `--cutoff` is refused with `SOURCE_AFTER_CUTOFF` and nothing is written | implemented | `packages/core/test/source-acquisition.test.ts` |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/test/cli.test.ts:372-391` (`LATENT_OWNER_ID`, `hits`) |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/test/cli.test.ts:113-139` (`INVALID_REPLAY_CASE`) |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/test/cli.test.ts:326-341` (`envelope.error.code`) |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1384-1390` (`idea_nope`, `frg_nope`) |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
@@ -877,8 +900,8 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
 | an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
 | `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
-| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:646` (`#encode(idea)`) and `:1593` (`#encode(claim)`) |
-| encryption at rest for captured media blobs | not implemented: blobs are plaintext under `data/runtime/media` | #582 |
+| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:648` (`#encode(idea)`) and `packages/store/src/index.ts:1672` (`#encode(claim)`) |
+| encryption at rest for captured media blobs | implemented: sealed under the store DEK when a key is open; `ops media-check` reports plaintext or unreadable blobs and `ops encrypt-media` migrates them | `apps/cli/test/media-encryption.test.ts`; `packages/store/src/index.ts` (`sealBlob`/`openBlob`, #582) |
 | provider keys stored in the database | not applicable: keys are read from the environment and written to no table | `packages/store/src/crypto.ts:52` (`loadKek`) |
 | owner scoping on every read and write | implemented | `packages/store/test/owner-scoping.test.ts` |
 | idempotency keys on the HTTP API | implemented | `apps/server/test/idempotency.test.ts` |
@@ -927,7 +950,7 @@ X-Latent-Timestamp: <iso-8601>
 
 The signature covers the key id, job id, timestamp, nonce and the raw body, so a
 callback for another job or a replayed delivery fails verification. The nonce is
-spent in `callback_nonces` (`packages/store/src/index.ts:1220`) in the same
+spent in `callback_nonces` (`packages/store/src/index.ts:1222`) in the same
 transaction as `completeJobOnce`; a replay is `409 CALLBACK_REPLAYED`. The
 server accepts only a configured `x-latent-kid`; rotating two root secrets is the
 remaining part of #183. The core never writes to a user repository.

@@ -583,6 +583,31 @@ test("every command answers the same envelope, and a refusal is one too", () => 
       verifyBody.total,
     );
     pinEnvelope("verify");
+    // #579: the restore drill is a real command with two typed refusals, so it
+    // is pinned here rather than left to a docs row nothing reads.
+    // `mkdtempSync` creates a private directory (0700); a predictable file name
+    // in the shared temp dir is what CodeQL flagged as an insecure temp file.
+    const badDir = mkdtempSync(join(tmpdir(), "latent-cli-bad-"));
+    const badBackup = join(badDir, "bad.bak");
+    writeFileSync(badBackup, "not a sqlite database");
+    try {
+      const drillRefusal = run([
+        "ops",
+        "restore-drill",
+        "--db",
+        dbPath,
+        "--backup",
+        badBackup,
+        "--json",
+      ]);
+      assert.equal(drillRefusal.status, 1, drillRefusal.stderr);
+      assert.equal(drillRefusal.stdout, "", "a refusal writes nothing to stdout");
+      assert.equal(failureOf(drillRefusal.stderr).command, "ops restore-drill");
+      assert.equal(failureOf(drillRefusal.stderr).error.code, "BACKUP_INTEGRITY_FAILED");
+    } finally {
+      rmSync(badDir, { recursive: true, force: true });
+    }
+    pinEnvelope("ops restore-drill");
 
     const shown = run(["show", ideaId, "--json"]);
     assert.equal(shown.status, 0, shown.stderr);
@@ -845,6 +870,142 @@ test("every command answers the same envelope, and a refusal is one too", () => 
 // `## Calibration` while the command printed `# Calibration`. Run the markdown
 // form on a fresh store — the shared store is populated by earlier tests — and
 // hold the docs row to the heading and empty-store line the binary prints.
+test("taste show is a cold start, learns a keep, and clear restores the same bytes (#200)", () => {
+  // A separate database: the assertions below are about "no signal yet" and
+  // "the same bytes", and the shared fixture database is already warm.
+  const tasteDb = join(tmpdir(), `latent-taste-${process.pid}-${Date.now()}.sqlite`);
+  const tasteRun = (extra: Record<string, string>, args: string[]) =>
+    runEnv(
+      { LATENT_DB_PATH: tasteDb, LATENT_RECONSTRUCTOR: "template", ...extra },
+      args,
+    );
+  const learnedRows = () => {
+    const db = new DatabaseSync(tasteDb);
+    try {
+      return (
+        db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'taste.learned'").get() as {
+          n: number;
+        }
+      ).n;
+    } finally {
+      db.close();
+    }
+  };
+  const features = () => [
+    { name: "evidence", weight: 0 },
+    { name: "specificity", weight: 0 },
+    { name: "hedging", weight: 0 },
+    { name: "brevity", weight: 0 },
+  ];
+
+  try {
+    const cold = tasteRun({}, ["taste", "show", "--json"]);
+    assert.equal(cold.status, 0, cold.stderr);
+    const coldBody = dataOf<{
+      enabled: boolean;
+      features: Array<{ name: string; weight: number }>;
+      samples: number;
+    }>(cold.stdout, "taste show");
+    assert.deepEqual(coldBody, { enabled: true, features: features(), samples: 0 });
+    pinEnvelope("taste show");
+
+    const plain = tasteRun({}, ["taste", "show"]);
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stdout, /samples: 0/);
+    assert.match(plain.stdout, /cold-start default/);
+    for (const name of ["evidence", "specificity", "hedging", "brevity"]) {
+      assert.match(plain.stdout, new RegExp(name));
+    }
+
+    const fragment = tasteRun({}, [
+      "capture",
+      "Measured 12 samples, because the dataset was cited.",
+    ]);
+    assert.equal(fragment.status, 0, fragment.stderr);
+    const fragmentId = dataOf<{ id: string }>(fragment.stdout, "capture").id;
+    const developed = tasteRun({}, ["develop", fragmentId, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const idea = dataOf<{ id: string; hypotheses: Array<{ variant: string }> }>(
+      developed.stdout,
+      "develop",
+    );
+    const variant = idea.hypotheses[0]?.variant;
+    assert.ok(variant, "a developed idea carries at least one variant");
+
+    const kept = tasteRun({}, ["variant", "keep", idea.id, variant, "--json"]);
+    assert.equal(kept.status, 0, kept.stderr);
+    assert.equal(learnedRows(), 1, "one keep leaves exactly one taste.learned row");
+
+    const learned = tasteRun({}, ["taste", "show", "--json"]);
+    assert.equal(learned.status, 0, learned.stderr);
+    const learnedBody = dataOf<{
+      enabled: boolean;
+      features: Array<{ name: string; weight: number }>;
+      samples: number;
+    }>(learned.stdout, "taste show");
+    assert.equal(learnedBody.samples, 1);
+    assert.deepEqual(
+      learnedBody.features.map((row) => row.name),
+      ["evidence", "specificity", "hedging", "brevity"],
+      "the order is the contract in the CLI too",
+    );
+    assert.ok(
+      learnedBody.features.some((row) => row.weight !== 0),
+      "a keep must move at least one weight",
+    );
+
+    const cleared = tasteRun({}, ["taste", "clear", "--json"]);
+    assert.equal(cleared.status, 0, cleared.stderr);
+    const afterClear = tasteRun({}, ["taste", "show", "--json"]);
+    assert.equal(afterClear.status, 0, afterClear.stderr);
+    assert.equal(afterClear.stdout, cold.stdout, "clear restores the cold-start bytes");
+
+    const before = learnedRows();
+    const disabled = tasteRun({}, ["taste", "disable", "--json"]);
+    assert.equal(disabled.status, 0, disabled.stderr);
+    const disabledShow = tasteRun({}, ["taste", "show", "--json"]);
+    assert.equal(
+      dataOf<{ enabled: boolean }>(disabledShow.stdout, "taste show").enabled,
+      false,
+    );
+    const another = tasteRun({}, ["variant", "keep", idea.id, variant, "--json"]);
+    assert.equal(another.status, 0, another.stderr);
+    assert.equal(
+      learnedRows(),
+      before,
+      "a disabled model writes no taste.learned row, so the opt-out is observable",
+    );
+
+    const envOff = tasteRun({ LATENT_TASTE: "off" }, ["taste", "show", "--json"]);
+    assert.equal(
+      dataOf<{ enabled: boolean }>(envOff.stdout, "taste show").enabled,
+      false,
+      "LATENT_TASTE=off is the same switch without a stored marker",
+    );
+
+    const enabled = tasteRun({}, ["taste", "enable", "--json"]);
+    assert.equal(enabled.status, 0, enabled.stderr);
+    const enabledShow = tasteRun({}, ["taste", "show", "--json"]);
+    assert.deepEqual(
+      dataOf<{ samples: number }>(enabledShow.stdout, "taste show").samples,
+      0,
+      "re-enabling does not resurrect what clear emptied",
+    );
+
+    const unknown = tasteRun({}, ["taste", "nope", "--json"]);
+    assert.equal(unknown.status, 1, "an unknown subcommand is exit 1");
+    assert.equal(
+      failureOf(unknown.stderr).error.code,
+      "TASTE_UNKNOWN_SIGNAL",
+      "the model's own code, not a generic usage error",
+    );
+  } finally {
+    for (const path of [tasteDb, `${tasteDb}-wal`, `${tasteDb}-shm`]) {
+      if (existsSync(path)) rmSync(path, { force: true });
+    }
+  }
+});
+
 test("eval calibration --format md prints the # Calibration document its docs row promises (#426)", () => {
   const emptyDir = mkdtempSync(join(tmpdir(), "latent-calibration-md-"));
   const emptyDb = join(emptyDir, "empty.sqlite");
@@ -1068,6 +1229,45 @@ test("eval panel answers its envelope on export and score", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+// The probe lives in the `source fetch` test at the end of this file; the pin
+// is recorded here because the coverage check runs before that test.
+pinEnvelope("source fetch");
+
+test("redteam and suggestions answer the envelope (#576)", () => {
+  try {
+    const capture = run(["capture", "envelope coverage for the red team"]);
+    assert.equal(capture.status, 0, capture.stderr);
+    const fragment = dataOf<{ id: string }>(capture.stdout, "capture");
+    const develop = run(["develop", fragment.id, "--json"]);
+    assert.equal(develop.status, 0, develop.stderr);
+    const idea = dataOf<{ id: string }>(develop.stdout, "develop");
+
+    const redteam = run(["redteam", idea.id, "--json"]);
+    assert.equal(redteam.status, 0, redteam.stderr);
+    const proposed = dataOf<{ created: Array<{ id: string }> }>(
+      redteam.stdout,
+      "redteam",
+    );
+    pinEnvelope("redteam");
+
+    const listed = run(["suggestions", idea.id, "--json"]);
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.ok(dataOf<{ items: unknown[] }>(listed.stdout, "suggestions").items.length > 0);
+    pinEnvelope("suggestions");
+
+    const first = proposed.created[0]?.id;
+    assert.ok(first, "the red team proposed at least one row");
+    const decided = run(["suggestions", "decide", first, "rejected", "--json"]);
+    assert.equal(decided.status, 0, decided.stderr);
+    assert.equal(
+      dataOf<{ status: string }>(decided.stdout, "suggestions decide").status,
+      "rejected",
+    );
+    pinEnvelope("suggestions decide");
+  } finally {
+    cleanup();
+  }
+});
 
 test("envelope: every command in HELP is covered", () => {
   const help = run(["help"]);
@@ -1120,7 +1320,9 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
     "memory",
     "novelty",
     "ops",
+    "source",
     "token",
+    "taste",
     "help",
   ]);
   const commands = keys.filter((name) => !groups.has(name));
@@ -1143,6 +1345,37 @@ test("every command in the flag registry is in HELP and docs/api.md", () => {
     undocumented,
     [],
     `docs/api.md never lists: ${undocumented.join(", ")}`,
+  );
+});
+
+// #576: a forward merge left `<<<<<<<` / `=======` / `>>>>>>>` inside the
+// `HELP` template literal at `216d2e3e`. They parse as text, so `tsc` stayed
+// clean and both list comparisons above stayed green for five commits and two
+// approvals: a file holding both sides of the conflict lists every command
+// twice, which satisfies a set comparison. This is the assertion that class
+// cannot pass — the markers must exist in neither the source nor the render.
+const MERGE_MARKER = /^(?:<{7}|={7}|>{7})(?: |$)/;
+
+test("HELP carries no merge-conflict markers (#576)", () => {
+  const source = readFileSync(cli, "utf8");
+  const inSource = source
+    .split("\n")
+    .flatMap((line, index) => (MERGE_MARKER.test(line) ? [index + 1] : []));
+  assert.deepEqual(
+    inSource,
+    [],
+    `apps/cli/src/index.ts carries merge markers at line(s) ${inSource.join(", ")}`,
+  );
+
+  const help = run(["help"]);
+  assert.equal(help.status, 0, help.stderr);
+  const rendered = help.stdout
+    .split("\n")
+    .filter((line) => MERGE_MARKER.test(line));
+  assert.deepEqual(
+    rendered,
+    [],
+    `HELP renders merge markers: ${rendered.join(" | ")}`,
   );
 });
 
@@ -2008,6 +2241,80 @@ test("develop --vertical develops against that pack, not the iGEM default", () =
     const unknown = run(["develop", fragmentId, "--vertical", "nope", "--json"]);
     assert.equal(unknown.status, 1);
     assert.equal(failureOf(unknown.stderr).error.code, "UNKNOWN_VERTICAL");
+  } finally {
+    cleanup();
+  }
+});
+
+test("source fetch attaches a fixture span, records the licence and refuses a cutoff", () => {
+  cleanup();
+  try {
+    const captured = run(["capture", "soil biosensor for heavy metals", "--json"]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+
+    const developed = run(["develop", fragmentId, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const idea = dataOf<{ id: string }>(developed.stdout, "develop");
+
+    const ledger = run(["ledger", "export", idea.id]);
+    assert.equal(ledger.status, 0, ledger.stderr);
+    const claim = JSON.parse(ledger.stdout.trim().split("\n")[0] ?? "{}") as {
+      id: string;
+    };
+    assert.ok(claim.id?.startsWith("clm_"));
+
+    const fetched = run([
+      "source",
+      "fetch",
+      idea.id,
+      claim.id,
+      "--query",
+      "readout host sample matrix",
+      "--json",
+    ]);
+    assert.equal(fetched.status, 0, fetched.stderr);
+    const result = dataOf<{
+      claim_id: string;
+      status: string;
+      outcome: string;
+      source: {
+        license: string | null;
+        span: string | null;
+        published_at: string | null;
+        snapshot_hash: string | null;
+      };
+    }>(fetched.stdout, "source fetch");
+    assert.equal(result.claim_id, claim.id);
+    // The template claim is grade C, so the span is stored but cannot promote.
+    assert.equal(result.outcome, "unchanged");
+    assert.equal(result.status, "unknown");
+    assert.equal(result.source.license, "CC-BY-4.0");
+    assert.equal(result.source.published_at, "2020-01-01");
+    assert.match(result.source.span ?? "", /readout/);
+    assert.match(result.source.snapshot_hash ?? "", /^[0-9a-f]{64}$/);
+
+    const after = run(["ledger", "export", idea.id]);
+    assert.equal(after.status, 0, after.stderr);
+    assert.match(after.stdout, /CC-BY-4.0/);
+
+    group: {
+      const before = rowCounts();
+      const refused = run([
+        "source",
+        "fetch",
+        idea.id,
+        claim.id,
+        "--query",
+        "readout host sample matrix",
+        "--cutoff",
+        "2019-01-01",
+        "--json",
+      ]);
+      assert.equal(refused.status, 1);
+      assert.equal(failureOf(refused.stderr).error.code, "SOURCE_AFTER_CUTOFF");
+      assert.deepEqual(rowCounts(), before);
+    }
   } finally {
     cleanup();
   }

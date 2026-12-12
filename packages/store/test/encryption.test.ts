@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Store, StoreCryptoError, loadKek } from "../src/index.js";
+import { Store, StoreCryptoError, loadKek, openBytes, sealBytes } from "../src/index.js";
 import type { Fragment, Idea } from "@latent/core";
 
 /**
@@ -70,6 +70,23 @@ function isCryptoError(code: string) {
   return (error: unknown): boolean =>
     error instanceof StoreCryptoError && error.code === code;
 }
+
+test("#582 the binary envelope round-trips arbitrary bytes and rejects a tamper", () => {
+  const key = randomBytes(32);
+  const original = randomBytes(4096);
+  const sealed = sealBytes(key, original);
+  assert.equal(sealed.startsWith("v1:"), true);
+  assert.deepEqual(openBytes(key, sealed), original, "the original bytes survive the envelope");
+  // One envelope, not base64-of-base64: a binary payload grows by the base64
+  // expansion plus the 12-byte nonce and 16-byte tag, not by two expansions.
+  assert.ok(
+    Buffer.byteLength(sealed) < original.length * 1.4 + 64,
+    `envelope grew from ${original.length} to ${Buffer.byteLength(sealed)} bytes`,
+  );
+  assert.throws(() => openBytes(randomBytes(32), sealed), isCryptoError("DECRYPT_FAILED"));
+  const tampered = `${sealed.slice(0, -4)}AAAA`;
+  assert.throws(() => openBytes(key, tampered), isCryptoError("DECRYPT_FAILED"));
+});
 
 test("opening an encrypted store without a key throws ENC_KEY_MISSING", () => {
   const path = join(dir, "missing.sqlite");

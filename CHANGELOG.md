@@ -788,9 +788,9 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
   that ignores it, so the control is narrowed to what is wired today. The retention
   row no longer calls the 90-day window a default — `#283` proposes it and nothing
   configures it yet. The snapshot sentence now says no app constructs a corpus. The
-  R row's second anchor stops at the `appendEvent` definition and now names the two
-  real `gate.decided` write points (`apps/server/src/index.ts`,
-  `apps/cli/src/index.ts`).
+  R row's second anchor now names the two real `gate.decided` write points:
+  `decideGate` and `decideGates` in `packages/core/src/application.ts`. No
+  `apps/*` file appends that event.
 
 - **#292** — docs: point the `docs/security.md` anchors and the `--json` coverage prose at the code and tests that actually hold them
 

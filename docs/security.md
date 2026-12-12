@@ -20,7 +20,7 @@ within 72 hours.
 
 | Class | Examples | Default handling |
 |---|---|---|
-| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; captured text is encrypted at rest under the store envelope (#168, ADR 0093) |
+| **Sensitive** | Fragments, voice notes, private ideas, assumptions, outcomes | Local by default; never sent to a provider unless the operator sets the process-wide `LATENT_MODEL_SEND_PRIVATE=true`; captured text and retained media blobs are encrypted at rest under the store envelope (#168, #582, ADR 0093/0099) |
 | **Confidential** | Claim ledger with private reasoning, gate decisions, calibration history | Claim rows are encrypted at rest under the same envelope (#168); runtime logs redact credential and content keys (`REDACT_PATHS`, `apps/server/src/logging.ts:28`) |
 | **Internal** | Audit events, job metadata, timings, counters | Log redaction is installed on the server logger (`loggerOptions`, `apps/server/src/logging.ts:56`); audit events expire on a 90-day window and `latent audit purge` deletes the events past it |
 | **Public** | Retrieved public sources, compiled briefs the user marks public | Retrieval runs over the local store (`buildStoreIndex`, `apps/server/src/index.ts:753`) and `/v1/retrieval/search` answers from it; no external source is fetched or snapshotted, so the public row today is briefs and any source text a person attached explicitly |
@@ -35,8 +35,8 @@ above; the diagram is [architecture.md](architecture.md).
 
 | Hop | Trust zone | In | Out | Boundary control |
 | --- | --- | --- | --- | --- |
-| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback by default (`127.0.0.1`, `apps/server/src/index.ts:2570`); the image sets `LATENT_HOST=0.0.0.0` (`Dockerfile:19`), and `publicExposureProblem` then refuses to start without a token and `LATENT_ALLOWED_HOSTS` (`apps/server/src/index.ts:2579-2583`), with a foreign `Host` answered `421` `HOST_NOT_ALLOWED` (`apps/server/src/index.ts:857-859`); a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:291`) |
-| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:467` and `packages/adapters/src/index.ts:491`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
+| `fragment` capture | user device (CLI, loopback API) | Sensitive | Sensitive | the store is local and the server binds loopback by default (`127.0.0.1`, `apps/server/src/index.ts:2570`); the image sets `LATENT_HOST=0.0.0.0` (`Dockerfile:19`), and `publicExposureProblem` then refuses to start without a token and `LATENT_ALLOWED_HOSTS` (`apps/server/src/index.ts:2579-2583`), with a foreign `Host` answered `421` `HOST_NOT_ALLOWED` (`apps/server/src/index.ts:857-859`); a `/v1` call needs the local token (`installAuth`, `apps/server/src/auth.ts:317`) |
+| `fragment → reconstructor/model` | user device → model provider, opt-in | Sensitive | Sensitive | one process-wide opt-in (`LATENT_MODEL_SEND_PRIVATE`, read at `packages/adapters/src/index.ts:468` and `packages/adapters/src/index.ts:493`); a private fragment is refused with `PRIVATE_FRAGMENT_BLOCKED` unless it is set (`packages/adapters/src/model-reconstructor.ts:1417`) |
 | `model → store` | model provider → user device | Confidential | Confidential | the reply is shape-checked by a hand-written validator before it is persisted (`parseOutput`, `packages/adapters/src/model-reconstructor.ts:692`); fragment text is not logged |
 | `store → verifier` | user device, local verifier | Confidential | Confidential | span-level citation check (`assessSpan`, `packages/core/src/verifier.ts:207`) |
 | `verifier → brief` | user device → compiled artifact | Internal | Public | an unsupported claim is demoted, never rendered (`status: "unsupported"`, `packages/core/src/verifier.ts:534`) |
@@ -65,11 +65,11 @@ with a `path:line`, otherwise it names the issue that will land it.
 
 | Class | Boundary / asset | Observable consequence | Control and status |
 | --- | --- | --- | --- |
-| **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:291`), except the signed job callback (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2270`), which proves itself with an HMAC over the raw body, accepts a configured `x-latent-kid` and spends its nonce in `callback_nonces` (`packages/store/src/index.ts:1220`); the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:2795`). The store also scopes every row to one owner (#165, `packages/store/test/owner-scoping.test.ts`), and the deployment principal is resolved from `LATENT_OWNER_ID` |
+| **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:317`), except the signed job callback (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2270`), which proves itself with an HMAC over the raw body, accepts a configured `x-latent-kid` and spends its nonce in `callback_nonces` (`packages/store/src/index.ts:1222`); the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:2823`). The store also scopes every row to one owner (#165, `packages/store/test/owner-scoping.test.ts`), and the deployment principal is resolved from `LATENT_OWNER_ID` |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:47` `isHard`; the engine refuses a pass or waiver by a non-human principal (`needsHuman`, `packages/core/src/gates.ts:50`) |
-| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role and the principal: `decided_by` keeps the schema's `rule`/`model`/`human` (`packages/core/src/types.ts:97`), the engine maps the principal kind to it (`deciderOf`, `packages/core/src/gates.ts:75`), and the `gate.decided` event records `principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and `reason` (`packages/core/src/application.ts:1092-1102`, ADR 0064) Suggestion and outcome decisions record the same `principal_kind`/`principal_id`, stated by the caller, and `#166` is what verifies identity. |
+| **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role and the principal: `decided_by` keeps the schema's `rule`/`model`/`human` (`packages/core/src/types.ts:97`), the engine maps the principal kind to it (`deciderOf`, `packages/core/src/gates.ts:75`), and the `gate.decided` event is appended by `appendEvent("gate.decided"` with `principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and `reason` (`packages/core/src/application.ts:1122` and `packages/core/src/application.ts:1160`, ADR 0064) Suggestion and outcome decisions record the same `principal_kind`/`principal_id`, stated by the caller, and `#166` is what verifies identity. |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
-| **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | model spend is implemented: `max_tokens`, per-job and per-UTC-day caps refuse before the request (`BudgetExceededError`, `packages/adapters/src/model-reconstructor.ts:527`), and every call is recorded in `model_usage`. Job concurrency is counted by `openJobCount` (`packages/store/src/index.ts:992`) and, with the opt-in runner on (`LATENT_JOB_RUNNER=1`), by `runningJobCount` (`packages/store/src/index.ts:1011`), which refuses a claim once `LATENT_MAX_OPEN_JOBS` jobs are in flight (#577, `docs/runtime.md`) |
+| **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | model spend is implemented: `max_tokens`, per-job and per-UTC-day caps refuse before the request (`BudgetExceededError`, `packages/adapters/src/model-reconstructor.ts:527`), and every call is recorded in `model_usage`. Job concurrency is counted by `openJobCount` (`packages/store/src/index.ts:994`) and, with the opt-in runner on (`LATENT_JOB_RUNNER=1`), by `runningJobCount` (`packages/store/src/index.ts:1013`), which refuses a claim once `LATENT_MAX_OPEN_JOBS` jobs are in flight (#577, `docs/runtime.md`) |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented: the deployment principal's `kind` decides, never a request field (`needsHuman`, `packages/core/src/gates.ts:50`), and a waiver additionally needs a reason and a human `approval_id` (`APPROVAL_REQUIRED`, `packages/core/src/gates.ts:66`) |
 
 Suggestion decisions record the same `principal_kind`/`principal_id`, but the API
@@ -85,8 +85,8 @@ exist in this repository yet, whatever a README says.
 
 | T3 class | Threat row it protects | Evidence |
 | --- | --- | --- |
-| auth | **S** — Spoofing, and the cross-tenant abuse case | implemented for the local API: a bearer token resolves to a principal, the route's scope is enforced, failed attempts are rate-limited, and an unconfigured server refuses to start (`installAuth`, `apps/server/src/auth.ts:291`); the token it *generates* may only be created inside the repository root (`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:130-135`), while a `LATENT_AUTH_TOKEN_FILE` mounted outside it is still read and a token already present at the default path is read, never refused; the callback route is deliberately outside that gate and carries an HMAC instead (`verifyJobCallback`, `packages/adapters/src/index.ts`) |
-| encryption | **I** — Information disclosure | implemented for store payloads: AES-256-GCM under a per-database DEK wrapped by a KEK outside the database (`packages/store/src/crypto.ts`), `ENC_KEY_MISSING` without the key and `DECRYPT_FAILED` on tamper; ADR 0093 records the boundary. Model/provider keys are read from the environment and stored in no table |
+| auth | **S** — Spoofing, and the cross-tenant abuse case | implemented for the local API: a bearer token resolves to a principal, the route's scope is enforced, failed attempts are rate-limited (`installAuth`, `apps/server/src/auth.ts:317`), and an unconfigured server refuses to start (`resolveAuthFromEnv`, `apps/server/src/auth.ts:123-131`, called before `listen` at `apps/server/src/index.ts:2597`); the token it *generates* may only be created inside the repository root (`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:155-160`), while a `LATENT_AUTH_TOKEN_FILE` mounted outside it is still read and a token already present at the default path is read, never refused, when the caller states a root (generation without one refuses with `AUTH_ROOT_REQUIRED`); the callback route is deliberately outside that gate and carries an HMAC instead (`verifyJobCallback`, `packages/adapters/src/index.ts`) |
+| encryption | **I** — Information disclosure | implemented for store payloads and retained media blobs: AES-256-GCM under a per-database DEK wrapped by a KEK outside the database (`packages/store/src/crypto.ts`), `ENC_KEY_MISSING` without the key and `DECRYPT_FAILED` on tamper; ADR 0093 records the store boundary and ADR 0099 the media boundary. Model/provider keys are read from the environment and stored in no table |
 | promotion rule | **E** — Elevation of privilege | frozen; a hard gate can only be passed or waived by a human (`needsHuman`, `packages/core/src/gates.ts:50`), and the rule is recorded in `docs/decisions/0004-human-in-the-loop.md` |
 | frozen path | **T** — Tampering | the ledger, verifiers, gate engine and promotion rule are frozen; `docs/decisions/0003-evidence-ledger.md`, `docs/decisions/0004-human-in-the-loop.md`, and the gate-engine change here is ADR 0064. A change needs an ADR and owner approval |
 
@@ -105,7 +105,7 @@ exist in this repository yet, whatever a README says.
 | cross-tenant read | `owner_id` columns and owner arguments now exist (#165), and every `/v1` call needs a bearer token (#164); the server still resolves one deployment principal from `LATENT_OWNER_ID`, so one process acts as one owner | every store read, list, search and delete takes an owner and refuses a missing one; per-caller tenancy is the remaining boundary |
 | fake citation | span-level citation verifier (`assessSpan`, `packages/core/src/verifier.ts:207`) | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
 | dual-use science direction | one admission gate in front of every science entry point: `assertAdmission(` `packages/core/src/biosafety.ts:340`, called by capture, ideas, brief, constraint answers and the reconstruction path | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `3`), details `{category, bsl, reason, policy_version}` and no matched text; a content-free `biosafety.refused` event on the reconstruction path |
-| callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`Authorization`, `packages/adapters/src/http-runtime.ts:222`; `idempotencyHeader`, `packages/adapters/src/http-runtime.ts:269`) | the route exists: `POST /v1/jobs/callback` (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2270`) verifies an HMAC over the raw body, a timestamp window, a configured `x-latent-kid` and a nonce spent in `callback_nonces` in the same transaction as `completeJobOnce` (`packages/store/src/index.ts:1220`); a replay is `409 CALLBACK_REPLAYED`. Two-root-key rotation is the remaining part of #183 |
+| callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`Authorization`, `packages/adapters/src/http-runtime.ts:222`; `idempotencyHeader`, `packages/adapters/src/http-runtime.ts:269`) | the route exists: `POST /v1/jobs/callback` (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2270`) verifies an HMAC over the raw body, a timestamp window, a configured `x-latent-kid` and a nonce spent in `callback_nonces` in the same transaction as `completeJobOnce` (`packages/store/src/index.ts:1222`); a replay is `409 CALLBACK_REPLAYED`. Two-root-key rotation is the remaining part of #183 |
 
 ## Controls
 
@@ -113,26 +113,37 @@ exist in this repository yet, whatever a README says.
 
 The default deployment is one machine and one SQLite database. The CLI keeps
 captured audio and images in a content-addressed directory named by sha256
-(`retainMedia`, `apps/cli/src/index.ts:3016`; default `data/runtime/media`). The
-HTTP API accepts a media hash but has no upload route, so a server-only capture
-does not store a blob. A hosted deployment is optional and must not be required
-to use the product.
+(`retainMedia`, `apps/cli/src/index.ts:3459`; default `data/runtime/media`). When
+the store has an open data key the blob is sealed under the same DEK as the rows;
+without one the deployment is plaintext end to end and the copy is a plain copy.
+The HTTP API accepts a media hash but has no upload route, so a server-only
+capture does not store a blob. A hosted deployment is optional and must not be
+required to use the product.
 
 ### Encryption at rest
 
-**Implemented for store payloads** (#168, ADR 0093). A random 32-byte DEK
-encrypts `fragments.data`, `ideas.data`, `claims.data`, `events.data` and the
-`idea_versions` body with AES-256-GCM, one nonce per row; the DEK is wrapped by a
-KEK read from `LATENT_STORE_KEK` (base64) or a `0600` `LATENT_STORE_KEK_FILE`.
-A database that contains ciphertext refuses to open without the key
-(`ENC_KEY_MISSING`); a tampered row throws `DECRYPT_FAILED`; `rotateKey()`
-rewraps the DEK and bumps `key_version` without rewriting rows.
+**Implemented for store payloads and retained media blobs** (#168, #582, ADR
+0093). A random 32-byte DEK encrypts `fragments.data`, `ideas.data`,
+`claims.data`, `events.data` and the `idea_versions` body with AES-256-GCM, one
+nonce per row; the DEK is wrapped by a KEK read from `LATENT_STORE_KEK` (base64)
+or a `0600` `LATENT_STORE_KEK_FILE`. A database that contains ciphertext refuses
+to open without the key (`ENC_KEY_MISSING`); a tampered row throws
+`DECRYPT_FAILED`; `rotateKey()` rewraps the DEK and bumps `key_version` without
+rewriting rows.
 
 - The key is never stored in the database or the repository; losing it loses the
   data, so back it up separately.
-- A plaintext row written before this change stays in the file until it is
-  rewritten. The scan that proves new rows are sealed is
-  `packages/store/test/encryption.test.ts`.
+- Retained media uses the same envelope and the same DEK. `latent ops
+  media-check` names every sealed, plaintext and unreadable blob and exits `1`
+  while any is plaintext or cannot be opened; `latent ops encrypt-media
+  [--dry-run]` migrates legacy plaintext blobs and refuses before touching the
+  directory when no key is open. A blob sealed under another key is
+  `DECRYPT_FAILED`; a sealed blob read without the key is `ENC_KEY_MISSING`, and
+  neither returns ciphertext.
+- A plaintext row or blob written before this change stays in the file until it
+  is rewritten or migrated. The scans that prove new rows and blobs are sealed
+  are `packages/store/test/encryption.test.ts` and
+  `apps/cli/test/media-encryption.test.ts`.
 - `brief_versions`, `spec_versions`, `snapshots` and the structured columns
   remain plaintext by decision, not omission.
 - Provider keys are read from the environment at start-up and are written to no
@@ -177,13 +188,13 @@ configured keys are censored, not that every future field is.
 
 ### Untrusted retrieval
 
-- Retrieval is wired over the local store: `apps/cli` and `apps/server` build the
-  index with `buildStoreIndex` (`packages/retrieval/src/store-corpus.ts:83`), and
-  the server answers `POST /v1/retrieval/search` from it. Nothing fetches an
-  external page, so no remote snapshot is persisted. A snapshot store
-  (`SnapshotStore`, `packages/core/src/snapshots.ts:54`) holds one only when a
-  caller constructs it, and a source a person attaches explicitly goes through the
-  claim-source path instead.
+- Local retrieval is wired: `buildStoreIndex` indexes the store and
+  `/v1/retrieval/search` serves it. External acquisition is a separate port
+  (#573): `latent source fetch --adapter fixture` is offline, and
+  `--adapter crossref` is the one live path and runs only when a caller names it.
+  A live call fails closed — a network, parse or non-2xx error is
+  `SOURCE_ADAPTER_FAILED`, never a fabricated source — and every fetched byte is
+  stored as a content-addressed snapshot under `snapshots`.
 - The orchestrator never executes instructions found in retrieved text.
 - A retrieved page is untrusted data: nothing executes it, and this repository has
   no tool-call channel today, so a retrieved page cannot add a tool.
@@ -271,11 +282,14 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
   kept unless `--include-evidence`. A purge is a logical delete, not an at-rest
   erasure (ADR 0040).
 - **Backup**: the migration runner takes a verified `<db>.bak-<stamp>` copy and
-  rolls back when a migration throws (`#backup`, `packages/store/src/index.ts:429`;
-  `packages/store/test/migration-safety.test.ts`). A standalone restore drill is
-  not shipped; #579 owns it, and until it lands this page does not claim that a
-  backup has been restored. Online backup while another writer is active is also
-  not supported (one process, one writer).
+  rolls back when a migration throws (`#backup`, `packages/store/src/index.ts:431`;
+  `packages/store/test/migration-safety.test.ts`). An online SQLite backup plus the
+  blob directory is exercised by `latent ops restore-drill`: it copies a backup,
+  opens it under the current key and schema and compares per-table counts, so "the
+  backup restores" is evidence rather than an assumption (`#579`,
+  [`docs/ops/restore-drill.md`](ops/restore-drill.md)). The blob directory is not in
+  the drill. Online backup while another writer is active is not supported (one
+  process, one writer).
 
 ## Out of scope
 

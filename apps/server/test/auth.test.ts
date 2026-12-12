@@ -77,7 +77,7 @@ test("token resolution follows env, then file, then the generated 0600 default",
       assert.fail("the token file was not read");
     }
 
-    const generated = resolveAuthFromEnv({}, { cwd: dir });
+    const generated = resolveAuthFromEnv({}, { cwd: dir, root: dir });
     const path = join(dir, DEFAULT_TOKEN_PATH);
     const onDisk = readFileSync(path, "utf8").trim();
     assert.equal(onDisk.length, 43);

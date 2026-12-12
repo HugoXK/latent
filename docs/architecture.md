@@ -178,8 +178,13 @@ hypothesis it records:
 - the open questions, ranked by information gain;
 - a confidence, with a basis (`A`/`B`/`C`/`expert`).
 
-It runs a **diversity pass**: multiple personas, a cross-domain analogy, and an
-adversarial critic. The output is a candidate set, not a single answer.
+It runs a **diversity pass**: multiple personas and a cross-domain analogy. The
+output is a candidate set, not a single answer.
+
+A separate **adversarial critic** (`packages/core/src/red-team.ts`, `#576`) reads
+the developed idea and proposes risks, falsifiers and counterexamples as
+suggestions. It is deterministic, needs no provider, and cannot accept a
+suggestion, change a gate or write a claim; a human decides every proposal.
 
 A model adapter (`ModelReconstructor`) implements the same port. Before the
 response is parsed it must validate against the canonical wire contract
@@ -408,6 +413,12 @@ export interface SearchProvider {
   fetch(id: string): Promise<Snapshot>;
 }
 
+export interface SourceAdapter {
+  readonly id: string;
+  search(query: string, options?: SourceSearchOptions): Promise<SourceCandidate[]>;
+  fetch(candidate: SourceCandidate, options?: { now?: string }): Promise<FetchedSource>;
+}
+
 export interface AgentRuntime {
   schedule(job: ScheduledJob): Promise<JobRef>;
   cancel(ref: JobRef): Promise<void>;
@@ -431,7 +442,10 @@ export interface ResearchTools {
 
 Adapters shipped or planned: a local OpenAI-compatible model, a local search
 index, FlyBot as `AgentRuntime`, AgentDescent as `Evolver`, a Janus-style ledger
-as `Calibrator`, and ScienceDiscovery as `ResearchTools`.
+as `Calibrator`, and ScienceDiscovery as `ResearchTools`. Source acquisition
+ships as `FixtureSourceAdapter` (offline, deterministic) and
+`CrossrefSourceAdapter` (live, opt-in) behind one `SourceAdapter` port (#573,
+ADR 0094).
 
 **Frozen paths.** The ledger, the verifiers, the gate engine and the promotion
 rule are frozen. An evolution candidate that changes them is rejected before
