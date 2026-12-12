@@ -183,6 +183,7 @@ plan projection need `ideas:read`.
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
 | Jobs | `/v1/jobs` | Read-only `GET`, newest first, `?status=&limit=&before=`. One job at `/v1/jobs/{id}`. Jobs are not owner-scoped in this revision (#580); there is no create, start or cancel route (#577) |
 | Verticals | `/v1/verticals` | Read-only `GET`: the packs this server can develop against |
+| Runtime | `/v1/runtime` | Read-only `GET`: the active engine (`template`, `model` or `custom`), the configured model name and whether the output is scaffolding; never a key or a base URL |
 | Plan | `/v1/ideas/{id}/plan` | Read-only `GET`: pack metadata, answers, unanswered prompts and an illustrative iGEM timeline |
 | Components | `/v1/verticals/igem/components` | Read-only `POST`: assess a caller-supplied component table (reuse / re-characterise / build) |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
@@ -372,6 +373,32 @@ GET /v1/verticals
 This route needs a bearer token like every other `/v1` route, and its scope is
 `ideas:read`. It exposes pack metadata only, never an idea.
 
+### Read the active engine
+
+```http
+GET /v1/runtime
+```
+
+```json
+{
+  "version": "0.2.0",
+  "engine": {
+    "mode": "template",
+    "model": null,
+    "scaffolding": true
+  },
+  "auth": { "mode": "token" }
+}
+```
+
+`mode` is `template` when `LATENT_RECONSTRUCTOR` is unset or `template`, `model`
+when it is `model`, and `custom` for an injected reconstructor. `scaffolding` is
+true for the template engine: its three readings are deterministic prose and its
+confidence values are placeholders, not measurements. The console uses this to
+label the readings and to hide the confidence bars instead of presenting them as
+evidence. The response never includes the bearer token, the provider key or the
+provider base URL.
+
 ### Read the plan
 
 ```http
@@ -464,9 +491,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1266`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1302`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1466`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1299`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1335`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1499`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate

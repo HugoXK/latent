@@ -106,6 +106,12 @@ export interface ServerOptions {
   metrics?: Metrics;
   /** Label for `model_calls_total`; the reconstructor does not expose one. */
   modelProvider?: string;
+  /**
+   * `#665`: the model identifier a person configured, for the read-only
+   * `/v1/runtime` report. The reconstructor keeps it private; the entry point
+   * already has the environment value. Never a key or a base URL.
+   */
+  modelName?: string | null;
   /** Every selectable vertical pack. The iGEM pack is the default. */
   verticals?: VerticalPack[];
   /**
@@ -633,7 +639,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     done();
   });
   const metrics = options.metrics ?? createMetrics();
-  const provider = options.modelProvider ?? "template";
+  // `#665`: an injected reconstructor is not the template engine, and the
+  // `model_calls_total` label plus the console badge must say so. Without an
+  // explicit provider, infer it from what the entry point actually wired.
+  const provider =
+    options.modelProvider ?? (options.reconstructor ? "custom" : "template");
   const base = options.reconstructor ?? new TemplateReconstructor();
   // #205 AC1: count the model boundary the server actually calls, so
   // `model_calls_total` cannot drift from the code path that makes the call.
@@ -935,6 +945,29 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         gates: pack.gates.length,
         brief_template: pack.briefTemplate,
       })),
+    };
+  });
+
+  // `#665`: the console must be able to say what produced a reading. The
+  // template engine is deliberately honest enough to be the default in tests,
+  // but a person reading a brief is entitled to know that its three "readings"
+  // are scaffolds and its confidence values are placeholders. This route never
+  // returns a key, a base URL or any other part of the provider credential.
+  app.get("/v1/runtime", async () => {
+    const mode =
+      provider === "template"
+        ? "template"
+        : provider === "model"
+          ? "model"
+          : "custom";
+    return {
+      version: VERSION,
+      engine: {
+        mode,
+        model: mode === "model" ? (options.modelName ?? null) : null,
+        scaffolding: mode === "template",
+      },
+      auth: { mode: options.auth === "off" ? "off" : "token" },
     };
   });
 
@@ -2569,12 +2602,23 @@ if (isMain) {
   // `#577`: resolved before listen, started after it, so the callback route the
   // runtime answers is already accepting deliveries when the first job goes out.
   const runner = jobRunnerFromEnv(store);
+  // `#665`: the console reports this through `/v1/runtime`. The mode is the
+  // same value `reconstructorFromEnv` reads, so the badge cannot disagree with
+  // the engine that actually produced the reading.
+  const reconstructorMode = (process.env.LATENT_RECONSTRUCTOR ?? "template").trim();
   const app = buildServer({
     store,
     logger: true,
     auth,
     host,
     port,
+    modelProvider:
+      reconstructorMode === "model"
+        ? "model"
+        : reconstructorMode === "template"
+          ? "template"
+          : "custom",
+    modelName: process.env.LATENT_MODEL_NAME ?? null,
     reconstructor: reconstructorFromEnv(process.env, {
       meter: store,
       // The adapter sink predates owner scoping and names no owner; the

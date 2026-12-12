@@ -537,3 +537,89 @@ test("a brief section whose lines are bullets renders as a list, not one run-on 
   assert.equal(findByTag(note, "ul").length, 0);
   assert.match(text(note), /A paragraph that wraps\./);
 });
+
+/* ------------------------------------------------------- evidence entry #665 */
+
+function byName(root: any, name: string): any {
+  return walk(root).find((node) => node.nodeType === 1 && node.attrs?.name === name);
+}
+
+test("B25: the ledger offers a source form that posts the exact span", async () => {
+  const { doc, mounts } = makeDoc();
+  const ui = createRenderers(doc);
+  const calls: Array<{ claimId: string; body: any }> = [];
+  ui.renderLedger([claim({ status: "unsupported", sources: [], verified_at: null, verifier: null })], null, {
+    attachSource: async (claimId: string, body: any) => {
+      calls.push({ claimId, body });
+    },
+  });
+  const box = mounts["#tab-ledger"];
+  const form = findByTag(box, "form")[0];
+  assert.ok(form, "a writable ledger must render a source form");
+  byName(form, "url").value = " https://example.org/paper ";
+  byName(form, "title").value = " A paper ";
+  byName(form, "span").value = " The sensor detects 0.5 µg/L. ";
+  await form.listeners.submit[0]({ preventDefault() {} });
+  assert.deepEqual(calls, [
+    {
+      claimId: "clm_01234567",
+      body: {
+        kind: "paper",
+        url: "https://example.org/paper",
+        title: "A paper",
+        span: "The sensor detects 0.5 µg/L.",
+      },
+    },
+  ]);
+});
+
+test("B26: the source form refuses an empty url before any request", async () => {
+  const { doc, mounts } = makeDoc();
+  const ui = createRenderers(doc);
+  let called = false;
+  ui.renderLedger([claim({ sources: [] })], null, {
+    attachSource: async () => {
+      called = true;
+    },
+  });
+  const form = findByTag(mounts["#tab-ledger"], "form")[0];
+  byName(form, "url").value = "   ";
+  await form.listeners.submit[0]({ preventDefault() {} });
+  assert.equal(called, false);
+  const status = findByTag(form, "p").at(-1);
+  assert.equal(status.dataset.error, "true");
+});
+
+test("B27: a read-only ledger renders no form and no re-check button", () => {
+  const { box } = render([claim()]);
+  assert.equal(findByTag(box, "form").length, 0);
+  assert.equal(findByTag(box, "button").length, 0);
+});
+
+test("B28: re-check calls the claim's verify route and the outcome is rendered", async () => {
+  const { doc, mounts } = makeDoc();
+  const ui = createRenderers(doc);
+  const checked: string[] = [];
+  let outcome: any = null;
+  ui.renderLedger([claim()], null, {
+    outcome,
+    verifyClaim: async (claimId: string) => {
+      checked.push(claimId);
+      outcome = { outcome: "contradicted", status: "contradicted", reason: "the span vetoes the claim" };
+      ui.renderLedger([claim({ status: "contradicted" })], null, {
+        outcome,
+        verifyClaim: async () => {},
+      });
+    },
+  });
+  const button = findByTag(mounts["#tab-ledger"], "button")[0];
+  await button.listeners.click[0]();
+  assert.deepEqual(checked, ["clm_01234567"]);
+  const banner = walk(mounts["#tab-ledger"]).find((node) =>
+    String(node.className ?? "").includes("claim-promotion"),
+  );
+  assert.ok(banner, "the promotion outcome must be shown");
+  assert.equal(banner.dataset.outcome, "contradicted");
+  assert.match(text(banner), /contradicted/);
+  assert.match(text(banner), /the span vetoes the claim/);
+});

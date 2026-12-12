@@ -123,6 +123,7 @@
   <main class="main" id="stage" tabindex="-1">
     <div class="main__inner">
       <p class="note main__note" id="stage-status" role="status" aria-live="polite"></p>
+      <p class="note engine-note" id="engine-note" role="status" aria-live="polite" hidden></p>
 
       <section class="start" id="stage-empty" hidden>
         <p class="eyebrow" data-i18n="start.kicker">The darkroom</p>
@@ -233,11 +234,11 @@
           <div class="next-step__body" id="question"></div>
         </section>
 
-        <section class="exposures" aria-labelledby="hypotheses-title">
+        <section class="exposures" id="exposures" aria-labelledby="hypotheses-title">
           <div class="section-head section-head--tight">
             <div>
               <p class="eyebrow" data-i18n="idea.exposures">Exposures</p>
-              <h2 id="hypotheses-title" data-i18n="idea.exposuresTitle">Three readings, not one answer</h2>
+              <h2 id="hypotheses-title"><span data-i18n="idea.exposuresTitle">Three readings, not one answer</span> <span class="engine-badge" id="engine-badge" hidden></span></h2>
               <p class="hint" data-i18n="idea.exposuresHint">Each reconstruction carries its own confidence. None of them is the idea by default.</p>
             </div>
           </div>

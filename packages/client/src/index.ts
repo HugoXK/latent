@@ -32,6 +32,17 @@ export interface ConstraintResponse {
   priors?: QuestionPrior[];
 }
 
+/** `GET /v1/runtime`: what produced a reading, never a credential. */
+export interface RuntimeReport {
+  version: string;
+  engine: {
+    mode: "template" | "model" | "custom";
+    model: string | null;
+    scaffolding: boolean;
+  };
+  auth: { mode: "token" | "off" };
+}
+
 /** One selectable pack, as `GET /v1/verticals` reports it. */
 export interface VerticalSummary {
   id: string;
@@ -307,6 +318,7 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   // sides honest, and read with `text()` rather than the JSON helper.
   { operationId: "metrics", method: "get", path: "/metrics" },
   { operationId: "listVerticals", method: "get", path: "/v1/verticals" },
+  { operationId: "getRuntime", method: "get", path: "/v1/runtime" },
   { operationId: "assessIgemComponents", method: "post", path: "/v1/verticals/igem/components" },
   { operationId: "listFragments", method: "get", path: "/v1/fragments" },
   { operationId: "captureFragment", method: "post", path: "/v1/fragments" },
@@ -604,6 +616,10 @@ export class LatentClient {
 
   listPriors(): Promise<PriorsResponse> {
     return this.#request<PriorsResponse>("GET", "/v1/priors");
+  }
+
+  getRuntime(): Promise<RuntimeReport> {
+    return this.#request<RuntimeReport>("GET", "/v1/runtime");
   }
 
   getCalibration(input: { bins?: number } = {}): Promise<CalibrationReport> {

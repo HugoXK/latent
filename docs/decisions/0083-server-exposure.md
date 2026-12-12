@@ -10,7 +10,7 @@
 The console and the API share one origin, so the container has to be reachable
 from outside itself: the image sets `LATENT_HOST=0.0.0.0` and publishes
 `EXPOSE 4310` (`Dockerfile`). A local `pnpm dev` run still binds `127.0.0.1`
-(`apps/server/src/index.ts:2537`, `LATENT_HOST`).
+(`apps/server/src/index.ts:2570`, `LATENT_HOST`).
 
 A public bind is only acceptable if it cannot become an unauthenticated store.
 The process therefore refuses to start when the bind is not loopback unless the
@@ -19,13 +19,13 @@ guard asks `configuredAuthToken`, which calls `resolveAuthFromEnv` with
 `generate: false` (`apps/server/src/auth.ts:185-192`, `configuredAuthToken`). A token this process
 generated for itself is not an operator decision and does not satisfy the guard;
 `LATENT_AUTH=off` does not either. The refusal is `publicExposureProblem`
-(`apps/server/src/index.ts:2506-2511`, `publicExposureProblem`), run before the
-token is resolved at `apps/server/src/index.ts:2546-2550` (`configuredAuthToken`).
+(`apps/server/src/index.ts:2539-2544`, `publicExposureProblem`), run before the
+token is resolved at `apps/server/src/index.ts:2579-2583` (`configuredAuthToken`).
 
 The second guard is the `Host` header. `LATENT_ALLOWED_HOSTS` is a
 comma-separated allowlist; loopback names are always admitted, and a foreign
 `Host` gets `421 HOST_NOT_ALLOWED` even on a loopback bind, which closes DNS
-rebinding (`apps/server/src/index.ts:843-852`, `HOST_NOT_ALLOWED`). The same route table that the
+rebinding (`apps/server/src/index.ts:853-862`, `HOST_NOT_ALLOWED`). The same route table that the
 token gate enforces carries the new console routes:
 `ROUTE_SCOPES` maps `GET /v1/verticals` and
 `POST /v1/verticals/igem/components` to `ideas:read`

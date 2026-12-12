@@ -4,13 +4,19 @@
 
 import type { Translate } from "./i18n.js";
 
+export interface LedgerActions {
+  outcome?: { outcome: string; status?: string; reason?: string } | null;
+  attachSource?: (claimId: string, body: Record<string, unknown>) => Promise<void>;
+  verifyClaim?: (claimId: string) => Promise<void>;
+}
+
 export interface Renderers {
   el(tag: string, attrs?: Record<string, unknown>, ...children: unknown[]): any;
   clear(node: any): any;
   safeUrl(value: unknown): string | null;
   num(value: unknown, digits?: number): string;
   renderAudit(audit: any, box: any): void;
-  renderLedger(claims: any[], brief?: any): void;
+  renderLedger(claims: any[], brief?: any, actions?: LedgerActions): void;
   renderBrief(brief: any, box: any, actions?: Record<string, any>): void;
   renderQuestion(
     box: any,

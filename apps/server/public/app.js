@@ -64,6 +64,8 @@ const state = {
   query: "",
   stage: "empty",
   previousStage: "empty",
+  runtime: null,
+  ledgerOutcome: null,
 };
 
 function getToken() {
@@ -293,7 +295,7 @@ function setAccessOpen(open) {
 
 accessToggle.addEventListener("click", () => setAccessOpen(access.hidden));
 
-$("#token-form").addEventListener("submit", (event) => {
+$("#token-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const token = $("#token").value.trim();
   if (!token) return;
@@ -301,8 +303,18 @@ $("#token-form").addEventListener("submit", (event) => {
   $("#token").value = "";
   setAccessOpen(false);
   stageNote(t("access.stored"));
-  loadSheet();
-  if (state.selection) loadIdea(state.selection.id, { silent: true });
+  // `#665` AC5: storing a token must replace the first-paint 401s with the real
+  // workspace. The old handler read the sheet but left an idea that had failed
+  // to load, and never re-read `/v1/runtime`, so the engine badge stayed blank.
+  await Promise.all([loadRuntime(), loadVerticals(), loadSheet()]);
+  if (state.selection) {
+    await loadIdea(state.selection.id, { silent: true });
+    return;
+  }
+  const first = state.frames[0];
+  if (!first) return;
+  if (first.kind === "idea") await loadIdea(first.id, { silent: true });
+  else await selectFragment(first.id);
 });
 
 $("#token-clear").addEventListener("click", () => {
@@ -351,6 +363,44 @@ function describePack() {
     plural(t, pack.gates ?? 0, "pack.gates"),
   ].filter(Boolean);
   packLine.textContent = bits.join(" · ");
+}
+
+// `#665`: what produced the reading. Until this arrives the page makes no
+// claim about the engine; a template server must never look like a model.
+async function loadRuntime() {
+  try {
+    state.runtime = await api("/v1/runtime");
+  } catch {
+    state.runtime = null;
+  }
+  renderEngine();
+}
+
+function renderEngine() {
+  const engine = state.runtime?.engine;
+  const noteNode = $("#engine-note");
+  const badge = $("#engine-badge");
+  const scaffold = engine?.scaffolding === true;
+  const exposures = $("#exposures");
+  if (exposures) exposures.classList.toggle("is-scaffold", scaffold);
+  if (noteNode) {
+    noteNode.hidden = !scaffold;
+    if (scaffold) noteNode.textContent = t("engine.template");
+  }
+  if (badge) {
+    if (!engine || engine.mode === "template") {
+      badge.hidden = !engine;
+      badge.textContent = engine ? t("engine.badge.template") : "";
+      badge.dataset.mode = "template";
+    } else {
+      badge.hidden = false;
+      badge.textContent =
+        engine.mode === "model" && engine.model
+          ? `${t("engine.badge.model")} · ${engine.model}`
+          : t(`engine.badge.${engine.mode}`);
+      badge.dataset.mode = engine.mode;
+    }
+  }
 }
 
 async function loadVerticals() {
@@ -693,6 +743,7 @@ function renderCurrent() {
   applyPackOptions();
   updateThemeButtons();
   updateLangButtons();
+  renderEngine();
   describePack();
   renderFrames();
   updateFrameCount();
@@ -957,6 +1008,7 @@ function renderIdea() {
   renderReadiness();
 
   const list = clear($("#hypotheses"));
+  const scaffold = state.runtime?.engine?.scaffolding === true;
   if (idea.hypotheses.length === 0) {
     list.append(el("li", { class: "hint", text: t("idea.noHypotheses") }));
   }
@@ -965,10 +1017,14 @@ function renderIdea() {
       el("li", { class: "hypothesis" },
         el("span", { class: "variant", text: t(`variant.${hypothesis.variant}`) }),
         el("p", { text: hypothesis.statement }),
-        el("span", { class: "conf" }, num(hypothesis.confidence), el("small", { text: t("idea.confidence") })),
-        el("span", { class: "bar" },
-          el("span", { dataset: { fill: String(Math.max(0, Math.min(10, Math.round((hypothesis.confidence || 0) * 10)))) } }),
-        ),
+        scaffold
+          ? el("span", { class: "conf" }, el("small", { text: t("idea.scaffoldConfidence") }))
+          : el("span", { class: "conf" }, num(hypothesis.confidence), el("small", { text: t("idea.confidence") })),
+        scaffold
+          ? null
+          : el("span", { class: "bar" },
+            el("span", { dataset: { fill: String(Math.max(0, Math.min(10, Math.round((hypothesis.confidence || 0) * 10)))) } }),
+          ),
       ),
     );
   }
@@ -982,7 +1038,25 @@ function renderIdea() {
   renderers.renderQuestion($("#question"), localizedNext, blockingLabels, { answer, stageNote });
   renderInterview();
   renderPlan();
-  renderLedger(claims, state.brief);
+  renderLedger(claims, state.brief, {
+    outcome: state.ledgerOutcome,
+    attachSource: async (claimId, body) => {
+      const result = await api(
+        `/v1/ideas/${encodeURIComponent(idea.id)}/claims/${encodeURIComponent(claimId)}/sources`,
+        { method: "POST", body },
+      );
+      state.ledgerOutcome = result?.promotion ?? null;
+      await refresh();
+    },
+    verifyClaim: async (claimId) => {
+      const result = await api(
+        `/v1/ideas/${encodeURIComponent(idea.id)}/claims/${encodeURIComponent(claimId)}/verify`,
+        { method: "POST", body: {} },
+      );
+      state.ledgerOutcome = result?.promotion ?? null;
+      await refresh();
+    },
+  });
   const localizedGates = gates.map((gate) => localizeGate(idea.vertical || "igem", gate, state.locale));
   renderGates(localizedGates);
   renderBriefTab();
@@ -1816,6 +1890,7 @@ async function boot() {
   updateLangButtons();
   renderFrames();
   updateFrameCount();
+  await loadRuntime();
   await loadVerticals();
   await loadSheet();
   const hash = fromHash();
