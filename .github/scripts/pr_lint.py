@@ -40,6 +40,39 @@ OWNER_APPROVAL_RE = re.compile(
 CODE_PREFIXES = ("packages/", "apps/", "data/schemas/")
 CHANGELOG_RE = re.compile(r"^changelog\.d/[^/]+\.(added|changed|deprecated|removed|fixed|security)\.md$")
 
+TIER_ORDER = {"T0": 0, "T1": 1, "T2": 2, "T3": 3}
+
+# `#651`: `docs/code-standards.md` §6 computes the tier "from the diff and the
+# touched paths, never from a label", but this check only read the body's
+# checkbox, so `#639` merged declaring T0 with a change in
+# `apps/server/src/auth.ts`.
+#
+# The table may only **raise** a declared tier: it never lowers one, and it never
+# decides a requirement by itself — the T2/T3 rows below still read one `tier`
+# value. It lists only paths that the standards name explicitly: `Auth` leads the
+# T3 row, `Ledger` is in the T2 row, and `data/schemas/` is "schema with a
+# migration". The other frozen paths (the gate engine, the verifiers, the
+# promotion rule) are deliberately absent: `docs/architecture.md` does not name
+# their files, so keying them here would be a guess that goes red on legitimate
+# diffs. A path that ends in `/` is a prefix; anything else must match exactly.
+PATH_TIERS: tuple[tuple[str, str], ...] = (
+    ("apps/server/src/auth.ts", "T3"),
+    ("packages/core/src/ledger.ts", "T2"),
+    ("data/schemas/", "T2"),
+)
+
+
+def tier_from_paths(files: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """The highest tier the touched paths imply, with the path that implies it."""
+    best: tuple[str, str] | None = None
+    for file in files:
+        name = str(file.get("filename", ""))
+        for path, tier in PATH_TIERS:
+            matched = name.startswith(path) if path.endswith("/") else name == path
+            if matched and (best is None or TIER_ORDER[tier] > TIER_ORDER[best[0]]):
+                best = (tier, path)
+    return best
+
 
 class NotFound(RuntimeError):
     """The API answered 404; the object is absent, which is an answer.
@@ -274,6 +307,13 @@ def main() -> None:
         )
 
     tier = tier_match if len(set(tiers)) == 1 else None
+    implied = tier_from_paths(files)
+    if tier is not None and implied is not None:
+        required, path = implied
+        if TIER_ORDER[required] > TIER_ORDER[tier]:
+            errors.append(f"{path} needs {required} but the body declares {tier}")
+            # Only raises: the rows below then owe what the higher tier owes.
+            tier = required
     adr_match = ADR_LINE_RE.search(body)
     if tier in ("T2", "T3"):
         if adr_match is None:
