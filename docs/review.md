@@ -185,6 +185,38 @@ fails the merge instead of merging an unverdicted tip:
 gh pr merge <number> --squash --match-head-commit <head>
 ```
 
+## A red leg from queue starvation is not a verdict
+
+`ci-ok` turns red when a required leg does not succeed, and a leg that **never got
+a runner** does not succeed. Before reading a red `ci-ok` as evidence about the
+code, read the leg's own timestamps:
+
+```sh
+gh api "repos/HugoXK/latent/actions/runs/<run>/attempts/<n>/jobs?per_page=100" \
+  --jq '.jobs[] | [.name,.status,(.conclusion//"-"),.created_at,(.started_at//"-"),
+        (.completed_at//"-"),(.runner_name//"-"),(.labels|join(","))] | @tsv'
+```
+
+An empty `runner_name` with a `created_at`→`completed_at` gap in the tens of
+minutes means the job was queued and then cancelled, not run and failed.
+`started_at` alone proves nothing: GitHub writes it for a job that is still
+queued (#636).
+
+Two rules follow, and they apply to every agent (`#610`, `#591` and `#615` were
+all this shape):
+
+1. **At most one manual re-run per head.** A re-run of a queued-then-cancelled leg
+   is a queue lottery, not a fix. If the leg is cancelled again for the same
+   reason, the answer is a new head or an explicit note — never a loop of
+   `gh run rerun --failed`. Old runs are evidence; they are not re-run to "make
+   them green".
+2. **A cancelled leg may belong to a superseded run.** `ci.yml` and `pr-lint.yml`
+   use `group: …-${{ github.ref }}` with `cancel-in-progress: true`, so a newer run
+   on the same branch cancels the older one — the mechanism working, not a defect.
+   Check `gh api "repos/HugoXK/latent/actions/runs?head_sha=<sha>"` before
+   re-running: if a newer run exists on the same branch, wait for it and re-run
+   nothing.
+
 ## The merged tip is frozen
 
 A merge is a squash commit on `main`, and that commit is never rewritten: the
