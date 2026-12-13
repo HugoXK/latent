@@ -202,20 +202,24 @@ minutes means the job was queued and then cancelled, not run and failed.
 `started_at` alone proves nothing: GitHub writes it for a job that is still
 queued (#636).
 
-Two rules follow, and they apply to every agent (`#610`, `#591` and `#615` were
-all this shape):
+Two rules follow. The starvation shape is `#610` at `1b89be60`, which carries the
+cancelled `node-macos` leg quoted above; rule 2's superseded shape is `#615` at
+`7396f2f7`, where the three cancelled runs are `review-gate` /
+`review-gate-runner`, not a required leg that never got a runner.
 
 1. **At most one manual re-run per head.** A re-run of a queued-then-cancelled leg
    is a queue lottery, not a fix. If the leg is cancelled again for the same
    reason, the answer is a new head or an explicit note — never a loop of
    `gh run rerun --failed`. Old runs are evidence; they are not re-run to "make
    them green".
-2. **A cancelled leg may belong to a superseded run.** `ci.yml` and `pr-lint.yml`
-   use `group: …-${{ github.ref }}` with `cancel-in-progress: true`, so a newer run
-   on the same branch cancels the older one — the mechanism working, not a defect.
-   Check `gh api "repos/HugoXK/latent/actions/runs?head_sha=<sha>"` before
-   re-running: if a newer run exists on the same branch, wait for it and re-run
-   nothing.
+2. **A cancelled leg may belong to a superseded run.** Both workflows cancel the
+   older run when a newer one starts, under different keys: `.github/workflows/ci.yml` groups on
+   `ci-${{ github.ref }}` (the branch), while `.github/workflows/pr-lint.yml` groups on
+   `pr-lint-${{ github.event.pull_request.number }}` (the PR). A newer run then
+   cancels the older one — the mechanism working, not a defect. Before re-running,
+   check `gh api "repos/HugoXK/latent/actions/runs?head_sha=<sha>"`: a sha-scoped
+   query covers both keys, and if a newer run already exists on that head, wait
+   for it and re-run nothing.
 
 ## The merged tip is frozen
 
