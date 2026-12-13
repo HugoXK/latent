@@ -59,10 +59,23 @@ class GateTestsJobTest(unittest.TestCase):
         self.assertIn("github.event.pull_request.base.sha", step)
         self.assertIn("github.event.before", step)
         self.assertIn("merge-base", step, "the last resort for a dispatch head")
-        self.assertIn(
-            "::error title=ci::gate-tests could not resolve a base sha",
+        # The prefix alone also appears on the dispatch-input branch, so a
+        # last-resort `|| main` fallback would leave the documented line as dead
+        # code and every assertion above green (#667).
+        self.assertNotRegex(
             step,
-            "resolution must fail closed with the documented line",
+            r"\$\{resolved:-|\|\|\s*main",
+            "a default value or `|| main` makes the fail-closed branch unreachable",
+        )
+        self.assertRegex(
+            step,
+            re.escape(
+                'echo "::error title=ci::gate-tests could not resolve a base sha '
+                "(event=${EVENT_NAME}, head=$(git rev-parse HEAD)); "
+                'tried: ${tried[*]:-nothing}"'
+            )
+            + r"\s*\n\s+exit 1",
+            "the last resort must print the documented line and then fail closed",
         )
 
     def test_the_test_step_reads_the_resolved_value_not_a_step_env(self) -> None:
