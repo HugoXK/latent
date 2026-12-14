@@ -21,7 +21,11 @@ from __future__ import annotations
 import os
 import unittest
 
+from pathlib import Path
+
 from test_pr_lint import ADR, ADR_FILE, body, run
+
+REPO_ROOT = Path(os.environ.get("REPO_ROOT") or Path(__file__).resolve().parents[2])
 
 AUTH = {"filename": "apps/server/src/auth.ts", "status": "modified"}
 SCHEMA = {"filename": "data/schemas/claim.json", "status": "modified"}
@@ -72,11 +76,13 @@ class TheTableOnlyRaises(unittest.TestCase):
         self.assertNotIn("needs T", out)
 
     def test_the_table_only_lists_paths_that_exist_on_main(self) -> None:
-        # A rename must break this test, not silently drop the check.
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        # A rename must break this test, not silently drop the check. The root
+        # comes from REPO_ROOT because gate-tests.sh runs the base copies from a
+        # flat temp directory (#670 review finding 1); the __file__ walk is only
+        # the fallback for a local run from the checkout.
         for path in ("apps/server/src/auth.ts", "packages/core/src/ledger.ts", "data/schemas"):
             self.assertTrue(
-                os.path.exists(os.path.join(root, path)),
+                os.path.exists(REPO_ROOT / path),
                 f"{path} is in pr_lint's tier table but no longer exists",
             )
 
