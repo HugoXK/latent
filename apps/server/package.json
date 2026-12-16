@@ -21,7 +21,7 @@
     "@latent/vertical-research": "workspace:*",
     "@latent/vertical-startup": "workspace:*",
     "@latent/vertical-grant": "workspace:*",
-    "fastify": "^5.2.0"
+    "fastify": "^5.12.9"
   },
   "devDependencies": {
     "ajv": "^8.17.1"
