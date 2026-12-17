@@ -185,6 +185,9 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Characters that join two numbers, or sign a negative one (#681). */
+const NUMERIC_JOINERS = "[\\u2010-\\u2015\\u2212\\uFE63\\uFF0D-]";
+
 /**
  * A claim with no indexable token can still be supported verbatim: take the
  * sentence that carries it as whole words. The match is on a word boundary on
@@ -200,9 +203,9 @@ function verbatimShortTokenSpan(
   const needle = claimText.trim().toLowerCase();
   if (needle === "") return null;
   const boundary = new RegExp(
-    `(?<![\\p{L}\\p{N}])(?<![\\p{N}][.,])(?<![\\p{N}][\u2013\u2014-])` +
+    `(?<![\\p{L}\\p{N}])(?<![\\p{N}][.,])(?<!${NUMERIC_JOINERS})` +
       `${escapeRegExp(needle)}` +
-      `(?![\\p{L}\\p{N}]|[.,]\\p{N}|[\u2013\u2014-]\\p{N})`,
+      `(?![\\p{L}\\p{N}]|[.,]\\p{N}|${NUMERIC_JOINERS}\\p{N})`,
     "u",
   );
   for (const raw of content.split(SENTENCE_BREAK)) {
