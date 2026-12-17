@@ -2724,7 +2724,18 @@ async function main(): Promise<number> {
         const query = typeof flags.query === "string" ? flags.query.trim() : "";
         if (query === "") throw new CliError("--query needs a value", "USAGE");
         const cutoff = typeof flags.cutoff === "string" ? flags.cutoff : null;
-        if (cutoff !== null && !Number.isFinite(Date.parse(cutoff))) {
+        // `Date.parse` reads much more than ISO: slash dates, dot dates and
+        // month names, and it rolls an impossible day (`2020/02/30` becomes
+        // March 1) instead of refusing it. The core calendar guard only knows
+        // the hyphenated ISO leading date (`#658`, `#664`, `#678`, `#684`), so
+        // a non-ISO spelling would slip past it and widen the cutoff. This
+        // command advertises an ISO date or date-time, so the date part has to
+        // be one before a time suffix reaches the guard.
+        const isoCutoff = /^\d{4}(?:-\d{2}(?:-\d{2})?)?(?:[Tt \t]|$)/;
+        if (
+          cutoff !== null &&
+          (!isoCutoff.test(cutoff.trim()) || !Number.isFinite(Date.parse(cutoff)))
+        ) {
           throw new CliError(
             `--cutoff must be an ISO date or date-time, got "${cutoff}"`,
             "USAGE",
