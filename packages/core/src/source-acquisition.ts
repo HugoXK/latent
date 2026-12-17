@@ -48,8 +48,13 @@ function instant(value: string | null | undefined): number | null {
 /** A date-only ISO 8601 value: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. */
 const DATE_ONLY = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
 
-/** The leading `YYYY-MM-DD` of a value that also carries a time or an offset. */
-const LEADING_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]|$)/;
+/**
+ * The leading date of a value that also carries a time or an offset.
+ * `Date.parse` also reads a one-digit month or day, a lower-case `t` and a tab
+ * as the separator, and skips the calendar rule for any form this does not
+ * match — the value then rolls forward (#684), so the guard takes those forms.
+ */
+const LEADING_DATE = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt\s]|$)/;
 
 const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 

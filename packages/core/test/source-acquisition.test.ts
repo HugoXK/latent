@@ -177,6 +177,19 @@ test("a cutoff naming a day the month does not have is refused, not widened (#65
   assert.equal(publishedOnOrBefore("2020-02-29T00:00:00Z", "2020-02-29T00:00:00Z"), true);
 });
 
+test("a cutoff with a lower-case t or a tab still refuses an impossible day (#684)", () => {
+  // `LEADING_DATE` matched only an upper-case `T` or a space, so the calendar
+  // guard was skipped for separators `Date.parse` also accepts; the value then
+  // rolled forward (`2019-02-29t12:00:00Z` -> Mar 1 12:00Z) and widened the
+  // bound. Measured on node v22.23.5.
+  assert.equal(publishedOnOrBefore("2019-03-01T00:00:00Z", "2019-02-29t12:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01T00:00:00Z", "2019-02-29\t12:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2019-05-01T00:00:00Z", "2019-04-31t00:00:00Z"), false);
+  // A real leap day in the lower-case form is still a usable cutoff.
+  assert.equal(publishedOnOrBefore("2020-02-29t12:00:00Z", "2020-02-29t12:00:00Z"), true);
+  assert.equal(publishedOnOrBefore("2020-03-01T00:00:00Z", "2020-02-29t12:00:00Z"), false);
+});
+
 test("a cutoff year below 100 is not read as 19xx (#678)", () => {
   // Date.UTC reads a year in 0..99 as 1900+year, and the end of a date-only
   // range is built with it. A cutoff of 0050 bounded at 1950 and let a 1950
