@@ -10,7 +10,7 @@
 `resolveAuthFromEnv` has three sources for the local bearer token: the
 `LATENT_AUTH_TOKEN` value, the file named by `LATENT_AUTH_TOKEN_FILE`, and a
 generated file at `data/runtime/auth-token` relative to the process `cwd`
-(`DEFAULT_TOKEN_PATH`, `apps/server/src/auth.ts:20`; the containment guard that consumes it, `apps/server/src/auth.ts:108-136`). The first two are operator decisions. The
+(`DEFAULT_TOKEN_PATH`, `apps/server/src/auth.ts:20`; the containment guard that consumes it, `apps/server/src/auth.ts:117-145`). The first two are operator decisions. The
 third is not: it is a branch that *writes*, and it follows whatever `cwd` the
 process happened to start in.
 
@@ -25,10 +25,10 @@ accident of process startup.
 The generated-token branch is contained. `resolveAuthFromEnv` takes an explicit
 `root`; before it creates any directory or file it refuses a default path that is
 not `root` or below it, with `AUTH_TOKEN_FILE_OUTSIDE_ROOT`
-(`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:155-160`). The server passes its repository root, the
+(`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:166-171`). The server passes its repository root, the
 directory holding `pnpm-workspace.yaml`, computed from the module location
-(`REPO_ROOT`, `apps/server/src/index.ts:183`) at the one startup call
-(`resolveAuthFromEnv`, `apps/server/src/index.ts:2597`).
+(`REPO_ROOT`, `apps/server/src/index.ts:177`) at the one startup call
+(`resolveAuthFromEnv`, `apps/server/src/index.ts:2589`).
 
 **Amended by `0100` (`#567`):** an embedder
 that omits `root` no longer keeps `cwd` as a silent fallback -- that fallback was
@@ -36,7 +36,7 @@ a guard that could never fire. A generation call without `root` is refused with
 `AUTH_ROOT_REQUIRED` before the default path is read or anything is written.
 
 The refusal sits inside the "nothing is there yet" branch, not above it
-(`readTokenFileIfPresent`, `apps/server/src/auth.ts:143`). A token that already
+(`readTokenFileIfPresent`, `apps/server/src/auth.ts:153`). A token that already
 exists is read, not created, so a deployment that already has
 `data/runtime/auth-token` under a `cwd` outside `root` keeps starting when it
 states that `root`; `0100` records the no-root case. Refusing

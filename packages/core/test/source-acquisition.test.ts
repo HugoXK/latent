@@ -157,6 +157,51 @@ test("a year-only date is judged by the latest day it can denote (#573)", () => 
   assert.equal(publishedOnOrBefore("2019-12", "2019-12-01"), false);
 });
 
+test("a cutoff naming a day the month does not have is refused, not widened (#658)", () => {
+  // `2019-04-31` is not a date. `Date.UTC` rolls it forward to May 1, which
+  // widens the bound: a source published in early May then "predates" a cutoff
+  // of April 31. The cutoff is the thing that must hold, so an unusable one is
+  // refused rather than repaired, the same way `isIsoDateTime` refuses it.
+  assert.equal(publishedOnOrBefore("2019-05-01", "2019-04-31"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01", "2019-02-30"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01", "2019-02-29"), false);
+  // A real leap day still works: the fix may not reject 29-31 across the board.
+  assert.equal(publishedOnOrBefore("2020-02-29", "2020-02-29"), true);
+  assert.equal(publishedOnOrBefore("2020-03-01", "2020-02-29"), false);
+  // The calendar rule belongs to the date, not to the syntax: a value that
+  // carries a time leaves through `Date.parse`, which also rolls an impossible
+  // day forward (`2019-04-31T00:00:00Z` -> May 1). Measured on node v22.23.5.
+  assert.equal(publishedOnOrBefore("2019-05-01T00:00:00Z", "2019-04-31T00:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01T00:00:00Z", "2019-02-30T00:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01", "2019-02-30T00:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2020-02-29T00:00:00Z", "2020-02-29T00:00:00Z"), true);
+});
+
+test("a cutoff with a lower-case t or a tab still refuses an impossible day (#684)", () => {
+  // `LEADING_DATE` matched only an upper-case `T` or a space, so the calendar
+  // guard was skipped for separators `Date.parse` also accepts; the value then
+  // rolled forward (`2019-02-29t12:00:00Z` -> Mar 1 12:00Z) and widened the
+  // bound. Measured on node v22.23.5.
+  assert.equal(publishedOnOrBefore("2019-03-01T00:00:00Z", "2019-02-29t12:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2019-03-01T00:00:00Z", "2019-02-29\t12:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("2019-05-01T00:00:00Z", "2019-04-31t00:00:00Z"), false);
+  // A real leap day in the lower-case form is still a usable cutoff.
+  assert.equal(publishedOnOrBefore("2020-02-29t12:00:00Z", "2020-02-29t12:00:00Z"), true);
+  assert.equal(publishedOnOrBefore("2020-03-01T00:00:00Z", "2020-02-29t12:00:00Z"), false);
+});
+
+test("a cutoff year below 100 is not read as 19xx (#678)", () => {
+  // Date.UTC reads a year in 0..99 as 1900+year, and the end of a date-only
+  // range is built with it. A cutoff of 0050 bounded at 1950 and let a 1950
+  // source through, while Date.parse reads the same year literally (#678).
+  assert.equal(publishedOnOrBefore("1950-06-01", "0050-06-30"), false);
+  assert.equal(publishedOnOrBefore("1999-01-01", "0099-12-31"), false);
+  assert.equal(publishedOnOrBefore("1950", "0050"), false);
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30"), true);
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06"), true);
+  assert.equal(publishedOnOrBefore("0050-07-01", "0050-06"), false);
+});
+
 test("a year-only candidate is refused by a mid-year cutoff, not accepted", async () => {
   await assert.rejects(
     acquireSource({
@@ -349,5 +394,33 @@ test("a short-token claim does not match inside a longer numeric value from the 
   assert.equal(
     extractSupportingSpan("The dose was 5 mg per kg.", "5 mg"),
     "The dose was 5 mg per kg.",
+  );
+});
+
+test("a short-token claim does not match inside a signed number (#681)", () => {
+  // The joiner set listed `-`, en dash and em dash but not the minus sign
+  // (U+2212) scientific text uses for a negative value, nor the non-breaking
+  // hyphen (U+2011). A claim of `5 °C` matched inside `−5 °C`, a sentence that
+  // states the opposite value, and `5` matched inside `n = 3−5` (#681).
+  const cases = [
+    { claim: "5 °C", blocked: "-5 °C", content: "The sample was held at -5 °C for an hour." },
+    { claim: "5 °C", blocked: "−5 °C", content: "The sample was held at −5 °C for an hour." },
+    { claim: "5", blocked: "3−5", content: "We used n = 3−5 replicates." },
+    { claim: "5", blocked: "3‑5", content: "We used n = 3‑5 replicates." },
+    { claim: "3", blocked: "3−5", content: "We used n = 3−5 replicates." },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match inside ${item.blocked}`,
+    );
+  }
+
+  // A value that stands alone still matches: the boundary is tighter, not
+  // broken.
+  assert.equal(
+    extractSupportingSpan("The sample was held at 5 °C for an hour.", "5 °C"),
+    "The sample was held at 5 °C for an hour.",
   );
 });

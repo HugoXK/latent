@@ -52,8 +52,8 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 
   | Status | `code` | Named by |
   |---|---|---|
-  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE`, `APPROVAL_REQUIRED`, `INVALID_PRINCIPAL` | the route or the use case that read the argument; the gate engine for a waiver missing its reason or its approval id; the suggestion routes, when a body `principal` is malformed |
-  | 403 | `HUMAN_REQUIRED`, `PRINCIPAL_MISMATCH` | the gate engine, when a non-human principal tries to pass or waive a gate, and the biosafety admission for a non-human override; the suggestion routes, when a well-formed body principal disagrees with the bearer token |
+  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE`, `APPROVAL_REQUIRED`, `INVALID_PRINCIPAL` | the route or the use case that read the argument; the gate engine for a waiver missing its reason or its approval id; the write routes (suggestions, the gate decision and the two claim writes), when a body `principal` is malformed |
+  | 403 | `HUMAN_REQUIRED`, `PRINCIPAL_MISMATCH` | the gate engine, when a non-human principal tries to pass or waive a gate, and the biosafety admission for a non-human override; the write routes (suggestions, the gate decision and the two claim writes), when a well-formed body principal disagrees with the bearer token |
   | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
   | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the model budget, the idempotency key |
   | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED`, `DIVERSITY_TOO_LOW`, `DUPLICATE_VARIANTS` | the biosafety verdict, the brief compiler, the diversity gate |
@@ -491,9 +491,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1299`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1335`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1499`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1280`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1316`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1480`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -515,8 +515,15 @@ POST /v1/ideas/{id}/gates/{gate_id}/decide
 }
 ```
 
-The principal is not in the body: it is the deployment's, resolved once
-(`LATENT_PRINCIPAL_KIND`), so a request cannot name itself `human` (#166).
+The principal is the bearer token's (`#630`). The body may restate it: a
+well-formed body that names another principal is `403 PRINCIPAL_MISMATCH` and a
+malformed one is `400 INVALID_PRINCIPAL`. With `auth: "off"` there is no token,
+so the deployment's principal, resolved once (`LATENT_PRINCIPAL_KIND`), is used
+when the body names none; a body that does name one is parsed and used. A token
+request cannot become `human` by naming itself so (#166): the engine still
+refuses a non-human principal that tries to pass or waive a hard gate. The
+claim source attach and re-judge routes follow the same body-principal rule; they
+record no actor, so the check is the request's identity rule and nothing more.
 A hard gate can only be passed by a human and any gate can only be waived by a
 human; a non-human principal gets `403 HUMAN_REQUIRED`. A soft gate
 (`hard: false`) may be passed by an agent, recorded with `decided_by: "model"`.
@@ -968,6 +975,10 @@ remaining part of #183. The core never writes to a user repository.
 ## Compatibility
 
 - Additive fields are non-breaking.
+- A body `principal` that disagrees with the bearer token is refused (`403
+  PRINCIPAL_MISMATCH`) on the write routes; a caller that sends none, or the
+  token's own principal, is unchanged. With `auth: "off"` the deployment
+  principal remains the fallback when no body principal is sent.
 - A removed or renamed field bumps the major version.
 - Schema versions are independent of API versions; the `$id` carries the schema
   version.

@@ -736,6 +736,20 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
     return { id: candidate.id, kind: candidate.kind };
   };
+  /**
+   * `#630`: the write identity for the gate decision and the two claim write
+   * routes. With a token, `principalFor` binds the body to it (mismatch 403,
+   * malformed 400). In `auth: "off"` there is no token principal, so an absent
+   * body principal falls back to the deployment principal — the local UI calls
+   * these routes without naming one — while a body that does name a principal
+   * is still parsed and used.
+   */
+  const requestPrincipal = (req: unknown, stated: unknown): PrincipalRef =>
+    principalFor(
+      req,
+      stated ?? ((req as { principal?: Principal }).principal === undefined ? principal : undefined),
+      principalFrom,
+    );
 
   // #172: the corpus this server answers from is the store's own fragments and
   // claims, read once per server and never written to disk — a persistent index
@@ -1502,6 +1516,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       status?: string;
       reason?: string;
       approval_id?: string;
+      principal?: unknown;
     } | null;
     const status = body?.status;
     if (
@@ -1530,9 +1545,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return service.decideGate(id, gateId, status, {
       reason: body?.reason ?? null,
       // `#166`: the human approval record behind a waiver. The status is read
-      // from the body by this route, but the principal is not: it comes from the
-      // deployment, so a request cannot promote itself to `human`.
+      // from the body by this route; since `#630` the principal is the token's
+      // (or the deployment's when `auth` is off), and a body that names a
+      // different one is refused before the gate is touched.
       approval_id: typeof body?.approval_id === "string" ? body.approval_id : null,
+      principal: requestPrincipal(req, body?.principal),
     });
   });
 
@@ -1654,6 +1671,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
             content?: unknown;
             snapshot_hash?: unknown;
             accessed_at?: unknown;
+            principal?: unknown;
           }
         | null;
       if (
@@ -1702,6 +1720,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       if (typeof body.accessed_at === "string" || body.accessed_at === null) {
         input.accessed_at = body.accessed_at;
       }
+      // `#630`: claim writes carry no actor field, so binding the route is the
+      // whole check here: a token caller whose body names another principal is
+      // refused before the source is attached, and a malformed one is a 400.
+      requestPrincipal(req, body.principal);
       const result = await service.attachClaimSource(id, claimId, input);
       return reply.code(200).send(result);
     },
@@ -1712,6 +1734,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     { schema: { body: { type: ["object", "null"] } } },
     async (req) => {
       const { id, claimId } = req.params as { id: string; claimId: string };
+      // `#630`: same binding as the attach route; the re-judge itself records
+      // no actor, so the check is the request-level identity rule.
+      requestPrincipal(req, (req.body as { principal?: unknown } | null)?.principal);
       return service.rejudgeClaim(id, claimId);
     },
   );
