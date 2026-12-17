@@ -260,6 +260,7 @@ export class Store {
 
   constructor(path = ":memory:", options: { kek?: Buffer | null } = {}) {
     this.#db = new DatabaseSync(path);
+    this.#db.exec("PRAGMA busy_timeout = 5000;"); // #689: before the first read
     let backup: string | null = null;
     if (path !== ":memory:") {
       this.#refuseFuture(path);
@@ -270,7 +271,6 @@ export class Store {
     }
     this.#db.exec("PRAGMA journal_mode = WAL;");
     this.#db.exec("PRAGMA foreign_keys = ON;");
-    this.#db.exec("PRAGMA busy_timeout = 5000;");
     this.#migrate(path, backup);
     this.#openEnvelope(options.kek === undefined ? loadKek(process.env) : options.kek);
   }
@@ -405,8 +405,8 @@ export class Store {
   }
 
   /**
-   * The first statement after the handle: a downgrade must not run a pragma that
-   * can write, and `journal_mode = WAL` does write.
+   * The first read of the file: a downgrade must not run a pragma that can
+   * write, and `journal_mode = WAL` does write.
    */
   #version(): number {
     const row = this.#db.prepare("PRAGMA user_version").get() as
