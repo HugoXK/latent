@@ -20,7 +20,7 @@ import { Store } from "@latent/store";
 const AT = "2026-12-17T00:00:00.000Z";
 const HUMAN = { id: "prn_human", kind: "human" as const };
 const AGENT = { id: "prn_agent", kind: "agent" as const };
-const SCOPES = ["fragments:write", "ideas:write", "gates:write", "claims:write"];
+const SCOPES = ["fragments:write", "ideas:write", "gates:write", "claims:write"] as const;
 
 function token(): string {
   return randomBytes(32).toString("base64url");
