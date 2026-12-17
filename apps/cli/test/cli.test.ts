@@ -2319,3 +2319,46 @@ test("source fetch attaches a fixture span, records the licence and refuses a cu
     cleanup();
   }
 });
+
+test("source fetch refuses a cutoff that is not an ISO date instead of rolling it", () => {
+  cleanup();
+  try {
+    const captured = run(["capture", "soil biosensor for heavy metals", "--json"]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+
+    const developed = run(["develop", fragmentId, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const idea = dataOf<{ id: string }>(developed.stdout, "develop");
+
+    const ledger = run(["ledger", "export", idea.id]);
+    assert.equal(ledger.status, 0, ledger.stderr);
+    const claim = JSON.parse(ledger.stdout.trim().split("\n")[0] ?? "{}") as {
+      id: string;
+    };
+    assert.ok(claim.id?.startsWith("clm_"));
+
+    const before = rowCounts();
+    // `Date.parse` reads both of these and rolls the impossible day forward
+    // (February 30 -> March 1 local), so the CLI used to accept them and attach
+    // the source; the advertised contract is an ISO date or date-time only.
+    for (const cutoff of ["2020/02/30", "February 30, 2020"]) {
+      const refused = run([
+        "source",
+        "fetch",
+        idea.id,
+        claim.id,
+        "--query",
+        "readout host sample matrix",
+        "--cutoff",
+        cutoff,
+        "--json",
+      ]);
+      assert.equal(refused.status, 1, `${cutoff}: ${refused.stdout}`);
+      assert.equal(failureOf(refused.stderr).error.code, "USAGE");
+    }
+    assert.deepEqual(rowCounts(), before);
+  } finally {
+    cleanup();
+  }
+});
