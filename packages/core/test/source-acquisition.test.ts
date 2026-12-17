@@ -383,3 +383,31 @@ test("a short-token claim does not match inside a longer numeric value from the 
     "The dose was 5 mg per kg.",
   );
 });
+
+test("a short-token claim does not match inside a signed number (#681)", () => {
+  // The joiner set listed `-`, en dash and em dash but not the minus sign
+  // (U+2212) scientific text uses for a negative value, nor the non-breaking
+  // hyphen (U+2011). A claim of `5 °C` matched inside `−5 °C`, a sentence that
+  // states the opposite value, and `5` matched inside `n = 3−5` (#681).
+  const cases = [
+    { claim: "5 °C", blocked: "-5 °C", content: "The sample was held at -5 °C for an hour." },
+    { claim: "5 °C", blocked: "−5 °C", content: "The sample was held at −5 °C for an hour." },
+    { claim: "5", blocked: "3−5", content: "We used n = 3−5 replicates." },
+    { claim: "5", blocked: "3‑5", content: "We used n = 3‑5 replicates." },
+    { claim: "3", blocked: "3−5", content: "We used n = 3−5 replicates." },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match inside ${item.blocked}`,
+    );
+  }
+
+  // A value that stands alone still matches: the boundary is tighter, not
+  // broken.
+  assert.equal(
+    extractSupportingSpan("The sample was held at 5 °C for an hour.", "5 °C"),
+    "The sample was held at 5 °C for an hour.",
+  );
+});
