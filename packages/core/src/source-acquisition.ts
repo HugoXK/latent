@@ -66,6 +66,15 @@ function isRealDay(year: number, month: number, day: number): boolean {
   return day <= limit;
 }
 
+function utcEndOfDay(year: number, monthIndex: number, dayIndex: number): number {
+  // `Date.UTC` reads a year in 0..99 as 1900+year; `setUTCFullYear` does not.
+  // A cutoff of 0050 bounded at 1950 through the constructor (#678).
+  const date = new Date(0);
+  date.setUTCFullYear(year, monthIndex, dayIndex);
+  date.setUTCHours(23, 59, 59, 999);
+  return date.getTime();
+}
+
 /**
  * The latest instant a reported date can denote. A date without a day is a
  * range, not an instant: `2019` means the source may have been published on any
@@ -92,7 +101,7 @@ function latestInstant(value: string | null | undefined): number | null {
   }
   const year = Number(matched[1]);
   const month = matched[2] === undefined ? null : Number(matched[2]);
-  if (month === null) return Date.UTC(year, 11, 31, 23, 59, 59, 999);
+  if (month === null) return utcEndOfDay(year, 11, 31);
   if (month < 1 || month > 12) return null;
   const day = matched[3] === undefined ? null : Number(matched[3]);
   // A cutoff that moves is a cutoff that can be passed by a source it should
@@ -101,8 +110,8 @@ function latestInstant(value: string | null | undefined): number | null {
   if (day !== null && !isRealDay(year, month, day)) return null;
   // `Date.UTC` takes a 0-based month; day 0 of the next month is the last day of
   // the reported one, which is the end of a month-precision range.
-  if (day === null) return Date.UTC(year, month, 0, 23, 59, 59, 999);
-  return Date.UTC(year, month - 1, day, 23, 59, 59, 999);
+  if (day === null) return utcEndOfDay(year, month, 0);
+  return utcEndOfDay(year, month - 1, day);
 }
 
 /**

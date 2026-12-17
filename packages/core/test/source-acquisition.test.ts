@@ -177,6 +177,18 @@ test("a cutoff naming a day the month does not have is refused, not widened (#65
   assert.equal(publishedOnOrBefore("2020-02-29T00:00:00Z", "2020-02-29T00:00:00Z"), true);
 });
 
+test("a cutoff year below 100 is not read as 19xx (#678)", () => {
+  // Date.UTC reads a year in 0..99 as 1900+year, and the end of a date-only
+  // range is built with it. A cutoff of 0050 bounded at 1950 and let a 1950
+  // source through, while Date.parse reads the same year literally (#678).
+  assert.equal(publishedOnOrBefore("1950-06-01", "0050-06-30"), false);
+  assert.equal(publishedOnOrBefore("1999-01-01", "0099-12-31"), false);
+  assert.equal(publishedOnOrBefore("1950", "0050"), false);
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30"), true);
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06"), true);
+  assert.equal(publishedOnOrBefore("0050-07-01", "0050-06"), false);
+});
+
 test("a year-only candidate is refused by a mid-year cutoff, not accepted", async () => {
   await assert.rejects(
     acquireSource({
