@@ -112,6 +112,12 @@ export interface ServerOptions {
    * already has the environment value. Never a key or a base URL.
    */
   modelName?: string | null;
+  /**
+   * `#665`: the model reconstructor is serving recorded responses, not a live
+   * call. The runtime report must say so, and the console must not draw a plain
+   * model badge over canned readings.
+   */
+  modelReplay?: boolean;
   /** Every selectable vertical pack. The iGEM pack is the default. */
   verticals?: VerticalPack[];
   /**
@@ -974,12 +980,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         : provider === "model"
           ? "model"
           : "custom";
+    const replay = mode === "model" && options.modelReplay === true;
     return {
       version: VERSION,
       engine: {
         mode,
-        model: mode === "model" ? (options.modelName ?? null) : null,
-        scaffolding: mode === "template",
+        model:
+          mode === "model"
+            ? (options.modelName ?? (replay ? "replay-model" : null))
+            : null,
+        replay,
+        scaffolding: mode === "template" || replay,
       },
       auth: { mode: options.auth === "off" ? "off" : "token" },
     };
@@ -2631,6 +2642,8 @@ if (isMain) {
   // same value `reconstructorFromEnv` reads, so the badge cannot disagree with
   // the engine that actually produced the reading.
   const reconstructorMode = (process.env.LATENT_RECONSTRUCTOR ?? "template").trim();
+  const modelReplay =
+    reconstructorMode === "model" && process.env.LATENT_MODEL_REPLAY === "1";
   const app = buildServer({
     store,
     logger: true,
@@ -2644,6 +2657,7 @@ if (isMain) {
           ? "template"
           : "custom",
     modelName: process.env.LATENT_MODEL_NAME ?? null,
+    modelReplay,
     reconstructor: reconstructorFromEnv(process.env, {
       meter: store,
       // The adapter sink predates owner scoping and names no owner; the

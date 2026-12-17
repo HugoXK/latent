@@ -162,8 +162,13 @@ export function createRenderers(doc = globalThis.document, translate = DEFAULT_T
   // The outcome of the last attach/re-check. It is rendered inside the ledger
   // rather than as a toast so a person can read the reason next to the claim
   // that moved.
-  function promotionBanner(outcome) {
+  function promotionBanner(outcome, claims) {
     if (!outcome || !PROMOTION_OUTCOMES.has(outcome.outcome)) return null;
+    const index = Array.isArray(claims)
+      ? claims.findIndex((claim) => claim?.id === outcome.claimId)
+      : -1;
+    if (index < 0) return null;
+    const claim = claims[index];
     return el("p", {
       class: "claim-promotion",
       dataset: { outcome: outcome.outcome },
@@ -171,6 +176,10 @@ export function createRenderers(doc = globalThis.document, translate = DEFAULT_T
     },
       el("strong", { text: tr(`promotion.${outcome.outcome}`) }),
       outcome.reason ? ` ${outcome.reason}` : "",
+      el("span", {
+        class: "claim-promotion-claim",
+        text: ` — ${plural(tr, index + 1, "ledger.claim")}: ${claim.text}`,
+      }),
     );
   }
 
@@ -292,7 +301,7 @@ export function createRenderers(doc = globalThis.document, translate = DEFAULT_T
 
   function renderLedger(claims, brief = null, actions = {}) {
     const box = clear(doc.querySelector("#tab-ledger"));
-    const banner = promotionBanner(actions?.outcome);
+    const banner = promotionBanner(actions?.outcome, claims);
     if (banner) box.append(banner);
     const unknowns = Array.isArray(brief?.unknowns) ? brief.unknowns : [];
     const counts = doc.querySelector("#ledger-counts");

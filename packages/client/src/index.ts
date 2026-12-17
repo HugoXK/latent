@@ -38,6 +38,7 @@ export interface RuntimeReport {
   engine: {
     mode: "template" | "model" | "custom";
     model: string | null;
+    replay: boolean;
     scaffolding: boolean;
   };
   auth: { mode: "token" | "off" };

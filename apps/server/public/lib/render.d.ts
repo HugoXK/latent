@@ -5,7 +5,7 @@
 import type { Translate } from "./i18n.js";
 
 export interface LedgerActions {
-  outcome?: { outcome: string; status?: string; reason?: string } | null;
+  outcome?: { outcome: string; status?: string; reason?: string; claimId?: string } | null;
   attachSource?: (claimId: string, body: Record<string, unknown>) => Promise<void>;
   verifyClaim?: (claimId: string) => Promise<void>;
 }

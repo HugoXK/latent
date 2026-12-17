@@ -183,7 +183,7 @@ plan projection need `ideas:read`.
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
 | Jobs | `/v1/jobs` | Read-only `GET`, newest first, `?status=&limit=&before=`. One job at `/v1/jobs/{id}`. Jobs are not owner-scoped in this revision (#580); there is no create, start or cancel route (#577) |
 | Verticals | `/v1/verticals` | Read-only `GET`: the packs this server can develop against |
-| Runtime | `/v1/runtime` | Read-only `GET`: the active engine (`template`, `model` or `custom`), the configured model name and whether the output is scaffolding; never a key or a base URL |
+| Runtime | `/v1/runtime` | Read-only `GET`: the active engine (`template`, `model` or `custom`), the configured model name, whether it is replaying recorded responses and whether the output is scaffolding; never a key or a base URL |
 | Plan | `/v1/ideas/{id}/plan` | Read-only `GET`: pack metadata, answers, unanswered prompts and an illustrative iGEM timeline |
 | Components | `/v1/verticals/igem/components` | Read-only `POST`: assess a caller-supplied component table (reuse / re-characterise / build) |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
@@ -385,6 +385,7 @@ GET /v1/runtime
   "engine": {
     "mode": "template",
     "model": null,
+    "replay": false,
     "scaffolding": true
   },
   "auth": { "mode": "token" }
@@ -392,10 +393,12 @@ GET /v1/runtime
 ```
 
 `mode` is `template` when `LATENT_RECONSTRUCTOR` is unset or `template`, `model`
-when it is `model`, and `custom` for an injected reconstructor. `scaffolding` is
-true for the template engine: its three readings are deterministic prose and its
-confidence values are placeholders, not measurements. The console uses this to
-label the readings and to hide the confidence bars instead of presenting them as
+when it is `model`, and `custom` for an injected reconstructor. `replay` is true
+when the model engine is serving recorded responses from `LATENT_MODEL_REPLAY=1`;
+that is not a live model call, so `scaffolding` is true for it as well. `scaffolding`
+is also true for the template engine: its three readings are deterministic prose
+and its confidence values are placeholders, not measurements. The console uses this
+to label the readings and to hide the confidence bars instead of presenting them as
 evidence. The response never includes the bearer token, the provider key or the
 provider base URL.
 
@@ -491,9 +494,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1280`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1316`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1480`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1324`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1360`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1524`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate

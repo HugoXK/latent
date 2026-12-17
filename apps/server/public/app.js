@@ -381,17 +381,25 @@ function renderEngine() {
   const noteNode = $("#engine-note");
   const badge = $("#engine-badge");
   const scaffold = engine?.scaffolding === true;
+  const replay = engine?.replay === true;
   const exposures = $("#exposures");
   if (exposures) exposures.classList.toggle("is-scaffold", scaffold);
   if (noteNode) {
     noteNode.hidden = !scaffold;
-    if (scaffold) noteNode.textContent = t("engine.template");
+    if (scaffold) noteNode.textContent = t(replay ? "engine.replay" : "engine.template");
   }
   if (badge) {
     if (!engine || engine.mode === "template") {
       badge.hidden = !engine;
       badge.textContent = engine ? t("engine.badge.template") : "";
       badge.dataset.mode = "template";
+    } else if (replay) {
+      badge.hidden = false;
+      badge.textContent =
+        engine.model
+          ? `${t("engine.badge.replay")} · ${engine.model}`
+          : t("engine.badge.replay");
+      badge.dataset.mode = "replay";
     } else {
       badge.hidden = false;
       badge.textContent =
@@ -719,6 +727,11 @@ async function loadIdea(id, { silent = false } = {}) {
       api(`/v1/ideas/${id}/plan`).catch(() => null),
     ]);
     if (seq !== state.loadSeq) return;
+    // The outcome belongs to one idea. `refresh()` reloads the same idea after a
+    // write and must keep it; selecting a different idea must not carry it over.
+    if (state.ledgerOutcome && state.ledgerOutcome.ideaId !== id) {
+      state.ledgerOutcome = null;
+    }
     state.data = data;
     state.brief = data.brief || null;
     state.constraintView = constraintView;
@@ -1039,13 +1052,15 @@ function renderIdea() {
   renderInterview();
   renderPlan();
   renderLedger(claims, state.brief, {
-    outcome: state.ledgerOutcome,
+    outcome: state.ledgerOutcome?.ideaId === idea.id ? state.ledgerOutcome : null,
     attachSource: async (claimId, body) => {
       const result = await api(
         `/v1/ideas/${encodeURIComponent(idea.id)}/claims/${encodeURIComponent(claimId)}/sources`,
         { method: "POST", body },
       );
-      state.ledgerOutcome = result?.promotion ?? null;
+      state.ledgerOutcome = result?.promotion
+        ? { ...result.promotion, ideaId: idea.id, claimId }
+        : null;
       await refresh();
     },
     verifyClaim: async (claimId) => {
@@ -1053,7 +1068,9 @@ function renderIdea() {
         `/v1/ideas/${encodeURIComponent(idea.id)}/claims/${encodeURIComponent(claimId)}/verify`,
         { method: "POST", body: {} },
       );
-      state.ledgerOutcome = result?.promotion ?? null;
+      state.ledgerOutcome = result?.promotion
+        ? { ...result.promotion, ideaId: idea.id, claimId }
+        : null;
       await refresh();
     },
   });

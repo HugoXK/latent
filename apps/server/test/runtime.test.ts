@@ -21,6 +21,7 @@ test("runtime names the template engine and marks its output as scaffolding", as
     const body = res.json();
     assert.equal(body.engine.mode, "template");
     assert.equal(body.engine.scaffolding, true);
+    assert.equal(body.engine.replay, false);
     assert.equal(body.engine.model, null);
     assert.equal(body.auth.mode, "off");
   } finally {
@@ -41,11 +42,54 @@ test("runtime reports the configured model name and no credential", async () => 
     const body = res.json();
     assert.equal(body.engine.mode, "model");
     assert.equal(body.engine.scaffolding, false);
+    assert.equal(body.engine.replay, false);
     assert.equal(body.engine.model, "local-model-7b");
     // A key or a base URL in this body would be a credential leak: the route is
     // a public read behind the same bearer boundary as the rest of `/v1`.
     assert.equal(JSON.stringify(body).includes("api_key"), false);
     assert.equal(JSON.stringify(body).includes("base_url"), false);
+  } finally {
+    await app.close();
+  }
+});
+
+test("runtime reports a replay model as replay and as scaffolding", async () => {
+  const app = buildServer({
+    auth: "off",
+    store: new Store(":memory:"),
+    modelProvider: "model",
+    modelName: "local-model-7b",
+    modelReplay: true,
+  });
+  try {
+    const res = await app.inject({ method: "GET", url: "/v1/runtime" });
+    assert.equal(res.statusCode, 200);
+    const body = res.json();
+    assert.equal(body.engine.mode, "model");
+    assert.equal(body.engine.replay, true);
+    assert.equal(body.engine.scaffolding, true);
+    assert.equal(body.engine.model, "local-model-7b");
+  } finally {
+    await app.close();
+  }
+});
+
+test("runtime names the replay model when no model name is configured", async () => {
+  const app = buildServer({
+    auth: "off",
+    store: new Store(":memory:"),
+    modelProvider: "model",
+    modelReplay: true,
+  });
+  try {
+    const res = await app.inject({ method: "GET", url: "/v1/runtime" });
+    assert.equal(res.statusCode, 200);
+    const body = res.json();
+    assert.equal(body.engine.mode, "model");
+    assert.equal(body.engine.replay, true);
+    assert.equal(body.engine.scaffolding, true);
+    // The replay reconstructor uses this name when LATENT_MODEL_NAME is unset.
+    assert.equal(body.engine.model, "replay-model");
   } finally {
     await app.close();
   }

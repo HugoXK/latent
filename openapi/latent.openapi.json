@@ -2136,10 +2136,11 @@
                     "version": { "type": "string" },
                     "engine": {
                       "type": "object",
-                      "required": ["mode", "model", "scaffolding"],
+                      "required": ["mode", "model", "replay", "scaffolding"],
                       "properties": {
                         "mode": { "type": "string", "enum": ["template", "model", "custom"] },
                         "model": { "type": ["string", "null"] },
+                        "replay": { "type": "boolean" },
                         "scaffolding": { "type": "boolean" }
                       }
                     },

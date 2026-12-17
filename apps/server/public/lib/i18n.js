@@ -365,7 +365,10 @@ const MESSAGES = {
 
     "engine.template":
       "Scaffold engine: these readings are deterministic template text and their confidence values are placeholders, not measured evidence. Set LATENT_RECONSTRUCTOR=model to develop with a model.",
+    "engine.replay":
+      "Replay engine: these readings are recorded model responses from a replay file, not a live model call, and their confidence values are placeholders, not measured evidence.",
     "engine.badge.template": "template scaffold",
+    "engine.badge.replay": "model replay",
     "engine.badge.model": "model",
     "engine.badge.custom": "custom engine",
     "idea.scaffoldConfidence": "placeholder",
@@ -782,7 +785,10 @@ const MESSAGES = {
 
     "engine.template":
       "脚手架引擎：下面的三种解读是确定性的模板文本，其中的置信度只是占位值，不是测量结果。设置 LATENT_RECONSTRUCTOR=model 才会用模型来开发。",
+    "engine.replay":
+      "回放引擎：下面的解读来自回放文件中的模型响应，不是实时模型调用；其中的置信度只是占位值，不是测量结果。",
     "engine.badge.template": "模板脚手架",
+    "engine.badge.replay": "模型回放",
     "engine.badge.model": "模型",
     "engine.badge.custom": "自定义引擎",
     "idea.scaffoldConfidence": "占位",

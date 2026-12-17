@@ -605,7 +605,12 @@ test("B28: re-check calls the claim's verify route and the outcome is rendered",
     outcome,
     verifyClaim: async (claimId: string) => {
       checked.push(claimId);
-      outcome = { outcome: "contradicted", status: "contradicted", reason: "the span vetoes the claim" };
+      outcome = {
+        outcome: "contradicted",
+        status: "contradicted",
+        claimId: "clm_01234567",
+        reason: "the span vetoes the claim",
+      };
       ui.renderLedger([claim({ status: "contradicted" })], null, {
         outcome,
         verifyClaim: async () => {},
@@ -622,4 +627,25 @@ test("B28: re-check calls the claim's verify route and the outcome is rendered",
   assert.equal(banner.dataset.outcome, "contradicted");
   assert.match(text(banner), /contradicted/);
   assert.match(text(banner), /the span vetoes the claim/);
+  // #665: the banner must name the claim it is about, by ordinal and text, so a
+  // result cannot be read as belonging to another claim or another idea.
+  assert.match(text(banner), /1 claim/);
+  assert.equal(text(banner).includes("The soil biosensor detects 0.5 µg/L mercury."), true);
+});
+
+test("B29: a promotion outcome for another claim is not rendered", () => {
+  const { doc, mounts } = makeDoc();
+  const ui = createRenderers(doc);
+  ui.renderLedger([claim({ id: "clm_other" })], null, {
+    outcome: {
+      outcome: "contradicted",
+      status: "contradicted",
+      claimId: "clm_01234567",
+      reason: "belongs to a claim that is not in this ledger",
+    },
+  });
+  const banner = walk(mounts["#tab-ledger"]).find((node) =>
+    String(node.className ?? "").includes("claim-promotion"),
+  );
+  assert.equal(banner, undefined, "a stale outcome must not land on another idea");
 });

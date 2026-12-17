@@ -1255,7 +1255,8 @@ a:hover { color: var(--accent); }
   text-transform: uppercase;
   color: var(--graphite);
 }
-.engine-badge[data-mode="template"] { color: var(--accent); border-color: var(--accent); }
+.engine-badge[data-mode="template"],
+.engine-badge[data-mode="replay"] { color: var(--accent); border-color: var(--accent); }
 .engine-note { color: var(--ink-soft); }
 .exposures.is-scaffold { border-color: var(--rule-strong); }
 
