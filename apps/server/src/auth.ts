@@ -58,15 +58,24 @@ export type AuthOption =
       /** Injected clock for the failure window and the principal's `created_at`. */
       now?: () => number;
       /** Where the token came from, for an operator reading the audit trail. */
-      source?: "env" | "file" | "generated";
+      source?: AuthSource;
     };
+
+/**
+ * How this process obtained the bearer token.
+ *
+ * `"default-file"` is a token already at the default path that this process
+ * only read; `"generated"` is reserved for a file this process's own `wx`
+ * write created (`#648`). `"env"` and `"file"` name the configured sources.
+ */
+export type AuthSource = "env" | "file" | "generated" | "default-file";
 
 export type ResolvedAuth =
   | { mode: "off" }
   | {
       mode: "token";
       token: string;
-      source: "env" | "file" | "generated";
+      source: AuthSource;
       path?: string;
     };
 
@@ -140,6 +149,7 @@ export function resolveAuthFromEnv(
   // into an outage at exactly the moment the guard is supposed to protect it.
   // The configured read above is unguarded for the same reason: a token mounted
   // at `/run/secrets/...` is a working deployment.
+  let source: AuthSource = "default-file";
   if (readTokenFileIfPresent(path) === null) {
     if (options.generate === false) {
       throw new AuthError(
@@ -165,13 +175,14 @@ export function resolveAuthFromEnv(
       // `wx` makes a concurrent first start lose the race and the existing file
       // win; the read below is what this process actually authenticates with.
       writeFileSync(path, generated, { mode: 0o600, flag: "wx" });
+      source = "generated";
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
   }
   const token = readTokenFile(path);
   assertToken(token);
-  return { mode: "token", token, source: "generated", path };
+  return { mode: "token", token, source, path };
 }
 
 /**
