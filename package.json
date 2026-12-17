@@ -23,8 +23,8 @@
     "eval:replay": "tsx apps/cli/src/index.ts eval replay --cases data/replay/fixtures/valid"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
-    "tsx": "^4.19.2",
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.16",
     "typescript": "^5.7.2",
     "@latent/core": "workspace:*",
     "@latent/store": "workspace:*"
