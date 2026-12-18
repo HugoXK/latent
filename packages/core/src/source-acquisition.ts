@@ -102,13 +102,18 @@ function latestInstant(value: string | null | undefined): number | null {
         return null;
       }
     }
-    if (/^\d{4}/.test(trimmed) && Number(trimmed.slice(0, 4)) < 100) {
+    // A leading sign hides the year from `^\d{4}`; V8 still reads
+    // `+0050-06-30` as 1950 (#700), so inspect the unsigned prefix.
+    const unsigned = trimmed.replace(/^[+-]/, "");
+    if (/^\d{4}/.test(unsigned) && Number(unsigned.slice(0, 4)) < 100) {
       // `Date.parse` reads a space- or tab-separated time for a year below 100
       // as 19xx (`0050-06-30 12:00:00Z` becomes 1950), while the `T` form keeps
       // the year (#694). A one-digit month/day or a year-month time also
       // bypasses `DATE_ONLY` and the day rule; V8 reads those as 19xx/20xx too
-      // (#698). Fail closed except for the canonical date-with-day forms, which
-      // are normalized to `T` and parsed at the year they name.
+      // (#698). A signed lower-century value likewise has no canonical
+      // date-with-day form here and fails closed. Keep the canonical date-only
+      // and date-with-day forms, which are normalized to `T` and parsed at the
+      // year they name.
       if (leading === null || !/^\d{4}-\d{2}-\d{2}[Tt\s]/.test(trimmed)) {
         return null;
       }
