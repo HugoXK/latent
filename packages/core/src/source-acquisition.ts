@@ -123,7 +123,9 @@ function latestInstant(value: string | null | undefined): number | null {
     // year below 100 still reaches Date.parse: `050-06-30` becomes 1950,
     // `99` becomes 1999 and `005-06-30` becomes 2030. These have no canonical
     // form here, so refuse them before the parser can widen the cutoff (#702).
-    const shortYear = /^(\d{1,3})(?=-|$)/.exec(unsigned);
+    // The boundary must stop at any non-digit, not only `-` or end of string:
+    // `50 12:00:00Z`, `050/06/30` and `050.06.30` reach Date.parse too.
+    const shortYear = /^(\d{1,3})(?!\d)/.exec(unsigned);
     if (shortYear !== null && Number(shortYear[1]) < 100) {
       return null;
     }
