@@ -101,6 +101,13 @@ function latestInstant(value: string | null | undefined): number | null {
       if (!isRealDay(Number(leading[1]), Number(leading[2]), Number(leading[3]))) {
         return null;
       }
+      if (Number(leading[1]) < 100) {
+        // `Date.parse` reads a space- or tab-separated time for a year below
+        // 100 as 19xx (`0050-06-30 12:00:00Z` becomes 1950), while the `T` form
+        // keeps the year. Normalize the separator the CLI accepts so every
+        // form reaches the parser with the year it named (#694).
+        return instant(trimmed.replace(/^(\d{4}-\d{1,2}-\d{1,2})\s+/, "$1T"));
+      }
     }
     return instant(value);
   }

@@ -202,6 +202,28 @@ test("a cutoff year below 100 is not read as 19xx (#678)", () => {
   assert.equal(publishedOnOrBefore("0050-07-01", "0050-06"), false);
 });
 
+test("a cutoff year below 100 with a space-separated time is not read as 19xx (#694)", () => {
+  // Date.parse reads `0050-06-30 12:00:00Z` as 1950, while the T form keeps
+  // year 0050. `latestInstant` validated the leading date and then handed the
+  // whole value to Date.parse, so the space/tab separators the CLI accepts
+  // widened the bound to 1950 (#694).
+  assert.equal(
+    publishedOnOrBefore("1950-06-01", "0050-06-30 12:00:00Z"),
+    false,
+    "the space-separated 0050 cutoff must not bound at 1950",
+  );
+  assert.equal(
+    publishedOnOrBefore("1950-06-01", "0050-06-30\t12:00:00Z"),
+    false,
+    "the tab-separated 0050 cutoff must not bound at 1950",
+  );
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30 12:00:00Z"), true);
+  assert.equal(publishedOnOrBefore("0050-07-01", "0050-06-30 12:00:00Z"), false);
+  // The T form and the date-only forms already bound at 0050 (#678).
+  assert.equal(publishedOnOrBefore("1950-06-01", "0050-06-30T12:00:00Z"), false);
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30T12:00:00Z"), true);
+});
+
 test("a year-only candidate is refused by a mid-year cutoff, not accepted", async () => {
   await assert.rejects(
     acquireSource({
