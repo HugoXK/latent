@@ -217,8 +217,8 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Characters that join two numbers, or sign a negative one (#681, #692, #696). */
-const NUMERIC_JOINERS = "[\\u2010-\\u2015\\u2212\\uFE63\\uFF0D\\u00D7\\u00B7\\u22C5+*\\/\\^÷-]";
+/** Characters that join two numbers, or sign a negative one (#681, #692, #696, #704). */
+const NUMERIC_JOINERS = "[\\u2010-\\u2015\\u2212\\uFE63\\uFF0D\\u00D7\\u00B7\\u22C5+*\\/\\^÷\\u00B1:-]";
 
 /**
  * A claim with no indexable token can still be supported verbatim: take the

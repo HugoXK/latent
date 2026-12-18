@@ -600,3 +600,37 @@ test("a short-token claim does not match inside an exponent or ASCII arithmetic 
     "The buffer was held at pH 7 for an hour.",
   );
 });
+
+test("a short-token claim does not match inside a colon or plus-minus expression (#704)", () => {
+  // #696 added the arithmetic joiners, but the shared class still omitted the
+  // colon and the plus-minus sign. `5` still matched inside the ratio/time
+  // `5:10` and inside `5±0.2`, sentences that state a different value.
+  const cases = [
+    { claim: "5", blocked: "5:10", content: "The ratio was 5:10." },
+    { claim: "10", blocked: "5:10", content: "The ratio was 5:10." },
+    { claim: "5", blocked: "5±0.2", content: "The temperature was 5±0.2 °C." },
+    { claim: "0.2", blocked: "5±0.2", content: "The temperature was 5±0.2 °C." },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match inside ${item.blocked}`,
+    );
+  }
+
+  // The whole expressions and standalone units still match: the boundary is
+  // tighter, not broken.
+  assert.equal(
+    extractSupportingSpan("The ratio was 5:10.", "5:10"),
+    "The ratio was 5:10.",
+  );
+  assert.equal(
+    extractSupportingSpan("The temperature was 5±0.2 °C.", "5±0.2"),
+    "The temperature was 5±0.2 °C.",
+  );
+  assert.equal(
+    extractSupportingSpan("The sample was held at 5 °C for an hour.", "5 °C"),
+    "The sample was held at 5 °C for an hour.",
+  );
+});
