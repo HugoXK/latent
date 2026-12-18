@@ -634,3 +634,62 @@ test("a short-token claim does not match inside a colon or plus-minus expression
     "The sample was held at 5 °C for an hour.",
   );
 });
+
+test("a short-token claim does not match inside Unicode variants of its numeric joiners (#706)", () => {
+  // #704 closed the ASCII colon and plus-minus gap. The shared class still
+  // misses the fullwidth and typographic equivalents and the range tildes.
+  const cases = [
+    { claim: "5", content: "The ratio was 5∶10.", blocked: "5∶10" },
+    { claim: "5", content: "The ratio was 5：10.", blocked: "5：10" },
+    { claim: "5", content: "The sum was 5＋10.", blocked: "5＋10" },
+    { claim: "5", content: "The sum was 5﹢10.", blocked: "5﹢10" },
+    { claim: "5", content: "The product was 5＊10.", blocked: "5＊10" },
+    { claim: "5", content: "The product was 5﹡10.", blocked: "5﹡10" },
+    { claim: "5", content: "The product was 5∗10.", blocked: "5∗10" },
+    { claim: "5", content: "The ratio was 5／10.", blocked: "5／10" },
+    { claim: "5", content: "The ratio was 5∕10.", blocked: "5∕10" },
+    { claim: "5", content: "The ratio was 5⁄10.", blocked: "5⁄10" },
+    { claim: "5", content: "The power was 5＾2.", blocked: "5＾2" },
+    { claim: "5", content: "The product was 5∙10.", blocked: "5∙10" },
+    { claim: "5", content: "The temperature was 5∓0.2 °C.", blocked: "5∓0.2" },
+    { claim: "5", content: "The range was 5~10.", blocked: "5~10" },
+    { claim: "5", content: "The range was 5〜10.", blocked: "5〜10" },
+    { claim: "5", content: "The range was 5～10.", blocked: "5～10" },
+    { claim: "5", content: "The range was 5∼10.", blocked: "5∼10" },
+    // Lookbehind cases: the same joiners must stop the second operand too.
+    { claim: "10", content: "The ratio was 5∶10.", blocked: "5∶10" },
+    { claim: "10", content: "The sum was 5＋10.", blocked: "5＋10" },
+    { claim: "10", content: "The range was 5~10.", blocked: "5~10" },
+    { claim: "0.2", content: "The temperature was 5∓0.2 °C.", blocked: "5∓0.2" },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match inside ${item.blocked}`,
+    );
+  }
+
+  // The whole expressions and standalone values still match: the boundary is
+  // tighter, not broken.
+  assert.equal(
+    extractSupportingSpan("The ratio was 5∶10.", "5∶10"),
+    "The ratio was 5∶10.",
+  );
+  assert.equal(
+    extractSupportingSpan("The sum was 5＋10.", "5＋10"),
+    "The sum was 5＋10.",
+  );
+  assert.equal(
+    extractSupportingSpan("The range was 5~10.", "5~10"),
+    "The range was 5~10.",
+  );
+  assert.equal(
+    extractSupportingSpan("The sample was held at 5 °C for an hour.", "5 °C"),
+    "The sample was held at 5 °C for an hour.",
+  );
+  assert.equal(
+    extractSupportingSpan("The buffer was held at pH 7 for an hour.", "pH 7"),
+    "The buffer was held at pH 7 for an hour.",
+  );
+});
