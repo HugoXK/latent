@@ -101,13 +101,18 @@ function latestInstant(value: string | null | undefined): number | null {
       if (!isRealDay(Number(leading[1]), Number(leading[2]), Number(leading[3]))) {
         return null;
       }
-      if (Number(leading[1]) < 100) {
-        // `Date.parse` reads a space- or tab-separated time for a year below
-        // 100 as 19xx (`0050-06-30 12:00:00Z` becomes 1950), while the `T` form
-        // keeps the year. Normalize the separator the CLI accepts so every
-        // form reaches the parser with the year it named (#694).
-        return instant(trimmed.replace(/^(\d{4}-\d{1,2}-\d{1,2})\s+/, "$1T"));
+    }
+    if (/^\d{4}/.test(trimmed) && Number(trimmed.slice(0, 4)) < 100) {
+      // `Date.parse` reads a space- or tab-separated time for a year below 100
+      // as 19xx (`0050-06-30 12:00:00Z` becomes 1950), while the `T` form keeps
+      // the year (#694). A one-digit month/day or a year-month time also
+      // bypasses `DATE_ONLY` and the day rule; V8 reads those as 19xx/20xx too
+      // (#698). Fail closed except for the canonical date-with-day forms, which
+      // are normalized to `T` and parsed at the year they name.
+      if (leading === null || !/^\d{4}-\d{2}-\d{2}[Tt\s]/.test(trimmed)) {
+        return null;
       }
+      return instant(trimmed.replace(/^(\d{4}-\d{2}-\d{2})\s+/, "$1T"));
     }
     return instant(value);
   }
