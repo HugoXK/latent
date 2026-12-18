@@ -207,19 +207,26 @@ test("a missing rejection test is reported as `missing test <id>@<entry>`", () =
 
 test("the registry itself has no gap", () => {
   assert.deepEqual(missingTests(INVARIANTS, coveredKeys()), []);
-  // Flipping a still-pending row to enforced without its rejection tests is
-  // red: the pin only satisfies `@pending`, so the per-entry demands fire.
-  const pendingRow = INVARIANTS.find((invariant) => invariant.status !== "enforced");
-  assert.ok(pendingRow, "at least one row is still pending, or this proof is moot");
-  const promoted = INVARIANTS.map((invariant) =>
-    invariant.id === pendingRow.id
-      ? { ...invariant, status: "enforced" as const }
-      : invariant,
-  );
-  const gaps = missingTests(promoted, coveredKeys());
+  // The proof uses a synthetic row. After `#158` no shipped row is pending, and a
+  // proof that needs one would go moot the day the last pin is promoted — which
+  // is what this suite exists to do. The synthetic row has no rejection driver,
+  // so flipping it to `enforced` must name every entry it claims.
+  const base = INVARIANTS[0];
+  assert.ok(base, "the ledger is not empty");
+  const entries: readonly Entry[] = ["core", "store", "server", "cli"];
+  const pendingRow: Invariant = {
+    ...base,
+    id: "synthetic-proof",
+    status: "pending:#158",
+    entries,
+  };
+  assert.deepEqual(missingTests([...INVARIANTS, pendingRow], coveredKeys()), [
+    "missing test synthetic-proof@pending",
+  ]);
+  const enforcedRow: Invariant = { ...pendingRow, status: "enforced" };
   assert.deepEqual(
-    gaps,
-    pendingRow.entries.map((entry) => `missing test ${pendingRow.id}@${entry}`),
+    missingTests([...INVARIANTS, enforcedRow], coveredKeys()),
+    entries.map((entry) => `missing test synthetic-proof@${entry}`),
   );
 });
 

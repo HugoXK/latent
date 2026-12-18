@@ -55,6 +55,14 @@ function idea(overrides: Partial<Idea> & Pick<Idea, "id">): Idea {
     claims: [],
     created_at: EIGHT_DAYS_AGO,
     updated_at: EIGHT_DAYS_AGO,
+    // `#158`: a viable row carries the record that promoted it. The digest reads
+    // the status, not the record, so one fixed record is enough here.
+    promotion: {
+      actor: { kind: "human", id: "fixture" },
+      at: EIGHT_DAYS_AGO,
+      gate_ids: ["gate_digest_fixture"],
+      mode: "gates",
+    },
     ...overrides,
   };
 }
