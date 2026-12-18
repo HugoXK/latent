@@ -266,3 +266,25 @@ test("UI: every shipped pack has a complete Chinese overlay", async () => {
 // question renderer now lives behind the render seam, and
 // `render.test.ts` drives each kind's control with a fake document — that test is
 // the one that fails when a branch stops being reachable.
+
+// `#665`: the shell must have a place for the engine notice and a badge on the
+// exposures block, and the page must actually call the runtime route and the
+// claim source/verify routes. The render tests prove the form's behaviour; this
+// test keeps the wiring from being deleted while the renderers stay green.
+test("UI: the shell carries the engine notice and the evidence-entry wiring", async () => {
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
+  try {
+    const page = await app.inject({ method: "GET", url: "/ui" });
+    assert.match(page.body, /id="engine-note"/);
+    assert.match(page.body, /id="engine-badge"/);
+    assert.match(page.body, /id="exposures"/);
+
+    const script = await app.inject({ method: "GET", url: "/assets/app.js" });
+    assert.match(script.body, /\/v1\/runtime/);
+    assert.match(script.body, /\/sources/);
+    assert.match(script.body, /\/verify/);
+    assert.match(script.body, /engine\.template/);
+  } finally {
+    app.close();
+  }
+});
