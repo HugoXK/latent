@@ -217,8 +217,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Characters that join two numbers, or sign a negative one (#681, #692, #696, #704). */
-const NUMERIC_JOINERS = "[\\u2010-\\u2015\\u2212\\uFE63\\uFF0D\\u00D7\\u00B7\\u22C5+*\\/\\^÷\\u00B1:-]";
+/**
+ * Characters that join two numbers, or sign a negative one (#681, #692, #696,
+ * #704, #706). Colon-like joiners are ambiguous: punctuation after a word, or a
+ * ratio between values, so they get a numeric-context lookbehind below.
+ */
+const NUMERIC_JOINERS = "[\\u2010-\\u2015\\u2212\\uFE63\\uFF0D\\u00D7\\u00B7\\u22C5+*\\/\\^÷\\u00B1\\uFF0B\\uFE62\\uFF0A\\uFE61\\u2217\\uFF0F\\u2215\\u2044\\uFF3E\\u2219\\u2213~\\u301C\\uFF5E\\u223C-]";
+const COLON_JOINERS = "[:\\u2236\\uFF1A]";
+const NUMERIC_JOINERS_OR_COLON = `(?:${NUMERIC_JOINERS}|${COLON_JOINERS})`;
 
 /**
  * A claim with no indexable token can still be supported verbatim: take the
@@ -235,9 +241,12 @@ function verbatimShortTokenSpan(
   const needle = claimText.trim().toLowerCase();
   if (needle === "") return null;
   const boundary = new RegExp(
+    // A colon before the claim is a joiner only when the expression to its
+    // left ends in a digit: `5：10` is a ratio, `温度：5°C` is a label.
     `(?<![\\p{L}\\p{N}])(?<![\\p{N}][.,])(?<!${NUMERIC_JOINERS})` +
+      `(?<!\\p{N}${COLON_JOINERS})` +
       `${escapeRegExp(needle)}` +
-      `(?![\\p{L}\\p{N}]|[.,]\\p{N}|${NUMERIC_JOINERS}\\p{N})`,
+      `(?![\\p{L}\\p{N}]|[.,]\\p{N}|${NUMERIC_JOINERS_OR_COLON}\\p{N})`,
     "u",
   );
   for (const raw of content.split(SENTENCE_BREAK)) {
