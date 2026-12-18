@@ -424,3 +424,33 @@ test("a short-token claim does not match inside a signed number (#681)", () => {
     "The sample was held at 5 °C for an hour.",
   );
 });
+
+test("a short-token claim does not match inside a multiplicative expression (#692)", () => {
+  // The shared joiner set held only dashes, so a value stated in scientific
+  // notation was treated as if the factor were the whole value: `5` matched
+  // inside `5×10^3` (5000), the analogue of the signed-number hole of #681.
+  const cases = [
+    { claim: "5", blocked: "5×10^3", content: "The yield was 5×10^3 cells." },
+    { claim: "5", blocked: "5·10^3", content: "The yield was 5·10^3 cells." },
+    { claim: "5", blocked: "5⋅10^3", content: "The yield was 5⋅10^3 cells." },
+    { claim: "10", blocked: "5×10^3", content: "The yield was 5×10^3 cells." },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match inside ${item.blocked}`,
+    );
+  }
+
+  // The whole expression and a value that stands alone still match: the
+  // boundary is tighter, not broken.
+  assert.equal(
+    extractSupportingSpan("The yield was 5×10^3 cells.", "5×10^3"),
+    "The yield was 5×10^3 cells.",
+  );
+  assert.equal(
+    extractSupportingSpan("The sample was held at 5 °C for an hour.", "5 °C"),
+    "The sample was held at 5 °C for an hour.",
+  );
+});
