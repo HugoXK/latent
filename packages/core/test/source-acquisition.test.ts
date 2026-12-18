@@ -476,3 +476,43 @@ test("a short-token claim does not match inside a multiplicative expression (#69
     "The sample was held at 5 °C for an hour.",
   );
 });
+
+test("a short-token claim does not match inside an exponent or ASCII arithmetic (#696)", () => {
+  // #681 and #692 tightened the same shared boundary for signed numbers and
+  // Unicode multiplication signs. The class still omitted `^`, `*`, `/`, `÷`
+  // and `+`, so the exponent in `5×10^3` (5000) still supported a claim of
+  // `3`, and the factors of ASCII expressions still supported `5` or `10`.
+  const cases = [
+    { claim: "3", blocked: "5×10^3", content: "The yield was 5×10^3 cells." },
+    { claim: "5", blocked: "5*10^3", content: "The yield was 5*10^3 cells." },
+    { claim: "10", blocked: "5*10^3", content: "The yield was 5*10^3 cells." },
+    { claim: "5", blocked: "5^3", content: "The volume was 5^3 units." },
+    { claim: "3", blocked: "5^3", content: "The volume was 5^3 units." },
+    { claim: "5", blocked: "5/10", content: "The ratio was 5/10." },
+    { claim: "10", blocked: "5/10", content: "The ratio was 5/10." },
+    { claim: "5", blocked: "5÷10", content: "The yield was 5÷10 mmol." },
+    { claim: "5", blocked: "5+10", content: "The count was 5+10." },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match inside ${item.blocked}`,
+    );
+  }
+
+  // The whole expressions and standalone values still match: the boundary is
+  // tighter, not broken.
+  assert.equal(
+    extractSupportingSpan("The yield was 5*10^3 cells.", "5*10^3"),
+    "The yield was 5*10^3 cells.",
+  );
+  assert.equal(
+    extractSupportingSpan("The sample was held at 5 °C for an hour.", "5 °C"),
+    "The sample was held at 5 °C for an hour.",
+  );
+  assert.equal(
+    extractSupportingSpan("The buffer was held at pH 7 for an hour.", "pH 7"),
+    "The buffer was held at pH 7 for an hour.",
+  );
+});
