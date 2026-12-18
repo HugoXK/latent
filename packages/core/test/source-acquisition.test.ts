@@ -693,3 +693,22 @@ test("a short-token claim does not match inside Unicode variants of its numeric 
     "The buffer was held at pH 7 for an hour.",
   );
 });
+
+test("a punctuation colon before a short-token claim is not a numeric joiner (#706)", () => {
+  // The colon is a numeric joiner only when it follows a numeric expression.
+  // A label colon (ASCII or fullwidth) is punctuation, not a ratio.
+  assert.equal(
+    extractSupportingSpan("温度：5°C。", "5°C"),
+    "温度：5°C。",
+  );
+  assert.equal(
+    extractSupportingSpan("温度：5°C。", "5"),
+    "温度：5°C。",
+  );
+  assert.equal(
+    extractSupportingSpan("Note:5 samples", "5"),
+    "Note:5 samples",
+  );
+  // A colon after a numeric expression still refuses the second operand.
+  assert.equal(extractSupportingSpan("The ratio was 5：10.", "10"), null);
+});
