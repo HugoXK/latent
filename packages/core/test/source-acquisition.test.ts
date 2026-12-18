@@ -248,6 +248,30 @@ test("a cutoff below year 100 does not widen for one-digit date-only or year-mon
   assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30 12:00:00Z"), true);
 });
 
+test("a signed cutoff below year 100 never widens to 1950 (#700)", () => {
+  // The below-100 guard ran only when the trimmed value starts with four
+  // digits, so a leading sign let Date.parse read `+0050-06-30` and
+  // `-0050-06-30` as 1950 (#700). A signed lower-century value is refused as a
+  // non-ISO form.
+  const cases = [
+    ["1950-06-01", "+0050-06-30"],
+    ["1950-06-01", "-0050-06-30"],
+    ["1950-06-01", "+0050-06-30 12:00:00Z"],
+    ["1950-06-01", "-0050-06-30 12:00:00Z"],
+    ["1950-01-01", "+0050-06"],
+  ];
+  for (const [source, cutoff] of cases) {
+    assert.equal(
+      publishedOnOrBefore(source, cutoff),
+      false,
+      `${cutoff} must not widen below year 100`,
+    );
+  }
+  // Canonical lower-century values keep the year they name.
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30"), true);
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30 12:00:00Z"), true);
+});
+
 test("a year-only candidate is refused by a mid-year cutoff, not accepted", async () => {
   await assert.rejects(
     acquireSource({
