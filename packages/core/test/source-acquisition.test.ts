@@ -224,6 +224,30 @@ test("a cutoff year below 100 with a space-separated time is not read as 19xx (#
   assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30T12:00:00Z"), true);
 });
 
+test("a cutoff below year 100 does not widen for one-digit date-only or year-month forms (#698)", () => {
+  // `DATE_ONLY` requires two-digit parts and `LEADING_DATE` requires a day, so
+  // these shapes bypassed the lower-century guard and let Date.parse read the
+  // year as 1950 or 1999 (#698).
+  const cases = [
+    ["1950-05-01", "0050-6"],
+    ["1950-06-01", "0050-6-30"],
+    ["1950-06-01", "0050-06-3"],
+    ["1950-05-01", "0050-06 12:00:00Z"],
+    ["1950-05-01", "0050-06\t12:00:00Z"],
+    ["1950-05-01", "0099-6-30"],
+  ];
+  for (const [source, cutoff] of cases) {
+    assert.equal(
+      publishedOnOrBefore(source, cutoff),
+      false,
+      `${cutoff} must not widen below year 100`,
+    );
+  }
+  // Canonical date-only and date-with-day time forms still bound at 0050.
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30"), true);
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30 12:00:00Z"), true);
+});
+
 test("a year-only candidate is refused by a mid-year cutoff, not accepted", async () => {
   await assert.rejects(
     acquireSource({
