@@ -127,7 +127,9 @@ test("a good backup restores with identical counts and reads an idea back", () =
   const report = restoreDrill({ db, backup });
   assert.deepEqual(report.schema_version, {
     source: SCHEMA_VERSION,
+    backup: SCHEMA_VERSION,
     restored: SCHEMA_VERSION,
+    migrated: false,
   });
   for (const [table, counts] of Object.entries(report.tables)) {
     assert.equal(counts.source, counts.restored, `${table} counts differ`);
@@ -143,6 +145,33 @@ test("a good backup restores with identical counts and reads an idea back", () =
   assert.equal(report.temporary_removed, true);
   assert.equal(sha256(db), dbHash, "the drill never writes the source");
   assert.equal(existsSync(backup), true, "the backup is kept");
+});
+
+test("#623 a live database and a backup one migration behind still restore", () => {
+  // The ordinary state right after a build upgrade: nothing has opened the live
+  // store yet, so both files sit one migration behind and the pair is intact.
+  // The drill used to read the source's version, open the copy through `Store`
+  // (which migrates it) and then refuse the pair as "changed during the drill".
+  const db = join(dir, "behind.sqlite");
+  const backup = join(dir, "behind.bak");
+  seed(db);
+  backupOf(db, backup);
+  for (const path of [db, backup]) {
+    const handle = new DatabaseSync(path);
+    try {
+      handle.exec(`PRAGMA user_version = ${String(SCHEMA_VERSION - 1)};`);
+    } finally {
+      handle.close();
+    }
+  }
+
+  const report = restoreDrill({ db, backup });
+  assert.equal(report.schema_version.backup, SCHEMA_VERSION - 1);
+  assert.equal(report.schema_version.restored, SCHEMA_VERSION);
+  assert.equal(report.schema_version.migrated, true, "the copy was migrated, not misjudged");
+  for (const [table, counts] of Object.entries(report.tables)) {
+    assert.equal(counts.source, counts.restored, `${table} counts differ`);
+  }
 });
 
 test("a backup missing a row is BACKUP_RESTORE_MISMATCH and neither file is written", () => {
