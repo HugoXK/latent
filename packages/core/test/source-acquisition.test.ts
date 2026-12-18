@@ -272,6 +272,42 @@ test("a signed cutoff below year 100 never widens to 1950 (#700)", () => {
   assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30 12:00:00Z"), true);
 });
 
+test("a cutoff below year 100 with fewer than four digits never widens (#702)", () => {
+  // The lower-century guard starts at `^\d{4}`, so one- to three-digit leading
+  // years still reached Date.parse: `050` and `050-06-30` became 1950, `99`
+  // became 1999 and `005-06-30` became 2030. All of them name a year below 100
+  // and must fail closed; a source dated 1949 is after every one.
+  const cases = [
+    ["1949-01-01", "050"],
+    ["1949-01-01", "50"],
+    ["1949-01-01", "99"],
+    ["1949-01-01", "005"],
+    ["1949-01-01", "050-06-30"],
+    ["1949-01-01", "50-06-30"],
+    ["1949-01-01", "005-06-30"],
+    ["1949-01-01", "050-06-30 12:00:00Z"],
+    ["1949-01-01", "50-06-30 12:00:00Z"],
+    ["1949-01-01", "005-06-30 12:00:00Z"],
+    ["1949-01-01", "50 12:00:00Z"],
+    ["1949-01-01", "050 12:00:00Z"],
+    ["1949-01-01", "50\t12:00:00Z"],
+    ["1949-01-01", "+50 12:00:00Z"],
+    ["1949-01-01", "+050 12:00:00Z"],
+    ["1949-01-01", "050/06/30"],
+    ["1949-01-01", "050.06.30"],
+    ["1949-01-01", "50/06/30"],
+  ];
+  for (const [source, cutoff] of cases) {
+    assert.equal(
+      publishedOnOrBefore(source, cutoff),
+      false,
+      `${cutoff} must not widen below year 100`,
+    );
+  }
+  // Canonical four-digit lower-century forms still bound at the year they name.
+  assert.equal(publishedOnOrBefore("0050-06-01", "0050-06-30"), true);
+});
+
 test("a year-only candidate is refused by a mid-year cutoff, not accepted", async () => {
   await assert.rejects(
     acquireSource({
