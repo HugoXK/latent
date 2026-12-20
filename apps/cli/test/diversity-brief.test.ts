@@ -45,6 +45,14 @@ const legacyIdea: Idea = {
   assumptions: [],
   claims: [],
   open_questions: [],
+  // The row predates the diversity gate (#444 F2) but its promotion is lawful:
+  // `#158` refuses a viable row with no record at all, which is a different defect.
+  promotion: {
+    actor: { kind: "human", id: "legacy" },
+    at: "2026-11-01T00:00:00.000Z",
+    gate_ids: ["gate_legacy_diversity"],
+    mode: "gates",
+  },
   schema_version: "1.0.0",
 };
 

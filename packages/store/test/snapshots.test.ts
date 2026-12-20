@@ -197,6 +197,13 @@ test("every verified claim in a compiled brief resolves its snapshot", () => {
       assumptions: [],
       claims: claims.map((claim) => claim.id),
       open_questions: [],
+      // `#158`: a stored viable row carries the gate-backed promotion record.
+      promotion: {
+        actor: { kind: "human", id: "fixture" },
+        at: NOW,
+        gate_ids: ["gate_snapshot_fixture"],
+        mode: "gates",
+      },
       schema_version: "1.0.0",
     };
     store.putIdea(idea, "local");
