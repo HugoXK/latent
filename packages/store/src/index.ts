@@ -17,7 +17,7 @@ import {
   normaliseScopes,
 } from "@latent/core";
 
-export { KEK_BYTES, SEALED_PREFIX, StoreCryptoError, generateDek, isSealed, loadKek, openBytes, seal, sealBytes, unseal } from "./crypto.js";
+export { KEK_BYTES, SEALED_PREFIX, StoreCryptoError, generateDek, hasSealedEnvelopeShape, isSealed, loadKek, openBytes, seal, sealBytes, unseal } from "./crypto.js";
 export type { StoreCryptoCode } from "./crypto.js";
 import type {
   Brief,
@@ -2897,8 +2897,8 @@ export class Store {
 
   /**
    * `#582`: seal a blob under the store's DEK. The envelope is the same `v1:`
-   * string the row encoder writes, so `isSealed` tells a sealed blob from a
-   * legacy plaintext file without a second format probe.
+   * string the row encoder writes. `openBlob` checks the envelope shape (#686)
+   * before decrypting; `isSealed` stays the prefix-only row dispatch.
    */
   sealBlob(plaintext: Buffer): Buffer {
     if (this.#cipher === null) {
