@@ -58,7 +58,7 @@ import {
   runReplayCase,
   summarizeReplaySuite,
   validateReplayCase,
-  calibrationFromOutcomes,
+  calibrationFromPairs,
   blocksBrief,
   rankResurfacing,
   TasteError,
@@ -823,7 +823,7 @@ function renderCalibrationMarkdown(report: CalibrationReport): string {
     "",
     `- observations: ${report.n}`,
     `- excluded, timestamp (backdated or unreadable): ${report.excluded_backdated}`,
-    `- excluded, unlabelled (no outcome or no constraint state): ${report.excluded_unlabelled}`,
+    `- excluded, unlabelled (no usable label): ${report.excluded_unlabelled}`,
     `- brier: ${report.brier.toFixed(3)}`,
     "",
   ];
@@ -999,7 +999,7 @@ Usage:
   latent eval panel export --suite <dir> --out <dir> [--seed <n>]  de-identified expert cards + run record
   latent eval panel score --run <run.json> --scores <sheet.jsonl>  panel agreement, interval and disagreements
   latent eval collisions --labels <file> [--cases <dir>] [--format md|json]  collision recall/false positives
-  latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
+  latent eval calibration [--format json|md]   confidence vs outcomes from stored calibration pairs, first decision per prediction
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
   latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
@@ -1992,10 +1992,12 @@ async function main(): Promise<number> {
           return 0;
         }
         if (sub === "calibration") {
-          // `latent eval calibration [--format json|md]` (#196). It reads the
-          // store, not a file: the outcomes and the answered variables are
-          // already persisted, and a file argument here would be a second,
-          // hand-built source of truth for the same numbers.
+          // `latent eval calibration [--format json|md]` (#196, #710). It reads
+          // the durable calibration ledger, not a file: the pairs the
+          // `Calibrator` recorded are already persisted, and a file argument
+          // here would be a second, hand-built source of truth for the same
+          // numbers. The port carries no answered variable, so the prediction
+          // id is the calibration key.
           if (file !== undefined || casesDir !== undefined) {
             throw new CliError("latent eval calibration [--format json|md]");
           }
@@ -2004,23 +2006,9 @@ async function main(): Promise<number> {
               `--format must be one of md, json, got "${format}"`,
             );
           }
-          const states = new Map<
-            string,
-            { variables: Record<string, { confidence: number; updated_at?: string | null }>; updated_at?: string | null }
-          >();
-          const outcomes: Array<{ idea_id: string; realised_success?: boolean; decided_at?: string | null }> = [];
-          for (const idea of store.listIdeas(PRINCIPAL.ownerId)) {
-            const state = store.getConstraintState(idea.id, PRINCIPAL.ownerId);
-            if (state) states.set(idea.id, state);
-            for (const outcome of store.readOutcomes(idea.id, PRINCIPAL.ownerId)) {
-              outcomes.push({
-                idea_id: outcome.idea_id,
-                realised_success: outcome.realised_success,
-                decided_at: outcome.decided_at ?? null,
-              });
-            }
-          }
-          const report = calibrationFromOutcomes(outcomes, states);
+          const report = calibrationFromPairs(
+            store.listCalibrationRecords(PRINCIPAL.ownerId),
+          );
           if (format === "md") {
             process.stdout.write(renderCalibrationMarkdown(report));
           } else {
