@@ -29,7 +29,7 @@ body.
 
 ### The interim rule (in force now)
 
-Per Chief ruling `7821147450` (2026-12-19): **any owner-approval comment that
+Per Chief ruling `7821147450` (2026-12-17): **any owner-approval comment that
 does not carry the Owner/Chief delegation citation and the exact 40-character head
 SHA is void and must not be cited by any gate.** While the nonce below is not
 operational, a T3 row uses the Chief-delegated route already used at #680 and

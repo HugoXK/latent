@@ -126,6 +126,7 @@ def run(
     cited: str = COMMENT,
     head: str = HEAD,
     policy: dict[str, object] | None = None,
+    listed: list[dict[str, object]] | None = None,
 ) -> tuple[int, str]:
     pull = {
         "user": {"login": "dev"},
@@ -134,6 +135,7 @@ def run(
         "base": {"sha": "base-sha"},
         "head": {"sha": head},
     }
+    visible = comments if listed is None else listed
     encoded = base64.b64encode(
         json.dumps(policy if policy is not None else POLICY).encode()
     ).decode()
@@ -150,7 +152,7 @@ def run(
                     return item
             raise pr_lint.NotFound("GitHub API 404 " + path)
         if path == "/issues/1/comments?per_page=100&page=1":
-            return comments
+            return visible
         if path == "/issues/1/comments?per_page=100&page=2":
             return []
         raise AssertionError("unexpected api call: " + path)
@@ -293,6 +295,27 @@ class RejectsAnUnverifiableApproval(unittest.TestCase):
         code, out = run([approved()], policy=policy)
         self.assertEqual(code, 1)
         self.assertIn("malformed", out)
+
+
+class RejectsAPathologicalCommentList(unittest.TestCase):
+    def test_a_comment_from_another_pull_request_fails(self) -> None:
+        # The id resolves, but the comment is not in this PR's list.
+        code, out = run([approved()], listed=[])
+        self.assertEqual(code, 1)
+        self.assertIn("not a comment on this pull request", out)
+
+    def test_the_cited_comment_must_be_among_the_signed_approvals(self) -> None:
+        # The individual fetch sees a valid nonce while the list endpoint sees a
+        # later, non-signed text. This is the branch that fails closed when the
+        # cited approval cannot be matched to the list used for the counter.
+        code, out = run([approved()], listed=[comment(COMMENT, f"approved `{HEAD}`")])
+        self.assertEqual(code, 1)
+        self.assertIn("not among the signed approvals", out)
+
+    def test_a_signed_approval_without_a_head_fails_closed(self) -> None:
+        code, out = run([approved()], head="")
+        self.assertEqual(code, 1)
+        self.assertIn("without the head sha", out)
 
 
 if __name__ == "__main__":

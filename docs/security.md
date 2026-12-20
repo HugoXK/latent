@@ -208,7 +208,7 @@ requires an ADR and human approval.
 ### Owner approval on T3 pull requests
 
 An owner approval is a merge gate, not a comment anyone holding the owner login
-can mint. The interim rule, from the Chief ruling of 2026-12-19 on #663, is:
+can mint. The interim rule, from the Chief ruling of 2026-12-17 on #663, is:
 **any owner-approval comment that does not carry the Owner/Chief delegation
 citation and the exact 40-character head SHA is void and must not be cited by
 any gate.** While the signed nonce below is not operational, a T3 row uses the
