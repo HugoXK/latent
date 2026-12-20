@@ -12,7 +12,7 @@ way to satisfy the linked-issue rule and it closes nothing by itself.
 
 from __future__ import annotations
 
-import base64
+import base64, binascii, hashlib
 import json
 import os
 import re
@@ -176,6 +176,39 @@ OWNER_APPROVAL_MISSING = "a T3 pull request needs an owner approval line written
 SHA_TOKEN_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 BOT_LOGIN_RE = re.compile(r"(?:\[bot\]|-bot)$")
 POLICY_PATH = ".github/agent/review-policy.json"
+# #663: once the base policy carries `ownerApprovalNonce`, the owner-authored
+# comment is no longer the signature. The key mints a nonce over the repository,
+# the head, the pull request and a monotonic counter; only the private key can
+# produce it, and the gate reads the public key from the base.
+OWNER_NONCE_ALGORITHM = "RSASSA-PKCS1-v1_5-SHA-256"
+OWNER_NONCE_LINE_RE = re.compile(
+    r"(?im)^\s*Owner-approval-nonce:\s*v1\s+keyId=(?P<key_id>[A-Za-z0-9._-]+)\s+"
+    r"head=(?P<head>[0-9a-f]{40})\s+pr=(?P<pr>[0-9]+)\s+"
+    r"counter=(?P<counter>[0-9]+)\s+sig=(?P<sig>[A-Za-z0-9_-]+)\s*$"
+)
+OWNER_NONCE_KEY_ID_RE = re.compile(r"[A-Za-z0-9._-]+")
+OWNER_NONCE_COMMENT_PAGES = 30
+SHA256_DIGEST_INFO_PREFIX = bytes.fromhex(
+    "3031300d060960864801650304020105000420"
+)
+
+
+def policy_document(base: str) -> dict[str, Any] | None:
+    """The policy at the base commit, or None when it is absent or unreadable.
+
+    A pull request must not be able to widen its own gate, so this always reads
+    the base copy. A missing or undecodable policy is absence, not an approval.
+    """
+    try:
+        document = api(f"/contents/{POLICY_PATH}?ref={base}")
+    except NotFound:
+        return None
+    encoded = str(document.get("content") or "").replace("\n", "")
+    try:
+        policy = json.loads(base64.b64decode(encoded).decode())
+    except (ValueError, TypeError, binascii.Error):
+        return None
+    return policy if isinstance(policy, dict) else None
 
 
 def owner_logins(base: str) -> list[str]:
@@ -187,21 +220,155 @@ def owner_logins(base: str) -> list[str]:
     the same reason the gate reads it there: a pull request must not be able to
     widen its own gate.
     """
-    try:
-        document = api(f"/contents/{POLICY_PATH}?ref={base}")
-    except NotFound:
-        return []
-    encoded = str(document.get("content") or "").replace("\n", "")
-    try:
-        policy = json.loads(base64.b64decode(encoded).decode())
-    except (ValueError, TypeError):
+    policy = policy_document(base)
+    if policy is None:
         return []
     writers = policy.get("writers") or []
     return [str(login) for login in writers if not BOT_LOGIN_RE.search(str(login))]
 
 
-def owner_approval_error(body: str, head_sha: str, base: str) -> str | None:
+def _b64url_decode(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def _b64url_int(value: str) -> int:
+    return int.from_bytes(_b64url_decode(value), "big")
+
+
+def owner_nonce_policy(base: str) -> tuple[dict[str, Any] | None, str | None]:
+    """The configured owner-approval verification key, and any policy error.
+
+    No `ownerApprovalNonce` entry means the interim login rule still applies. Once
+    the entry exists it must be complete: a broken key configuration fails closed
+    rather than silently falling back to the weaker rule it replaces.
+    """
+    policy = policy_document(base)
+    if policy is None or "ownerApprovalNonce" not in policy:
+        return None, None
+    raw = policy.get("ownerApprovalNonce")
+    malformed = (
+        f"the ownerApprovalNonce entry in {POLICY_PATH} on the base branch is "
+        "malformed; the gate cannot verify a signed approval"
+    )
+    if not isinstance(raw, dict):
+        return None, malformed
+    if raw.get("algorithm") != OWNER_NONCE_ALGORITHM:
+        return None, malformed
+    key_id = raw.get("keyId")
+    public = raw.get("publicKey")
+    if not isinstance(key_id, str) or OWNER_NONCE_KEY_ID_RE.fullmatch(key_id) is None:
+        return None, malformed
+    if not isinstance(public, dict) or public.get("kty") != "RSA":
+        return None, malformed
+    try:
+        modulus = _b64url_int(str(public.get("n") or ""))
+        exponent = _b64url_int(str(public.get("e") or ""))
+    except (ValueError, TypeError, binascii.Error):
+        return None, malformed
+    if modulus.bit_length() < 2048 or exponent < 3 or exponent % 2 == 0:
+        return None, malformed
+    return {"keyId": key_id, "modulus": modulus, "exponent": exponent}, None
+
+
+def _owner_nonce_message(head: str, pr_number: int, counter: int) -> bytes:
+    return (
+        "latent-owner-approval-nonce-v1\n"
+        f"repo={REPO}\nhead={head}\npr={pr_number}\ncounter={counter}\n"
+    ).encode()
+
+
+def _owner_nonce_verifies(
+    config: dict[str, Any],
+    head: str,
+    pr_number: int,
+    counter: int,
+    signature_text: str,
+) -> bool:
+    try:
+        signature = _b64url_decode(signature_text)
+    except (ValueError, TypeError, binascii.Error):
+        return False
+    size = (config["modulus"].bit_length() + 7) // 8
+    if len(signature) != size:
+        return False
+    signer = int.from_bytes(signature, "big")
+    if signer >= config["modulus"]:
+        return False
+    digest_info = SHA256_DIGEST_INFO_PREFIX + hashlib.sha256(
+        _owner_nonce_message(head, pr_number, counter)
+    ).digest()
+    if size < len(digest_info) + 11:
+        return False
+    expected = (
+        b"\x00\x01"
+        + b"\xff" * (size - len(digest_info) - 3)
+        + b"\x00"
+        + digest_info
+    )
+    recovered = pow(signer, config["exponent"], config["modulus"]).to_bytes(
+        size, "big"
+    )
+    return recovered == expected
+
+
+def owner_nonce_comments(number: int) -> list[dict[str, Any]] | None:
+    """Every comment on the pull request, or None when the cap is reached."""
+    comments: list[dict[str, Any]] = []
+    for page in range(1, OWNER_NONCE_COMMENT_PAGES + 1):
+        batch = api(f"/issues/{number}/comments?per_page=100&page={page}")
+        if not isinstance(batch, list):
+            return None
+        comments.extend(batch)
+        if len(batch) < 100:
+            return comments
+    return None
+
+
+def valid_owner_nonces(
+    comments: list[dict[str, Any]], config: dict[str, Any], pr_number: int
+) -> list[tuple[int, str]]:
+    """The (counter, head) pairs of every valid signed approval on the PR.
+
+    A comment carrying two nonce lines is ambiguous and contributes nothing. The
+    signature is deduplicated: copying the same approval post does not create a
+    second use of its counter.
+    """
+    approvals: dict[str, tuple[int, str]] = {}
+    for comment in comments:
+        text = str(comment.get("body") or "")
+        matches = list(OWNER_NONCE_LINE_RE.finditer(text))
+        if len(matches) != 1:
+            continue
+        match = matches[0]
+        if match.group("key_id") != config["keyId"]:
+            continue
+        head = match.group("head")
+        try:
+            pr_number_in_nonce = int(match.group("pr"))
+            counter = int(match.group("counter"))
+        except (TypeError, ValueError):
+            continue
+        if pr_number_in_nonce != pr_number:
+            continue
+        if not _owner_nonce_verifies(
+            config, head, pr_number_in_nonce, counter, match.group("sig")
+        ):
+            continue
+        approvals.setdefault(match.group("sig"), (counter, head))
+    return list(approvals.values())
+
+
+def owner_approval_error(
+    body: str, head_sha: str, base: str, pr_number: int | None = None
+) -> str | None:
     """The `- Owner approval:` line must name the head sha, not just have a shape (#552).
+
+    #663: when the base policy configures `ownerApprovalNonce`, the login rule is
+    replaced by a signed nonce over (repository, head, pull request, counter). The
+    cited approval comment must be on this pull request, the nonce must verify
+    against the configured public key, and its counter must be the newest and
+    unique among the valid signed approvals on the PR. Without that entry the
+    interim login rule remains in force.
 
     The line carries a comment id, so the comment is one request away and the
     binding is checkable: the text that grants the approval has to name the commit
@@ -221,8 +388,16 @@ def owner_approval_error(body: str, head_sha: str, base: str) -> str | None:
     match = OWNER_APPROVAL_RE.search(body)
     if match is None:
         return OWNER_APPROVAL_MISSING
+    config, config_error = owner_nonce_policy(base)
+    if config_error is not None:
+        return config_error
     if not head_sha:
-        return None
+        if config is None:
+            return None
+        return (
+            "the signed owner approval cannot be verified without the head sha; "
+            "a new commit voids the approval it gave"
+        )
     comment_id = match.group(1)
     try:
         comment = api(f"/issues/comments/{comment_id}")
@@ -230,18 +405,6 @@ def owner_approval_error(body: str, head_sha: str, base: str) -> str | None:
         return (
             f"the owner approval comment {comment_id} does not exist; "
             "quote the id of a comment that names the head sha"
-        )
-    author = str(comment.get("user", {}).get("login", ""))
-    owners = owner_logins(base)
-    if not owners:
-        return (
-            "no owner identity is available in "
-            f"{POLICY_PATH} on the base branch; an approval cannot be verified"
-        )
-    if author not in owners:
-        return (
-            f"the owner approval comment {comment_id} is written by {author or 'an unknown account'}, "
-            f"not by the owner ({(', '.join(owners))}); a reviewer of the change cannot sign it"
         )
     # #560: the body is the comment's current text, so an edit after the approval
     # was given can make it name a head the owner never saw. The payload carries
@@ -254,6 +417,104 @@ def owner_approval_error(body: str, head_sha: str, base: str) -> str | None:
             f"the owner approval comment {comment_id} was edited at {updated_at} "
             f"after it was written at {created_at}; an edited comment cannot bind "
             "an approval"
+        )
+    if config is not None:
+        number = pr_number
+        if number is None:
+            try:
+                number = int(PR)
+            except (TypeError, ValueError):
+                return (
+                    "the signed owner approval cannot be verified without the "
+                    "pull request number"
+                )
+        text = str(comment.get("body") or "")
+        nonces = list(OWNER_NONCE_LINE_RE.finditer(text))
+        if not nonces:
+            return (
+                f"the owner approval comment {comment_id} does not carry a signed "
+                "nonce; an owner-authored comment is no longer a signature"
+            )
+        if len(nonces) > 1:
+            return (
+                f"the owner approval comment {comment_id} carries more than one "
+                "signed nonce; which approval it gives is ambiguous"
+            )
+        nonce = nonces[0]
+        if nonce.group("key_id") != config["keyId"]:
+            return (
+                f"the owner approval comment {comment_id} names keyId "
+                f"{nonce.group('key_id')}, but the base policy configures "
+                f"{config['keyId']}; a retired or unknown key cannot sign"
+            )
+        signed_head = nonce.group("head")
+        signed_pr = int(nonce.group("pr"))
+        counter = int(nonce.group("counter"))
+        if signed_head != head_sha:
+            return (
+                f"the owner approval comment {comment_id} is bound to head "
+                f"{signed_head}, not the current head {head_sha}; any new commit "
+                "voids the approval it gave"
+            )
+        if signed_pr != number:
+            return (
+                f"the owner approval comment {comment_id} is bound to pull request "
+                f"#{signed_pr}, not #{number}"
+            )
+        if counter < 1:
+            return (
+                f"the owner approval comment {comment_id} has counter {counter}; "
+                "the counter must be a positive integer"
+            )
+        if not _owner_nonce_verifies(
+            config, signed_head, signed_pr, counter, nonce.group("sig")
+        ):
+            return (
+                f"the owner approval comment {comment_id} does not verify against "
+                f"the configured owner approval key {config['keyId']}"
+            )
+        comments = owner_nonce_comments(number)
+        if comments is None:
+            return (
+                "the pull request has too many comments to verify the signed "
+                "approval counter; the gate fails closed"
+            )
+        if not any(int(item.get("id") or 0) == int(comment_id) for item in comments):
+            return (
+                f"the owner approval comment {comment_id} is not a comment on this "
+                "pull request; the signed approval must be posted on the PR it approves"
+            )
+        approvals = valid_owner_nonces(comments, config, number)
+        if not approvals:
+            return (
+                f"the owner approval comment {comment_id} is not among the signed "
+                "approvals on this pull request; the gate cannot verify its counter"
+            )
+        newest = max(entry[0] for entry in approvals)
+        if counter < newest:
+            return (
+                f"the owner approval comment {comment_id} is stale: its counter is "
+                f"{counter}, but a newer signed approval for this pull request has "
+                f"counter {newest}; cite the newest approval"
+            )
+        if sum(1 for entry in approvals if entry[0] == counter) > 1:
+            return (
+                f"the owner approval comment {comment_id} reuses counter {counter}; "
+                "another signed approval binds a different head with the same "
+                "counter. The counter must increase monotonically"
+            )
+        return None
+    author = str(comment.get("user", {}).get("login", ""))
+    owners = owner_logins(base)
+    if not owners:
+        return (
+            "no owner identity is available in "
+            f"{POLICY_PATH} on the base branch; an approval cannot be verified"
+        )
+    if author not in owners:
+        return (
+            f"the owner approval comment {comment_id} is written by {author or 'an unknown account'}, "
+            f"not by the owner ({(', '.join(owners))}); a reviewer of the change cannot sign it"
         )
     text = str(comment.get("body") or "")
     if not any(
@@ -332,6 +593,7 @@ def main() -> None:
             body,
             str((pull.get("head") or {}).get("sha") or ""),
             str((pull.get("base") or {}).get("sha") or ""),
+            number,
         )
         if approval is not None:
             errors.append(approval)

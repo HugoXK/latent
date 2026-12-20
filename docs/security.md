@@ -205,6 +205,30 @@ The ledger, the verifiers, the gate engine and the promotion rule are frozen. An
 evolution candidate that changes them is rejected before evaluation. A change
 requires an ADR and human approval.
 
+### Owner approval on T3 pull requests
+
+An owner approval is a merge gate, not a comment anyone holding the owner login
+can mint. The interim rule, from the Chief ruling of 2026-12-19 on #663, is:
+**any owner-approval comment that does not carry the Owner/Chief delegation
+citation and the exact 40-character head SHA is void and must not be cited by
+any gate.** While the signed nonce below is not operational, a T3 row uses the
+Chief-delegated route already used at #680 and #683: the Chief posts the Owner
+approval at the exact head naming the PASS and Security CLEAR ids, the pull
+request body cites that comment and timestamp, and the checks are rerun at the
+same head. The four forged rows from 2026-12-10 remain void, and historical
+owner rows stay untrusted (#663's sweep is comment `7809127452`).
+
+The durable control is the signed nonce in
+[ADR 0106](decisions/0106-owner-approval-signed-nonce.md): once the base policy
+configures `ownerApprovalNonce`, `pr_lint` verifies an RSASSA-PKCS1-v1_5 SHA-256
+signature over the repository, the exact head, the pull request number and a
+monotonic counter, with the public key read from the base branch. Until that key
+is configured, `pr_lint` still runs the login rule and cannot check the
+delegation citation itself; the interim rule therefore binds the people who
+write and review the row, and a row that fails it is void even if the old gate
+accepts its shape. No production private key or signer is stored in this
+repository.
+
 ### Sandbox
 
 This repository has no code-execution path and no sandbox: the core never executes
