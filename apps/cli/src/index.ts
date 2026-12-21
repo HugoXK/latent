@@ -93,7 +93,7 @@ import {
   loadFixtureSourceAdapter,
   reconstructorFromEnv,
 } from "@latent/adapters";
-import { RestoreDrillError, Store, auditRetentionDays, restoreDrill } from "@latent/store";
+import { MemoryImportError, RestoreDrillError, Store, auditRetentionDays, restoreDrill } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import { research } from "@latent/vertical-research";
@@ -193,7 +193,9 @@ type CliCode =
   | "SOURCE_AFTER_CUTOFF"
   | "SOURCE_HASH_MISMATCH"
   | "SOURCE_URL_MISSING"
-  | "SOURCE_ADAPTER_FAILED";
+  | "SOURCE_ADAPTER_FAILED"
+  | "INVALID_MEMORY_EXPORT"
+  | "MEMORY_IMPORT_OWNER_MISMATCH";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -242,6 +244,8 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   SOURCE_HASH_MISMATCH: 1,
   SOURCE_URL_MISSING: 1,
   SOURCE_ADAPTER_FAILED: 1,
+  INVALID_MEMORY_EXPORT: 1,
+  MEMORY_IMPORT_OWNER_MISMATCH: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -314,6 +318,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "memory search": ["owner"],
   "memory connect": ["owner", "depth"],
   "memory export": ["owner"],
+  "memory import": ["owner"],
   "memory delete": ["owner", "mark"],
   audit: [],
   digest: [],
@@ -1006,6 +1011,7 @@ Usage:
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
   latent memory export [--owner <id>]         export the owner's memory graph
+  latent memory import <file> [--owner <id>]  import an exported memory graph
   latent memory delete <fragment-id> [--mark] delete a fragment (blocks if referenced)
   latent audit retention [--json]             report the audit-event retention window (JSON output)
   latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]
@@ -2991,6 +2997,31 @@ async function main(): Promise<number> {
           emit(store.exportMemory({ ownerId }));
           return 0;
         }
+        if (sub === "import") {
+          const file = positionals[1];
+          if (!file) {
+            throw new CliError(
+              "latent memory import <file> [--owner <id>]",
+            );
+          }
+          let raw: string;
+          try {
+            raw = readFileSync(resolve(file), "utf8");
+          } catch {
+            throw new CliError(`memory export not found: ${file}`, "NOT_FOUND");
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(raw) as unknown;
+          } catch {
+            throw new CliError(
+              `memory export is not valid JSON: ${file}`,
+              "INVALID_JSON",
+            );
+          }
+          emit(store.importMemory(parsed, { ownerId: ownerFlag }));
+          return 0;
+        }
         if (sub === "delete") {
           const fragmentId = positionals[1];
           if (!fragmentId) {
@@ -3023,7 +3054,7 @@ async function main(): Promise<number> {
           emit(result);
           return 0;
         }
-        throw new CliError("latent memory <search|connect|export|delete>");
+        throw new CliError("latent memory <search|connect|import|export|delete>");
       }
 
       case "audit": {
@@ -3598,6 +3629,9 @@ function failureOf(error: unknown): Failure {
       message: error.message,
       plain: `error: ${error.code}: ${error.message}`,
     };
+  }
+  if (error instanceof MemoryImportError) {
+    return { code: error.code, message: error.message, details: error.details };
   }
   if (error instanceof RestoreDrillError) {
     // The error already carries `CODE: text`; a plain without the prefix would

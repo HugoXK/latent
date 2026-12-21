@@ -1328,6 +1328,96 @@ test("redteam and suggestions answer the envelope (#576)", () => {
   }
 });
 
+test("memory import restores an export and reports refusals (#711)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-memory-import-"));
+  const importDb = join(dir, "import.sqlite");
+  const importRun = (args: string[]) =>
+    runEnv({ LATENT_DB_PATH: importDb }, args);
+  try {
+    const document = {
+      schema_version: "1.0.0",
+      exported_at: "2026-12-21T00:00:00.000Z",
+      owner_id: "local",
+      nodes: [
+        { type: "fragment", id: "frg_cli711" },
+        { type: "idea", id: "idea_cli711" },
+      ],
+      edges: [
+        {
+          id: "edg_cli7110001",
+          owner_id: "local",
+          from: { type: "fragment", id: "frg_cli711" },
+          to: { type: "idea", id: "idea_cli711" },
+          relation: "derived_from",
+          weight: 1,
+          provenance: "import",
+          created_at: "2026-12-21T00:00:00.000Z",
+          deleted_at: null,
+          schema_version: "1.0.0",
+        },
+      ],
+    };
+    const file = join(dir, "memory.json");
+    writeFileSync(file, JSON.stringify(document));
+
+    const imported = importRun(["memory", "import", file, "--json"]);
+    assert.equal(imported.status, 0, imported.stderr);
+    assert.deepEqual(dataOf(imported.stdout, "memory import"), {
+      owner_id: "local",
+      imported: 1,
+      skipped: 0,
+      conflicts: 0,
+    });
+    pinEnvelope("memory import");
+
+    const again = importRun(["memory", "import", file, "--json"]);
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(dataOf(again.stdout, "memory import"), {
+      owner_id: "local",
+      imported: 0,
+      skipped: 1,
+      conflicts: 0,
+    });
+
+    const notJson = join(dir, "not-json.json");
+    writeFileSync(notJson, "{");
+    const invalidJson = importRun(["memory", "import", notJson, "--json"]);
+    assert.equal(invalidJson.status, 1, invalidJson.stderr);
+    assert.equal(
+      failureOf(invalidJson.stderr).error.code,
+      "INVALID_JSON",
+    );
+
+    const future = join(dir, "future.json");
+    writeFileSync(
+      future,
+      JSON.stringify({ ...document, schema_version: "2.0.0" }),
+    );
+    const invalidVersion = importRun(["memory", "import", future, "--json"]);
+    assert.equal(invalidVersion.status, 1, invalidVersion.stderr);
+    assert.equal(
+      failureOf(invalidVersion.stderr).error.code,
+      "INVALID_MEMORY_EXPORT",
+    );
+
+    const mismatch = importRun([
+      "memory",
+      "import",
+      file,
+      "--owner",
+      "other",
+      "--json",
+    ]);
+    assert.equal(mismatch.status, 1, mismatch.stderr);
+    assert.equal(
+      failureOf(mismatch.stderr).error.code,
+      "MEMORY_IMPORT_OWNER_MISMATCH",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("envelope: every command in HELP is covered", () => {
   const help = run(["help"]);
   assert.equal(help.status, 0, help.stderr);
