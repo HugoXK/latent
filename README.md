@@ -209,8 +209,11 @@ modes are in [docs/architecture.md](docs/architecture.md).
 ## Quick start
 
 Requirements: **Node 22.9+** and **pnpm 11+**. The store uses `node:sqlite`, so
-Node 22.9+ is required. Python 3.10+ is needed only by the repository's CI gate
-scripts under `.github/scripts/`, not to run Latent.
+Node 22.9+ is required. Python is **not** needed to run Latent. The repository's
+CI uses it for the gate scripts under `.github/scripts/` and for the inline
+checks in the `spec` job of
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) — schema metaschema
+validation, local links and required files.
 
 ```sh
 git clone https://github.com/HugoXK/latent.git
@@ -218,7 +221,9 @@ cd latent
 pnpm install
 
 # Check that every schema file parses. This is a JSON syntax check, not schema
-# validation — it is what CI runs, and it is all the standard library can do.
+# validation, and it is all the standard library can do. CI does more: the
+# `spec` job asserts each file declares the 2020-12 dialect and validates it
+# against the metaschema with `jsonschema`.
 python3 - <<'PY'
 import glob, json
 for path in glob.glob("data/schemas/*.schema.json"):
@@ -227,7 +232,8 @@ for path in glob.glob("data/schemas/*.schema.json"):
     print("ok", path)
 PY
 
-# The real gate: typecheck, the whole test suite and the documentation anchors.
+# The local gate: typecheck, the whole test suite and the documentation anchors.
+# CI adds the `spec` job's schema and local-link checks on top of it.
 pnpm check
 
 # Offline vertical slice: fragment -> develop -> confirm -> decide -> brief.
@@ -557,7 +563,7 @@ and the scoring path all exist. The evidence does not.
 | `packages/novelty/` | Collision check, candidate canonicalisation and the novelty graph |
 | `packages/retrieval/` | BM25 index, embeddings and rerank over the local store |
 | `packages/vertical-igem/` | The iGEM pack as runtime data |
-| `packages/vertical-research/`, `vertical-startup/`, `vertical-grant/` | The other three packs |
+| `packages/vertical-research/`, `packages/vertical-startup/`, `packages/vertical-grant/` | The other three packs |
 | `packages/client/` | Typed client for the HTTP API |
 | `data/replay/` | Replay cases: 4 illustrative and 16 iGEM Registry-sourced |
 | `data/eval/` | Hand-labelled collision pairs used by `latent eval collisions` |

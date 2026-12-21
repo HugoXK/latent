@@ -159,15 +159,16 @@ flowchart TB
 
 ## 快速开始
 
-依赖：**Node 22.9+** 与 **pnpm 11+**。存储使用 `node:sqlite`，因此必须 Node 22.9+。Python 3.10+ 只被 `.github/scripts/` 下的 CI 闸门脚本需要，运行显影本身不需要。
+依赖：**Node 22.9+** 与 **pnpm 11+**。存储使用 `node:sqlite`，因此必须 Node 22.9+。运行显影本身**不需要** Python；仓库的 CI 会用它跑 `.github/scripts/` 下的闸门脚本，以及 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 里 `spec` job 的内联检查——schema metaschema 校验、本地链接与必需文件。
 
 ```sh
 git clone https://github.com/HugoXK/latent.git
 cd latent
 pnpm install
 
-# 检查每个 schema 文件能被解析。这只是 JSON 语法检查，不是 schema 校验——
-# CI 跑的就是这一段，标准库也只能做到这一步。
+# 检查每个 schema 文件能被解析。这只是 JSON 语法检查，不是 schema 校验，标准库
+# 也只能做到这一步。CI 做得更多：`spec` job 会断言每个文件声明的是 2020-12 方言，
+# 并用 `jsonschema` 对照 metaschema 校验。
 python3 - <<'PY'
 import glob, json
 for path in glob.glob("data/schemas/*.schema.json"):
@@ -176,7 +177,8 @@ for path in glob.glob("data/schemas/*.schema.json"):
     print("ok", path)
 PY
 
-# 真正的闸门：类型检查、全部测试，以及文档 anchor 自检。
+# 本地闸门：类型检查、全部测试，以及文档 anchor 自检。
+# CI 会在此之上再加 `spec` job 的 schema 与本地链接检查。
 pnpm check
 
 # 离线垂直切片：碎片 -> 复原 -> 确认 -> 闸门 -> 简报
@@ -417,7 +419,7 @@ token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AU
 | `packages/novelty/` | 碰撞检查、候选归一化与新颖性图谱 |
 | `packages/retrieval/` | 本地 store 上的 BM25 索引、embedding 与重排 |
 | `packages/vertical-igem/` | 作为运行时数据的 iGEM pack |
-| `packages/vertical-research/`、`vertical-startup/`、`vertical-grant/` | 其余三个垂直 pack |
+| `packages/vertical-research/`、`packages/vertical-startup/`、`packages/vertical-grant/` | 其余三个垂直 pack |
 | `packages/client/` | HTTP API 的类型化客户端 |
 | `data/replay/` | 回放样例：4 个 illustrative 与 16 个 iGEM Registry 来源 |
 | `data/eval/` | `latent eval collisions` 使用的人工标注碰撞对 |

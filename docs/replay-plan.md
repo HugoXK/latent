@@ -7,8 +7,9 @@
 The replay harness is the evaluation spine: a case hides the outcome, gives the
 pre-season input and prior art, and scores the candidate, collision and gate
 outputs. Four illustrative cases unblock development; twenty real cases are the
-`v0.3` exit criterion. Every case is clearly labelled `illustrative: true` or
-carries a source and consent record.
+`v0.3` exit criterion. Every case is clearly labelled `illustrative: true`; a
+case that is not illustrative is meant to carry a source and a consent record,
+and the status note below records where that is not yet true.
 
 > **Status (2026-12-21):** 20 cases ship in `data/replay/fixtures/valid/` — 4
 > illustrative and 16 built from public iGEM Registry part records. The 16
@@ -36,7 +37,8 @@ Sixteen cases built from public iGEM Registry part records, shipped as
 `replay_igem-registry-001` … `replay_igem-registry-016`. Each carries
 `illustrative: false`, a `metadata.url` naming the registry record, a
 `source_grade` of `registry`, a temporal cutoff at the end of its season, a
-hidden outcome, and gate labels with a rationale and a source.
+hidden outcome, and gate labels with a rationale and, where the registry record
+provides one, a `source` — 48 of the 96 label sources are `null`.
 
 They are real, public and reproducible, and they are not yet *real cases* in the
 sense `data/replay/README.md` defines. Missing per case: a source snapshot and a
