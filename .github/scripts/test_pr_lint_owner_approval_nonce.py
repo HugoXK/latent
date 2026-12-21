@@ -312,6 +312,23 @@ class RejectsAPathologicalCommentList(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("not among the signed approvals", out)
 
+    def test_a_second_approval_does_not_vouch_for_an_unsigned_citation(self) -> None:
+        # The list endpoint sees the cited id as unsigned, while another comment
+        # carries a valid approval with the same counter for a different head.
+        # That second approval must not let the cited, unsigned comment pass.
+        code, out = run(
+            [
+                approved(COMMENT, head=HEAD),
+                approved(SECOND, head=OLDER_HEAD, counter=1),
+            ],
+            listed=[
+                comment(COMMENT, f"approved `{HEAD}`"),
+                approved(SECOND, head=OLDER_HEAD, counter=1),
+            ],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("not among the signed approvals", out)
+
     def test_a_signed_approval_without_a_head_fails_closed(self) -> None:
         code, out = run([approved()], head="")
         self.assertEqual(code, 1)
