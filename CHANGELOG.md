@@ -713,8 +713,8 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
 
 - **#476** — docs: ADR `0046`'s nineteen citations resolve again. Nine bare filenames
     became repo-relative paths (`verifier.ts:…` → `packages/core/src/verifier.ts:…`),
-    three line numbers follow code that moved (`application.ts:561` → `:750`,
-    `schemas.ts:66` → `:71`, `store/index.ts:1324`/`:1337` → `:1916`/`:1929`), and
+    three line numbers follow code that moved (`application.ts` 561 → 750,
+    `schemas.ts` 66 → 71, `store/index.ts` 1324/1337 → 1916/1929), and
     the prompt citation now names the JSON-encoding that replaced the triple-quote
     interpolation. `check-doc-anchors --file docs/decisions/0046-verifier-ensemble.md`
     reports `19 citations / 18 distinct / 1 file / 0 failed` (#476).
@@ -818,7 +818,7 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
 
 - **#642** — The doc-anchor manifest now lists every `docs/**/*.md` page: a page that is not registered fails the check by name (`E-UNREGISTERED`), a registration with no page behind it fails as `E-STALE`, and the 101-entry waiver array is gone. The nine pages it had been hiding are registered and their citations repaired — `docs/decisions/0083-server-exposure.md` plus eight more pages with stale ranges or paths (`docs/code-standards.md` and the decision records `0032`, `0034`, `0043`, `0048`, `0052`, `0074`, `0101`) (`#642`).
 
-- **#645** — The security model and ADR 0086 now cite `installAuth` at `auth.ts:316`, and the startup refusal at `resolveAuthFromEnv` / `auth.ts:123-131` called at `index.ts:2564`, instead of pointing at a route-table row and a guard that only consume those symbols (`#645`).
+- **#645** — The security model and ADR 0086 now cite `installAuth` at `auth.ts` line 316, and the startup refusal at `resolveAuthFromEnv` / `auth.ts` lines 123-131 called at `index.ts` line 2564, instead of pointing at a route-table row and a guard that only consume those symbols (`#645`).
 
 - **#651** — pr_lint now refuses a declared risk tier that the touched paths outrank: a body that says T0 while touching `apps/server/src/auth.ts` fails with the path named. The table only raises a tier and never lowers one, so the T2/T3 requirement rows keep reading a single value (ADR 0105).
 
@@ -826,7 +826,7 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
     a new head-only module rejects any `resolved="${resolved:-…}"` default or
     `|| main` fallback and requires the documented `tried:` line followed by
     `exit 1`. The message prefix shared with the dispatch-input branch no longer
-    lets `.github/workflows/ci.yml:200` satisfy the assertion, so a silent
+    lets line 200 of `.github/workflows/ci.yml` satisfy the assertion, so a silent
     `|| main` can no longer stay green (#667). The assertions live in
     `.github/scripts/test_ci_gate_tests_base_shape.py` because `test-integrity.sh`
     forbids editing a base gate test and `gate-tests.sh` runs a head-only test file
