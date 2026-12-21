@@ -19,8 +19,11 @@ import {
 
 export { KEK_BYTES, SEALED_PREFIX, StoreCryptoError, generateDek, isSealed, loadKek, openBytes, seal, sealBytes, unseal } from "./crypto.js";
 export type { StoreCryptoCode } from "./crypto.js";
+export { StoreCalibrator } from "./calibrator.js";
+export type { CalibrationRecordStore } from "./calibrator.js";
 import type {
   Brief,
+  CalibrationPair,
   Claim,
   ContentSnapshot,
   ConstraintState,
@@ -747,6 +750,36 @@ export class Store {
       .prepare("SELECT data FROM outcomes WHERE id = ? AND owner_id = ?")
       .get(id, owner) as Row | undefined;
     return parse<Outcome>(row);
+  }
+
+  // --- calibration records (append-only) ----------------------------------
+
+  /**
+   * Append one served `(prediction, outcome)` pair. The owner is part of the
+   * insert, never inferred from a default; a caller with no owner is refused
+   * before any row exists. There is no update or delete path.
+   */
+  appendCalibrationRecord(
+    prediction: { id: string; confidence: number },
+    outcome: { id: string; value: boolean },
+    ownerId: string,
+    at: Date = new Date(),
+  ): void {
+    const owner = requireOwner(ownerId);
+    this.#db
+      .prepare(
+        `INSERT INTO calibration_records
+           (owner_id, prediction_id, confidence, outcome_id, success, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        owner,
+        prediction.id,
+        prediction.confidence,
+        outcome.id,
+        outcome.value ? 1 : 0,
+        at.toISOString(),
+      );
   }
 
   /**
@@ -1538,6 +1571,33 @@ export class Store {
       )
       .all(owner) as Row[];
     return rows.map((r) => JSON.parse(r.data) as Outcome);
+  }
+
+  /**
+   * Every calibration pair the owner recorded, in decision order. The order is
+   * the one `calibration` scores, so a second reader sees the same first
+   * decision as the writer.
+   */
+  listCalibrationRecords(ownerId: string): CalibrationPair[] {
+    const owner = requireOwner(ownerId);
+    const rows = this.#db
+      .prepare(
+        `SELECT prediction_id, confidence, outcome_id, success, recorded_at
+         FROM calibration_records WHERE owner_id = ?
+         ORDER BY recorded_at ASC, id ASC`,
+      )
+      .all(owner) as Array<{
+      prediction_id: string;
+      confidence: number;
+      outcome_id: string;
+      success: number;
+      recorded_at: string;
+    }>;
+    return rows.map((row) => ({
+      prediction: { id: row.prediction_id, confidence: Number(row.confidence) },
+      outcome: { id: row.outcome_id, value: Number(row.success) === 1 },
+      recorded_at: row.recorded_at,
+    }));
   }
 
   getIdea(id: string, ownerId: string): Idea | null {
@@ -3519,6 +3579,27 @@ CREATE TABLE IF NOT EXISTS keyring (
 );
 `;
 MIGRATIONS[MIGRATIONS.length] = KEYRING_SCHEMA;
+
+/**
+ * `#710`: durable calibration pairs, one row per `Calibrator.record` call.
+ * Append-only: the table has no update or delete path. The row is owner-scoped
+ * at insert, so unlike the legacy tables this one never relies on the owner
+ * backfill; `owner_id` is part of the shape from the first migration.
+ */
+const CALIBRATION_RECORDS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS calibration_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id TEXT NOT NULL,
+  prediction_id TEXT NOT NULL,
+  confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+  outcome_id TEXT NOT NULL,
+  success INTEGER NOT NULL CHECK (success IN (0, 1)),
+  recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calibration_records_owner
+  ON calibration_records(owner_id, recorded_at, id);
+`;
+MIGRATIONS[MIGRATIONS.length] = CALIBRATION_RECORDS_SCHEMA;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only
