@@ -65,6 +65,33 @@ def normalize_fragment_links(body: str) -> str:
     return RELATIVE_LINK_RE.sub("](", body)
 
 
+LEADING_MARKER_RE = re.compile(r"^[-*+][ \t]+")
+
+
+def strip_leading_marker(line: str) -> str:
+    """The first line of a fragment body as a bullet, without a list marker.
+
+    `changelog.d/README.md` asks a fragment for "one or two sentences in the
+    imperative mood", but seventy-five of the fragments on `main` open with a
+    `- ` list marker. `fold()` prefixes its own `- **#N** — `, so the marker
+    reached `CHANGELOG.md` as a second dash and the release notes read
+    `- **#170** — - \`GET /v1/fragments\` ...`.
+
+    The marker must be followed by whitespace, so a first line that begins with
+    `-5 °C` or `--flag` is left alone, and a line that is nothing but a marker
+    keeps its text instead of becoming an empty bullet. Continuation lines are
+    not touched: `fold()` indents them by two spaces and a nested bullet there
+    is intended.
+
+    `bullet_of()` reads the same line, so the duplicate guards compare the
+    sentence the fold actually emits. Before this they compared the raw first
+    line, which for a marker-led fragment still carried the `- ` and therefore
+    could never equal a `published_bullets()` key.
+    """
+    stripped = LEADING_MARKER_RE.sub("", line, count=1)
+    return stripped if stripped.strip() else line
+
+
 def fold(fragments: list[dict], version: str, date: str) -> str:
     lines = [f"## [{version}] - {date}", ""]
     for kind in TYPES:
@@ -77,7 +104,9 @@ def fold(fragments: list[dict], version: str, date: str) -> str:
         lines.extend([f"### {HEADINGS[kind]}", ""])
         for fragment in items:
             body_lines = normalize_fragment_links(fragment["body"]).splitlines()
-            lines.append(f"- **#{fragment['issue']}** — {body_lines[0]}")
+            lines.append(
+                f"- **#{fragment['issue']}** — {strip_leading_marker(body_lines[0])}"
+            )
             for extra in body_lines[1:]:
                 lines.append(f"  {extra}" if extra else "")
             lines.append("")
@@ -162,7 +191,7 @@ BULLET_RE = re.compile(r"^-\s+\*\*#\d+\*\*\s+\u2014\s+(?P<text>.+)$")
 def bullet_of(fragment: dict) -> str:
     """The bullet text `fold` would emit for this fragment, whitespace-collapsed."""
     first = normalize_fragment_links(fragment["body"]).splitlines()[0]
-    return " ".join(first.split())
+    return " ".join(strip_leading_marker(first).split())
 
 
 def published_bullets(changelog: str) -> dict[str, int]:
