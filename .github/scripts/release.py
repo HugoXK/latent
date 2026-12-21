@@ -75,7 +75,7 @@ def strip_leading_marker(line: str) -> str:
     imperative mood", but seventy-five of the fragments on `main` open with a
     `- ` list marker. `fold()` prefixes its own `- **#N** — `, so the marker
     reached `CHANGELOG.md` as a second dash and the release notes read
-    `- **#170** — - \`GET /v1/fragments\` ...`.
+    `- **#170** — - `GET /v1/fragments` ...`.
 
     The marker must be followed by whitespace, so a first line that begins with
     `-5 °C` or `--flag` is left alone, and a line that is nothing but a marker
@@ -195,12 +195,21 @@ def bullet_of(fragment: dict) -> str:
 
 
 def published_bullets(changelog: str) -> dict[str, int]:
-    """Every `- **#N** — text` already in the changelog, keyed by its text, with its line."""
+    """Every `- **#N** — text` already in the changelog, keyed by its text, with its line.
+
+    The captured text is normalised through `strip_leading_marker()` because
+    three lines already in `CHANGELOG.md` (`:118`, `:600`, `:880`) are
+    historical products of the doubled-dash bug: `BULLET_RE` captures their
+    text with a leading `- `. Keying them raw while `bullet_of()` strips the
+    fragment side meant a fragment repeating one of those sentences was not
+    refused (#726 round two).
+    """
     published: dict[str, int] = {}
     for number, line in enumerate(changelog.splitlines(), start=1):
         match = BULLET_RE.match(line.strip())
         if match:
-            published.setdefault(" ".join(match.group("text").split()), number)
+            text = " ".join(strip_leading_marker(match.group("text")).split())
+            published.setdefault(text, number)
     return published
 
 

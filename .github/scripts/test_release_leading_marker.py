@@ -134,6 +134,63 @@ class LeadingMarkerTests(unittest.TestCase):
         self.assertEqual(release.strip_leading_marker("-"), "-")
         self.assertEqual(release.strip_leading_marker("- "), "- ")
 
+    def test_a_marker_led_fragment_repeating_a_legacy_doubled_dash_bullet_is_refused(self) -> None:
+        """The regression the first review round found.
+
+        Three lines already in `CHANGELOG.md` (`:118`, `:600`, `:880`) are
+        historical products of the doubled-dash bug: `BULLET_RE` captures their
+        text with a leading `- `. At the round-one head, `bullet_of()` stripped
+        the fragment side while `published_bullets()` kept the marker in the
+        key, so a fragment repeating one of those sentences was no longer
+        refused. Both sides must meet.
+        """
+        legacy = (
+            "- Check the compiled iGEM brief as a Markdown document: "
+            "`checkBriefDocument` now reports a missing or empty unknowns section"
+        )
+        root = root_with(
+            f"# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-11-20\n\n"
+            f"- **#45** — - {legacy}\n",
+            {f"45-brief.changed.md": f"- {legacy}\n"},
+        )
+
+        with self.assertRaises(release.ReleaseError) as caught:
+            release.prepare(root, "9.9.9", "2026-12-21")
+
+        message = str(caught.exception)
+        self.assertIn("45-brief.changed.md", message)
+        self.assertRegex(message, r"CHANGELOG\.md:\d+")
+
+    def test_a_marker_less_fragment_repeating_a_legacy_doubled_dash_bullet_is_refused(self) -> None:
+        legacy = (
+            "Treat `~~~` fenced blocks as quoted material in the review gate: "
+            "a PASS inside one no longer scores"
+        )
+        root = root_with(
+            f"# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-11-20\n\n"
+            f"- **#140** — - {legacy}\n",
+            {"140-review.changed.md": f"{legacy}\n"},
+        )
+
+        with self.assertRaises(release.ReleaseError) as caught:
+            release.prepare(root, "9.9.9", "2026-12-21")
+
+        message = str(caught.exception)
+        self.assertIn("140-review.changed.md", message)
+        self.assertRegex(message, r"CHANGELOG\.md:\d+")
+
+    def test_a_published_clean_bullet_still_blocks_a_copy(self) -> None:
+        """Stripping the published side must not weaken the clean-entry guard."""
+        legacy = "cli: one JSON envelope and one exit-code table (#186)"
+        root = root_with(
+            f"# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-11-20\n\n"
+            f"- **#186** — {legacy}\n",
+            {"186-copy.changed.md": f"- {legacy}\n"},
+        )
+
+        with self.assertRaises(release.ReleaseError):
+            release.prepare(root, "9.9.9", "2026-12-21")
+
     def test_a_continuation_bullet_is_unchanged(self) -> None:
         root = root_with(
             "# Changelog\n\n## [Unreleased]\n",
