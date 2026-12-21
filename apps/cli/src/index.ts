@@ -93,7 +93,7 @@ import {
   loadFixtureSourceAdapter,
   reconstructorFromEnv,
 } from "@latent/adapters";
-import { MemoryImportError, RestoreDrillError, Store, auditRetentionDays, restoreDrill } from "@latent/store";
+import { MemoryImportError, RestoreDrillError, Store, auditRetentionDays, hasSealedEnvelopeShape, restoreDrill } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import { research } from "@latent/vertical-research";
@@ -3711,17 +3711,16 @@ main()
   });
 
 /**
- * `#582`: the read side of the media envelope. A blob that starts with `v1:` is
- * sealed and must open with the current key; anything else is a legacy
- * plaintext blob the migration command has to name. `plaintext_bytes` is `null`
- * when the blob could not be opened, so a caller cannot mistake ciphertext for
- * content.
+ * `#582`/`#686`: the read side of the media envelope. Only a shape-valid envelope
+ * goes to `openBlob`; anything else is legacy plaintext the migration command
+ * has to name, even when it starts with `v1:`. A shape-valid blob that cannot
+ * open is `unreadable`, not sealed, and `plaintext_bytes` is `null` for it.
  */
 function opsMediaReport(store: Store): {
   dir: string;
   blobs: Array<{
     name: string;
-    status: "sealed" | "plaintext";
+    status: "sealed" | "plaintext" | "unreadable";
     bytes: number;
     plaintext_bytes: number | null;
     error: string | null;
@@ -3744,7 +3743,7 @@ function opsMediaReport(store: Store): {
     : [];
   const blobs = names.map((name) => {
     const stored = readFileSync(join(dir, name));
-    if (stored.subarray(0, 3).toString("utf8") !== "v1:") {
+    if (!hasSealedEnvelopeShape(stored.toString("utf8"))) {
       return {
         name,
         status: "plaintext" as const,
@@ -3766,7 +3765,7 @@ function opsMediaReport(store: Store): {
       const code = (error as { code?: unknown }).code;
       return {
         name,
-        status: "sealed" as const,
+        status: "unreadable" as const,
         bytes: stored.length,
         plaintext_bytes: null,
         error: typeof code === "string" ? code : "DECRYPT_FAILED",
@@ -3776,7 +3775,7 @@ function opsMediaReport(store: Store): {
   const counts = {
     sealed: blobs.filter((blob) => blob.status === "sealed").length,
     plaintext: blobs.filter((blob) => blob.status === "plaintext").length,
-    unreadable: blobs.filter((blob) => blob.error !== null).length,
+    unreadable: blobs.filter((blob) => blob.status === "unreadable").length,
   };
   return {
     dir,
@@ -3794,10 +3793,12 @@ function opsMediaCheck(store: Store): number {
 }
 
 /**
- * `#582` scope 4: migrate legacy plaintext blobs, never silently. The command
- * refuses before touching the directory when no key is open, so a dry run and a
- * real run agree about whether migration is possible. `--dry-run` writes
- * nothing and reports what would move.
+ * `#582`/`#686` scope 4: migrate legacy plaintext blobs, never silently. The
+ * command refuses before touching the directory when no key is open, so a dry
+ * run and a real run agree about whether migration is possible. A shape-valid
+ * envelope is opened before it is called `already_sealed`; a wrong-key or corrupt
+ * one is `failed`, left untouched, and makes the command exit `1`. `--dry-run`
+ * writes nothing and reports what would move.
  */
 function opsEncryptMedia(store: Store, dryRun: boolean): number {
   if (!store.hasDataKey()) {
@@ -3825,8 +3826,13 @@ function opsEncryptMedia(store: Store, dryRun: boolean): number {
   for (const name of names) {
     const path = join(dir, name);
     const stored = readFileSync(path);
-    if (stored.subarray(0, 3).toString("utf8") === "v1:") {
-      alreadySealed += 1;
+    if (hasSealedEnvelopeShape(stored.toString("utf8"))) {
+      try {
+        store.openBlob(stored);
+        alreadySealed += 1;
+      } catch {
+        failed += 1;
+      }
       continue;
     }
     if (dryRun) {

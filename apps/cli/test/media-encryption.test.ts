@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,6 +120,8 @@ test("#582 a blob sealed under another key is a typed refusal, not ciphertext", 
   const otherKeyBox = sandbox();
   try {
     capture(sealedBox, { LATENT_STORE_KEK: KEK_A });
+    const blob = onlyBlob(sealedBox.media);
+    const before = readFileSync(blob);
     // A fresh database opened under KEK_B still points at the same media
     // directory, so the refusal is about the blob, not about opening the store.
     const check = run(
@@ -131,14 +133,175 @@ test("#582 a blob sealed under another key is a typed refusal, not ciphertext", 
     const report = data<{
       ok: boolean;
       blobs: { status: string; plaintext_bytes: number | null; error: string | null }[];
+      counts: { sealed: number; plaintext: number; unreadable: number };
     }>(check.stdout);
     assert.equal(report.ok, false);
-    assert.equal(report.blobs[0]?.status, "sealed");
+    assert.deepEqual(report.counts, { sealed: 0, plaintext: 0, unreadable: 1 });
+    assert.equal(report.blobs[0]?.status, "unreadable");
     assert.equal(report.blobs[0]?.plaintext_bytes, null);
     assert.equal(report.blobs[0]?.error, "DECRYPT_FAILED");
+
+    // A wrong-key blob is not legacy plaintext: the migration command must
+    // refuse it, not seal it again under the second key.
+    const refused = run(
+      { db: otherKeyBox.db, media: sealedBox.media },
+      ["ops", "encrypt-media", "--json"],
+      { LATENT_STORE_KEK: KEK_B },
+    );
+    assert.equal(refused.status, 1);
+    const refusedReport = data<{ migrated: number; already_sealed: number; failed: number }>(
+      refused.stdout,
+    );
+    assert.equal(refusedReport.migrated, 0);
+    assert.equal(refusedReport.already_sealed, 0);
+    assert.equal(refusedReport.failed, 1);
+    assert.deepEqual(readFileSync(blob), before, "the wrong-key blob was not rewritten");
   } finally {
     rmSync(sealedBox.dir, { recursive: true, force: true });
     rmSync(otherKeyBox.dir, { recursive: true, force: true });
+  }
+});
+
+test("#686 a plaintext blob that starts with v1: is migrated, not counted as sealed", () => {
+  const box = sandbox();
+  try {
+    // Both are plaintext: one is not base64 at all, the other is valid base64
+    // but decodes to fewer bytes than a nonce and tag.
+    const sources = ["v1: plaintext notes\n", "v1: aGVsbG8="];
+    for (const [index, content] of sources.entries()) {
+      const source = join(box.dir, `note-${String(index)}.txt`);
+      writeFileSync(source, content);
+      const captured = run(box, [
+        "capture",
+        `a versioned note ${String(index)}`,
+        "--kind",
+        "text",
+        "--media",
+        source,
+        "--json",
+      ]);
+      assert.equal(captured.status, 0, captured.stderr);
+    }
+    const names = readdirSync(box.media).filter((name) => !name.includes(".tmp-"));
+    assert.equal(names.length, 2, `expected two blobs, saw ${names.join(", ")}`);
+
+    const audit = run(box, ["ops", "media-check", "--json"], {
+      LATENT_STORE_KEK: KEK_A,
+    });
+    assert.equal(audit.status, 1);
+    const report = data<{
+      ok: boolean;
+      blobs: { status: string; plaintext_bytes: number | null; error: string | null }[];
+      counts: { sealed: number; plaintext: number; unreadable: number };
+    }>(audit.stdout);
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.counts, { sealed: 0, plaintext: 2, unreadable: 0 });
+    assert.equal(
+      report.blobs.every((blob) => blob.status === "plaintext" && blob.error === null),
+      true,
+    );
+
+    const migrated = run(box, ["ops", "encrypt-media", "--json"], {
+      LATENT_STORE_KEK: KEK_A,
+    });
+    assert.equal(migrated.status, 0, migrated.stderr);
+    const migratedReport = data<{ migrated: number; already_sealed: number; failed: number }>(
+      migrated.stdout,
+    );
+    assert.equal(migratedReport.migrated, 2);
+    assert.equal(migratedReport.already_sealed, 0);
+    assert.equal(migratedReport.failed, 0);
+    const after = run(box, ["ops", "media-check", "--json"], {
+      LATENT_STORE_KEK: KEK_A,
+    });
+    assert.equal(after.status, 0, after.stderr);
+    assert.deepEqual(
+      data<{ counts: { sealed: number; plaintext: number; unreadable: number } }>(after.stdout)
+        .counts,
+      { sealed: 2, plaintext: 0, unreadable: 0 },
+    );
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+test("#686 a shape-valid envelope without a key is unreadable, not sealed", () => {
+  const sealedBox = sandbox();
+  const noKeyBox = sandbox();
+  try {
+    capture(sealedBox, { LATENT_STORE_KEK: KEK_A });
+    const blob = onlyBlob(sealedBox.media);
+    const before = readFileSync(blob);
+
+    const check = run(
+      { db: noKeyBox.db, media: sealedBox.media },
+      ["ops", "media-check", "--json"],
+    );
+    assert.equal(check.status, 1);
+    const report = data<{
+      ok: boolean;
+      blobs: { status: string; plaintext_bytes: number | null; error: string | null }[];
+      counts: { sealed: number; plaintext: number; unreadable: number };
+    }>(check.stdout);
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.counts, { sealed: 0, plaintext: 0, unreadable: 1 });
+    assert.equal(report.blobs[0]?.status, "unreadable");
+    assert.equal(report.blobs[0]?.plaintext_bytes, null);
+    assert.equal(report.blobs[0]?.error, "ENC_KEY_MISSING");
+
+    const refused = run(
+      { db: noKeyBox.db, media: sealedBox.media },
+      ["ops", "encrypt-media", "--json"],
+    );
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /ENC_KEY_MISSING/);
+    assert.deepEqual(readFileSync(blob), before, "the no-key refusal left the blob unchanged");
+  } finally {
+    rmSync(sealedBox.dir, { recursive: true, force: true });
+    rmSync(noKeyBox.dir, { recursive: true, force: true });
+  }
+});
+
+test("#686 a corrupt shape-valid envelope is refused and left unchanged", () => {
+  const box = sandbox();
+  try {
+    capture(box, { LATENT_STORE_KEK: KEK_A });
+    const blob = onlyBlob(box.media);
+    const genuine = readFileSync(blob);
+    const decoded = Buffer.from(genuine.subarray(3).toString("utf8"), "base64");
+    const last = decoded.length - 1;
+    decoded[last] = (decoded[last] ?? 0) ^ 0xff;
+    writeFileSync(blob, `v1:${decoded.toString("base64")}`);
+    const tampered = readFileSync(blob);
+
+    const audit = run(box, ["ops", "media-check", "--json"], {
+      LATENT_STORE_KEK: KEK_A,
+    });
+    assert.equal(audit.status, 1);
+    const report = data<{
+      ok: boolean;
+      blobs: { status: string; plaintext_bytes: number | null; error: string | null }[];
+      counts: { sealed: number; plaintext: number; unreadable: number };
+    }>(audit.stdout);
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.counts, { sealed: 0, plaintext: 0, unreadable: 1 });
+    assert.equal(report.blobs[0]?.status, "unreadable");
+    assert.equal(report.blobs[0]?.plaintext_bytes, null);
+    assert.equal(report.blobs[0]?.error, "DECRYPT_FAILED");
+
+    const refused = run(box, ["ops", "encrypt-media", "--json"], {
+      LATENT_STORE_KEK: KEK_A,
+    });
+    assert.equal(refused.status, 1);
+    const refusedReport = data<{ migrated: number; already_sealed: number; failed: number }>(
+      refused.stdout,
+    );
+    assert.equal(refusedReport.migrated, 0);
+    assert.equal(refusedReport.already_sealed, 0);
+    assert.equal(refusedReport.failed, 1);
+    assert.deepEqual(readFileSync(blob), tampered, "the corrupt blob was not rewritten");
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
   }
 });
 
