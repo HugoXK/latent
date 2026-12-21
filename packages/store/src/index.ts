@@ -19,8 +19,11 @@ import {
 
 export { KEK_BYTES, SEALED_PREFIX, StoreCryptoError, generateDek, isSealed, loadKek, openBytes, seal, sealBytes, unseal } from "./crypto.js";
 export type { StoreCryptoCode } from "./crypto.js";
+export { StoreCalibrator } from "./calibrator.js";
+export type { CalibrationRecordStore } from "./calibrator.js";
 import type {
   Brief,
+  CalibrationPair,
   Claim,
   ContentSnapshot,
   ConstraintState,
@@ -181,6 +184,64 @@ function parse<T>(row: Row | undefined): T | null {
   return row ? (JSON.parse(row.data) as T) : null;
 }
 
+const MEMORY_NODE_TYPES = new Set<string>([
+  "fragment",
+  "idea",
+  "claim",
+  "gate",
+  "outcome",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function memoryImportError(
+  reason: string,
+  message: string,
+  details: Record<string, unknown> = {},
+): MemoryImportError {
+  return new MemoryImportError("INVALID_MEMORY_EXPORT", message, {
+    reason,
+    ...details,
+  });
+}
+
+function parseNodeRef(value: unknown): MemoryNodeRef | null {
+  if (!isRecord(value)) return null;
+  const keys = Object.keys(value).sort();
+  if (keys.length !== 2 || keys[0] !== "id" || keys[1] !== "type") return null;
+  if (typeof value.id !== "string" || value.id.length === 0) return null;
+  if (typeof value.type !== "string" || !MEMORY_NODE_TYPES.has(value.type)) {
+    return null;
+  }
+  return { type: value.type as MemoryNodeType, id: value.id };
+}
+
+/** The content identity of an edge: timestamps are deliberately left out. */
+function memoryEdgeContent(edge: MemoryEdge): string {
+  return JSON.stringify({
+    owner_id: edge.owner_id,
+    from: { type: edge.from.type, id: edge.from.id },
+    to: { type: edge.to.type, id: edge.to.id },
+    relation: edge.relation,
+    weight: edge.weight ?? 1,
+    provenance: edge.provenance,
+  });
+}
+
+function memoryEndpoints(edges: MemoryEdge[]): MemoryNodeRef[] {
+  const nodes = new Map<string, MemoryNodeRef>();
+  for (const edge of edges) {
+    for (const ref of [edge.from, edge.to]) {
+      nodes.set(`${ref.type}:${ref.id}`, ref);
+    }
+  }
+  return [...nodes.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, ref]) => ref);
+}
+
 export interface ListEdgeOptions {
   /** Required: an edge belongs to one tenant, and a list without one is a bug. */
   ownerId: string;
@@ -201,6 +262,34 @@ export interface MemoryExport {
   owner_id: string;
   nodes: MemoryNodeRef[];
   edges: MemoryEdge[];
+}
+
+export interface MemoryImportResult {
+  owner_id: string;
+  imported: number;
+  skipped: number;
+  conflicts: number;
+}
+
+/**
+ * `#711`: a memory export is an untrusted file. Every refusal is named, and a
+ * refusal happens before the first write, so an invalid file cannot leave half
+ * a graph behind.
+ */
+export class MemoryImportError extends Error {
+  readonly code: "INVALID_MEMORY_EXPORT" | "MEMORY_IMPORT_OWNER_MISMATCH";
+  readonly details?: Record<string, unknown>;
+
+  constructor(
+    code: "INVALID_MEMORY_EXPORT" | "MEMORY_IMPORT_OWNER_MISMATCH",
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = "MemoryImportError";
+    this.code = code;
+    this.details = details;
+  }
 }
 
 /** A stored idempotent response, keyed by the caller's `Idempotency-Key`. */
@@ -747,6 +836,36 @@ export class Store {
       .prepare("SELECT data FROM outcomes WHERE id = ? AND owner_id = ?")
       .get(id, owner) as Row | undefined;
     return parse<Outcome>(row);
+  }
+
+  // --- calibration records (append-only) ----------------------------------
+
+  /**
+   * Append one served `(prediction, outcome)` pair. The owner is part of the
+   * insert, never inferred from a default; a caller with no owner is refused
+   * before any row exists. There is no update or delete path.
+   */
+  appendCalibrationRecord(
+    prediction: { id: string; confidence: number },
+    outcome: { id: string; value: boolean },
+    ownerId: string,
+    at: Date = new Date(),
+  ): void {
+    const owner = requireOwner(ownerId);
+    this.#db
+      .prepare(
+        `INSERT INTO calibration_records
+           (owner_id, prediction_id, confidence, outcome_id, success, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        owner,
+        prediction.id,
+        prediction.confidence,
+        outcome.id,
+        outcome.value ? 1 : 0,
+        at.toISOString(),
+      );
   }
 
   /**
@@ -1540,6 +1659,33 @@ export class Store {
     return rows.map((r) => JSON.parse(r.data) as Outcome);
   }
 
+  /**
+   * Every calibration pair the owner recorded, in decision order. The order is
+   * the one `calibration` scores, so a second reader sees the same first
+   * decision as the writer.
+   */
+  listCalibrationRecords(ownerId: string): CalibrationPair[] {
+    const owner = requireOwner(ownerId);
+    const rows = this.#db
+      .prepare(
+        `SELECT prediction_id, confidence, outcome_id, success, recorded_at
+         FROM calibration_records WHERE owner_id = ?
+         ORDER BY recorded_at ASC, id ASC`,
+      )
+      .all(owner) as Array<{
+      prediction_id: string;
+      confidence: number;
+      outcome_id: string;
+      success: number;
+      recorded_at: string;
+    }>;
+    return rows.map((row) => ({
+      prediction: { id: row.prediction_id, confidence: Number(row.confidence) },
+      outcome: { id: row.outcome_id, value: Number(row.success) === 1 },
+      recorded_at: row.recorded_at,
+    }));
+  }
+
   getIdea(id: string, ownerId: string): Idea | null {
     const owner = requireOwner(ownerId);
     const row = this.#db
@@ -2093,6 +2239,151 @@ export class Store {
         .map(([, ref]) => ref),
       edges,
     };
+  }
+
+  importMemory(
+    document: unknown,
+    options: { ownerId?: string } = {},
+  ): MemoryImportResult {
+    if (!isRecord(document)) {
+      throw memoryImportError("document", "memory export must be a JSON object");
+    }
+    const expectedFields = [
+      "edges",
+      "exported_at",
+      "nodes",
+      "owner_id",
+      "schema_version",
+    ];
+    const fields = Object.keys(document).sort();
+    if (
+      fields.length !== expectedFields.length ||
+      fields.some((field, index) => field !== expectedFields[index])
+    ) {
+      throw memoryImportError(
+        "shape",
+        "memory export must contain exactly schema_version, exported_at, owner_id, nodes and edges",
+      );
+    }
+    if (document.schema_version !== "1.0.0") {
+      throw memoryImportError(
+        "schema_version",
+        `unsupported memory export schema_version: ${JSON.stringify(document.schema_version)}`,
+      );
+    }
+    if (
+      typeof document.exported_at !== "string" ||
+      Number.isNaN(Date.parse(document.exported_at))
+    ) {
+      throw memoryImportError(
+        "exported_at",
+        "memory export exported_at must be an ISO-8601 timestamp",
+      );
+    }
+    if (
+      typeof document.owner_id !== "string" ||
+      document.owner_id.trim() === ""
+    ) {
+      throw memoryImportError(
+        "owner_id",
+        "memory export owner_id must be a non-empty string",
+      );
+    }
+    const owner = document.owner_id.trim();
+    if (options.ownerId !== undefined) {
+      const requested = options.ownerId.trim();
+      if (requested === "") {
+        throw memoryImportError(
+          "target_owner",
+          "target owner must be a non-empty string",
+        );
+      }
+      if (requested !== owner) {
+        throw new MemoryImportError(
+          "MEMORY_IMPORT_OWNER_MISMATCH",
+          `memory export belongs to ${owner}, not ${requested}`,
+          { owner_id: owner, requested_owner_id: requested },
+        );
+      }
+    }
+    if (!Array.isArray(document.nodes)) {
+      throw memoryImportError("nodes", "memory export nodes must be an array");
+    }
+    if (!Array.isArray(document.edges)) {
+      throw memoryImportError("edges", "memory export edges must be an array");
+    }
+    const nodes: MemoryNodeRef[] = [];
+    for (const [index, value] of document.nodes.entries()) {
+      const node = parseNodeRef(value);
+      if (node === null) {
+        throw memoryImportError(
+          "node",
+          `memory export nodes[${String(index)}] is not a node reference`,
+          { index },
+        );
+      }
+      nodes.push(node);
+    }
+    const edges: MemoryEdge[] = [];
+    for (const [index, value] of document.edges.entries()) {
+      try {
+        assertValid("edge", value);
+      } catch (error) {
+        throw memoryImportError(
+          "edge_schema",
+          `memory export edges[${String(index)}] failed edge validation: ${error instanceof Error ? error.message : String(error)}`,
+          { index },
+        );
+      }
+      const edge = value as MemoryEdge;
+      if (edge.owner_id !== owner) {
+        throw memoryImportError(
+          "edge_owner",
+          `memory export edges[${String(index)}] belongs to ${edge.owner_id}, not ${owner}`,
+          { index, owner_id: edge.owner_id },
+        );
+      }
+      edges.push(edge);
+    }
+    const expectedNodes = memoryEndpoints(edges);
+    const nodesMatch =
+      nodes.length === expectedNodes.length &&
+      nodes.every((node, index) => {
+        const expected = expectedNodes[index]!;
+        return node.type === expected.type && node.id === expected.id;
+      });
+    if (!nodesMatch) {
+      throw memoryImportError(
+        "nodes",
+        "memory export nodes must equal the sorted unique endpoints of its edges",
+      );
+    }
+
+    let imported = 0;
+    let skipped = 0;
+    let conflicts = 0;
+    this.#atomic(() => {
+      for (const edge of edges) {
+        const existingRow = this.#db
+          .prepare("SELECT data FROM edges WHERE id = ?")
+          .get(edge.id) as Row | undefined;
+        if (existingRow === undefined) {
+          this.putEdge(edge);
+          imported += 1;
+          continue;
+        }
+        const existing = parse<MemoryEdge>(existingRow);
+        if (
+          existing !== null &&
+          memoryEdgeContent(existing) === memoryEdgeContent(edge)
+        ) {
+          skipped += 1;
+        } else {
+          conflicts += 1;
+        }
+      }
+    });
+    return { owner_id: owner, imported, skipped, conflicts };
   }
 
   deleteFragment(
@@ -3519,6 +3810,27 @@ CREATE TABLE IF NOT EXISTS keyring (
 );
 `;
 MIGRATIONS[MIGRATIONS.length] = KEYRING_SCHEMA;
+
+/**
+ * `#710`: durable calibration pairs, one row per `Calibrator.record` call.
+ * Append-only: the table has no update or delete path. The row is owner-scoped
+ * at insert, so unlike the legacy tables this one never relies on the owner
+ * backfill; `owner_id` is part of the shape from the first migration.
+ */
+const CALIBRATION_RECORDS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS calibration_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id TEXT NOT NULL,
+  prediction_id TEXT NOT NULL,
+  confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+  outcome_id TEXT NOT NULL,
+  success INTEGER NOT NULL CHECK (success IN (0, 1)),
+  recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calibration_records_owner
+  ON calibration_records(owner_id, recorded_at, id);
+`;
+MIGRATIONS[MIGRATIONS.length] = CALIBRATION_RECORDS_SCHEMA;
 
 /**
  * The `PRAGMA user_version` this build writes. Exported so a test that only

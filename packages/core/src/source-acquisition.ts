@@ -227,6 +227,17 @@ const COLON_JOINERS = "[:\\u2236\\uFF1A]";
 const NUMERIC_JOINERS_OR_COLON = `(?:${NUMERIC_JOINERS}|${COLON_JOINERS})`;
 
 /**
+ * The claim side of a colon pair is numeric when it begins with a digit or a
+ * numeric sign/decimal mark followed by a digit (#708). It reuses the joiner
+ * set the right boundary already treats as numeric, so signed and decimal
+ * forms such as `5：-5` and `5：.5` stay blocked.
+ */
+const NUMERIC_CLAIM_START = new RegExp(
+  `^(?:${NUMERIC_JOINERS})?[.,]?\\p{N}`,
+  "u",
+);
+
+/**
  * A claim with no indexable token can still be supported verbatim: take the
  * sentence that carries it as whole words. The match is on a word boundary on
  * both sides, so `pH 7` does not match inside `pH 70`, `pH 7.4` or `n = 3–5`,
@@ -241,10 +252,11 @@ function verbatimShortTokenSpan(
   const needle = claimText.trim().toLowerCase();
   if (needle === "") return null;
   const boundary = new RegExp(
-    // A colon before the claim is a joiner only when the expression to its
-    // left ends in a digit: `5：10` is a ratio, `温度：5°C` is a label.
+    // A colon before the claim is a joiner only when both sides are numeric:
+    // `5：10`, `5：-5` and `5：.5` are ratios; `温度：5°C` and `5：pH 7` are
+    // labels. A numeric start may carry a sign or a leading decimal mark.
     `(?<![\\p{L}\\p{N}])(?<![\\p{N}][.,])(?<!${NUMERIC_JOINERS})` +
-      `(?<!\\p{N}${COLON_JOINERS})` +
+      (NUMERIC_CLAIM_START.test(needle) ? `(?<!\\p{N}${COLON_JOINERS})` : "") +
       `${escapeRegExp(needle)}` +
       `(?![\\p{L}\\p{N}]|[.,]\\p{N}|${NUMERIC_JOINERS_OR_COLON}\\p{N})`,
     "u",

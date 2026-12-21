@@ -188,6 +188,7 @@ pnpm latent brief <idea-id>                  # 约束/闸门/假设未过时拒�
 pnpm latent memory search "biosensor"        # 搜索碎片与想法
 pnpm latent memory connect <fragment-id> <idea-id>  # 解释连接路径
 pnpm latent memory export                    # 开放 JSON 图谱；删除在仍被引用时拒绝
+pnpm latent memory import memory.json        # 从导出恢复边；节点只校验、不创建
 pnpm latent novelty check <candidate.json> --prior <priors.json> --blast <hits.tsv>  # 新颖性碰撞报告
 ```
 

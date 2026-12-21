@@ -58,7 +58,7 @@ import {
   runReplayCase,
   summarizeReplaySuite,
   validateReplayCase,
-  calibrationFromOutcomes,
+  calibrationFromPairs,
   blocksBrief,
   rankResurfacing,
   TasteError,
@@ -93,7 +93,7 @@ import {
   loadFixtureSourceAdapter,
   reconstructorFromEnv,
 } from "@latent/adapters";
-import { RestoreDrillError, Store, auditRetentionDays, restoreDrill } from "@latent/store";
+import { MemoryImportError, RestoreDrillError, Store, auditRetentionDays, restoreDrill } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import { research } from "@latent/vertical-research";
@@ -193,7 +193,9 @@ type CliCode =
   | "SOURCE_AFTER_CUTOFF"
   | "SOURCE_HASH_MISMATCH"
   | "SOURCE_URL_MISSING"
-  | "SOURCE_ADAPTER_FAILED";
+  | "SOURCE_ADAPTER_FAILED"
+  | "INVALID_MEMORY_EXPORT"
+  | "MEMORY_IMPORT_OWNER_MISMATCH";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -242,6 +244,8 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   SOURCE_HASH_MISMATCH: 1,
   SOURCE_URL_MISSING: 1,
   SOURCE_ADAPTER_FAILED: 1,
+  INVALID_MEMORY_EXPORT: 1,
+  MEMORY_IMPORT_OWNER_MISMATCH: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -314,6 +318,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "memory search": ["owner"],
   "memory connect": ["owner", "depth"],
   "memory export": ["owner"],
+  "memory import": ["owner"],
   "memory delete": ["owner", "mark"],
   audit: [],
   digest: [],
@@ -823,7 +828,7 @@ function renderCalibrationMarkdown(report: CalibrationReport): string {
     "",
     `- observations: ${report.n}`,
     `- excluded, timestamp (backdated or unreadable): ${report.excluded_backdated}`,
-    `- excluded, unlabelled (no outcome or no constraint state): ${report.excluded_unlabelled}`,
+    `- excluded, unlabelled (no usable label): ${report.excluded_unlabelled}`,
     `- brier: ${report.brier.toFixed(3)}`,
     "",
   ];
@@ -999,13 +1004,14 @@ Usage:
   latent eval panel export --suite <dir> --out <dir> [--seed <n>]  de-identified expert cards + run record
   latent eval panel score --run <run.json> --scores <sheet.jsonl>  panel agreement, interval and disagreements
   latent eval collisions --labels <file> [--cases <dir>] [--format md|json]  collision recall/false positives
-  latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
+  latent eval calibration [--format json|md]   confidence vs outcomes from stored calibration pairs, first decision per prediction
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
   latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
   latent memory export [--owner <id>]         export the owner's memory graph
+  latent memory import <file> [--owner <id>]  import an exported memory graph
   latent memory delete <fragment-id> [--mark] delete a fragment (blocks if referenced)
   latent audit retention [--json]             report the audit-event retention window (JSON output)
   latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]
@@ -1992,10 +1998,12 @@ async function main(): Promise<number> {
           return 0;
         }
         if (sub === "calibration") {
-          // `latent eval calibration [--format json|md]` (#196). It reads the
-          // store, not a file: the outcomes and the answered variables are
-          // already persisted, and a file argument here would be a second,
-          // hand-built source of truth for the same numbers.
+          // `latent eval calibration [--format json|md]` (#196, #710). It reads
+          // the durable calibration ledger, not a file: the pairs the
+          // `Calibrator` recorded are already persisted, and a file argument
+          // here would be a second, hand-built source of truth for the same
+          // numbers. The port carries no answered variable, so the prediction
+          // id is the calibration key.
           if (file !== undefined || casesDir !== undefined) {
             throw new CliError("latent eval calibration [--format json|md]");
           }
@@ -2004,23 +2012,9 @@ async function main(): Promise<number> {
               `--format must be one of md, json, got "${format}"`,
             );
           }
-          const states = new Map<
-            string,
-            { variables: Record<string, { confidence: number; updated_at?: string | null }>; updated_at?: string | null }
-          >();
-          const outcomes: Array<{ idea_id: string; realised_success?: boolean; decided_at?: string | null }> = [];
-          for (const idea of store.listIdeas(PRINCIPAL.ownerId)) {
-            const state = store.getConstraintState(idea.id, PRINCIPAL.ownerId);
-            if (state) states.set(idea.id, state);
-            for (const outcome of store.readOutcomes(idea.id, PRINCIPAL.ownerId)) {
-              outcomes.push({
-                idea_id: outcome.idea_id,
-                realised_success: outcome.realised_success,
-                decided_at: outcome.decided_at ?? null,
-              });
-            }
-          }
-          const report = calibrationFromOutcomes(outcomes, states);
+          const report = calibrationFromPairs(
+            store.listCalibrationRecords(PRINCIPAL.ownerId),
+          );
           if (format === "md") {
             process.stdout.write(renderCalibrationMarkdown(report));
           } else {
@@ -3003,6 +2997,31 @@ async function main(): Promise<number> {
           emit(store.exportMemory({ ownerId }));
           return 0;
         }
+        if (sub === "import") {
+          const file = positionals[1];
+          if (!file) {
+            throw new CliError(
+              "latent memory import <file> [--owner <id>]",
+            );
+          }
+          let raw: string;
+          try {
+            raw = readFileSync(resolve(file), "utf8");
+          } catch {
+            throw new CliError(`memory export not found: ${file}`, "NOT_FOUND");
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(raw) as unknown;
+          } catch {
+            throw new CliError(
+              `memory export is not valid JSON: ${file}`,
+              "INVALID_JSON",
+            );
+          }
+          emit(store.importMemory(parsed, { ownerId: ownerFlag }));
+          return 0;
+        }
         if (sub === "delete") {
           const fragmentId = positionals[1];
           if (!fragmentId) {
@@ -3035,7 +3054,7 @@ async function main(): Promise<number> {
           emit(result);
           return 0;
         }
-        throw new CliError("latent memory <search|connect|export|delete>");
+        throw new CliError("latent memory <search|connect|import|export|delete>");
       }
 
       case "audit": {
@@ -3610,6 +3629,9 @@ function failureOf(error: unknown): Failure {
       message: error.message,
       plain: `error: ${error.code}: ${error.message}`,
     };
+  }
+  if (error instanceof MemoryImportError) {
+    return { code: error.code, message: error.message, details: error.details };
   }
   if (error instanceof RestoreDrillError) {
     // The error already carries `CODE: text`; a plain without the prefix would

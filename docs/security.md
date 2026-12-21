@@ -65,11 +65,11 @@ with a `path:line`, otherwise it names the issue that will land it.
 
 | Class | Boundary / asset | Observable consequence | Control and status |
 | --- | --- | --- | --- |
-| **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:328`), except the signed job callback (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2306`), which proves itself with an HMAC over the raw body, accepts a configured `x-latent-kid` and spends its nonce in `callback_nonces` (`packages/store/src/index.ts:1222`); the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:2823`). The store also scopes every row to one owner (#165, `packages/store/test/owner-scoping.test.ts`), and the deployment principal is resolved from `LATENT_OWNER_ID` |
+| **S** — Spoofing | any local process can call the API as the owner | a process without a token reads or writes as the owner | implemented: every `/v1` route requires a bearer token that resolves to a `Principal` and is checked against the route's scope (`installAuth`, `apps/server/src/auth.ts:328`), except the signed job callback (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2306`), which proves itself with an HMAC over the raw body, accepts a configured `x-latent-kid` and spends its nonce in `callback_nonces` (`packages/store/src/index.ts:1341`); the token is stored only as a salted SHA-256 verifier (`findToken`, `packages/store/src/index.ts:3088`). The store also scopes every row to one owner (#165, `packages/store/test/owner-scoping.test.ts`), and the deployment principal is resolved from `LATENT_OWNER_ID` |
 | **T** — Tampering | gate decisions, ledger rows and audit events | a `pass` recorded for a hard gate that failed | implemented `packages/core/src/gates.ts:47` `isHard`; the engine refuses a pass or waiver by a non-human principal (`needsHuman`, `packages/core/src/gates.ts:50`) |
 | **R** — Repudiation | gate decisions and their audit events | a decision a later reader cannot attribute | implemented for the role and the principal: `decided_by` keeps the schema's `rule`/`model`/`human` (`packages/core/src/types.ts:97`), the engine maps the principal kind to it (`deciderOf`, `packages/core/src/gates.ts:75`), and the `gate.decided` event is appended by `appendEvent("gate.decided"` with `principal_id`, `principal_kind`, `approval_id`, `gate_id`, `status` and `reason` (`packages/core/src/application.ts:1122` and `packages/core/src/application.ts:1160`, ADR 0064) Suggestion and outcome decisions record the same `principal_kind`/`principal_id`, stated by the caller, and `#166` is what verifies identity. |
 | **I** — Information disclosure | a private fragment placed in a provider prompt | private content leaves the machine | implemented `PRIVATE_FRAGMENT_BLOCKED` at `packages/adapters/src/model-reconstructor.ts:1417` |
-| **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | model spend is implemented: `max_tokens`, per-job and per-UTC-day caps refuse before the request (`BudgetExceededError`, `packages/adapters/src/model-reconstructor.ts:527`), and every call is recorded in `model_usage`. Job concurrency is counted by `openJobCount` (`packages/store/src/index.ts:994`) and, with the opt-in runner on (`LATENT_JOB_RUNNER=1`), by `runningJobCount` (`packages/store/src/index.ts:1013`), which refuses a claim once `LATENT_MAX_OPEN_JOBS` jobs are in flight (#577, `docs/runtime.md`) |
+| **D** — Denial of service | model spend and job concurrency | a runaway job bills the owner | model spend is implemented: `max_tokens`, per-job and per-UTC-day caps refuse before the request (`BudgetExceededError`, `packages/adapters/src/model-reconstructor.ts:527`), and every call is recorded in `model_usage`. Job concurrency is counted by `openJobCount` (`packages/store/src/index.ts:1113`) and, with the opt-in runner on (`LATENT_JOB_RUNNER=1`), by `runningJobCount` (`packages/store/src/index.ts:1132`), which refuses a claim once `LATENT_MAX_OPEN_JOBS` jobs are in flight (#577, `docs/runtime.md`) |
 | **E** — Elevation of privilege | a model tries to pass or waive a hard gate | a model decision becomes a gate result | implemented: the deployment principal's `kind` decides, never a request field (`needsHuman`, `packages/core/src/gates.ts:50`), and a waiver additionally needs a reason and a human `approval_id` (`APPROVAL_REQUIRED`, `packages/core/src/gates.ts:66`) |
 
 Suggestion decisions record the same `principal_kind`/`principal_id`, but the API
@@ -105,7 +105,7 @@ exist in this repository yet, whatever a README says.
 | cross-tenant read | `owner_id` columns and owner arguments now exist (#165), and every `/v1` call needs a bearer token (#164); the server still resolves one deployment principal from `LATENT_OWNER_ID`, so one process acts as one owner | every store read, list, search and delete takes an owner and refuses a missing one; per-caller tenancy is the remaining boundary |
 | fake citation | span-level citation verifier (`assessSpan`, `packages/core/src/verifier.ts:207`) | the claim becomes `unsupported`, the brief refuses to compile (`exit 3` on the CLI, `409 BLOCKING_CONSTRAINTS` on the API) |
 | dual-use science direction | one admission gate in front of every science entry point: `assertAdmission(` `packages/core/src/biosafety.ts:340`, called by capture, ideas, brief, constraint answers and the reconstruction path | typed `BIOSAFETY_BLOCKED` (`422` on the API, CLI exit `3`), details `{category, bsl, reason, policy_version}` and no matched text; a content-free `biosafety.refused` event on the reconstruction path |
-| callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`Authorization`, `packages/adapters/src/http-runtime.ts:222`; `idempotencyHeader`, `packages/adapters/src/http-runtime.ts:269`) | the route exists: `POST /v1/jobs/callback` (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2306`) verifies an HMAC over the raw body, a timestamp window, a configured `x-latent-kid` and a nonce spent in `callback_nonces` in the same transaction as `completeJobOnce` (`packages/store/src/index.ts:1222`); a replay is `409 CALLBACK_REPLAYED`. Two-root-key rotation is the remaining part of #183 |
+| callback replay | outbound runtime requests carry `Authorization: Bearer` plus `Idempotency-Key` (`Authorization`, `packages/adapters/src/http-runtime.ts:222`; `idempotencyHeader`, `packages/adapters/src/http-runtime.ts:269`) | the route exists: `POST /v1/jobs/callback` (`"/v1/jobs/callback"`, `apps/server/src/index.ts:2306`) verifies an HMAC over the raw body, a timestamp window, a configured `x-latent-kid` and a nonce spent in `callback_nonces` in the same transaction as `completeJobOnce` (`packages/store/src/index.ts:1341`); a replay is `409 CALLBACK_REPLAYED`. Two-root-key rotation is the remaining part of #183 |
 
 ## Controls
 
@@ -113,7 +113,7 @@ exist in this repository yet, whatever a README says.
 
 The default deployment is one machine and one SQLite database. The CLI keeps
 captured audio and images in a content-addressed directory named by sha256
-(`retainMedia`, `apps/cli/src/index.ts:3470`; default `data/runtime/media`). When
+(`retainMedia`, `apps/cli/src/index.ts:3489`; default `data/runtime/media`). When
 the store has an open data key the blob is sealed under the same DEK as the rows;
 without one the deployment is plaintext end to end and the copy is a plain copy.
 The HTTP API accepts a media hash but has no upload route, so a server-only
@@ -291,6 +291,85 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
 - A release carries an SBOM.
 - No secrets in build logs.
 
+### Research-tool adapter boundary (#713)
+
+This section is the gate for the planned ScienceDiscovery `ResearchTools`
+adapter (#709), not a description of a shipped adapter. The port is
+`ResearchTools` in `docs/architecture.md:437-445` (`interface ResearchTools`);
+this repository has no live research adapter at the time of writing. The
+adapter must land with the controls below. `ResearchTools.run(code, input)` and
+any sandbox execution are **out of scope for Latent**: #709 is scoped to
+`literature(query)`, and a future code-execution path needs its own threat
+model, ADR and explicit human consent. The existing Sandbox rule stays in force
+(`docs/security.md:208-213`, `Sandbox`).
+
+**Trust boundary.** The boundary is the process→ScienceDiscovery edge for one
+literature query. Outbound: the query string, the selected service endpoint,
+and (if the live service requires it) a dedicated service credential in an
+Authorization header. Inbound: zero or more paper hits with `url`,
+`retrieved_at` and `content_hash`, plus the fetched bytes. The adapter returns
+typed records; it does not return tool calls, code, or gate verdicts. Nothing
+private flows out unless the live path and private-content consent are both
+explicitly on; nothing inbound is trusted just because it came from the
+network. This is the same data-only rule the existing retrieval boundary uses
+(`docs/security.md:189-200`, `Untrusted retrieval`).
+
+**Assets.**
+- Private fragments, hypotheses and queries (`docs/security.md:19-27`, `Data classification`).
+- Provider/model credentials and any research-service credential (`docs/security.md:27`, `Secret`; also `docs/security.md:19-27`, `Data classification`).
+- Fetched bytes, hits and provenance (`url`, `retrieved_at`, `content_hash`).
+- The local store, retrieval index and owner-scoped records (`docs/security.md:29-42`, `Data flow`).
+- Logs, errors, citations and audit evidence (`docs/security.md:155-174`, `Redaction`).
+- The user's host and network boundary; the adapter may not widen it.
+
+**Actors.**
+- The local owner/operator, who alone can opt in to live calls and private-content sending.
+- The agent/model or CLI process that constructs a query; it is not trusted to widen consent.
+- The adapter implementer and reviewers, trusted code under the same review rules (`docs/security.md:245-268`, `Supply chain`).
+- ScienceDiscovery and the network path to it: external and untrusted; they may log queries, fail, or return malicious content.
+- Malicious or malformed retrieved content, which is untrusted data.
+- The sandbox/code-execution actor: **not present** in this boundary; no sandbox is in scope.
+
+**Entry points and data crossing.**
+| Entry point | Crosses / returns | Required property |
+|---|---|---|
+| `ResearchTools.literature(query)` (`docs/architecture.md:438`, `literature(query: string)`) | Outbound query string; inbound `Paper[]` hits and fetched bytes | Offline fixture by default; live path off by default; typed refusal when live is not consenting. |
+| Live-adapter selection (the explicit env flag introduced by #709) | Service endpoint and optional dedicated credential | Explicit opt-in, per process; never auto-enabled by a failed fixture; no implicit fallback from offline to live. |
+| Provenance fields `url`, `retrieved_at`, `content_hash` | Integrity-sensitive metadata | Carried on every hit, preserved unchanged, never invented; a hit missing provenance is refused. |
+| Error/log/audit paths | Error text, codes, query handling | No token, query content, or remote response body in logs or errors; typed fail-closed errors only. |
+| `ResearchTools.run(code, input)` (`docs/architecture.md:439`, `run(code: string, input: Blob)`) | Code and execution results | **Out of scope.** #709 must not implement it; no sandbox or code-execution path ships. |
+
+**Threats and mitigations.**
+- **Private-content disclosure to the external service.** The live query may contain private fragments. Mitigation: live retrieval is off by default and needs an explicit operator opt-in; the adapter takes the query from the caller and must not read fragments or ideas itself; a private fragment may be sent only under the same explicit private-content consent as model providers (`docs/security.md:176-187`, `Provider consent`); the CLI/API must not silently turn private text into a live query. The external service's retention is the operator's informed risk, not silently assumed.
+- **Prompt injection or instruction-following from retrieved content.** Mitigation: retrieved text is a data-only channel; it never triggers tool calls, code execution, gate decisions, ledger writes or scope changes. This repeats the current prompt-injection control (`docs/security.md:44-58`, `Threat model`) and the untrusted-retrieval rule (`docs/security.md:189-200`, `Untrusted retrieval`). The adapter validates shape and types, not instructions.
+- **Fabricated, missing or silently substituted results.** Mitigation: network, timeout and parse failures are typed refusals; the live adapter never fabricates hits or falls back to offline fixture data to hide a failure. The query path must match the fail-closed source-adapter precedent (`docs/security.md:189-200`, `Untrusted retrieval`). Tests must assert the refusal and the absence of invented provenance.
+- **Provenance tampering or silent rewriting.** Mitigation: every hit carries `url`, `retrieved_at` and `content_hash`; the fetched bytes are retained so the hash can be checked; a model or formatter must not rewrite provenance. A hit that cannot prove its provenance is refused, never displayed as verified. The existence checks are separate (`docs/security.md:44-58`, `Threat model`).
+- **SSRF and over-broad fetching.** Mitigation: the live adapter is bound to the ScienceDiscovery service endpoint, not to arbitrary URLs. It must reject non-HTTPS and non-allowlisted hosts, localhost/private addresses, `file:`/`data:` schemes, and redirects to a different host; it uses a finite timeout and bounded response size. The query is data, not a URL. There is no current record for this new edge; this is the required control for #709.
+- **Credential leakage.** Mitigation: tokens are read from the environment or OS secret store, never placed in the query, body, URL, provenance or log. Redaction covers error text (`docs/security.md:155-174`, `Redaction`); failures expose a typed error code, not the remote body. Any research-service credential is separate from model-provider keys, least-privilege, and never passed to a model.
+- **Cross-owner or cross-tenant leakage.** Mitigation: hits, fetched bytes, caches and provenance stay owner-scoped; the adapter must not add a shared global cache or a cross-owner retrieval index. The existing owner scoping rules still apply (`docs/security.md:29-42`, `Data flow`); a shared cache would be a new boundary and needs its own review.
+- **Resource exhaustion and unbounded retries.** Mitigation: finite timeouts, bounded result counts and bounded retries; no retry loop that can spend or fetch without limit. The adapter does not schedule jobs, publish or spend on its own; those remain human decisions (`docs/security.md:44-58`, `Threat model`).
+- **Supply-chain or endpoint compromise.** Mitigation: pinned dependencies, reviewed adapter code, offline tests by default, and the existing supply-chain controls (`docs/security.md:245-268`, `Supply chain`). A compromise of the external service is outside Latent's control, but the local data minimisation, timeout and fail-closed rules still bound the damage.
+- **Code execution through the `run` method.** Mitigation: excluded. #709 must not implement `ResearchTools.run`; the port's presence is not a permission. Any future `run`/sandbox needs a separate threat model, ADR, explicit human consent and review of the code-execution boundary. The current no-sandbox rule is at `docs/security.md:208-213` (`Sandbox`) and the promotion gate remains human.
+
+**STRIDE coverage.** Against the existing table (`docs/security.md:64-73`, `STRIDE`), the new edge adds **I** (private query, credential), **T** (provenance), **S** (service endpoint/redirect) and **D** (timeout/retry) risks; **E** stays excluded because `run` is not implemented. **R** does not arise here because the adapter makes no gate decision.
+
+**Fail-closed rules for the adapter.**
+- No network in the default test run; the default adapter is the deterministic offline fixture.
+- Live mode is off by default and refused (typed error) unless the explicit opt-in flag is set. A failed fixture never switches to live.
+- Any network, timeout, TLS, authentication or parse failure is a typed refusal: no partial hit list, no fabricated hit, no silent retry and no fallback to fixture data.
+- A hit with missing or invalid `url`, `retrieved_at` or `content_hash` is refused; provenance is preserved, never synthesized.
+- A token or remote response body is never included in an error, log or provenance field.
+- `run(code, input)` is not implemented and no retrieved content is executed.
+
+**Review requirements for live opt-in.**
+- The PR that enables live retrieval states the exact flag, the endpoint and the data that crosses; it includes tests for the unset-flag refusal, the timeout/parse/auth failure mapping, the provenance round-trip, the private-content consent boundary and the absence of tokens in logs/errors.
+- The offline fixture remains the default; the live path is opt-in only and is never enabled by CI or by a fixture failure.
+- This boundary is reviewed under the existing risk tiers (`docs/security.md:44-58`, `Threat model`); any future code execution or shared cache is a new boundary, not an extension of this one.
+- When the adapter lands, #709 must reconcile the current no-research-adapter and no-external-source statements (`docs/security.md:208-213`, `Sandbox`; `docs/security.md:26`, `no external source is fetched or snapshotted`); neither may remain a stale claim, and the Sandbox section must not be read as permission for `run`.
+- Live opt-in is not a merge authorization for T2/T3; those still need the existing ADR, PASS and owner-approval route.
+
+**Residual risk.** Once a live query leaves the host, Latent cannot control ScienceDiscovery's retention or internal handling; live opt-in is the human decision to accept that. The adapter's local controls reduce what is sent and what is believed, but they cannot make an external service trustworthy. Vulnerabilities in the external service itself remain in the existing Out of scope section; this boundary does not widen Latent's security claim to cover them.
+
 ## Data lifecycle
 
 - **Export**: the claim ledger (`latent ledger export`, JSON Lines or Markdown)
@@ -306,7 +385,7 @@ See [ADR 0020](decisions/0020-biosafety-before-reconstruction.md).
   kept unless `--include-evidence`. A purge is a logical delete, not an at-rest
   erasure (ADR 0040).
 - **Backup**: the migration runner takes a verified `<db>.bak-<stamp>` copy and
-  rolls back when a migration throws (`#backup`, `packages/store/src/index.ts:431`;
+  rolls back when a migration throws (`#backup`, `packages/store/src/index.ts:520`;
   `packages/store/test/migration-safety.test.ts`). An online SQLite backup plus the
   blob directory is exercised by `latent ops restore-drill`: it copies a backup,
   opens it under the current key and schema and compares per-table counts, so "the
