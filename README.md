@@ -15,25 +15,28 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache_2.0-green"></a>
   <img alt="Node" src="https://img.shields.io/badge/node-%E2%89%A522.9-339933?logo=node.js&logoColor=white">
   <img alt="Schemas" src="https://img.shields.io/badge/schemas-JSON%20Schema%202020--12-6e7781">
-  <img alt="Status" src="https://img.shields.io/badge/status-v0.2%20alpha-orange">
+  <a href="https://github.com/HugoXK/latent/releases"><img alt="Release" src="https://img.shields.io/github/v/release/HugoXK/latent?label=release"></a>
+  <img alt="Status" src="https://img.shields.io/badge/status-alpha-orange">
 </p>
 
 <p align="center">English | <a href="README.zh.md">中文</a> · <a href="docs/vision.md">Vision</a> · <a href="docs/architecture.md">Architecture</a> · <a href="docs/prior-art.md">Prior art</a></p>
 
 ---
 
-> **Status:** `0.2.0-alpha.1` is an early, working vertical slice. It ships the
-> core state machine, the claim ledger, the gate engine, the brief compiler, an
-> information-gain interviewer, a SQLite store, a CLI, a Fastify API, a
-> no-build console and four vertical packs (iGEM, research, startup, grant).
-> Reconstruction is a
-> deterministic template by default, **not a model**; a model adapter ships in the
-> package and is opt-in (`LATENT_RECONSTRUCTOR=model` plus
+> **Status:** alpha, and specific about what that means. The latest published
+> release is [`v0.2.0`](https://github.com/HugoXK/latent/releases); `main` carries
+> the work that ships next. What exists is a working vertical slice: the core
+> state machine, the claim ledger, the gate engine, the brief compiler, an
+> information-gain interviewer, a SQLite store, a CLI, a Fastify API, a no-build
+> console and four vertical packs (iGEM, research, startup, grant). Reconstruction
+> is a deterministic template by default, **not a model**; a model adapter ships
+> in the package and is opt-in (`LATENT_RECONSTRUCTOR=model` plus
 > `LATENT_MODEL_BASE_URL`, `LATENT_MODEL_API_KEY`, `LATENT_MODEL_NAME`;
 > `LATENT_MODEL_REPLAY=1` replays offline). The non-iGEM packs are structurally
-> complete but have not had a domain-expert review. Nothing
-> here claims a production agent, and the schemas and decisions remain the
-> contract the runtime is held to.
+> complete but have not had a domain-expert review, and the `v0.3` evaluation exit
+> criterion is **not** met — see [Evaluation](#evaluation). Nothing here claims a
+> production agent, and the schemas and decisions remain the contract the runtime
+> is held to.
 
 Latent is an **evidence-driven idea development platform**. It is not an idea
 generator. Most tools optimise for producing more text; Latent optimises for the
@@ -205,15 +208,22 @@ modes are in [docs/architecture.md](docs/architecture.md).
 
 ## Quick start
 
-Requirements: **Node 22.9+**, **pnpm 11+**, and Python 3.10+ (only for schema
-validation). The store uses `node:sqlite`, so Node 22.9+ is required.
+Requirements: **Node 22.9+** and **pnpm 11+**. The store uses `node:sqlite`, so
+Node 22.9+ is required. Python is **not** needed to run Latent. The repository's
+CI uses it for the gate scripts under `.github/scripts/` and for the inline
+checks in the `spec` job of
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) — schema metaschema
+validation, local links and required files.
 
 ```sh
 git clone https://github.com/HugoXK/latent.git
 cd latent
 pnpm install
 
-# Validate the JSON schemas (stdlib only).
+# Check that every schema file parses. This is a JSON syntax check, not schema
+# validation, and it is all the standard library can do. CI does more: the
+# `spec` job asserts each file declares the 2020-12 dialect and validates it
+# against the metaschema with `jsonschema`.
 python3 - <<'PY'
 import glob, json
 for path in glob.glob("data/schemas/*.schema.json"):
@@ -221,6 +231,10 @@ for path in glob.glob("data/schemas/*.schema.json"):
         json.load(fh)
     print("ok", path)
 PY
+
+# The local gate: typecheck, the whole test suite and the documentation anchors.
+# CI adds the `spec` job's schema and local-link checks on top of it.
+pnpm check
 
 # Offline vertical slice: fragment -> develop -> confirm -> decide -> brief.
 export LATENT_DB_PATH=/tmp/latent-demo.sqlite
@@ -233,11 +247,20 @@ pnpm latent constraints <idea-id>            # what is still unknown or blocking
 pnpm latent confirm <idea-id> --all          # a human decision, recorded
 pnpm latent decide <idea-id> --all pass --reason "design partner pilot"
 pnpm latent brief <idea-id>                  # refuses if a constraint, gate or assumption blocks
+
+# Evidence. A claim stays `inferred` until a source you actually read supports
+# it: this is the only path to `verified`, and the verifier reports its reason
+# whichever way it decides.
+pnpm latent ledger export <idea-id>          # every claim and what it rests on
+pnpm latent claim add-source <idea-id> <claim-id> --kind paper \
+  --url https://example.org/study --span "the exact sentence you read"
+pnpm latent claim verify <idea-id> <claim-id>  # re-judge the sources already attached
+
 pnpm latent memory search "biosensor"        # find fragments and ideas
 pnpm latent memory connect <fragment-id> <idea-id>  # explain the path
 pnpm latent memory export                    # open JSON graph; delete blocks on references
 pnpm latent memory import memory.json        # restore edges from an export; nodes are validated, not created
-pnpm latent novelty check <candidate.json> --prior <priors.json> --blast <hits.tsv>  # collision report
+pnpm latent novelty check <candidate.json>   # collision report; needs a candidate file you write
 ```
 
 The CLI contract is specified in [docs/api.md](docs/api.md). The default
@@ -330,8 +353,9 @@ The page asks the server what produced a reading (`GET /v1/runtime`). When the
 deterministic template is active it says so on the exposures block, labels each
 confidence value as a placeholder and draws no confidence bars: a template
 reading is scaffolding, not model analysis. A model engine serving recorded
-responses from `LATENT_MODEL_REPLAY=1` is reported as `replay`, gets the same
-scaffold notice, and is labelled **model replay** rather than a plain model badge.
+responses from `LATENT_MODEL_REPLAY=1` keeps `engine.mode: "model"` and sets
+`engine.replay: true`; it gets the same scaffold notice and is labelled **model
+replay** rather than a plain model badge.
 Each claim in the ledger can take a source the person actually read — kind, URL,
 title and the exact span — through the same attach route the CLI uses, and the
 page shows whether the claim was promoted, contradicted, left unsupported or
@@ -378,9 +402,12 @@ and captured media blobs are encrypted only with a `LATENT_STORE_KEK`).
 `pnpm dev` is a loopback tool. For a shared instance, [`deploy/`](deploy/README.md)
 has a compose file, a Caddy TLS proxy and a persistent SQLite volume. Three
 variables are required for a non-loopback bind — `LATENT_HOST`,
-`LATENT_AUTH_TOKEN` (16+ characters) and `LATENT_ALLOWED_HOSTS` — and the process
-exits at startup without the last two. The console keeps the token in the tab and
-sends it as a bearer token.
+`LATENT_AUTH_TOKEN` and `LATENT_ALLOWED_HOSTS` — and the process exits at startup
+without the last two. The token is refused with `AUTH_TOKEN_WEAK` unless it has
+**at least 43 characters and at least 128 estimated bits of entropy**;
+`node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`
+produces one that passes. The console keeps the token in the tab and sends it as
+a bearer token.
 
 The deployment is deliberately **single-tenant**: one shared token, one store, no
 accounts and no per-caller isolation (#580). Store payloads and captured media
@@ -468,11 +495,51 @@ four levels:
 | Verification | Gate verdicts agreeing with an expert panel | `> 75%` |
 | Outcome | Ideas that reach a decided state (shipped, tested, parked, killed) | tracked, not vanity |
 
-Evaluation is described in [docs/roadmap.md](docs/roadmap.md). The first benchmark
-is a blind replay of historical iGEM projects: given only pre-season information,
-does Latent recover a viable topic and the right collision report? The case format
-and fixtures live in [`data/replay/`](data/replay/); validate a case with
-`pnpm latent eval validate <file>`.
+The first benchmark is a blind replay of historical iGEM projects: given only
+pre-season information, does Latent recover a viable topic and the right
+collision report? The case format and fixtures live in
+[`data/replay/`](data/replay/); validate a case with
+`pnpm latent eval validate <file>`. The plan is in
+[docs/replay-plan.md](docs/replay-plan.md).
+
+### What is measured today
+
+`data/replay/fixtures/valid/` holds **20 cases**: 4 illustrative (shaped
+examples, not evidence) and 16 built from public iGEM Registry part records.
+
+| Command | Result on `main` |
+|---|---|
+| `pnpm latent eval replay --cases data/replay/fixtures/valid` | 20 passed, 0 failed |
+| `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 100.0% (95% CI 83.9%–100.0%), 4 of 20 illustrative |
+| `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 0.714 (95% CI 0.454–0.883), false-positive rate 0.000, 36 labelled pairs |
+
+Read those numbers with three caveats, because each one is easy to over-trust:
+
+- **`agreement` is the case pass rate, not panel agreement.**
+  `summarizeReplaySuite` counts a case as agreeing when it has no named miss
+  under the harness rule: the seed candidate recovered, no claim that blocks the
+  brief, gate agreement at the threshold. The suite runner passes **no** gate
+  predictor and **no** collision detector, so a run produces no gate verdicts at
+  all and the gate axis is simply unavailable.
+- **Collision recall is measured on the illustrative cases only.** All 36
+  labelled pairs come from the four illustrative fixtures, whose prior-art URLs
+  are `example.org` placeholders. The 16 registry cases are not labelled.
+- **No expert panel has scored a run.** `latent eval panel export` writes
+  de-identified cards and `latent eval panel score` reduces returned sheets to
+  agreement with an interval, but no panel run is recorded in this repository.
+  The protocol, the kit and the reason illustrative cases are excluded from a
+  panel are in [docs/eval/expert-panel.md](docs/eval/expert-panel.md).
+
+### The `v0.3` exit criterion is not met
+
+[docs/roadmap.md](docs/roadmap.md) gates `v0.3` on "gate verdict agrees with an
+expert panel on 20 replayed iGEM projects; collision recall measured". There are
+20 cases, but 4 are illustrative; the 16 registry cases carry `license: null`,
+no consent, redaction or reviewer record, an `unstated` village, and gate labels
+derived from the registry record rather than judged by an expert; and no panel
+has scored a run. They therefore do not meet the real-case definition in
+[`data/replay/README.md`](data/replay/README.md). The harness, the panel export
+and the scoring path all exist. The evidence does not.
 
 ## Repository layout
 
@@ -486,20 +553,28 @@ and fixtures live in [`data/replay/`](data/replay/); validate a case with
 | `docs/api.md` | REST and CLI contract |
 | `docs/security.md` | Threat model and data handling |
 | `docs/replay-plan.md` | Replay plan: fixtures, seeds and scoring |
+| `docs/eval/` | What each evaluation command measures, and what it does not |
 | `docs/examples/igem-brief.md` | A worked one-page iGEM brief (illustrative numbers), checked by `packages/vertical-igem/src/brief-doc.ts` |
 | `docs/decisions/` | Architecture decision records |
 | `data/schemas/` | JSON Schema 2020-12 for the five primitives |
 | `packages/core/` | State machine, ledger, gates, compiler, ports, the application service the CLI and the API both call |
 | `packages/store/` | SQLite store (`node:sqlite`), events, counts |
-| `packages/adapters/` | Deterministic reconstructor and offline fakes |
+| `packages/adapters/` | Deterministic reconstructor, model adapter and offline fakes |
+| `packages/novelty/` | Collision check, candidate canonicalisation and the novelty graph |
+| `packages/retrieval/` | BM25 index, embeddings and rerank over the local store |
 | `packages/vertical-igem/` | The iGEM pack as runtime data |
-| `packages/vertical-research/`, `vertical-startup/`, `vertical-grant/` | The other three packs |
+| `packages/vertical-research/`, `packages/vertical-startup/`, `packages/vertical-grant/` | The other three packs |
 | `packages/client/` | Typed client for the HTTP API |
+| `data/replay/` | Replay cases: 4 illustrative and 16 iGEM Registry-sourced |
+| `data/eval/` | Hand-labelled collision pairs used by `latent eval collisions` |
 | `openapi/` | OpenAPI 3.1 description of the HTTP API |
 | `apps/cli/` | The `latent` CLI |
 | `apps/server/` | Fastify API and the no-build console |
 | `deploy/` | Container, Caddy proxy, backups and the public checklist |
-| `verticals/igem/` | iGEM vertical notes and the one-page template |
+| `verticals/` | Vertical notes and one-page brief templates for all four packs |
+| `changelog.d/` | Release fragments; `pending/` holds fragments for work that has not landed |
+| `scripts/` | Documentation-anchor and release tooling |
+| `.github/` | CI, the review gate and the two-phase release workflow |
 | `pnpm-workspace.yaml`, `pnpm-lock.yaml` | The workspace and the locked dependency graph |
 | `AGENTS.md` | Binding rules for AI agents working on this repo |
 | `LESSONS.md` | Dated, open constraints |
@@ -511,8 +586,8 @@ The runtime layout is specified in [docs/architecture.md](docs/architecture.md).
 | Version | Focus | Exit criteria |
 |---|---|---|
 | `v0.1` | Spec: schemas, architecture, iGEM vertical, evaluation plan | Schemas validate; docs reviewed; three design partners interviewed |
-| `v0.2` | **Alpha shipped**: capture + interview + develop + gates + brief, SQLite, CLI, API, iGEM pack, model adapter | A user can go from fragment to brief with zero unsupported claims; ten real fragments is the remaining exit criterion |
-| `v0.3` | Verify: retrieval adapters, novelty graph, gate engine, red team | Gate verdict agrees with experts on 20 replayed projects |
+| `v0.2` | **Shipped** as [`v0.2.0`](https://github.com/HugoXK/latent/releases) on 2026-12-04: capture + interview + develop + gates + brief, SQLite, CLI, API, console, four packs, model adapter | Fragment → brief with zero unsupported claims. The "first 10 real fragments" criterion has no recorded evidence in this repository |
+| `v0.3` | **In progress**: retrieval adapters, novelty graph, gate engine, red team, calibration report | Gate verdict agrees with an expert panel on 20 replayed projects. **Not met** — see [Evaluation](#evaluation) |
 | `v0.4` | Incubate: background agents, resurfacing, memory, taste model | Weekly resurfacing produces at least one accepted connection per active user |
 | `v0.5` | Ecosystem: FlyBot runtime, AgentDescent evolution, Janus calibration, ScienceDiscovery tools | One vertical runs end to end on the shared stack |
 | `v1.0` | Team workspaces, Postgres, public API, vertical SDK | D30 retention and a paid pilot with a real team |

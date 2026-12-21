@@ -7,10 +7,16 @@
 The roadmap is sequenced by **evidence**, not by features. A version ships when
 its exit criteria are met; a version that cannot be evaluated does not ship.
 
-> **Status:** `v0.2.0-alpha.1` ships the working vertical slice (capture →
-> interview → develop → gate → brief), a deterministic reconstructor, an
-> information-gain interviewer and an OpenAI-compatible model adapter. The
-> remaining `v0.2` exit criterion is ten real fragments through the full loop.
+> **Status:** `v0.2.0` is published (2026-12-04) and ships the working vertical
+> slice (capture → interview → develop → gate → brief), a deterministic
+> reconstructor, an information-gain interviewer and an OpenAI-compatible model
+> adapter. The `v0.2` "first 10 real fragments" criterion has no recorded
+> evidence in this repository. `v0.3` is in progress and its exit criterion —
+> gate verdict agreeing with an expert panel on 20 replayed iGEM projects, with
+> collision recall measured — is **not** met: the suite runner produces no gate
+> verdicts, the collision labels cover only the illustrative cases, and no panel
+> run is recorded. See `docs/replay-plan.md` and the Evaluation section of
+> `README.md`.
 
 ## Sequencing principles
 
