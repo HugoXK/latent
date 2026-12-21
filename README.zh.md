@@ -390,7 +390,7 @@ token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AU
 
 - **`agreement` 是样例通过率，不是专家小组一致率。** `summarizeReplaySuite` 把「没有具名 miss」记为一致，判定规则是：种子候选被复原、没有 claim 阻塞简报、闸门一致率达到阈值。而 suite runner **没有**传入 gate predictor，也**没有**传入 collision detector，所以一次运行根本不产生任何闸门判定，闸门这一维是 unavailable。
 - **碰撞 recall 只在 illustrative 样例上测过。** 36 对标注全部来自那 4 个 illustrative fixture，它们的 prior-art URL 是 `example.org` 占位符；16 个 registry 样例没有任何标注。
-- **没有任何专家小组评过一次运行。** `latent eval panel export` 能导出脱敏卡片，`latent eval panel score` 能把回收的评分表归约成带区间的一致率，但本仓库里没有任何一次 panel 运行记录。
+- **没有任何专家小组评过一次运行。** `latent eval panel export` 能导出脱敏卡片，`latent eval panel score` 能把回收的评分表归约成带区间的一致率，但本仓库里没有任何一次 panel 运行记录。协议、工具包，以及 illustrative 样例为什么被排除在 panel 之外，见 [docs/eval/expert-panel.md](docs/eval/expert-panel.md)。
 
 ### `v0.3` 的退出条件尚未达成
 
@@ -408,6 +408,7 @@ token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AU
 | `docs/api.md` | REST 与 CLI 契约 |
 | `docs/security.md` | 威胁模型与数据处理 |
 | `docs/replay-plan.md` | 回放计划：样例、种子与评分 |
+| `docs/eval/` | 每条评估命令测的是什么、不是什么 |
 | `docs/decisions/` | 架构决策记录 |
 | `data/schemas/` | 五个原语的 JSON Schema 2020-12 |
 | `packages/core/` | 状态机、台账、闸门、编译器、端口，以及 CLI 与 API 共用的应用服务 |

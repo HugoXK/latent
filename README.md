@@ -521,6 +521,8 @@ Read those numbers with three caveats, because each one is easy to over-trust:
 - **No expert panel has scored a run.** `latent eval panel export` writes
   de-identified cards and `latent eval panel score` reduces returned sheets to
   agreement with an interval, but no panel run is recorded in this repository.
+  The protocol, the kit and the reason illustrative cases are excluded from a
+  panel are in [docs/eval/expert-panel.md](docs/eval/expert-panel.md).
 
 ### The `v0.3` exit criterion is not met
 
@@ -545,6 +547,7 @@ and the scoring path all exist. The evidence does not.
 | `docs/api.md` | REST and CLI contract |
 | `docs/security.md` | Threat model and data handling |
 | `docs/replay-plan.md` | Replay plan: fixtures, seeds and scoring |
+| `docs/eval/` | What each evaluation command measures, and what it does not |
 | `docs/examples/igem-brief.md` | A worked one-page iGEM brief (illustrative numbers), checked by `packages/vertical-igem/src/brief-doc.ts` |
 | `docs/decisions/` | Architecture decision records |
 | `data/schemas/` | JSON Schema 2020-12 for the five primitives |
