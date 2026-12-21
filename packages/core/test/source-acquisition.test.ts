@@ -712,3 +712,17 @@ test("a punctuation colon before a short-token claim is not a numeric joiner (#7
   // A colon after a numeric expression still refuses the second operand.
   assert.equal(extractSupportingSpan("The ratio was 5：10.", "10"), null);
 });
+
+test("a numbered-label colon does not hide a non-numeric short-token claim (#708)", () => {
+  // #707 made the colon guard require a numeric left context, but it still
+  // refused a non-numeric claim after a numbered label. The guard applies only
+  // when both sides are numeric: `5：10` is a ratio, `5：pH 7` is a label.
+  assert.equal(
+    extractSupportingSpan("Sample 5：pH 7 was measured.", "pH 7"),
+    "Sample 5：pH 7 was measured.",
+  );
+  assert.equal(
+    extractSupportingSpan("Sample 5：n = 3 was measured.", "n = 3"),
+    "Sample 5：n = 3 was measured.",
+  );
+});

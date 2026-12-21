@@ -241,10 +241,10 @@ function verbatimShortTokenSpan(
   const needle = claimText.trim().toLowerCase();
   if (needle === "") return null;
   const boundary = new RegExp(
-    // A colon before the claim is a joiner only when the expression to its
-    // left ends in a digit: `5：10` is a ratio, `温度：5°C` is a label.
+    // A colon before the claim is a joiner only when both sides are numeric:
+    // `5：10` is a ratio; `温度：5°C` and `5：pH 7` are labels.
     `(?<![\\p{L}\\p{N}])(?<![\\p{N}][.,])(?<!${NUMERIC_JOINERS})` +
-      `(?<!\\p{N}${COLON_JOINERS})` +
+      (/^\p{N}/u.test(needle) ? `(?<!\\p{N}${COLON_JOINERS})` : "") +
       `${escapeRegExp(needle)}` +
       `(?![\\p{L}\\p{N}]|[.,]\\p{N}|${NUMERIC_JOINERS_OR_COLON}\\p{N})`,
     "u",
