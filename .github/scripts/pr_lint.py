@@ -324,16 +324,16 @@ def owner_nonce_comments(number: int) -> list[dict[str, Any]] | None:
     return None
 
 
-def valid_owner_nonces(
+def signed_owner_nonce_comments(
     comments: list[dict[str, Any]], config: dict[str, Any], pr_number: int
-) -> list[tuple[int, str]]:
-    """The (counter, head) pairs of every valid signed approval on the PR.
+) -> list[tuple[str, int, str, int]]:
+    """Every valid signed approval as (signature, counter, head, comment id).
 
-    A comment carrying two nonce lines is ambiguous and contributes nothing. The
-    signature is deduplicated: copying the same approval post does not create a
-    second use of its counter.
+    Unlike `valid_owner_nonces`, this keeps one entry per signed comment. The
+    cited id must be one of these comments, not merely a comment that shares an
+    id with the comment whose signature was fetched separately.
     """
-    approvals: dict[str, tuple[int, str]] = {}
+    approvals: list[tuple[str, int, str, int]] = []
     for comment in comments:
         text = str(comment.get("body") or "")
         matches = list(OWNER_NONCE_LINE_RE.finditer(text))
@@ -346,6 +346,7 @@ def valid_owner_nonces(
         try:
             pr_number_in_nonce = int(match.group("pr"))
             counter = int(match.group("counter"))
+            comment_id = int(comment.get("id") or 0)
         except (TypeError, ValueError):
             continue
         if pr_number_in_nonce != pr_number:
@@ -354,7 +355,24 @@ def valid_owner_nonces(
             config, head, pr_number_in_nonce, counter, match.group("sig")
         ):
             continue
-        approvals.setdefault(match.group("sig"), (counter, head))
+        approvals.append((match.group("sig"), counter, head, comment_id))
+    return approvals
+
+
+def valid_owner_nonces(
+    comments: list[dict[str, Any]], config: dict[str, Any], pr_number: int
+) -> list[tuple[int, str]]:
+    """The (counter, head) pairs of every valid signed approval on the PR.
+
+    A comment carrying two nonce lines is ambiguous and contributes nothing. The
+    signature is deduplicated: copying the same approval post does not create a
+    second use of its counter.
+    """
+    approvals: dict[str, tuple[int, str]] = {}
+    for signature, counter, head, _comment_id in signed_owner_nonce_comments(
+        comments, config, pr_number
+    ):
+        approvals.setdefault(signature, (counter, head))
     return list(approvals.values())
 
 
@@ -486,6 +504,12 @@ def owner_approval_error(
             )
         approvals = valid_owner_nonces(comments, config, number)
         if not approvals:
+            return (
+                f"the owner approval comment {comment_id} is not among the signed "
+                "approvals on this pull request; the gate cannot verify its counter"
+            )
+        signed_comments = signed_owner_nonce_comments(comments, config, number)
+        if not any(entry[3] == int(comment_id) for entry in signed_comments):
             return (
                 f"the owner approval comment {comment_id} is not among the signed "
                 "approvals on this pull request; the gate cannot verify its counter"
