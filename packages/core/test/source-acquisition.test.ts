@@ -712,3 +712,36 @@ test("a punctuation colon before a short-token claim is not a numeric joiner (#7
   // A colon after a numeric expression still refuses the second operand.
   assert.equal(extractSupportingSpan("The ratio was 5：10.", "10"), null);
 });
+
+test("a numbered-label colon does not hide a non-numeric short-token claim (#708)", () => {
+  // #707 made the colon guard require a numeric left context, but it still
+  // refused a non-numeric claim after a numbered label. The guard applies only
+  // when both sides are numeric: `5：10` is a ratio, `5：pH 7` is a label.
+  assert.equal(
+    extractSupportingSpan("Sample 5：pH 7 was measured.", "pH 7"),
+    "Sample 5：pH 7 was measured.",
+  );
+  assert.equal(
+    extractSupportingSpan("Sample 5：n = 3 was measured.", "n = 3"),
+    "Sample 5：n = 3 was measured.",
+  );
+});
+
+test("signed and decimal numeric claims stay blocked after a numeric colon (#708)", () => {
+  // The colon guard is symmetric: the claim side is numeric when it starts
+  // with a sign, a decimal mark or a digit. A signed/decimal second operand is
+  // still a numeric pair, not a labeled measurement.
+  const cases = [
+    { claim: "-5", content: "The ratio was 5：-5." },
+    { claim: "−5", content: "The ratio was 5：−5." },
+    { claim: "+5", content: "The ratio was 5：+5." },
+    { claim: ".5", content: "The ratio was 5：.5." },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match after the numeric colon in ${item.content}`,
+    );
+  }
+});
