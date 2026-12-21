@@ -64,7 +64,7 @@ const cases: Array<{ args: string[]; line: string }> = [
     line: "USAGE: latent ledger export <idea-id> [--format jsonl|md]",
   },
   { args: ["show"], line: "USAGE: latent show <id>" },
-  { args: ["memory"], line: "USAGE: latent memory <search|connect|export|delete>" },
+  { args: ["memory"], line: "USAGE: latent memory <search|connect|import|export|delete>" },
   {
     args: ["memory", "search"],
     line: "USAGE: latent memory search <query>",
@@ -72,6 +72,10 @@ const cases: Array<{ args: string[]; line: string }> = [
   {
     args: ["memory", "connect"],
     line: "USAGE: latent memory connect <from-id> <to-id> [--depth N]",
+  },
+  {
+    args: ["memory", "import"],
+    line: "USAGE: latent memory import <file> [--owner <id>]",
   },
   {
     args: ["memory", "delete"],
