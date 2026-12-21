@@ -236,6 +236,7 @@ pnpm latent brief <idea-id>                  # refuses if a constraint, gate or 
 pnpm latent memory search "biosensor"        # find fragments and ideas
 pnpm latent memory connect <fragment-id> <idea-id>  # explain the path
 pnpm latent memory export                    # open JSON graph; delete blocks on references
+pnpm latent memory import memory.json        # restore edges from an export; nodes are validated, not created
 pnpm latent novelty check <candidate.json> --prior <priors.json> --blast <hits.tsv>  # collision report
 ```
 
