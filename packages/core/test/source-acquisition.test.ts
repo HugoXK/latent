@@ -726,3 +726,22 @@ test("a numbered-label colon does not hide a non-numeric short-token claim (#708
     "Sample 5：n = 3 was measured.",
   );
 });
+
+test("signed and decimal numeric claims stay blocked after a numeric colon (#708)", () => {
+  // The colon guard is symmetric: the claim side is numeric when it starts
+  // with a sign, a decimal mark or a digit. A signed/decimal second operand is
+  // still a numeric pair, not a labeled measurement.
+  const cases = [
+    { claim: "-5", content: "The ratio was 5：-5." },
+    { claim: "−5", content: "The ratio was 5：−5." },
+    { claim: "+5", content: "The ratio was 5：+5." },
+    { claim: ".5", content: "The ratio was 5：.5." },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match after the numeric colon in ${item.content}`,
+    );
+  }
+});
