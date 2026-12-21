@@ -8,6 +8,13 @@ One file per pull request that changes behaviour, named `<issue>.<type>.md`:
 - `1234.security.md`
 - `1234.removed.md`
 
+When several fragments belong to one issue, an optional slug may sit between
+the issue number and the type, joined by a hyphen:
+`170-paging.added.md`, `192-a.changed.md`. The slug is lowercase letters, digits
+and hyphens. The release fold accepts exactly these two forms and refuses any
+other name, so a slug joined by a dot (`170.paging.added.md`) is rejected with
+`unexpected changelog fragment` when a release is prepared.
+
 Write one or two sentences in the imperative mood. A release folds the fragments
 into `CHANGELOG.md` and deletes them in the same PR.
 
