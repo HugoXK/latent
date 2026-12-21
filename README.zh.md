@@ -201,6 +201,7 @@ pnpm latent claim verify <idea-id> <claim-id>  # 重新判定已附加的来源
 pnpm latent memory search "biosensor"        # 搜索碎片与想法
 pnpm latent memory connect <fragment-id> <idea-id>  # 解释连接路径
 pnpm latent memory export                    # 开放 JSON 图谱；删除在仍被引用时拒绝
+pnpm latent memory import memory.json        # 从导出恢复边；节点只校验、不创建
 pnpm latent novelty check <candidate.json>   # 碰撞报告；需要你自己写的 candidate 文件
 ```
 

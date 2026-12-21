@@ -253,6 +253,7 @@ pnpm latent claim verify <idea-id> <claim-id>  # re-judge the sources already at
 pnpm latent memory search "biosensor"        # find fragments and ideas
 pnpm latent memory connect <fragment-id> <idea-id>  # explain the path
 pnpm latent memory export                    # open JSON graph; delete blocks on references
+pnpm latent memory import memory.json        # restore edges from an export; nodes are validated, not created
 pnpm latent novelty check <candidate.json>   # collision report; needs a candidate file you write
 ```
 
