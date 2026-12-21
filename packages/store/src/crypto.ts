@@ -17,6 +17,8 @@ const TAG_BYTES = 16;
 
 export type StoreCryptoCode = "ENC_KEY_MISSING" | "ENC_KEY_INVALID" | "DECRYPT_FAILED";
 
+const ENVELOPE_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
 export class StoreCryptoError extends Error {
   readonly code: StoreCryptoCode;
   constructor(code: StoreCryptoCode, message: string) {
@@ -28,6 +30,23 @@ export class StoreCryptoError extends Error {
 
 export function isSealed(value: string): boolean {
   return value.startsWith(SEALED_PREFIX);
+}
+
+/**
+ * `#686`: the shared shape test for a media envelope, not an authentication
+ * check. A real envelope, a wrong-key envelope and a plaintext file shaped like
+ * one all pass; only the key can tell them apart. The requirements are the `v1:`
+ * prefix, strict base64 and at least the nonce and tag bytes. `isSealed` stays
+ * prefix-only for row dispatch; `openBytes` and the CLI use this predicate so a
+ * plaintext blob that starts with `v1:` is not mistaken for a sealed one.
+ */
+export function hasSealedEnvelopeShape(value: string): boolean {
+  if (!value.startsWith(SEALED_PREFIX)) return false;
+  const encoded = value.slice(SEALED_PREFIX.length);
+  if (!ENVELOPE_BASE64.test(encoded)) return false;
+  const decoded = Buffer.from(encoded, "base64");
+  if (decoded.length < NONCE_BYTES + TAG_BYTES) return false;
+  return decoded.toString("base64") === encoded;
 }
 
 function decodeKek(raw: string, source: string): Buffer {
@@ -107,7 +126,7 @@ export function seal(key: Buffer, plaintext: string): string {
  * string.
  */
 export function openBytes(key: Buffer, sealed: string): Buffer {
-  if (!isSealed(sealed)) {
+  if (!hasSealedEnvelopeShape(sealed)) {
     throw new StoreCryptoError("DECRYPT_FAILED", "value is not a v1 envelope");
   }
   const bytes = Buffer.from(sealed.slice(SEALED_PREFIX.length), "base64");
