@@ -6,9 +6,17 @@
 
 The replay harness is the evaluation spine: a case hides the outcome, gives the
 pre-season input and prior art, and scores the candidate, collision and gate
-outputs. Five illustrative cases unblock development; twenty real cases are the
+outputs. Four illustrative cases unblock development; twenty real cases are the
 `v0.3` exit criterion. Every case is clearly labelled `illustrative: true` or
 carries a source and consent record.
+
+> **Status (2026-12-21):** 20 cases ship in `data/replay/fixtures/valid/` — 4
+> illustrative and 16 built from public iGEM Registry part records. The 16
+> registry cases do **not** yet meet the real-case definition in
+> `data/replay/README.md`: they carry `license: null`, no consent, redaction or
+> reviewer record, an `unstated` village, and gate labels read off the registry
+> record rather than judged by an expert. No expert panel run is recorded. The
+> `v0.3` exit criterion is therefore **not** met.
 
 ## Shipped illustrative cases
 
@@ -18,10 +26,23 @@ carries a source and consent record.
 | `replay_igem-illustrative-002` | iGEM | Diagnostics | RNA thermosensor paper strip for water |
 | `replay_igem-illustrative-003` | iGEM | Foundational Advance | Modular antibiotic-free plasmid toolkit |
 | `replay_igem-illustrative-004` | iGEM | Climate Crisis | Methane-oxidizing consortium for landfill cover |
-| `replay_research-illustrative-001` | research | Methods | Retrieval-augmented citation checking |
 
 They live in `data/replay/fixtures/valid/` and must pass both
 `latent eval validate` and `latent eval replay`; `pnpm check` runs the suite.
+
+## Shipped registry cases
+
+Sixteen cases built from public iGEM Registry part records, shipped as
+`replay_igem-registry-001` … `replay_igem-registry-016`. Each carries
+`illustrative: false`, a `metadata.url` naming the registry record, a
+`source_grade` of `registry`, a temporal cutoff at the end of its season, a
+hidden outcome, and gate labels with a rationale and a source.
+
+They are real, public and reproducible, and they are not yet *real cases* in the
+sense `data/replay/README.md` defines. Missing per case: a source snapshot and a
+licence, a consent note, a redaction note and a named reviewer. Their gate labels
+are read off the registry record ("The record files a sequence of 1282 bp"), not
+judged by an expert, so they cannot stand in for a panel.
 
 ## Twenty real cases
 
@@ -73,5 +94,6 @@ reviewer. The table is a plan, not a claim that the case exists.
 - Score candidate recovery, collision precision/recall and gate agreement; record
   the harness output and the reviewer notes.
 - Re-run the suite when a case, the vertical pack or the classifier changes.
-- The `v0.3` exit criterion is 20 real cases with a recorded panel result; the five
-  illustrative cases do not count toward it.
+- The `v0.3` exit criterion is 20 real cases with a recorded panel result; the four
+  illustrative cases do not count toward it, and the 16 registry cases do not
+  qualify until each carries a licence, consent, redaction and reviewer record.
