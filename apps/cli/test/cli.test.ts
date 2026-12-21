@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Store, StoreCalibrator } from "@latent/store";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const cli = join(root, "apps/cli/src/index.ts");
@@ -1053,6 +1054,64 @@ test("eval calibration --format md prints the # Calibration document its docs ro
   }
 });
 
+test("eval calibration reads stored pairs for the principal and no other owner (#710)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-calibration-cli-"));
+  const path = join(dir, "calibration.sqlite");
+  try {
+    const store = new Store(path);
+    try {
+      const calibrator = new StoreCalibrator(
+        store,
+        "owner_a",
+        () => new Date("2026-12-01T00:00:00.000Z"),
+      );
+      await calibrator.record(
+        { id: "idea_a", confidence: 0.8 },
+        { id: "outcome_a", value: true },
+      );
+      await calibrator.record(
+        { id: "idea_b", confidence: 0.2 },
+        { id: "outcome_b", value: false },
+      );
+    } finally {
+      store.close();
+    }
+
+    const mine = runEnv(
+      {
+        LATENT_DB_PATH: path,
+        LATENT_OWNER_ID: "owner_a",
+        LATENT_RECONSTRUCTOR: "template",
+      },
+      ["eval", "calibration", "--json"],
+    );
+    assert.equal(mine.status, 0, mine.stderr);
+    const report = JSON.parse(mine.stdout) as {
+      n: number;
+      brier: number;
+      excluded_unlabelled: number;
+      excluded_backdated: number;
+    };
+    assert.equal(report.n, 2);
+    assert.equal(report.brier, 0.04);
+    assert.equal(report.excluded_unlabelled, 0);
+    assert.equal(report.excluded_backdated, 0);
+
+    const other = runEnv(
+      {
+        LATENT_DB_PATH: path,
+        LATENT_OWNER_ID: "owner_b",
+        LATENT_RECONSTRUCTOR: "template",
+      },
+      ["eval", "calibration", "--json"],
+    );
+    assert.equal(other.status, 0, other.stderr);
+    assert.equal((JSON.parse(other.stdout) as { n: number }).n, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // #426: deleting the command-list line left every existing test green, because
 // the `--json` table row also contains `latent eval calibration`. Pin the list
 // line itself, including the comment that says what the command is for.
@@ -1067,7 +1126,7 @@ test("the command list states `eval calibration`'s role, not only its name in th
   );
   assert.equal(
     line,
-    "latent eval calibration [--format json|md]   # confidence vs outcomes, first decision per answered variable",
+    "latent eval calibration [--format json|md]   # confidence vs outcomes from stored calibration pairs, first decision per prediction",
     "the command-list line keeps the role comment; the --json table row is not the advertised surface",
   );
 });
@@ -1266,6 +1325,96 @@ test("redteam and suggestions answer the envelope (#576)", () => {
     pinEnvelope("suggestions decide");
   } finally {
     cleanup();
+  }
+});
+
+test("memory import restores an export and reports refusals (#711)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-memory-import-"));
+  const importDb = join(dir, "import.sqlite");
+  const importRun = (args: string[]) =>
+    runEnv({ LATENT_DB_PATH: importDb }, args);
+  try {
+    const document = {
+      schema_version: "1.0.0",
+      exported_at: "2026-12-21T00:00:00.000Z",
+      owner_id: "local",
+      nodes: [
+        { type: "fragment", id: "frg_cli711" },
+        { type: "idea", id: "idea_cli711" },
+      ],
+      edges: [
+        {
+          id: "edg_cli7110001",
+          owner_id: "local",
+          from: { type: "fragment", id: "frg_cli711" },
+          to: { type: "idea", id: "idea_cli711" },
+          relation: "derived_from",
+          weight: 1,
+          provenance: "import",
+          created_at: "2026-12-21T00:00:00.000Z",
+          deleted_at: null,
+          schema_version: "1.0.0",
+        },
+      ],
+    };
+    const file = join(dir, "memory.json");
+    writeFileSync(file, JSON.stringify(document));
+
+    const imported = importRun(["memory", "import", file, "--json"]);
+    assert.equal(imported.status, 0, imported.stderr);
+    assert.deepEqual(dataOf(imported.stdout, "memory import"), {
+      owner_id: "local",
+      imported: 1,
+      skipped: 0,
+      conflicts: 0,
+    });
+    pinEnvelope("memory import");
+
+    const again = importRun(["memory", "import", file, "--json"]);
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(dataOf(again.stdout, "memory import"), {
+      owner_id: "local",
+      imported: 0,
+      skipped: 1,
+      conflicts: 0,
+    });
+
+    const notJson = join(dir, "not-json.json");
+    writeFileSync(notJson, "{");
+    const invalidJson = importRun(["memory", "import", notJson, "--json"]);
+    assert.equal(invalidJson.status, 1, invalidJson.stderr);
+    assert.equal(
+      failureOf(invalidJson.stderr).error.code,
+      "INVALID_JSON",
+    );
+
+    const future = join(dir, "future.json");
+    writeFileSync(
+      future,
+      JSON.stringify({ ...document, schema_version: "2.0.0" }),
+    );
+    const invalidVersion = importRun(["memory", "import", future, "--json"]);
+    assert.equal(invalidVersion.status, 1, invalidVersion.stderr);
+    assert.equal(
+      failureOf(invalidVersion.stderr).error.code,
+      "INVALID_MEMORY_EXPORT",
+    );
+
+    const mismatch = importRun([
+      "memory",
+      "import",
+      file,
+      "--owner",
+      "other",
+      "--json",
+    ]);
+    assert.equal(mismatch.status, 1, mismatch.stderr);
+    assert.equal(
+      failureOf(mismatch.stderr).error.code,
+      "MEMORY_IMPORT_OWNER_MISMATCH",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

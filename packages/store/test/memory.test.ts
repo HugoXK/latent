@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { SCHEMA_VERSION, Store } from "../src/index.js";
+import { MemoryImportError, SCHEMA_VERSION, Store } from "../src/index.js";
+import type { MemoryExport } from "../src/index.js";
 import { createEdge, developEdges } from "@latent/core";
 import type { Fragment, Idea, MemoryEdge } from "@latent/core";
 
@@ -189,6 +190,163 @@ test("exportMemory is a deterministic open-format graph", () => {
         "idea:idea_b",
       ],
     );
+  } finally {
+    store.close();
+  }
+});
+
+function memoryExportWithOneEdge(
+  id: string,
+  fromId: string,
+  toId: string,
+  ownerId = "local",
+): MemoryExport {
+  return {
+    schema_version: "1.0.0",
+    exported_at: NOW,
+    owner_id: ownerId,
+    nodes: [
+      { type: "fragment", id: fromId },
+      { type: "idea", id: toId },
+    ],
+    edges: [edge(id, fromId, toId, ownerId)],
+  };
+}
+
+test("importMemory restores an exported graph and is idempotent", () => {
+  const source = new Store(":memory:");
+  const target = new Store(":memory:");
+  try {
+    source.putEdge(edge("edg_71100001", "frg_a", "idea_a"));
+    source.putEdge(edge("edg_71100002", "frg_b", "idea_b"));
+    const exported = source.exportMemory({ ownerId: "local", now: NOW });
+
+    assert.deepEqual(target.importMemory(exported), {
+      owner_id: "local",
+      imported: 2,
+      skipped: 0,
+      conflicts: 0,
+    });
+
+    const reexported = target.exportMemory({
+      ownerId: "local",
+      now: "2026-12-01T00:00:00.000Z",
+    });
+    const { exported_at: _sourceAt, ...expected } = exported;
+    const { exported_at: _targetAt, ...actual } = reexported;
+    assert.deepEqual(actual, expected);
+
+    assert.deepEqual(target.importMemory(exported), {
+      owner_id: "local",
+      imported: 0,
+      skipped: 2,
+      conflicts: 0,
+    });
+  } finally {
+    source.close();
+    target.close();
+  }
+});
+
+test("importMemory counts conflicts and leaves the existing row untouched", () => {
+  const store = new Store(":memory:");
+  try {
+    store.putEdge(edge("edg_71100003", "frg_c", "idea_c"));
+    const base = store.exportMemory({ ownerId: "local", now: NOW });
+    const conflicting: MemoryExport = {
+      ...base,
+      edges: base.edges.map((item) => ({ ...item, provenance: "manual" })),
+    };
+    assert.deepEqual(store.importMemory(conflicting), {
+      owner_id: "local",
+      imported: 0,
+      skipped: 0,
+      conflicts: 1,
+    });
+    assert.equal(store.getEdge("edg_71100003", "local")?.provenance, "develop");
+  } finally {
+    store.close();
+  }
+});
+
+test("importMemory classifies duplicate ids inside one file entry by entry", () => {
+  const store = new Store(":memory:");
+  try {
+    const item = edge("edg_71100004", "frg_d", "idea_d");
+    const document: MemoryExport = {
+      ...memoryExportWithOneEdge("edg_71100004", "frg_d", "idea_d"),
+      edges: [item, { ...item, provenance: "manual" }],
+    };
+    assert.deepEqual(store.importMemory(document), {
+      owner_id: "local",
+      imported: 1,
+      skipped: 0,
+      conflicts: 1,
+    });
+    assert.equal(store.getEdge("edg_71100004", "local")?.provenance, "develop");
+  } finally {
+    store.close();
+  }
+});
+
+test("importMemory never overwrites another owner's edge with a colliding id", () => {
+  const store = new Store(":memory:");
+  try {
+    store.putEdge(edge("edg_71100005", "frg_e", "idea_e", "other"));
+    const document = memoryExportWithOneEdge("edg_71100005", "frg_e", "idea_e");
+    assert.deepEqual(store.importMemory(document), {
+      owner_id: "local",
+      imported: 0,
+      skipped: 0,
+      conflicts: 1,
+    });
+    assert.equal(store.getEdge("edg_71100005", "local"), null);
+    assert.equal(store.getEdge("edg_71100005", "other")?.owner_id, "other");
+  } finally {
+    store.close();
+  }
+});
+
+test("importMemory refuses invalid exports before writing", () => {
+  const store = new Store(":memory:");
+  try {
+    const valid = memoryExportWithOneEdge("edg_71100006", "frg_f", "idea_f");
+    const invalid: Array<[string, unknown]> = [
+      ["not an object", null],
+      ["future version", { ...valid, schema_version: "2.0.0" }],
+      ["node drift", { ...valid, nodes: valid.nodes.slice(0, 1) }],
+      [
+        "bad edge",
+        { ...valid, edges: [{ ...valid.edges[0], relation: "made_up" }] },
+      ],
+    ];
+    for (const [label, document] of invalid) {
+      assert.throws(
+        () => store.importMemory(document),
+        (error: unknown) =>
+          error instanceof MemoryImportError &&
+          error.code === "INVALID_MEMORY_EXPORT",
+        label,
+      );
+    }
+    assert.equal(store.exportMemory({ ownerId: "local", now: NOW }).edges.length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test("importMemory refuses a target owner that differs from the file owner", () => {
+  const store = new Store(":memory:");
+  try {
+    const document = memoryExportWithOneEdge("edg_71100007", "frg_g", "idea_g");
+    assert.throws(
+      () => store.importMemory(document, { ownerId: "other" }),
+      (error: unknown) =>
+        error instanceof MemoryImportError &&
+        error.code === "MEMORY_IMPORT_OWNER_MISMATCH",
+    );
+    assert.equal(store.exportMemory({ ownerId: "local", now: NOW }).edges.length, 0);
+    assert.equal(store.exportMemory({ ownerId: "other", now: NOW }).edges.length, 0);
   } finally {
     store.close();
   }
