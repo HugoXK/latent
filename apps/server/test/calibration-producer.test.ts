@@ -269,3 +269,51 @@ test("a replay does not append a second pair, while a correction appends one for
     store.close();
   }
 });
+
+test("a failed calibration append leaves no orphaned outcome and the same-key retry writes one pair (#743)", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ auth: "off", store });
+  try {
+    const ideaId = await newIdea(app);
+    store.putConstraintState(
+      ideaId,
+      state({
+        "lab.bsl": { value: 1, confidence: 0.8, source: "user" },
+      }),
+      "local",
+    );
+    const headers = { "idempotency-key": "calibration-producer-failure-key" };
+    const append = store.appendCalibrationRecord.bind(store);
+    store.appendCalibrationRecord = () => {
+      throw new Error("calibration append failed");
+    };
+
+    const failed = await record(
+      app,
+      ideaId,
+      { decision: "tested", realised_success: true },
+      headers,
+    );
+    assert.equal(failed.statusCode, 500);
+    assert.deepEqual(
+      store.listOutcomes("local"),
+      [],
+      "the outcome written before the failed pair is rolled back",
+    );
+    assert.deepEqual(store.listCalibrationRecords("local"), []);
+
+    store.appendCalibrationRecord = append;
+    const retry = await record(
+      app,
+      ideaId,
+      { decision: "tested", realised_success: true },
+      headers,
+    );
+    assert.equal(retry.statusCode, 201);
+    assert.equal(store.listOutcomes("local").length, 1);
+    assert.equal(store.listCalibrationRecords("local").length, 1);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});

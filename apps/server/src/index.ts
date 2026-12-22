@@ -2176,26 +2176,32 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         schema_version: "1.0.0",
       };
       try {
-        store.putOutcome(outcome, principal.ownerId);
-        // `#719`: the outcome route is the production producer of calibration
-        // pairs. The port has no idea or variable field (ADR 0107 §4), so the
-        // idea id is the prediction key and its k answers collapse to one pair:
-        // the first answered variable in the persisted state order supplies the
-        // confidence. A replay returned above; an unlabelled outcome or a state
-        // with no answered variable records nothing rather than inventing a
-        // label.
-        if (typeof outcome.realised_success === "boolean") {
-          const state = store.getConstraintState(id, principal.ownerId);
-          const first = state
-            ? Object.entries(state.variables)[0]
-            : undefined;
-          if (first !== undefined) {
-            await new StoreCalibrator(store, principal.ownerId).record(
-              { id, confidence: first[1].confidence },
-              { id: outcome.id, value: outcome.realised_success },
-            );
+        const realised = outcome.realised_success;
+        store.transaction(() => {
+          store.putOutcome(outcome, principal.ownerId);
+          // `#719`/`#743`: the outcome route is the production producer of
+          // calibration pairs. The outcome and its pair commit in one
+          // transaction: a failed append rolls the outcome back, so a 500
+          // cannot leave an invisible outcome for the caller's retry to
+          // duplicate. The port has no idea or variable field (ADR 0107 §4),
+          // so the idea id is the prediction key and its k answers collapse to
+          // one pair: the first answered variable in the persisted state order
+          // supplies the confidence. A replay returned above; an unlabelled
+          // outcome or a state with no answered variable records nothing
+          // rather than inventing a label.
+          if (typeof realised === "boolean") {
+            const state = store.getConstraintState(id, principal.ownerId);
+            const first = state
+              ? Object.entries(state.variables)[0]
+              : undefined;
+            if (first !== undefined) {
+              new StoreCalibrator(store, principal.ownerId).append(
+                { id, confidence: first[1].confidence },
+                { id: outcome.id, value: realised },
+              );
+            }
           }
-        }
+        });
         if (scoped !== null) store.completeIdempotency(scoped, 201, JSON.stringify(outcome));
         return reply.code(201).send(outcome);
       } catch (error) {

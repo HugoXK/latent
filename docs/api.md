@@ -488,8 +488,10 @@ stored but never used as evidence, so it moves no prior. A row with
 ledger: `prediction.id` is the idea id, and its confidence is the first answered
 variable in the persisted `ConstraintState.variables` order. The idea's other
 answers are not recorded; a missing state or an empty `variables` map appends
-nothing. `latent eval calibration` reads that ledger, while `GET /v1/calibration`
-still scores every answered variable and is unchanged.
+nothing. The outcome row and the pair are one store transaction: if the append
+fails, the request returns `500` with neither row written, and a same-key retry
+writes one outcome and one pair. `latent eval calibration` reads that ledger,
+while `GET /v1/calibration` still scores every answered variable and is unchanged.
 
 `GET /v1/priors` pools realised outcomes into one prior per vertical question; `source` is
 `uniform` under the minimum sample count. `GET /v1/calibration` scores the confidence each

@@ -34,15 +34,27 @@ export class StoreCalibrator implements Calibrator {
     this.#now = now;
   }
 
-  async record(
+  /**
+   * Append the pair synchronously. A caller already holding a store transaction
+   * calls this so a failed append throws inside the transaction and rolls the
+   * whole pair back; `record()` is the promise-returning port for other callers.
+   */
+  append(
     prediction: { id: string; confidence: number },
     outcome: { id: string; value: boolean },
-  ): Promise<void> {
+  ): void {
     this.#store.appendCalibrationRecord(
       prediction,
       outcome,
       this.#ownerId,
       this.#now(),
     );
+  }
+
+  async record(
+    prediction: { id: string; confidence: number },
+    outcome: { id: string; value: boolean },
+  ): Promise<void> {
+    this.append(prediction, outcome);
   }
 }
