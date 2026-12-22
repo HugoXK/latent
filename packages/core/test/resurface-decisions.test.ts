@@ -226,6 +226,33 @@ test("an unknown decision or empty digest window is refused without an event", a
   }
 });
 
+test("inherited Object property names are not resurfacing decisions", async () => {
+  const store = new Store(":memory:");
+  try {
+    const { app, idea } = await seeded(store);
+    const before = resurfaceEvents(store, "local", idea.id).length;
+
+    for (const decision of [
+      "toString",
+      "constructor",
+      "__proto__",
+      "hasOwnProperty",
+      "valueOf",
+    ]) {
+      assert.throws(
+        () => app.recordResurfacingDecision(idea.id, decision as never, WINDOW),
+        (error: unknown) =>
+          error instanceof ApplicationValidationError &&
+          error.code === "UNKNOWN_RESURFACE_DECISION",
+        `${decision} must be an unknown decision, not an inherited property`,
+      );
+    }
+    assert.equal(resurfaceEvents(store, "local", idea.id).length, before);
+  } finally {
+    store.close();
+  }
+});
+
 test("resurfacing events and stable ids stay within their owner", async () => {
   const store = new Store(":memory:");
   try {

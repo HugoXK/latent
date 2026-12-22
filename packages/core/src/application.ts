@@ -1761,7 +1761,9 @@ export function createApplication(options: ApplicationOptions): Application {
       decisionOptions: { principal?: PrincipalRef } = {},
     ): ResurfacingEventResult {
       const window = normalizeDigestWindow(digestWindow);
-      const type = RESURFACING_DECISION_EVENTS[decision];
+      const type = Object.hasOwn(RESURFACING_DECISION_EVENTS, decision)
+        ? RESURFACING_DECISION_EVENTS[decision]
+        : undefined;
       if (type === undefined) {
         throw new ApplicationValidationError(
           "UNKNOWN_RESURFACE_DECISION",
