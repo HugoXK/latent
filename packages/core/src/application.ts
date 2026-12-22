@@ -41,6 +41,16 @@ import { observationsFromOutcomes, questionPriors } from "./priors.js";
 import type { QuestionPrior } from "./priors.js";
 import { ideaReadiness } from "./readiness.js";
 import type { IdeaReadiness } from "./readiness.js";
+import {
+  RESURFACING_DECISION_EVENTS,
+  resurfacingStableId,
+} from "./resurfacing.js";
+import type {
+  ResurfacingDecision,
+  ResurfacingEventData,
+  ResurfacingEventResult,
+  ResurfacingEventType,
+} from "./resurfacing.js";
 import type { AgentRuntime, Reconstructor } from "./ports.js";
 import type { PrincipalRef } from "./suggestions.js";
 import { TransitionError, transition } from "./state.js";
@@ -99,7 +109,7 @@ export interface ApplicationStore {
    * Optional: the append-only log. `reviveIdea` reads the last park event's
    * `from` so it returns the idea to where it was instead of guessing.
    */
-  listEvents?(ownerId: string, subject?: string): Array<{ type: string; data: unknown }>;
+  listEvents?(ownerId: string, subject?: string): Array<{ id?: string; type: string; data: unknown }>;
   /**
    * Run `fn` as one store transaction. Multi-step writes go inside it, and only
    * after the last `await`: a transaction held across an `await` holds the
@@ -460,6 +470,27 @@ export interface Application {
     options?: { diffSize?: number },
   ): { event_id: string; type: string };
   /**
+   * `#714`: record that a weekly digest showed one idea in a digest window. The
+   * event is owner-scoped and appends once per `(owner, window, idea)`; a retry
+   * returns the existing event. Showing never records a decision.
+   */
+  recordResurfacingShown(
+    ideaId: string,
+    digestWindow: string,
+  ): ResurfacingEventResult;
+  /**
+   * `#714`: record a human's accept/ignore decision for one resurfaced idea.
+   * The origin must be a human principal, the same discipline the gate decision
+   * uses. At most one decision is appended per `(window, idea)`; a repeat of the
+   * same decision is idempotent and a conflicting decision is refused.
+   */
+  recordResurfacingDecision(
+    ideaId: string,
+    decision: ResurfacingDecision,
+    digestWindow: string,
+    options?: { principal?: PrincipalRef },
+  ): ResurfacingEventResult;
+  /**
    * Re-run the deterministic verifier over the idea's claims and persist the
    * result, without compiling a brief or advancing the idea. A CLI caller that
    * only wants the verdict must not have to create a document to get it.
@@ -730,6 +761,84 @@ export function createApplication(options: ApplicationOptions): Application {
     const idea = store.getIdea(ideaId, principal.ownerId);
     if (!idea) throw new ApplicationNotFoundError("idea", ideaId);
     return idea;
+  }
+
+  function normalizeDigestWindow(value: unknown): string {
+    if (typeof value !== "string" || value.trim() === "") {
+      throw new ApplicationValidationError(
+        "INVALID_DIGEST_WINDOW",
+        "digest window must be a non-empty string",
+      );
+    }
+    return value.trim();
+  }
+
+  function resurfacingEventsFor(
+    idea: Idea,
+  ): Array<{ id?: string; type: string; data: unknown }> {
+    if (!store.listEvents) {
+      throw new ApplicationValidationError(
+        "EVENT_LOG_UNAVAILABLE",
+        "the store cannot read events, so a resurfacing append cannot be made idempotent",
+      );
+    }
+    return store.listEvents(ownerId, idea.id);
+  }
+
+  function existingResurfacingEventId(
+    events: Array<{ id?: string; type: string; data: unknown }>,
+    type: string,
+    stableId: string,
+  ): string | null {
+    for (const event of events) {
+      if (event.type !== type) continue;
+      const data = event.data;
+      if (data === null || typeof data !== "object") continue;
+      if ((data as { stable_id?: unknown }).stable_id !== stableId) continue;
+      if (typeof event.id !== "string") {
+        throw new ApplicationValidationError(
+          "EVENT_ID_UNAVAILABLE",
+          "the store returned a matching event without an id",
+        );
+      }
+      return event.id;
+    }
+    return null;
+  }
+
+  function appendResurfacingEvent(
+    type: ResurfacingEventType,
+    idea: Idea,
+    stableId: string,
+    digestWindow: string,
+    actor: PrincipalRef,
+    at: string,
+  ): ResurfacingEventResult {
+    const events = resurfacingEventsFor(idea);
+    const existing = existingResurfacingEventId(events, type, stableId);
+    if (existing !== null) {
+      return { event_id: existing, type, stable_id: stableId };
+    }
+    if (type !== "resurface.shown") {
+      for (const decisionType of Object.values(RESURFACING_DECISION_EVENTS)) {
+        if (existingResurfacingEventId(events, decisionType, stableId) !== null) {
+          throw new ApplicationValidationError(
+            "RESURFACE_ALREADY_DECIDED",
+            `idea ${idea.id} is already decided for digest window ${digestWindow}; one decision per (window, idea)`,
+          );
+        }
+      }
+    }
+    const data: ResurfacingEventData = {
+      owner_id: ownerId,
+      idea_id: idea.id,
+      digest_window: digestWindow,
+      stable_id: stableId,
+      principal_id: actor.id,
+      principal_kind: actor.kind,
+    };
+    const eventId = store.appendEvent(type, idea.id, ownerId, data, at);
+    return { event_id: eventId, type, stable_id: stableId };
   }
 
   function requireClaim(idea: Idea, claimId: string): Claim {
@@ -1624,6 +1733,55 @@ export function createApplication(options: ApplicationOptions): Application {
       const signal = TASTE_SIGNALS[decision];
       if (signal !== undefined) options.taste?.record({ idea_id: idea.id, variant, signal });
       return { event_id: eventId, type };
+    },
+
+    recordResurfacingShown(
+      ideaId: string,
+      digestWindow: string,
+    ): ResurfacingEventResult {
+      const window = normalizeDigestWindow(digestWindow);
+      const idea = requireIdea(ideaId);
+      const stableId = resurfacingStableId(ownerId, window, idea.id);
+      return store.transaction(() =>
+        appendResurfacingEvent(
+          "resurface.shown",
+          idea,
+          stableId,
+          window,
+          principal,
+          now(),
+        ),
+      );
+    },
+
+    recordResurfacingDecision(
+      ideaId: string,
+      decision: ResurfacingDecision,
+      digestWindow: string,
+      decisionOptions: { principal?: PrincipalRef } = {},
+    ): ResurfacingEventResult {
+      const window = normalizeDigestWindow(digestWindow);
+      const type = Object.hasOwn(RESURFACING_DECISION_EVENTS, decision)
+        ? RESURFACING_DECISION_EVENTS[decision]
+        : undefined;
+      if (type === undefined) {
+        throw new ApplicationValidationError(
+          "UNKNOWN_RESURFACE_DECISION",
+          `unknown resurfacing decision: ${String(decision)}; expected accepted or ignored`,
+        );
+      }
+      const actor = decisionOptions.principal ?? principal;
+      if (actor.kind !== "human") {
+        throw new ApplicationValidationError(
+          "HUMAN_REQUIRED",
+          "a resurfacing decision is a human decision",
+        );
+      }
+      const idea = requireIdea(ideaId);
+      const stableId = resurfacingStableId(ownerId, window, idea.id);
+      return store.transaction(() =>
+        appendResurfacingEvent(type, idea, stableId, window, actor, now()),
+      );
     },
 
     undoBrief(ideaId: string, to?: number): { from: number; to: number; version: number } {
