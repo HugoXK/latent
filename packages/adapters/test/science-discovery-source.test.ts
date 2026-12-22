@@ -110,6 +110,18 @@ function serviceFetch(
   return { fetch: fetchImpl, calls };
 }
 
+function serviceFetchWithId(id?: string): {
+  fetch: typeof fetch;
+  calls: FetchCall[];
+} {
+  return serviceFetch((url) => {
+    const body = url.pathname.endsWith(SEARCH_PATH)
+      ? SEARCH_BODY
+      : { hit: id === undefined ? FETCH_BODY.hit : { ...FETCH_BODY.hit, id } };
+    return new Response(JSON.stringify(body), { status: 200 });
+  });
+}
+
 function live(
   options: {
     env?: NodeJS.ProcessEnv;
@@ -349,6 +361,31 @@ test("the live adapter fetches by id through the configured endpoint, never the 
   assert.deepEqual(bodyOf(fetchCall), { id: CANDIDATE.id });
 });
 
+test("a fetch response without an echoed id remains accepted", async () => {
+  const service = serviceFetchWithId();
+  const adapter = live({ fetch: service.fetch });
+  const [candidate] = await adapter.search(QUERY);
+  const fetched = await adapter.fetch(candidate!);
+  assert.equal(fetched.content, CONTENT);
+  assert.equal(fetched.url, CANDIDATE.url);
+});
+
+test("a fetch response with the requested candidate id is accepted", async () => {
+  const service = serviceFetchWithId(CANDIDATE.id);
+  const adapter = live({ fetch: service.fetch });
+  const [candidate] = await adapter.search(QUERY);
+  const fetched = await adapter.fetch(candidate!);
+  assert.equal(fetched.content, CONTENT);
+  assert.equal(fetched.url, CANDIDATE.url);
+});
+
+test("a fetch response with a different id is refused as a parse error", async () => {
+  const service = serviceFetchWithId("sd-709-different");
+  const adapter = live({ fetch: service.fetch });
+  const [candidate] = await adapter.search(QUERY);
+  await assert.rejects(adapter.fetch(candidate!), ResearchParseError);
+});
+
 test("the live adapter refuses redirects instead of following them", async () => {
   const service = serviceFetch(
     () =>
@@ -392,6 +429,34 @@ test("the live adapter refuses non-HTTPS, local, private and credential-bearing 
       `expected ${endpoint} to be refused`,
     );
   }
+});
+
+for (const [range, endpoint] of [
+  ["::/96", "https://[::127.0.0.1]"],
+  ["64:ff9b::/96", "https://[64:ff9b::127.0.0.1]"],
+  ["2002::/16", "https://[2002:7f00:1::]"],
+  ["fec0::/10", "https://[fec0::1]"],
+] as const) {
+  test(`the live adapter refuses the ${range} IPv6 literal before any fetch`, () => {
+    const service = serviceFetch();
+    assert.throws(
+      () => live({ endpoint, fetch: service.fetch }),
+      ResearchConfigError,
+      `expected ${endpoint} to be refused`,
+    );
+    assert.equal(service.calls.length, 0);
+  });
+}
+
+test("a public IPv6 endpoint still reaches the injected fetch", async () => {
+  const service = serviceFetch();
+  const adapter = live({
+    endpoint: "https://[2606:4700:4700::1111]",
+    fetch: service.fetch,
+  });
+  const hits = await adapter.search(QUERY);
+  assert.deepEqual(hits, [CANDIDATE]);
+  assert.equal(service.calls.length, 1);
 });
 
 test("a response larger than the configured bound is refused", async () => {

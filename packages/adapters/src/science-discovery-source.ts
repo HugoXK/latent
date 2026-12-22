@@ -40,8 +40,10 @@ const SOURCE_KINDS: ReadonlySet<string> = new Set<SourceKind>([
 /**
  * Addresses the live endpoint may never name. The endpoint is operator-
  * configured, but a literal loopback, private, link-local, multicast or
- * unspecified address is refused here rather than handed to fetch. DNS
- * resolution of an allowlisted public hostname remains the configured trust.
+ * unspecified address is refused here rather than handed to fetch. IPv6
+ * transition and special-use forms that can embed a private IPv4 address
+ * (IPv4-compatible, NAT64, 6to4, site-local) are refused too. DNS resolution
+ * of an allowlisted public hostname remains the configured trust.
  */
 const PRIVATE_ADDRESSES = new BlockList();
 for (const [network, prefix] of [
@@ -65,12 +67,15 @@ for (const [network, prefix] of [
   PRIVATE_ADDRESSES.addSubnet(network, prefix, "ipv4");
 }
 for (const [network, prefix] of [
-  ["::", 128],
+  ["::", 96],
   ["::1", 128],
   ["fc00::", 7],
   ["fe80::", 10],
+  ["fec0::", 10],
   ["ff00::", 8],
   ["::ffff:0:0", 96],
+  ["64:ff9b::", 96],
+  ["2002::", 16],
 ] as const) {
   PRIVATE_ADDRESSES.addSubnet(network, prefix, "ipv6");
 }
@@ -245,7 +250,7 @@ interface ParsedHit {
   content: string;
 }
 
-function parseHit(payload: unknown): ParsedHit {
+function parseHit(payload: unknown, requestedId: string): ParsedHit {
   const body = record(payload);
   const hit = body ? record(body.hit) : null;
   if (!hit) {
@@ -255,6 +260,11 @@ function parseHit(payload: unknown): ParsedHit {
   if (id !== undefined) {
     if (typeof id !== "string" || id.trim() === "") {
       throw new ResearchParseError("ScienceDiscovery fetch hit has no stable id");
+    }
+    if (id !== requestedId) {
+      throw new ResearchParseError(
+        "ScienceDiscovery fetch hit id does not match the requested candidate",
+      );
     }
   }
   const url = hit.url;
@@ -414,7 +424,7 @@ export class ScienceDiscoverySourceAdapter implements SourceAdapter {
       throw new ResearchConfigError("ScienceDiscovery candidate has no stable id");
     }
     const payload = await this.#post(FETCH_PATH, { id: candidate.id }, "fetch", []);
-    const hit = parseHit(payload);
+    const hit = parseHit(payload, candidate.id);
     return {
       candidate,
       content: hit.content,
