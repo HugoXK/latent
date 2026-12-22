@@ -147,6 +147,18 @@ test("real digest + real #714 events report known per-owner counts and sample", 
   const store = new Store(db);
   try {
     const app = makeApp(store);
+    // The CLI reads the owner's whole event log, not a query filtered by type.
+    // An ordinary audit row must not become an "unknown" user in the report.
+    store.appendEvent(
+      "fragment.captured",
+      "frg_ordinary",
+      "local",
+      { kind: "text" },
+      NOW,
+    );
+    assert.ok(
+      store.listEvents("local").some((event) => event.type === "fragment.captured"),
+    );
     const before = store
       .listIdeas("local")
       .map(resurfacingIdeaState);

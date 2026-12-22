@@ -66,6 +66,12 @@ function eventOwner(event: ResurfacingRecordedEvent): string {
   return typeof owner === "string" && owner.trim() !== "" ? owner : "unknown";
 }
 
+const RESURFACING_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "resurface.shown",
+  "resurface.accepted",
+  "resurface.ignored",
+]);
+
 function roundedRate(numerator: number, denominator: number): number {
   if (denominator === 0) return 0;
   return Math.round((numerator / denominator) * 10_000) / 10_000;
@@ -90,6 +96,7 @@ export function resurfacingEvalReport(
 
   const byOwner = new Map<string, ResurfacingRecordedEvent[]>();
   for (const event of events) {
+    if (!RESURFACING_EVENT_TYPES.has(event.type)) continue;
     const owner = eventOwner(event);
     const rows = byOwner.get(owner);
     if (rows === undefined) byOwner.set(owner, [event]);

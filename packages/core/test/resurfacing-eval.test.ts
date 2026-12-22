@@ -106,6 +106,36 @@ test("a known synthetic history reports its per-owner counts and total sample", 
   assert.equal(zero.active, true);
 });
 
+test("ordinary owner events do not create an unknown user row", () => {
+  const report = resurfacingEvalReport(
+    [
+      resurfacing(
+        "owner_alpha",
+        "idea_a1",
+        "resurface.shown",
+        WINDOW,
+        "2026-12-21T09:00:00.000Z",
+      ),
+      {
+        type: "fragment.captured",
+        at: "2026-12-21T08:00:00.000Z",
+        data: { kind: "text" },
+      },
+    ],
+    { now: NOW },
+  );
+
+  assert.deepEqual(
+    report.users.map((user) => user.owner_id),
+    ["owner_alpha"],
+  );
+  assert.equal(report.active_users, 1);
+  assert.equal(report.sample_size, 1);
+  assert.equal(byOwner(report, "owner_alpha").shown, 1);
+  assert.equal(byOwner(report, "owner_alpha").accepted, 0);
+  assert.equal(byOwner(report, "owner_alpha").sample_size, 1);
+});
+
 test("a purely zero-accepted history reports zero honestly", () => {
   const events = [
     resurfacing("owner_zero", "idea_z1", "resurface.shown", WINDOW, "2026-12-21T13:00:00.000Z"),
