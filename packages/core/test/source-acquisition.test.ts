@@ -694,6 +694,56 @@ test("a short-token claim does not match inside Unicode variants of its numeric 
   );
 });
 
+test("a short-token claim does not match inside invisible or Unicode arithmetic operators (#732)", () => {
+  // Product kept the enumerated class and added only the four arithmetic
+  // operators. U+2063 INVISIBLE SEPARATOR and U+2216 SET MINUS stay out.
+  const cases = [
+    { claim: "5", content: "The product was 5⁢10.", blocked: "5⁢10" },
+    { claim: "5", content: "The sum was 5⁤10.", blocked: "5⁤10" },
+    { claim: "5", content: "The product was 5⋆10.", blocked: "5⋆10" },
+    { claim: "5", content: "The ratio was 5⧸10.", blocked: "5⧸10" },
+    // Lookbehind cases: the same joiners must stop the second operand too.
+    { claim: "10", content: "The product was 5⁢10.", blocked: "5⁢10" },
+    { claim: "10", content: "The sum was 5⁤10.", blocked: "5⁤10" },
+    { claim: "10", content: "The product was 5⋆10.", blocked: "5⋆10" },
+    { claim: "10", content: "The ratio was 5⧸10.", blocked: "5⧸10" },
+  ];
+  for (const item of cases) {
+    assert.equal(
+      extractSupportingSpan(item.content, item.claim),
+      null,
+      `${item.claim} must not match inside ${item.blocked}`,
+    );
+  }
+
+  // The whole expressions and standalone units still match: the boundary is
+  // tighter, not broken.
+  assert.equal(
+    extractSupportingSpan("The product was 5⁢10.", "5⁢10"),
+    "The product was 5⁢10.",
+  );
+  assert.equal(
+    extractSupportingSpan("The sum was 5⁤10.", "5⁤10"),
+    "The sum was 5⁤10.",
+  );
+  assert.equal(
+    extractSupportingSpan("The product was 5⋆10.", "5⋆10"),
+    "The product was 5⋆10.",
+  );
+  assert.equal(
+    extractSupportingSpan("The ratio was 5⧸10.", "5⧸10"),
+    "The ratio was 5⧸10.",
+  );
+  assert.equal(
+    extractSupportingSpan("The sample was held at 5 °C for an hour.", "5 °C"),
+    "The sample was held at 5 °C for an hour.",
+  );
+  assert.equal(
+    extractSupportingSpan("The buffer was held at pH 7 for an hour.", "pH 7"),
+    "The buffer was held at pH 7 for an hour.",
+  );
+});
+
 test("a punctuation colon before a short-token claim is not a numeric joiner (#706)", () => {
   // The colon is a numeric joiner only when it follows a numeric expression.
   // A label colon (ASCII or fullwidth) is punctuation, not a ratio.
