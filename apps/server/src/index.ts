@@ -926,30 +926,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
   });
 
-  app.get("/", async (_req, reply) => serveStatic(reply, "index.html"));
-  app.get("/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
-  app.get("/ui", async (_req, reply) => serveStatic(reply, "index.html"));
-  app.get("/ui/", async (_req, reply) => serveStatic(reply, "index.html"));
-  app.get("/ui/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
-  app.get("/assets/app.js", async (_req, reply) => serveStatic(reply, "assets/app.js"));
-  app.get("/assets/boot.js", async (_req, reply) =>
-    serveStatic(reply, "assets/boot.js"),
-  );
-  app.get("/assets/lib/render.js", async (_req, reply) =>
-    serveStatic(reply, "assets/lib/render.js"),
-  );
-  app.get("/assets/lib/i18n.js", async (_req, reply) =>
-    serveStatic(reply, "assets/lib/i18n.js"),
-  );
-  app.get("/assets/lib/outcomes.js", async (_req, reply) =>
-    serveStatic(reply, "assets/lib/outcomes.js"),
-  );
-  app.get("/assets/style.css", async (_req, reply) =>
-    serveStatic(reply, "assets/style.css"),
-  );
-  app.get("/assets/favicon.svg", async (_req, reply) =>
-    serveStatic(reply, "assets/favicon.svg"),
-  );
+  registerConsole(app);
+  app.get("/account", async () => ({ local: options.auth === "off" }));
 
   app.get("/v1/verticals", async () => {
     const packs = verticalPacks;
@@ -2599,7 +2577,9 @@ const isMain =
   process.argv[1] !== undefined &&
   import.meta.url === pathToFileURL(process.argv[1]).href;
 
-if (isMain) {
+if (isMain && (process.env.LATENT_GITHUB_CLIENT_ID || process.env.LATENT_GITHUB_CLIENT_SECRET || process.env.LATENT_ORIGIN)) {
+  void import("./workspaces.js").then(({ startWorkspaces }) => startWorkspaces());
+} else if (isMain) {
   // A local tool binds loopback by default. A container or a reverse-proxied
   // deployment sets `LATENT_HOST=0.0.0.0`; the Host allowlist and the bearer
   // token are what keep that from becoming an open endpoint.
@@ -2730,4 +2710,31 @@ function principalFor(
     throw new PrincipalMismatchError(declared, authenticated);
   }
   return { id: authenticated.id, kind: authenticated.kind };
+}
+
+export function registerConsole(app: FastifyInstance): void {
+  app.get("/", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/ui", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/ui/", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/ui/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/assets/app.js", async (_req, reply) => serveStatic(reply, "assets/app.js"));
+  app.get("/assets/boot.js", async (_req, reply) =>
+    serveStatic(reply, "assets/boot.js"),
+  );
+  app.get("/assets/lib/render.js", async (_req, reply) =>
+    serveStatic(reply, "assets/lib/render.js"),
+  );
+  app.get("/assets/lib/i18n.js", async (_req, reply) =>
+    serveStatic(reply, "assets/lib/i18n.js"),
+  );
+  app.get("/assets/lib/outcomes.js", async (_req, reply) =>
+    serveStatic(reply, "assets/lib/outcomes.js"),
+  );
+  app.get("/assets/style.css", async (_req, reply) =>
+    serveStatic(reply, "assets/style.css"),
+  );
+  app.get("/assets/favicon.svg", async (_req, reply) =>
+    serveStatic(reply, "assets/favicon.svg"),
+  );
 }

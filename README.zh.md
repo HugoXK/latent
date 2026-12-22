@@ -38,7 +38,7 @@
 - [五个原语](#五个原语)
 - [它如何工作](#它如何工作)
 - [快速开始](#快速开始)
-- [接触印相](#接触印相)
+- [想法工作台](#想法工作台)
 - [部署](#部署)
 - [设计原则](#设计原则)
 - [垂直场景](#垂直场景)
@@ -259,21 +259,21 @@ token 计（BPE 下偏保守：一个 CJK 字符约等于一个 token）。检�
 4. [docs/vertical-igem.md](docs/vertical-igem.md) —— 第一个端到端垂直场景。
 5. [docs/roadmap.md](docs/roadmap.md) —— 接下来做什么，怎么判定。
 
-## 接触印相
+## 想法工作台
 
-`apps/server/public/` 是一个无需构建的控制台，由 API 进程直接提供。规范路径是
-`/ui`，`/` 是别名：
+按[登录与部署说明](docs/decisions/0108-github-workspaces.md)设置环境变量
+`LATENT_GITHUB_CLIENT_ID` 和 `LATENT_GITHUB_CLIENT_SECRET`，运行 `pnpm dev`，
+打开 http://127.0.0.1:4310/ui 。本机 GitHub OAuth 回调地址为
+`http://127.0.0.1:4310/auth/callback`。未设置 GitHub 配置时，可用
+`LATENT_AUTH=off LATENT_DB_PATH=:memory: pnpm dev` 在本机临时体验，退出后数据清空。
 
-```sh
-pnpm dev
-# 打开 http://127.0.0.1:4310/
-```
-
-它的比喻是一张接触印相：每个碎片是底片条上的一格，选中一格打开的是单个想法的
-工作台，而不是一墙卡片。工作台给出三个复原版本、假设台账、带置信依据的 claim
-台账、gate 栈、那个最能消除不确定性的下一个问题、按 pack 生成的**计划**页，以及
-当前垂直场景全部问题的**访谈**页。回答通过约束路由写回，所以这张纸记录的是做过
-的决定，而不是现有什么的仪表盘。
+写下一句话，或选择示例再修改。选好项目类型后比较方向，回答关键问题，补充证据，
+核对审核条件后生成简报。在右上角工作区菜单里创建团队，填写已登录本站的成员的
+GitHub 数字 ID 发出邀请。对方在同一菜单里接受邀请后，可查看和编辑团队全部内容。
+GitHub 工作区默认使用模板。配置模型服务后，设置 `LATENT_RECONSTRUCTOR=model`，
+在 `LATENT_MODEL_WORKSPACES` 中用逗号列出获准使用模型的工作区 ID（如
+`personal_123`，团队 ID 见工作区菜单）。个人空间还需设置
+`LATENT_MODEL_SEND_PRIVATE=true`。发送想法前会请用户确认。预算按工作区分别计算。
 
 页面会向服务器询问这次解读由什么产生（`GET /v1/runtime`）。确定性模板启用时，
 曝光区会明确说明这一点，每个置信度都标为占位值，不再绘制置信度条：模板解读是
@@ -305,20 +305,18 @@ idea 版本、gate 决定或 claim 复核变得过时，会显示警告。
 **跟随系统**、**浅色** 和 **深色**；两个选择都会持久化，`/assets/boot.js`
 在首次绘制前应用它们，刷新时不会先闪出错误的配色。
 
-API 默认只绑定回环地址。公开部署需要设置 `LATENT_HOST`、`LATENT_AUTH_TOKEN` 和
-`LATENT_ALLOWED_HOSTS`；非回环绑定缺少任一保护都会在启动时退出。控制台把 bearer
-token 保存在当前标签页（只有勾选 **Remember** 时才写入 `localStorage`），并在每个
-数据请求上发送。容器、Caddy 反向代理、备份和诚实的限制（单租户、无账号；存储载荷
-与采集的媒体 blob 仅在设置 `LATENT_STORE_KEK` 时加密）见 [deploy/README.md](deploy/README.md)。
+浏览器已移除令牌输入。原有 API 仍可单独运行，旧数据保留在原数据库中。
 
 ## 部署
+
+以下说明适用于未配置 GitHub 的原有 API。
 
 `pnpm dev` 是回环工具。共享实例见 [`deploy/`](deploy/README.md)：compose 文件、
 Caddy TLS 反向代理和持久化 SQLite 卷。非回环绑定需要三个变量——`LATENT_HOST`、
 `LATENT_AUTH_TOKEN` 和 `LATENT_ALLOWED_HOSTS`；缺少后两个时进程会在启动阶段退出。
 token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AUTH_TOKEN_WEAK` 拒绝；
 `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`
-生成的就是能通过的一个。控制台把 token 保存在当前标签页，并作为 bearer token 发送。
+生成的就是能通过的一个。
 
 当前部署刻意保持**单租户**：一个共享 token、一个 store、没有账号体系，也没有按调用者
 隔离（#580）。设置 `LATENT_STORE_KEK` 时存储载荷与采集的媒体 blob 才静态加密（#168、#454、#582），否则 SQLite 文件和媒体目录都是明文；模型提供方密钥只从环境读取、不落库。

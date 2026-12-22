@@ -885,6 +885,27 @@
     }
   },
   "paths": {
+    "/account": {
+      "get": {
+        "operationId": "consoleAccount",
+        "summary": "Report whether the local console can open without GitHub sign-in",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Local API console configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["local"],
+                  "properties": { "local": { "type": "boolean" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [

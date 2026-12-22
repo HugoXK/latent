@@ -57,7 +57,7 @@ person or an agent.
 - [Five primitives](#five-primitives)
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
-- [The contact sheet](#the-contact-sheet)
+- [Idea workspace](#idea-workspace)
 - [Deploying](#deploying)
 - [Design principles](#design-principles)
 - [Verticals](#verticals)
@@ -330,24 +330,23 @@ Read the spec in this order:
 4. [docs/vertical-igem.md](docs/vertical-igem.md) — the first end-to-end vertical.
 5. [docs/roadmap.md](docs/roadmap.md) — what ships next and how it is judged.
 
-## The contact sheet
+## Idea workspace
 
-`apps/server/public/` ships a no-build console served by the API process. `/ui`
-is the canonical path and `/` is an alias:
+[Configure GitHub sign-in](docs/decisions/0108-github-workspaces.md) with
+`LATENT_GITHUB_CLIENT_ID` and `LATENT_GITHUB_CLIENT_SECRET`, then run `pnpm dev`
+and open http://127.0.0.1:4310/ui. The local OAuth callback is
+`http://127.0.0.1:4310/auth/callback`. For a local-only demo without an account,
+use `LATENT_AUTH=off LATENT_DB_PATH=:memory: pnpm dev` with GitHub settings unset.
 
-```sh
-pnpm dev
-# open http://127.0.0.1:4310/
-```
-
-The metaphor is a contact sheet: every fragment is a frame on the strip, and
-selecting one opens a single-idea workbench rather than a grid of cards. The
-workbench shows the three reconstructions, the assumption ledger, the claim
-ledger with its confidence basis, the gate stack, the next question that
-would collapse the most uncertainty, a pack-aware **Plan** tab, and the
-**Interview** with every question the current vertical asks. Answers are written
-back through the constraint route, so the sheet is a record of what was decided,
-not a dashboard of what exists.
+Write a sentence or edit an example, choose a project type and explore the
+directions. Answer the next question, add evidence and review checks before
+creating a brief. Open the workspace menu to create a team, invite another
+registered user by numeric GitHub ID or accept an invitation. Team members can
+read and edit everything in that team. GitHub mode defaults to templates.
+To use a configured model, set `LATENT_RECONSTRUCTOR=model` and list eligible
+workspace IDs in `LATENT_MODEL_WORKSPACES` (comma-separated, e.g. `personal_123`).
+Personal workspaces also require `LATENT_MODEL_SEND_PRIVATE=true`. The console
+asks before sending an idea. Budgets apply per workspace.
 
 The page asks the server what produced a reading (`GET /v1/runtime`). When the
 deterministic template is active it says so on the exposures block, labels each
@@ -389,15 +388,12 @@ prose stay in the fragment's own language. The theme control offers **system**,
 **light** and **dark**; both choices persist and `/assets/boot.js` applies them
 before first paint, so a reload does not flash the wrong palette.
 
-The API binds loopback by default. A public deployment sets `LATENT_HOST`,
-`LATENT_AUTH_TOKEN` and `LATENT_ALLOWED_HOSTS`; a non-loopback bind without both
-guards exits at startup. The console keeps the bearer token in the tab (or in
-`localStorage` only when **Remember** is checked) and sends it with every data
-request. See [deploy/README.md](deploy/README.md) for the container, the Caddy
-proxy, backups and the honest limits (single tenant, no accounts; store payloads
-and captured media blobs are encrypted only with a `LATENT_STORE_KEK`).
+The original API remains available separately. The browser no longer takes
+bearer tokens. Existing local data stays in the original database.
 
 ## Deploying
+
+The following settings apply to the legacy API without GitHub configuration.
 
 `pnpm dev` is a loopback tool. For a shared instance, [`deploy/`](deploy/README.md)
 has a compose file, a Caddy TLS proxy and a persistent SQLite volume. Three
@@ -406,8 +402,7 @@ variables are required for a non-loopback bind — `LATENT_HOST`,
 without the last two. The token is refused with `AUTH_TOKEN_WEAK` unless it has
 **at least 43 characters and at least 128 estimated bits of entropy**;
 `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`
-produces one that passes. The console keeps the token in the tab and sends it as
-a bearer token.
+produces one that passes.
 
 The deployment is deliberately **single-tenant**: one shared token, one store, no
 accounts and no per-caller isolation (#580). Store payloads and captured media

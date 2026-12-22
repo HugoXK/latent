@@ -107,6 +107,7 @@
     "docs/decisions/0105-tier-from-paths.md",
     "docs/decisions/0106-owner-approval-signed-nonce.md",
     "docs/decisions/0107-durable-calibration-ledger.md",
+    "docs/decisions/0108-github-workspaces.md",
     "docs/decisions/README.md",
     "docs/eval/collision.md",
     "docs/eval/expert-panel.md",

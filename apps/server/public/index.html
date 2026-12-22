@@ -11,7 +11,7 @@
 <script src="/assets/boot.js"></script>
 <link rel="stylesheet" href="/assets/style.css">
 </head>
-<body>
+<body class="signed-out first-visit">
 <svg class="icon-sprite" hidden aria-hidden="true" focusable="false">
   <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
@@ -38,13 +38,14 @@
     <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
   </button>
   <a class="brand" href="/ui">
-    <span class="wordmark">latent</span>
+    <img class="mark" src="/assets/favicon.svg" alt="" width="30" height="30">
+    <span class="wordmark">Latent</span>
     <span class="brand-cn">显影</span>
   </a>
   <span class="app-bar__rule" aria-hidden="true"></span>
   <div class="context" aria-live="polite">
     <span class="context__code" id="context-code" data-i18n="context.workspace">Workspace</span>
-    <span class="context__title" id="context-title" data-i18n="sidebar.frames">Frames</span>
+    <span class="context__title" id="context-title" data-i18n="sidebar.frames">My ideas</span>
   </div>
   <div class="app-bar__actions">
     <div class="segmented segmented--lang" role="group" aria-label="Language" data-i18n-aria-label="controls.language">
@@ -62,44 +63,39 @@
         <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
       </button>
     </div>
-    <button type="button" class="btn btn--ghost app-bar__access" id="access-toggle" aria-expanded="false" aria-controls="access">
-      <svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>
-      <span data-i18n="access.button">Access</span>
-    </button>
+    <button type="button" class="btn" id="account-toggle" aria-haspopup="dialog" hidden></button>
     <button type="button" class="btn btn--primary" id="capture-toggle" aria-expanded="false" aria-controls="capture">
       <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
-      <span data-i18n="capture.new">New frame</span>
+      <span data-i18n="capture.new">New idea</span>
     </button>
   </div>
 </header>
 
-<section class="access" id="access" hidden aria-labelledby="access-title">
-  <div class="access__head">
-    <h2 id="access-title" data-i18n="access.title">Access</h2>
-    <button type="button" class="icon-btn" id="access-close" aria-label="Close" data-i18n-aria-label="action.close">
-      <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
-    </button>
-  </div>
-  <p data-i18n="access.intro">A public deployment requires a bearer token; a loopback tool does not. It stays in this tab (or on this device when Remember is checked), is sent as an Authorization header, and is never rendered into the page.</p>
-  <form id="token-form">
-    <label for="token" data-i18n="access.tokenLabel">Bearer token</label>
-    <div class="row">
-      <input id="token" type="password" autocomplete="off" spellcheck="false">
-      <button type="submit" class="btn btn--primary" data-i18n="access.use">Use token</button>
-      <button type="button" class="btn btn--ghost" id="token-clear" data-i18n="access.clear">Clear</button>
-    </div>
-    <label class="check"><input type="checkbox" id="token-remember"> <span data-i18n="access.remember">Remember on this device</span></label>
-  </form>
+<section id="login" hidden>
+  <p class="eyebrow">Latent</p>
+  <h1 data-i18n="account.title">From an idea to a brief</h1>
+  <p data-i18n="account.subtitle">Compare directions, check assumptions and prepare a brief with your team.</p>
+  <a class="btn btn--primary" id="github-login" href="/auth/github" hidden data-i18n="account.github">Continue with GitHub</a>
+  <p id="setup" hidden data-i18n="account.setup">Ask your administrator to configure GitHub sign-in.</p>
+  <p id="login-status" role="alert"></p>
 </section>
+<dialog id="account-dialog" aria-labelledby="account-title">
+  <div class="account-row">
+    <h2 id="account-title" data-i18n="account.titleDialog">Workspaces</h2>
+    <button class="icon-btn" type="button" id="account-close" data-i18n-aria-label="action.close" aria-label="Close">×</button>
+  </div>
+  <div id="account-body"></div>
+  <p id="account-message" role="status"></p>
+</dialog>
 
 <div class="app-shell" id="app-shell">
   <aside class="sidebar" id="sidebar" aria-label="Frames" data-i18n-aria-label="sidebar.frames">
     <div class="sidebar__head">
       <div>
-        <p class="eyebrow" data-i18n="sheet.label">Contact sheet</p>
-        <h1 class="sidebar__title" data-i18n="sidebar.frames">Frames</h1>
+        <p class="eyebrow" data-i18n="sheet.label">Workspace</p>
+        <h1 class="sidebar__title" data-i18n="sidebar.frames">My ideas</h1>
       </div>
-      <button type="button" class="icon-btn" id="sidebar-new" aria-label="New frame" data-i18n-aria-label="capture.new" title="New frame" data-i18n-title="capture.new">
+      <button type="button" class="icon-btn" id="sidebar-new" aria-label="New idea" data-i18n-aria-label="capture.new" title="New idea" data-i18n-title="capture.new">
         <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
       </button>
     </div>
@@ -123,50 +119,38 @@
   <main class="main" id="stage" tabindex="-1">
     <div class="main__inner">
       <p class="note main__note" id="stage-status" role="status" aria-live="polite"></p>
-      <p class="note engine-note" id="engine-note" role="status" aria-live="polite" hidden></p>
-
-      <section class="start" id="stage-empty" hidden>
-        <p class="eyebrow" data-i18n="start.kicker">The darkroom</p>
-        <h1 data-i18n="start.title">A half-thought is enough.</h1>
-        <p class="lede" data-i18n="start.body">Capture a fragment. Latent reconstructs it into testable directions, keeps every guess visible, and compiles a brief only when the evidence holds.</p>
-        <div class="start__actions">
-          <button type="button" class="btn btn--primary" id="start-capture">
-            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
-            <span data-i18n="capture.new">New frame</span>
-          </button>
-        </div>
-        <ol class="start__steps">
-          <li><span class="step-num">01</span><strong data-i18n="start.step1">Capture</strong><span data-i18n="start.step1Body">Write the fragment you actually have.</span></li>
-          <li><span class="step-num">02</span><strong data-i18n="start.step2">Reconstruct</strong><span data-i18n="start.step2Body">Read three readings and the assumptions behind them.</span></li>
-          <li><span class="step-num">03</span><strong data-i18n="start.step3">Verify</strong><span data-i18n="start.step3Body">Answer the questions, decide the gates, compile the brief.</span></li>
-        </ol>
-      </section>
 
       <section class="capture" id="capture" hidden aria-labelledby="capture-title">
-        <div class="section-head">
+        <div class="intro">
           <div>
-            <p class="eyebrow" data-i18n="capture.kicker">New frame</p>
-            <h2 id="capture-title" data-i18n="capture.formTitle">What are you trying to develop?</h2>
+            <p class="eyebrow" data-i18n="capture.kicker">New idea</p>
+            <h1 id="capture-title" data-i18n="capture.formTitle">What do you want to test?</h1>
+            <p class="lede" data-i18n="start.body">Describe a problem and who has it. A sentence is enough.</p>
           </div>
+          <svg class="paths" viewBox="0 0 220 120" aria-hidden="true" fill="none" stroke="currentColor">
+            <path d="M12 60H208M12 60C98 60 98 16 160 16H208M12 60C98 60 98 104 160 104H208" stroke-width="2"/>
+            <path d="M12 60Q110 -28 208 16M12 60Q110 148 208 104M12 60Q110 12 208 60M12 60Q110 108 208 60" stroke-dasharray="3 5" opacity=".5"/>
+            <g fill="currentColor"><circle cx="12" cy="60" r="7"/><circle cx="208" cy="16" r="5"/><circle cx="208" cy="60" r="5"/><circle cx="208" cy="104" r="5"/></g>
+          </svg>
           <button type="button" class="icon-btn" id="capture-close" aria-label="Close" data-i18n-aria-label="action.close">
             <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
           </button>
         </div>
         <form id="capture-form">
           <label class="sr-only" for="fragment-text" data-i18n="fragment.title">Fragment</label>
-          <textarea id="fragment-text" rows="3" placeholder="soil microbial biosensor for heavy metals in urban gardens" data-i18n-placeholder="capture.placeholder" spellcheck="true"></textarea>
+          <textarea id="fragment-text" rows="3" placeholder="Describe your idea" data-i18n-placeholder="capture.placeholder" spellcheck="true"></textarea>
           <div class="examples" id="examples">
             <span class="eyebrow" data-i18n="start.examples">Try one</span>
-            <button type="button" class="example" data-example="soil microbial biosensor for heavy metals in urban gardens" data-vertical="igem" data-i18n="sheet.exampleBiosensor">a biosensor</button>
-            <button type="button" class="example" data-example="does a bilingual retrieval prompt change recall for low-resource languages" data-vertical="research" data-i18n="sheet.exampleResearch">a research question</button>
-            <button type="button" class="example" data-example="a low-cost air quality network run by a school" data-vertical="startup" data-i18n="sheet.exampleStartup">a school network</button>
-            <button type="button" class="example" data-example="an open protocol for sharing negative lab results" data-vertical="grant" data-i18n="sheet.exampleGrant">an open protocol</button>
+            <button type="button" class="example" data-vertical="igem" data-i18n="sheet.exampleBiosensor">a biosensor</button>
+            <button type="button" class="example" data-vertical="research" data-i18n="sheet.exampleResearch">a research question</button>
+            <button type="button" class="example" data-vertical="startup" data-i18n="sheet.exampleStartup">a school network</button>
+            <button type="button" class="example" data-vertical="grant" data-i18n="sheet.exampleGrant">an open protocol</button>
           </div>
           <div class="capture__controls">
             <label class="field"><span data-i18n="capture.scenario">scenario</span>
               <select id="vertical">
                 <option value="igem">iGEM season</option>
-                <option value="research">Research study</option>
+                <option value="research" selected>Research study</option>
                 <option value="startup">Startup validation</option>
                 <option value="grant">Grant proposal</option>
               </select>
@@ -188,14 +172,21 @@
               </select>
             </label>
             <button type="submit" class="btn btn--primary capture__submit" id="develop">
-              <span data-i18n="capture.develop">Develop</span>
+              <span data-i18n="capture.develop">Explore directions</span>
               <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
             </button>
           </div>
           <p class="pack-line" id="pack-line"></p>
           <p class="note" id="capture-note" role="status" aria-live="polite"></p>
         </form>
+        <ol class="start__steps">
+          <li><span class="step-num">01</span><strong data-i18n="start.step1">Capture</strong><span data-i18n="start.step1Body">Write the fragment you actually have.</span></li>
+          <li><span class="step-num">02</span><strong data-i18n="start.step2">Reconstruct</strong><span data-i18n="start.step2Body">Read three readings and the assumptions behind them.</span></li>
+          <li><span class="step-num">03</span><strong data-i18n="start.step3">Verify</strong><span data-i18n="start.step3Body">Answer the questions, decide the gates, compile the brief.</span></li>
+        </ol>
       </section>
+
+      <p class="note engine-note" id="engine-note" role="status" aria-live="polite" hidden></p>
 
       <article class="fragment-view" id="fragment-view" hidden>
         <div class="fragment__head">
@@ -220,9 +211,9 @@
             <span class="idea__status" id="idea-status" aria-live="polite"></span>
           </div>
           <div class="outcome-actions" id="outcome-actions">
-            <button type="button" id="park-idea" aria-label="Park this idea" hidden>Park</button>
-            <button type="button" id="kill-idea" aria-label="Kill this idea" hidden>Kill</button>
-            <button type="button" id="revive-idea" aria-label="Revive this idea" hidden>Revive</button>
+            <button type="button" id="park-idea" aria-label="Park this idea" data-i18n-aria-label="idea.park" hidden data-i18n="idea.park">Park</button>
+            <button type="button" id="kill-idea" aria-label="Kill this idea" data-i18n-aria-label="idea.stop" hidden data-i18n="idea.stop">Kill</button>
+            <button type="button" id="revive-idea" aria-label="Revive this idea" data-i18n-aria-label="idea.resume" hidden data-i18n="idea.resume">Revive</button>
           </div>
           <h1 id="idea-title"></h1>
           <p class="one-liner" id="idea-one-liner"></p>

@@ -313,6 +313,7 @@ export interface ClientOperation {
  * spec in the test suite, so a route change without a client/spec update fails.
  */
 export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
+  { operationId: "consoleAccount", method: "get", path: "/account" },
   { operationId: "health", method: "get", path: "/healthz" },
   { operationId: "ready", method: "get", path: "/readyz" },
   // #205: text, not JSON — listed so the spec/client parity test keeps both
@@ -410,6 +411,10 @@ export class LatentClient {
       );
     }
     return (await response.json()) as T;
+  }
+
+  consoleAccount(): Promise<{ local: boolean }> {
+    return this.#request<{ local: boolean }>("GET", "/account");
   }
 
   health(): Promise<Health> {
