@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildWorkspaceServer } from "../src/workspaces.js";
@@ -45,6 +45,10 @@ test("GitHub sessions isolate personal data and enforce team membership on every
   try {
     assert.equal((await app.inject({url:"/v1/ideas", headers})).statusCode,401);
     const a = await login("11"), b = await login("22"), c = await login("33");
+    for (const bad of ["../escape", "personal_11/../../escape", ".", "..", "team_not-a-team"]) {
+      assert.equal((await a("/v1/runtime", undefined, bad)).statusCode, 403, bad);
+    }
+    assert.equal(existsSync(join(dir, "..", "escape.sqlite")), false);
     assert.equal((await a("/v1/runtime")).json().engine.mode,"model");
     assert.equal((await b("/v1/runtime")).json().engine.mode,"template");
     const draft = await a("/v1/fragments",{kind:"text",content:"quiet rooms for students",privacy:"private"});

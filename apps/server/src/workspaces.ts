@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Fastify, { type FastifyRequest } from "fastify";
 import rateLimit from "@fastify/rate-limit";
@@ -46,7 +46,10 @@ function openSpace(dir: string, ownerId: string, env: NodeJS.ProcessEnv = {}) {
     env.LATENT_MODEL_WORKSPACES?.split(",").some(id => id.trim() === ownerId) &&
     (!ownerId.startsWith("personal_") || env.LATENT_MODEL_SEND_PRIVATE === "true");
   const model = !!enabled;
-  const store = new Store(join(dir, ownerId + ".sqlite"));
+  const root = resolve(dir);
+  const dbPath = resolve(root, ownerId + ".sqlite");
+  if (!dbPath.startsWith(root + sep)) throw new Error("Invalid workspace id");
+  const store = new Store(dbPath);
   const app = buildServer({ store,
     ...(model ? {
       modelProvider: "model", modelName: env.LATENT_MODEL_NAME ?? null,
@@ -123,14 +126,14 @@ export function buildWorkspaceServer(opts: Options) {
     db.prepare("INSERT INTO flows VALUES(?,?,?,?)").run(state,digest(browser),verifier,Date.now()+600000);
     const params = new URLSearchParams({ client_id: opts.clientId, state,
       redirect_uri: origin+"/auth/callback", code_challenge: digest(verifier), code_challenge_method:"S256" });
-    return reply.header("set-cookie",cookie("oauth",browser,600))
+    return reply.header("set-cookie",cookie("flow",browser,600))
       .redirect("https://github.com/login/oauth/authorize?"+params);
   });
   app.get("/auth/callback", async (req,reply) => {
     const { state, code } = req.query as Record<string,unknown>;
     if (typeof state !== "string" || typeof code !== "string") return reply.code(400).send("Sign-in cancelled. Return to /ui");
     const flow = db.prepare("DELETE FROM flows WHERE state=? AND browser=? AND expires>? RETURNING verifier")
-      .get(state,digest(read(req,"oauth")),Date.now());
+      .get(state,digest(read(req,"flow")),Date.now());
     if (!flow) return reply.code(400).send("Sign-in expired. Return to /ui");
     try {
       const {id, login} = await (opts.identify ?? github.bind(null, opts))(code,String(flow.verifier));
@@ -139,7 +142,7 @@ export function buildWorkspaceServer(opts: Options) {
       db.prepare("INSERT INTO users VALUES(?,?) ON CONFLICT(id) DO UPDATE SET login=excluded.login").run(String(id),login);
       db.prepare("DELETE FROM sessions WHERE hash=?").run(digest(read(req,"session")));
       db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(digest(session),String(id),Date.now()+lifetime*1000);
-      return reply.header("set-cookie",[cookie("oauth","",0),cookie("session",session,lifetime)]).redirect("/ui");
+      return reply.header("set-cookie",[cookie("flow","",0),cookie("session",session,lifetime)]).redirect("/ui");
     } catch {
       return reply.code(502).send("GitHub sign-in failed. Return to /ui");
     }
