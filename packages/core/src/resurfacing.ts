@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+
+import type { PrincipalKind } from "./principal.js";
 import type { IdeaStatus } from "./types.js";
 
 /**
@@ -142,4 +145,167 @@ export function rankResurfacing(
   return input.limit === undefined
     ? recommendations
     : recommendations.slice(0, input.limit);
+}
+
+/**
+ * `#714`: the telemetry primitive for a weekly digest. Surfacing an idea and the
+ * person's accept/ignore decision are separate append-only events. The stable id
+ * is deterministic for one `(owner, digest window, idea)` item, so a retry is
+ * recognisable across processes and the replay can pair a decision with the
+ * showing it answers.
+ */
+export type ResurfacingDecision = "accepted" | "ignored";
+
+export type ResurfacingDecisionEventType =
+  | "resurface.accepted"
+  | "resurface.ignored";
+
+export type ResurfacingEventType =
+  | "resurface.shown"
+  | ResurfacingDecisionEventType;
+
+export const RESURFACING_DECISION_EVENTS: Record<
+  ResurfacingDecision,
+  ResurfacingDecisionEventType
+> = {
+  accepted: "resurface.accepted",
+  ignored: "resurface.ignored",
+};
+
+export interface ResurfacingEventData {
+  readonly owner_id: string;
+  readonly idea_id: string;
+  readonly digest_window: string;
+  readonly stable_id: string;
+  readonly principal_id: string;
+  readonly principal_kind: PrincipalKind;
+}
+
+export interface ResurfacingEventResult {
+  readonly event_id: string;
+  readonly type: ResurfacingEventType;
+  readonly stable_id: string;
+}
+
+export interface ResurfacingMetricsOptions {
+  /** Count only events for this digest window; absent means all windows. */
+  readonly digestWindow?: string;
+}
+
+export interface ResurfacingMetrics {
+  readonly shown: number;
+  readonly accepted: number;
+  readonly ignored: number;
+  readonly accept_rate: number;
+  readonly sample_size: number;
+}
+
+/** The stable id of one `(owner, digest window, idea)` digest item. */
+export function resurfacingStableId(
+  ownerId: string,
+  digestWindow: string,
+  ideaId: string,
+): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([ownerId, digestWindow, ideaId]))
+    .digest("hex");
+  return `rsf_${digest}`;
+}
+
+/** One row as the store returns it, narrowed to what the replay reads. */
+export interface ResurfacingRecordedEvent {
+  readonly type: string;
+  readonly at: string;
+  readonly data?: unknown;
+}
+
+function asObject(data: unknown): Record<string, unknown> | null {
+  return data !== null && typeof data === "object"
+    ? (data as Record<string, unknown>)
+    : null;
+}
+
+function isResurfacingDecisionType(
+  type: string,
+): type is ResurfacingDecisionEventType {
+  return type === "resurface.accepted" || type === "resurface.ignored";
+}
+
+function sameDigestWindow(
+  event: ResurfacingRecordedEvent,
+  digestWindow: string | undefined,
+): boolean {
+  if (digestWindow === undefined) return true;
+  return asObject(event.data)?.digest_window === digestWindow;
+}
+
+function roundedRate(numerator: number, denominator: number): number {
+  if (denominator === 0) return 0;
+  return Math.round((numerator / denominator) * 10_000) / 10_000;
+}
+
+/**
+ * Derive the weekly-digest counts from the event log.
+ *
+ * The denominator is the set of items actually shown in the window. A decision
+ * is paired by `stable_id` and only the latest decision for that item counts, so
+ * a replayed or re-sent row can never push the accepted count above the shown
+ * count. An item shown with no decision is still in the sample; a zero-accepted
+ * window therefore reports `accepted: 0` with its real `sample_size`.
+ */
+export function resurfacingMetrics(
+  events: readonly ResurfacingRecordedEvent[],
+  options: ResurfacingMetricsOptions = {},
+): ResurfacingMetrics {
+  const digestWindow = options.digestWindow;
+  const shownIds = new Set<string>();
+  const latest = new Map<
+    string,
+    { atMs: number; order: number; type: ResurfacingDecisionEventType }
+  >();
+
+  // Every showing is known before a decision is paired, so row order cannot
+  // change the result. A malformed showing still occupies a denominator slot
+  // and can never be matched by a decision, which keeps the rate honest.
+  events.forEach((event, index) => {
+    if (event.type !== "resurface.shown") return;
+    if (!sameDigestWindow(event, digestWindow)) return;
+    const stableId = asObject(event.data)?.stable_id;
+    shownIds.add(
+      typeof stableId === "string" ? stableId : `unpaired-shown:${index}`,
+    );
+  });
+
+  events.forEach((event, index) => {
+    if (!isResurfacingDecisionType(event.type)) return;
+    if (!sameDigestWindow(event, digestWindow)) return;
+    const stableId = asObject(event.data)?.stable_id;
+    if (typeof stableId !== "string" || !shownIds.has(stableId)) return;
+    const atMs = Date.parse(event.at);
+    if (!Number.isFinite(atMs)) return;
+    const current = latest.get(stableId);
+    if (
+      current === undefined ||
+      atMs > current.atMs ||
+      (atMs === current.atMs && index > current.order)
+    ) {
+      latest.set(stableId, { atMs, order: index, type: event.type });
+    }
+  });
+
+  let accepted = 0;
+  let ignored = 0;
+  for (const decision of latest.values()) {
+    if (decision.type === "resurface.accepted") accepted += 1;
+    else ignored += 1;
+  }
+
+  const shown = shownIds.size;
+  return {
+    shown,
+    accepted,
+    ignored,
+    accept_rate: roundedRate(accepted, shown),
+    sample_size: shown,
+  };
 }

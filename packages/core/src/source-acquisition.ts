@@ -219,10 +219,12 @@ function escapeRegExp(value: string): string {
 
 /**
  * Characters that join two numbers, or sign a negative one (#681, #692, #696,
- * #704, #706). Colon-like joiners are ambiguous: punctuation after a word, or a
- * ratio between values, so they get a numeric-context lookbehind below.
+ * #704, #706, #732). Colon-like joiners are ambiguous: punctuation after a word,
+ * or a ratio between values, so they get a numeric-context lookbehind below.
+ * U+2063 INVISIBLE SEPARATOR and U+2216 SET MINUS are intentionally outside the
+ * enumerated class (#732).
  */
-const NUMERIC_JOINERS = "[\\u2010-\\u2015\\u2212\\uFE63\\uFF0D\\u00D7\\u00B7\\u22C5+*\\/\\^÷\\u00B1\\uFF0B\\uFE62\\uFF0A\\uFE61\\u2217\\uFF0F\\u2215\\u2044\\uFF3E\\u2219\\u2213~\\u301C\\uFF5E\\u223C-]";
+const NUMERIC_JOINERS = "[\\u2010-\\u2015\\u2212\\uFE63\\uFF0D\\u00D7\\u00B7\\u22C5+*\\/\\^÷\\u00B1\\uFF0B\\uFE62\\uFF0A\\uFE61\\u2217\\uFF0F\\u2215\\u2044\\uFF3E\\u2219\\u2213~\\u301C\\uFF5E\\u223C\\u2062\\u2064\\u22C6\\u29F8-]";
 const COLON_JOINERS = "[:\\u2236\\uFF1A]";
 const NUMERIC_JOINERS_OR_COLON = `(?:${NUMERIC_JOINERS}|${COLON_JOINERS})`;
 

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Latent API",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "The local API and the operations this server serves today. Every `/v1` operation requires a bearer token (`#164`): `401` when the token is missing, unknown or revoked, `403` when its principal does not hold the operation's `x-latent-scope`, and `429` after 120 failed authentications from one address in a minute. `/healthz`, `/readyz`, `/metrics` and the UI are public. The priors stack's priors, calibration, outcome capture and outcome listing landed with `#262`; `constraints/undo` still has no write path and stays tracked there. Pack metadata (`GET /v1/verticals`), the iGEM component assessment and the plan projection require `ideas:read`. The canonical object schemas live in data/schemas/ and are referenced below.",
     "license": {
       "name": "Apache-2.0"
@@ -2152,24 +2152,59 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["version", "engine", "auth"],
+                  "required": [
+                    "version",
+                    "engine",
+                    "auth"
+                  ],
                   "properties": {
-                    "version": { "type": "string" },
+                    "version": {
+                      "type": "string"
+                    },
                     "engine": {
                       "type": "object",
-                      "required": ["mode", "model", "replay", "scaffolding"],
+                      "required": [
+                        "mode",
+                        "model",
+                        "replay",
+                        "scaffolding"
+                      ],
                       "properties": {
-                        "mode": { "type": "string", "enum": ["template", "model", "custom"] },
-                        "model": { "type": ["string", "null"] },
-                        "replay": { "type": "boolean" },
-                        "scaffolding": { "type": "boolean" }
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "template",
+                            "model",
+                            "custom"
+                          ]
+                        },
+                        "model": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "replay": {
+                          "type": "boolean"
+                        },
+                        "scaffolding": {
+                          "type": "boolean"
+                        }
                       }
                     },
                     "auth": {
                       "type": "object",
-                      "required": ["mode"],
+                      "required": [
+                        "mode"
+                      ],
                       "properties": {
-                        "mode": { "type": "string", "enum": ["token", "off"] }
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "token",
+                            "off"
+                          ]
+                        }
                       }
                     }
                   }
@@ -2177,9 +2212,15 @@
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "429": { "$ref": "#/components/responses/RateLimitedAuth" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
         },
         "x-latent-scope": "ideas:read"
       }
