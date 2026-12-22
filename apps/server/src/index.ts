@@ -48,7 +48,7 @@ import {
   verifyJobCallback,
 } from "@latent/adapters";
 import { JobRunner } from "./job-runner.js";
-import { JobError, Store } from "@latent/store";
+import { JobError, Store, StoreCalibrator } from "@latent/store";
 import type { JobStatus } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
@@ -2177,6 +2177,25 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       };
       try {
         store.putOutcome(outcome, principal.ownerId);
+        // `#719`: the outcome route is the production producer of calibration
+        // pairs. The port has no idea or variable field (ADR 0107 §4), so the
+        // idea id is the prediction key and its k answers collapse to one pair:
+        // the first answered variable in the persisted state order supplies the
+        // confidence. A replay returned above; an unlabelled outcome or a state
+        // with no answered variable records nothing rather than inventing a
+        // label.
+        if (typeof outcome.realised_success === "boolean") {
+          const state = store.getConstraintState(id, principal.ownerId);
+          const first = state
+            ? Object.entries(state.variables)[0]
+            : undefined;
+          if (first !== undefined) {
+            await new StoreCalibrator(store, principal.ownerId).record(
+              { id, confidence: first[1].confidence },
+              { id: outcome.id, value: outcome.realised_success },
+            );
+          }
+        }
         if (scoped !== null) store.completeIdempotency(scoped, 201, JSON.stringify(outcome));
         return reply.code(201).send(outcome);
       } catch (error) {

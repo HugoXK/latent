@@ -483,7 +483,13 @@ and an `Idempotency-Key` (the request shape is in `openapi/latent.openapi.json`)
 omitted; when sent it must be ISO 8601, or the route answers `400`. The table is append-only:
 a correction is a new outcome whose `supersedes` names an earlier one of the same idea, and
 `GET` returns the history oldest first. A row without `realised_success` is
-stored but never used as evidence, so it moves no prior.
+stored but never used as evidence, so it moves no prior. A row with
+`realised_success` also appends one calibration pair to the owner's durable
+ledger: `prediction.id` is the idea id, and its confidence is the first answered
+variable in the persisted `ConstraintState.variables` order. The idea's other
+answers are not recorded; a missing state or an empty `variables` map appends
+nothing. `latent eval calibration` reads that ledger, while `GET /v1/calibration`
+still scores every answered variable and is unchanged.
 
 `GET /v1/priors` pools realised outcomes into one prior per vertical question; `source` is
 `uniform` under the minimum sample count. `GET /v1/calibration` scores the confidence each
