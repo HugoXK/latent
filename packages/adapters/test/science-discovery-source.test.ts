@@ -434,7 +434,9 @@ test("the live adapter refuses non-HTTPS, local, private and credential-bearing 
 for (const [range, endpoint] of [
   ["::/96", "https://[::127.0.0.1]"],
   ["64:ff9b::/96", "https://[64:ff9b::127.0.0.1]"],
+  ["64:ff9b:1::/48", "https://[64:ff9b:1::7f00:1]"],
   ["2002::/16", "https://[2002:7f00:1::]"],
+  ["2001::/32", "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]"],
   ["fec0::/10", "https://[fec0::1]"],
 ] as const) {
   test(`the live adapter refuses the ${range} IPv6 literal before any fetch`, () => {

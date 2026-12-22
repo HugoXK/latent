@@ -42,8 +42,9 @@ const SOURCE_KINDS: ReadonlySet<string> = new Set<SourceKind>([
  * configured, but a literal loopback, private, link-local, multicast or
  * unspecified address is refused here rather than handed to fetch. IPv6
  * transition and special-use forms that can embed a private IPv4 address
- * (IPv4-compatible, NAT64, 6to4, site-local) are refused too. DNS resolution
- * of an allowlisted public hostname remains the configured trust.
+ * (IPv4-compatible, well-known and local-use NAT64, 6to4, Teredo, site-local)
+ * are refused too. DNS resolution of an allowlisted public hostname remains
+ * the configured trust.
  */
 const PRIVATE_ADDRESSES = new BlockList();
 for (const [network, prefix] of [
@@ -75,7 +76,9 @@ for (const [network, prefix] of [
   ["ff00::", 8],
   ["::ffff:0:0", 96],
   ["64:ff9b::", 96],
+  ["64:ff9b:1::", 48],
   ["2002::", 16],
+  ["2001::", 32],
 ] as const) {
   PRIVATE_ADDRESSES.addSubnet(network, prefix, "ipv6");
 }
