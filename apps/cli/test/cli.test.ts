@@ -505,6 +505,18 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.ok(metricBody.shown >= 1, "the develop above is the showing");
     pinEnvelope("eval reconstruction");
 
+    // #712: the weekly-resurfacing acceptance report answers the envelope too,
+    // even on an empty log (a zero-sample report is still a success).
+    const resurfacing = run(["eval", "resurfacing", "--json"]);
+    assert.equal(resurfacing.status, 0, resurfacing.stderr);
+    const resurfacingBody = dataOf<{ sample_size: number; active_users: number }>(
+      resurfacing.stdout,
+      "eval resurfacing",
+    );
+    assert.equal(resurfacingBody.sample_size, 0);
+    assert.equal(resurfacingBody.active_users, 0);
+    pinEnvelope("eval resurfacing");
+
     const variant = developBody.hypotheses[0]?.variant;
     assert.ok(variant, "a developed idea carries at least one variant");
     const decision = run(["variant", "keep", ideaId, variant, "--json"]);

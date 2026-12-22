@@ -37,6 +37,7 @@ import {
   reconstructionMetrics,
   resolvePrincipal,
   type ReconstructionMetrics,
+  resurfacingEvalReport,
   compileSpec,
   createConstraintState,
   GATE_AGREEMENT_THRESHOLD,
@@ -79,6 +80,7 @@ import type {
   ReplayResult,
   PanelRunRecord,
   SourceAdapter,
+  ResurfacingEvalReport,
 } from "@latent/core";
 import {
   MediaUnreadable,
@@ -306,6 +308,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval report": ["format", "suite"],
   "eval panel": ["suite", "out", "seed", "run-id", "force", "run", "scores", "format"],
   "eval reconstruction": ["days"],
+  "eval resurfacing": [],
   novelty: [],
   redteam: ["model"],
   suggestions: [],
@@ -472,6 +475,30 @@ function reconstructionReport(metrics: ReconstructionMetrics, days: number): str
     lines.push(`  mean edit ${metrics.mean_edit_size}`);
   }
   lines.push(`  note      ${metrics.bias_note}`);
+  return lines.join("\n");
+}
+
+/**
+ * `#712`: the per-user weekly-digest report. The sample is the number of unique
+ * items shown in the window, printed next to every rate for the same reason the
+ * reconstruction report does: a percentage without its denominator hides a
+ * zero-accepted week.
+ */
+function resurfacingReport(report: ResurfacingEvalReport): string {
+  const pct = (value: number): string => `${(value * 100).toFixed(1)}%`;
+  const lines = [
+    `resurfacing for ${report.digest_window} (generated ${report.generated_at}):`,
+    `  active users ${report.active_users}  shown ${report.shown}  accepted ${report.accepted}  ignored ${report.ignored}  (${pct(report.accept_rate)} of shown)`,
+    `  sample       ${report.sample_size} shown item(s)`,
+  ];
+  if (report.users.length === 0) {
+    lines.push("  no resurfacing events in this window");
+  }
+  for (const user of report.users) {
+    lines.push(
+      `  ${user.owner_id}: shown ${user.shown}, accepted ${user.accepted}, ignored ${user.ignored}, sample ${user.sample_size}, accept rate ${pct(user.accept_rate)}${user.active ? "" : " (inactive)"}`,
+    );
+  }
   return lines.join("\n");
 }
 
@@ -1006,6 +1033,7 @@ Usage:
   latent eval collisions --labels <file> [--cases <dir>] [--format md|json]  collision recall/false positives
   latent eval calibration [--format json|md]   confidence vs outcomes from stored calibration pairs, first decision per prediction
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
+  latent eval resurfacing [--json]   weekly resurfacing per owner, with the sample disclosed
   latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
   latent memory search <query>                search fragments and ideas
@@ -1054,7 +1082,7 @@ Environment:
   LATENT_DB_PATH   SQLite path (default: data/runtime/latent.sqlite)
   LATENT_AUDIT_RETENTION_DAYS  audit-event window in days (default: 90)
   LATENT_DIGEST_FREQUENCY  digest frequency: off | daily (default) | weekly
-  LATENT_NOW       ISO 8601 timestamp that replaces the system clock (digest)
+  LATENT_NOW       ISO 8601 timestamp that replaces the system clock (digest, eval resurfacing)
   LATENT_TASTE     off disables taste learning without touching the stored marker
 `;
 
@@ -1798,7 +1826,7 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval resurfacing [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
         const panelUsage =
           "latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
         if (sub === "collisions") {
@@ -1994,6 +2022,31 @@ async function main(): Promise<number> {
             emit(metrics);
           } else {
             console.log(reconstructionReport(metrics, days));
+          }
+          return 0;
+        }
+        if (sub === "resurfacing") {
+          // `latent eval resurfacing [--json]` (#712). It reads the resurfacing
+          // log and derives the UTC ISO week from `LATENT_NOW`, so the report
+          // is reproducible and a zero-accepted week keeps its real sample.
+          if (file !== undefined || casesDir !== undefined) {
+            throw new CliError("latent eval resurfacing [--json]");
+          }
+          const nowRaw = process.env.LATENT_NOW;
+          const now = nowRaw === undefined ? new Date() : new Date(nowRaw);
+          if (Number.isNaN(now.getTime())) {
+            throw new CliError(
+              `LATENT_NOW must be an ISO 8601 timestamp: ${nowRaw}`,
+            );
+          }
+          const report = resurfacingEvalReport(
+            store.listEvents(PRINCIPAL.ownerId),
+            { now },
+          );
+          if (flags.json) {
+            emit(report);
+          } else {
+            console.log(resurfacingReport(report));
           }
           return 0;
         }
