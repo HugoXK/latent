@@ -442,10 +442,10 @@ export interface ResearchTools {
 
 Adapters shipped or planned: a local OpenAI-compatible model, a local search
 index, FlyBot as `AgentRuntime`, AgentDescent as `Evolver`, a Janus-style ledger
-as `Calibrator`, and ScienceDiscovery as `ResearchTools`. Source acquisition
-ships as `FixtureSourceAdapter` (offline, deterministic) and
-`CrossrefSourceAdapter` (live, opt-in) behind one `SourceAdapter` port (#573,
-ADR 0094).
+as `Calibrator`. Source acquisition ships as `FixtureSourceAdapter` (offline,
+deterministic), `CrossrefSourceAdapter` (live, opt-in) and the library-only
+`ScienceDiscoverySourceAdapter` (live, opt-in, #709) behind one `SourceAdapter`
+port (#573, ADR 0094); ScienceDiscovery literature uses that port, not `ResearchTools`.
 
 **Frozen paths.** The ledger, the verifiers, the gate engine and the promotion
 rule are frozen. An evolution candidate that changes them is rejected before

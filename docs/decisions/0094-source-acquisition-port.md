@@ -1,9 +1,10 @@
-# 0094 — One source-acquisition port, with an offline fixture and an opt-in live adapter
+# 0094 — One source-acquisition port, with an offline fixture and opt-in live adapters
 
 - Status: proposed
 - Date: 2026-12-08
 - Decision owner: Latent Product
 - Context issue: #573
+- Update issue: #709
 - Risk tier: T2
 
 ## Context
@@ -27,6 +28,10 @@ Two temptations are wrong:
 `AgentRuntime`, `SearchProvider` and `Calibrator`. Acquisition belongs beside
 them: the core decides *whether* bytes may become evidence, an adapter decides
 *how* to fetch them.
+
+A second live acquisition path lands under #709: ScienceDiscovery literature.
+It uses the same `SourceAdapter` port and `acquireSource`; it adds no
+research-tool port, `run`, CLI, API route, schema, store or cache.
 
 ## Decision
 
@@ -71,10 +76,13 @@ them: the core decides *whether* bytes may become evidence, an adapter decides
    `contradicted`; a grade-C claim stays unchanged. Adding licence and
    publication metadata does not change that rule.
 
-6. **Two adapters ship.** `FixtureSourceAdapter` is deterministic and offline;
-   its fixtures live under `data/sources/fixtures/`. `CrossrefSourceAdapter`
-   calls the Crossref REST API and is constructed only when a caller names it;
-   CI exercises it with an injected `fetch` and a recorded response.
+6. **Adapters ship, default offline.** `FixtureSourceAdapter` is deterministic and
+   offline; its fixtures live under `data/sources/fixtures/`.
+   `CrossrefSourceAdapter` calls the Crossref REST API and is constructed only
+   when a caller names it; CI exercises it with an injected `fetch` and a
+   recorded response. #709 adds `FixtureScienceDiscoverySource` and the live
+   `ScienceDiscoverySourceAdapter`, both behind the same port; the live class is
+   library-only, has no CLI entry, and is detailed under "Update — #709".
 
 7. **One CLI entry point.** `latent source fetch <idea-id> <claim-id> --query
    <text> [--adapter fixture|crossref] [--cutoff <iso>] [--limit N] [--fixtures
@@ -84,7 +92,25 @@ them: the core decides *whether* bytes may become evidence, an adapter decides
 8. **Schema.** `claim.schema.json`'s `source` gains optional `published_at` and
    `license`. Both are optional, so no stored claim is invalid and no SQL
    migration is needed: a source lives inside the claim JSON blob. The valid
-   fixture carries both fields so the boundary test sees them.
+   fixture carries both fields so the boundary test sees them. ScienceDiscovery
+   adds no schema change and is not a CLI option in #709.
+
+## Update — #709 (2026-12-22)
+
+`ScienceDiscoverySourceAdapter` is the second live adapter and uses the same
+`SourceAdapter`, `SourceCandidate` and `FetchedSource` without a new field or
+port. It is library-only: no CLI, API, retrieval index, schema, store or cache.
+The live class is opt-in only when `LATENT_RESEARCH_LIVE=1` exactly, through one
+required `endpoint` that is the sole network origin; the query, limit and cutoff
+travel as JSON data; `LATENT_RESEARCH_TOKEN` travels only in an `Authorization`
+header. Non-HTTPS, credential-bearing, local/private or redirecting requests,
+timeouts, authentication failures and malformed hit payloads are typed
+refusals. It computes `retrieved_at` from the injected clock and `content_hash`
+from the returned bytes, ignoring any remote provenance claim, and never fetches
+a candidate URL. `ResearchTools.run` and sandbox execution remain out of scope.
+`FixtureScienceDiscoverySource` is the offline test double. The threat model is
+`docs/security.md:294` (`Research-tool adapter boundary`); the PR states the
+flag, endpoint and data crossing.
 
 ## Alternatives
 
@@ -106,8 +132,10 @@ them: the core decides *whether* bytes may become evidence, an adapter decides
 
 ## Consequences
 
-- A deployment that wants live acquisition names `crossref`; the default fixture
-  adapter makes no network call.
+- A deployment that wants live acquisition names `crossref` in the CLI, or
+  constructs the library-only `ScienceDiscoverySourceAdapter` with
+  `LATENT_RESEARCH_LIVE=1` (#709); the default fixture adapter makes no network
+  call.
 - A source stored by this path carries a snapshot hash, a verbatim span, a
   licence and a publication date, so `latent ledger export` is auditable without
   re-fetching.
@@ -130,14 +158,16 @@ the snapshot is content-addressed, and the span must pass the same verifier as a
 hand-pasted one. The second risk is a cutoff that looks stronger than it is; the
 publication-date refusal is what makes it a bound rather than a suggestion.
 
-Rollback is deleting `source-acquisition.ts`, the two adapters, the CLI case and
-the two optional schema properties. Existing claims keep their JSON; a claim
-whose source has the new fields remains readable because both are optional.
+Rollback is deleting `source-acquisition.ts`, the source adapters, the CLI case
+and the two optional schema properties. Existing claims keep their JSON; a claim
+whose source has the new fields remains readable because both are optional. The
+ScienceDiscovery adapter (#709) rolls back by deleting its file and tests; it
+added no port, schema, CLI, API, store or cache.
 
 ## Reconsider when
 
-Reconsider if a second live adapter shows the port is missing a field (for
-example, a licence that varies per section), if Crossref changes the abstract
-licence terms, or if acquisition needs to run inside the API rather than the
-CLI. A move to an HTTP route needs its own scope and ADR; it is not a silent
-extension of this one.
+The second live adapter (#709) added no field; the port held. Reconsider if a
+third live adapter shows the port is missing a field (for example, a licence
+that varies per section), if Crossref changes the abstract licence terms, or if
+acquisition needs to run inside the API rather than the CLI. A move to an HTTP
+route needs its own scope and ADR; it is not a silent extension of this one.
