@@ -530,6 +530,13 @@ Read those numbers with three caveats, because each one is easy to over-trust:
   The protocol, the kit and the reason illustrative cases are excluded from a
   panel are in [docs/eval/expert-panel.md](docs/eval/expert-panel.md).
 
+`latent eval resurfacing` is the acceptance report for the weekly-resurfacing
+criterion: it replays the `resurface.shown` / `accepted` / `ignored` event log
+per owner, discloses the sample, and reports a zero-accepted week as zero. The
+weekly digest does not yet record showings, so this is a harness with fixture
+coverage, not evidence that the `v0.4` criterion is met. See
+[docs/eval/resurfacing.md](docs/eval/resurfacing.md).
+
 ### The `v0.3` exit criterion is not met
 
 [docs/roadmap.md](docs/roadmap.md) gates `v0.3` on "gate verdict agrees with an

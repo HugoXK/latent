@@ -686,6 +686,7 @@ latent eval replay <fixture.json> [--format md|json]       # one case
 latent eval replay --cases <dir> [--out <report.json>] [--format md]  # whole suite; `--out` is suite-only
 latent eval calibration [--format json|md]   # confidence vs outcomes from stored calibration pairs, first decision per prediction
 latent eval reconstruction [--days 7] [--json]   # accept/keep rates over what was shown; low sample is disclosed
+latent eval resurfacing [--json]   # weekly resurfacing per owner; sample size and zero-accepted weeks are disclosed
 latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>]
 latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]
 latent variant accept|edit|keep|delete <idea-id> <variant> [--diff-size N]   # one decision, one event
@@ -732,6 +733,17 @@ reminder off is the user's choice, not an error — while any other value is
 refused as `INVALID_FREQUENCY`, exit `1`. The frequency decides what one
 invocation prints, not when it runs: scheduling and delivery are out of scope
 (#199).
+
+`latent eval resurfacing [--json]` reports the `#714` resurfacing log for the
+current owner and the UTC ISO week of `LATENT_NOW`; it does not write. The
+report has per-owner `shown`, `accepted`, `ignored`, `accept_rate` and
+`sample_size`, plus the aggregate and `active_users`; an undecided showing stays
+in the sample and a zero-accepted week is printed as zero. The command is
+read-only, deterministic with an injected clock, and has no network path.
+`assertNoSilentResurfacingEdits` is the accompanying guard; the weekly-digest
+acceptance test wraps the real digest with it and proves it fails when a digest
+edits an idea. The full metric and event definitions are in
+[docs/eval/resurfacing.md](eval/resurfacing.md).
 
 Exit codes:
 
@@ -839,6 +851,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent eval calibration [--format json|md]` | a bare top-level object `{n, excluded_backdated, excluded_unlabelled, brier, bins}`, **not** the `{ok, command, data}` envelope; it reads the owner-scoped `calibration_records` ledger and `n` counts stored prediction/outcome pairs with a first decision, keyed by the prediction id (the `Calibrator` port has no answered-variable field, so one prediction contributes one observation); `excluded_backdated` counts a stored pair whose `recorded_at` is missing or unreadable (the pair carries no separate prediction time, so prediction-before-decision is not compared); `excluded_unlabelled` is `0` here because every stored pair carries a boolean outcome; `brier` is the mean squared error of the published confidence and `bins` is the reliability table | an empty store, or another owner's rows, is `n: 0` and `bins: []`, not an error; a later pair for the same prediction is appended to the ledger but the first decision is still the one scored; the HTTP `/v1/calibration` read is separate and still scores outcomes against answered constraint variables; `--format md` prints the `# Calibration` document (the counts, and `No labelled observation:` on an empty store) and `--format` with any other value is a `USAGE` refusal |
 | `latent eval collisions --labels <file> --json` | `data: {labelled, n, recall, false_positive_rate, ci: {recall: [lo, hi], fpr: [lo, hi]}, unchecked_share, misclassified}` | reads the labelled set and the replay cases; a label that names a missing case or prior is `INVALID_LABELS`, exit `1`. `--cases` defaults to `data/replay/fixtures/valid`; `--format md` prints the same numbers and the misclassified table |
 | `latent eval reconstruction [--days <n>] --json` | `data: {shown, accepted, kept, edited, deleted, accept_rate, keep_rate, sample_size, low_sample, bias_note, mean_edit_size}`; `shown` is the denominator (`reconstruction.shown` events), `sample_size` equals it, and `low_sample` is `shown < 30` | an empty store is `{shown: 0, low_sample: true}` and exit 0, not an error; `--days` must be a positive whole number or the command is a `USAGE` refusal |
+| `latent eval resurfacing --json` | `data: {generated_at, digest_window, users: [{owner_id, digest_window, shown, accepted, ignored, accept_rate, sample_size, active}], active_users, shown, accepted, ignored, accept_rate, sample_size}`; it replays the `#714` resurfacing events for the current owner and the UTC ISO week of `LATENT_NOW`, with `sample_size` equal to unique shown items; it never writes | an empty log is a zero-sample report and exit 0, not an error; an unparseable `LATENT_NOW` is a `USAGE` refusal; the guard against a digest editing an idea is `assertNoSilentResurfacingEdits`, exercised by `apps/cli/test/resurfacing-eval.test.ts` |
 | `latent eval panel <export|score> ... --json` | **export** writes `run.json`, `cards.jsonl` and `cards.md`, and `data` is `{run_id, seed, out, cases, excluded}`; **score** returns `data: {run_id, cases, scored, agreement, wilson: {point, low, high}, disagreements, unscored, arbitrated, unresolved, reviewers}`, where `agreement` is `matching / scored` over cases with two first-pass reviewers | export excludes an illustrative case and records it, refuses an existing `run.json` unless `--force`, and refuses a suite with no eligible case (`INVALID_REPLAY_CASE`); `--seed` is an unsigned 32-bit integer and `--run-id` is 3–64 lowercase letters, digits or hyphens. score refuses a malformed line, a duplicate `(case, reviewer)`, a level/decision mismatch, a missing rationale or COI, an unknown case or a wrong run id as `INVALID_PANEL_SCORE`, exit `1`; a low agreement still exits `0` (a report is a measurement, not a gate) |
 | `latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N] --json` | `data: {idea_id, variant, decision, event_id, event_type}`; exactly one `events` row per call | a variant the idea does not have is `UNKNOWN_VARIANT`; `--diff-size` on anything but `edit` is `DIFF_SIZE_REQUIRES_EDIT` and writes nothing |
 | `latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] --json` | `data` is the collision report (`verdict`, `hits` with `matched`/`blocks`/`evidence`, counts) | `--format md` prints the escaped table; a candidate missing a core axis is `INVALID_CANDIDATE` with `details.issues` |
@@ -895,18 +908,18 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
 | `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/test/cli.test.ts:168-248` (`develop`, `ask`, `confirm`, `decide`) |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2382-2384` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2394-2396` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/test/interview.test.ts:351-392` (`runInterview`, `prompts`) |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:846` (`CONSTRAINT_BLOCKED`) |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:858` (`CONSTRAINT_BLOCKED`) |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:851` (`SPEC_BLOCKED`) |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:863` (`SPEC_BLOCKED`) |
 | `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/test/cli.test.ts:180-185` (`clm_`) |
 | `latent source fetch` fetches through one `SourceAdapter`, stores the snapshot and attaches the supporting span | implemented | `packages/core/test/source-acquisition.test.ts`, `packages/adapters/test/crossref-source.test.ts` |
 | a source published after `--cutoff` is refused with `SOURCE_AFTER_CUTOFF` and nothing is written | implemented | `packages/core/test/source-acquisition.test.ts` |
 | `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/test/cli.test.ts:373-392` (`LATENT_OWNER_ID`, `hits`) |
 | `latent eval validate` validates a replay fixture | implemented | `apps/cli/test/cli.test.ts:114-140` (`INVALID_REPLAY_CASE`) |
 | a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/test/cli.test.ts:327-342` (`envelope.error.code`) |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1531-1539` (`idea_nope`, `frg_nope`) |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1545-1551` (`idea_nope`, `frg_nope`) |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |

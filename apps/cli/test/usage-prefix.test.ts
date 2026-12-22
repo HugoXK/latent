@@ -46,7 +46,7 @@ const cases: Array<{ args: string[]; line: string }> = [
   {
     args: ["eval"],
     line:
-      "USAGE: latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]",
+      "USAGE: latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval resurfacing [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]",
   },
   {
     args: ["eval", "panel"],
