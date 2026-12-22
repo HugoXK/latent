@@ -394,6 +394,12 @@ token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AU
 - **碰撞 recall 只在 illustrative 样例上测过。** 36 对标注全部来自那 4 个 illustrative fixture，它们的 prior-art URL 是 `example.org` 占位符；16 个 registry 样例没有任何标注。
 - **没有任何专家小组评过一次运行。** `latent eval panel export` 能导出脱敏卡片，`latent eval panel score` 能把回收的评分表归约成带区间的一致率，但本仓库里没有任何一次 panel 运行记录。协议、工具包，以及 illustrative 样例为什么被排除在 panel 之外，见 [docs/eval/expert-panel.md](docs/eval/expert-panel.md)。
 
+`latent eval resurfacing` 是每周重现退出条件的验收报告：它按 owner 回放
+`resurface.shown` / `accepted` / `ignored` 事件日志，披露样本量，并把一个没有接受项的
+周如实报成零。每周 digest 目前还不会记录 shown，所以这是一个有 fixture 覆盖的
+harness，不是 `v0.4` 条件已经达成的证据。见
+[docs/eval/resurfacing.md](docs/eval/resurfacing.md)。
+
 ### `v0.3` 的退出条件尚未达成
 
 [docs/roadmap.md](docs/roadmap.md) 给 `v0.3` 设的退出条件是「在 20 个回放的 iGEM 项目上，闸门判定与专家小组一致；碰撞 recall 已测量」。现在确实有 20 个样例，但其中 4 个是 illustrative；16 个 registry 样例的 `license` 为 `null`，没有同意、脱敏或评审人记录，`village` 是 `unstated`，闸门标签是从 registry 记录里读出来的而不是专家判的；也没有任何一次 panel 评分。因此它们还不满足 [`data/replay/README.md`](data/replay/README.md) 对「真实样例」的定义。harness、panel 导出和评分路径都在；缺的是证据。
