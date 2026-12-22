@@ -29,11 +29,9 @@ const ASSETS: Array<{ path: string; type: RegExp }> = [
   { path: "/assets/lib/render.js", type: /javascript/ },
 ];
 
-/* Keys whose Chinese copy is deliberately identical to English: a token label
-   and two percentile names. Everything else must change, so an untranslated
+/* Keys whose Chinese copy is deliberately identical to English: percentile names and formats. Everything else must change, so an untranslated
    sentence cannot hide behind the silent English fallback. */
 const SAME_IN_BOTH = new Set([
-  "access.tokenLabel",
   "plan.p50",
   "plan.p90",
   "brief.markdown",
@@ -286,5 +284,16 @@ test("UI: the shell carries the engine notice and the evidence-entry wiring", as
     assert.match(script.body, /engine\.template/);
   } finally {
     app.close();
+  }
+});
+
+test("UI: examples supply editable idea text in the selected language", () => {
+  const en = createTranslator("en");
+  const zh = createTranslator("zh");
+  for (const id of ["research", "startup", "grant", "igem"]) {
+    const key = `example.${id}`;
+    assert.match(zh(key), /[\u4e00-\u9fff]/);
+    assert.ok(en(key).length > 30);
+    assert.notEqual(en(key), zh(key));
   }
 });

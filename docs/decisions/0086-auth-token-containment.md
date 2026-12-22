@@ -28,7 +28,7 @@ not `root` or below it, with `AUTH_TOKEN_FILE_OUTSIDE_ROOT`
 (`AUTH_TOKEN_FILE_OUTSIDE_ROOT`, `apps/server/src/auth.ts:166-171`). The server passes its repository root, the
 directory holding `pnpm-workspace.yaml`, computed from the module location
 (`REPO_ROOT`, `apps/server/src/index.ts:189`) at the one startup call
-(`resolveAuthFromEnv`, `apps/server/src/index.ts:2633`).
+(`resolveAuthFromEnv`, `apps/server/src/index.ts:2613`).
 
 **Amended by `0100` (`#567`):** an embedder
 that omits `root` no longer keeps `cwd` as a silent fallback -- that fallback was
