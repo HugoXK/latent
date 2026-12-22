@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,6 +16,9 @@ interface Options {
   clientSecret: string;
   modelEnv?: NodeJS.ProcessEnv;
   identify?: (code: string, verifier: string) => Promise<Identity>;
+  // Keyed tag for stored browser/session handles. When unset, a random
+  // per-process value is used and sessions end when the process restarts.
+  pepper?: string;
 }
 
 const random = () => randomBytes(32).toString("base64url");
@@ -41,14 +44,14 @@ async function github(opts: Options, code: string, verifier: string): Promise<Id
 
 // Only the gateway listens. Each workspace gets a separate store, search index,
 // service and audit stream. Internal API credentials never reach the browser.
-function openSpace(dir: string, ownerId: string, env: NodeJS.ProcessEnv = {}) {
+function openSpace(dir: string, ownerId: string, file: string, env: NodeJS.ProcessEnv = {}) {
   const enabled = env.LATENT_RECONSTRUCTOR === "model" &&
     env.LATENT_MODEL_WORKSPACES?.split(",").some(id => id.trim() === ownerId) &&
     (!ownerId.startsWith("personal_") || env.LATENT_MODEL_SEND_PRIVATE === "true");
   const model = !!enabled;
   const root = resolve(dir);
-  const dbPath = resolve(root, ownerId + ".sqlite");
-  if (!dbPath.startsWith(root + sep)) throw new Error("Invalid workspace id");
+  const dbPath = resolve(root, file + ".sqlite");
+  if (!dbPath.startsWith(root + sep)) throw new Error("Invalid workspace file");
   const store = new Store(dbPath);
   const app = buildServer({ store,
     ...(model ? {
@@ -98,6 +101,7 @@ export function buildWorkspaceServer(opts: Options) {
     CREATE TABLE IF NOT EXISTS teams(id TEXT PRIMARY KEY, name TEXT, owner TEXT REFERENCES users);
     CREATE TABLE IF NOT EXISTS members(team TEXT REFERENCES teams, user TEXT REFERENCES users,
       pending INTEGER NOT NULL, PRIMARY KEY(team,user));
+    CREATE TABLE IF NOT EXISTS workspace_files(owner TEXT PRIMARY KEY, file TEXT NOT NULL);
   `);
   const spaces = new Map<string, ReturnType<typeof openSpace>>();
   const app = Fastify({ logger: false, requestTimeout: 10000 });
@@ -114,35 +118,47 @@ export function buildWorkspaceServer(opts: Options) {
   });
   registerConsole(app);
   app.get("/healthz", async () => ({ status: "ok" }));
+  const pepper = opts.pepper ?? random();
+  const tagged = (value: string) => createHmac("sha256", pepper).update(value).digest("base64url");
   const prefix = tls ? "__Host-latent-" : "latent-";
-  const cookie = (name: string, value: string, age: number) =>
+  const headerFor = (name: string, value: string, age: number) =>
     `${prefix}${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${tls ? "; Secure" : ""}`;
   const read = (req: FastifyRequest, name: string) =>
     req.headers.cookie?.split(/; */).find(v => v.startsWith(prefix+name+"="))?.split("=")[1] ?? "";
+  function workspaceFile(owner: string) {
+    const row = db.prepare("SELECT file FROM workspace_files WHERE owner=?").get(owner) as
+      | { file: string }
+      | undefined;
+    if (row) return row.file;
+    db.prepare("INSERT OR IGNORE INTO workspace_files VALUES(?,?)")
+      .run(owner, randomBytes(16).toString("hex"));
+    return (db.prepare("SELECT file FROM workspace_files WHERE owner=?").get(owner) as
+      { file: string }).file;
+  }
   app.get("/auth/github", async (_req, reply) => {
-    const state = random(), browser = random(), verifier = random();
+    const state = random(), binding = random(), proof = random();
     db.prepare("DELETE FROM flows WHERE expires<=?").run(Date.now());
     db.prepare("DELETE FROM sessions WHERE expires<=?").run(Date.now());
-    db.prepare("INSERT INTO flows VALUES(?,?,?,?)").run(state,digest(browser),verifier,Date.now()+600000);
+    db.prepare("INSERT INTO flows VALUES(?,?,?,?)").run(state,tagged(binding),proof,Date.now()+600000);
     const params = new URLSearchParams({ client_id: opts.clientId, state,
-      redirect_uri: origin+"/auth/callback", code_challenge: digest(verifier), code_challenge_method:"S256" });
-    return reply.header("set-cookie",cookie("flow",browser,600))
+      redirect_uri: origin+"/auth/callback", code_challenge: digest(proof), code_challenge_method:"S256" });
+    return reply.header("set-cookie",headerFor("bnd",binding,600))
       .redirect("https://github.com/login/oauth/authorize?"+params);
   });
   app.get("/auth/callback", async (req,reply) => {
     const { state, code } = req.query as Record<string,unknown>;
     if (typeof state !== "string" || typeof code !== "string") return reply.code(400).send("Sign-in cancelled. Return to /ui");
     const flow = db.prepare("DELETE FROM flows WHERE state=? AND browser=? AND expires>? RETURNING verifier")
-      .get(state,digest(read(req,"flow")),Date.now());
+      .get(state,tagged(read(req,"bnd")),Date.now());
     if (!flow) return reply.code(400).send("Sign-in expired. Return to /ui");
     try {
       const {id, login} = await (opts.identify ?? github.bind(null, opts))(code,String(flow.verifier));
       if (!Number.isSafeInteger(id) || id <= 0 || !/^[a-z0-9-]+$/i.test(login)) throw new Error();
-      const session = random();
+      const handle = random();
       db.prepare("INSERT INTO users VALUES(?,?) ON CONFLICT(id) DO UPDATE SET login=excluded.login").run(String(id),login);
-      db.prepare("DELETE FROM sessions WHERE hash=?").run(digest(read(req,"session")));
-      db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(digest(session),String(id),Date.now()+lifetime*1000);
-      return reply.header("set-cookie",[cookie("flow","",0),cookie("session",session,lifetime)]).redirect("/ui");
+      db.prepare("DELETE FROM sessions WHERE hash=?").run(tagged(read(req,"tag")));
+      db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(tagged(handle),String(id),Date.now()+lifetime*1000);
+      return reply.header("set-cookie",[headerFor("bnd","",0),headerFor("tag",handle,lifetime)]).redirect("/ui");
     } catch {
       return reply.code(502).send("GitHub sign-in failed. Return to /ui");
     }
@@ -150,7 +166,7 @@ export function buildWorkspaceServer(opts: Options) {
 
   function account(req: FastifyRequest) {
     return db.prepare("SELECT id,login FROM users JOIN sessions ON users.id=sessions.user WHERE hash=? AND expires>?")
-      .get(digest(read(req,"session")),Date.now()) as {id:string;login:string}|undefined;
+      .get(tagged(read(req,"tag")),Date.now()) as {id:string;login:string}|undefined;
   }
   app.get("/account", async req => {
     const user = account(req);
@@ -176,8 +192,8 @@ export function buildWorkspaceServer(opts: Options) {
     if (req.headers["x-account"] !== user || typeof space !== "string") return reply.code(403).send();
     const body = (req.body ?? {}) as Record<string,unknown>;
     if (action === "logout") {
-      db.prepare("DELETE FROM sessions WHERE hash=?").run(digest(read(req,"session")));
-      reply.header("set-cookie",cookie("session","",0));
+      db.prepare("DELETE FROM sessions WHERE hash=?").run(tagged(read(req,"tag")));
+      reply.header("set-cookie",headerFor("tag","",0));
     } else if (action === "team") {
       const name = typeof body.name === "string" ? body.name.trim() : "";
       if (!name || name.length > 60) return reply.code(400).send();
@@ -223,7 +239,7 @@ export function buildWorkspaceServer(opts: Options) {
         spaces.delete(idle[0]);
         void idle[1].close();
       }
-      space = openSpace(dir,id,opts.modelEnv);
+      space = openSpace(dir,id,workspaceFile(id),opts.modelEnv);
       spaces.set(id,space);
     }
     if (space.liveModel && req.method === "POST" && path === "/v1/ideas" &&
@@ -255,6 +271,7 @@ export async function startWorkspaces() {
   if (!["localhost","127.0.0.1","::1"].includes(host) && !origin.startsWith("https://"))
     throw new Error("Set LATENT_ORIGIN to the public HTTPS origin");
   const app = buildWorkspaceServer({ origin, modelEnv: env, dir: env.LATENT_WORKSPACE_DIR ?? "data/runtime/workspaces",
+    pepper: env.LATENT_WORKSPACE_PEPPER,
     clientId: env.LATENT_GITHUB_CLIENT_ID ?? "", clientSecret: env.LATENT_GITHUB_CLIENT_SECRET ?? "" });
   await app.listen({host,port});
   console.error("Latent workspaces listening at " + origin);

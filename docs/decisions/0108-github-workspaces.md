@@ -15,9 +15,13 @@ team can share records. There is no safe implicit owner for an existing store.
 [The workspace server](../../apps/server/src/workspaces.ts) accepts GitHub OAuth
 authorization codes using browser-bound, single-use state and S256 PKCE. It
 requests no repository scopes. It reads the authenticated user's numeric ID,
-discards the GitHub credential, and stores a digest of a random 12-hour session
-identifier in accounts.sqlite. The cookie is HttpOnly, SameSite=Lax and Secure
-on HTTPS. Mutations require the configured Origin. The Host must match too.
+discards the GitHub credential, and stores a keyed HMAC-SHA256 tag of a random
+12-hour session handle in accounts.sqlite. Cookies carry only opaque random
+handles. The tag key comes from LATENT_WORKSPACE_PEPPER; when it is unset, a
+random per-process value is used and sessions end at restart. Each workspace
+database gets a server-generated random hex filename recorded in
+accounts.sqlite; the filename is never derived from the workspace header. The
+cookie is HttpOnly, SameSite=Lax and Secure on HTTPS. Mutations require the configured Origin. The Host must match too.
 
 The user selects a workspace per tab. The account and workspace headers are
 consistency checks. Each request resolves the session and rechecks membership

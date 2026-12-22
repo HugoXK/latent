@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildWorkspaceServer } from "../src/workspaces.js";
@@ -35,7 +35,7 @@ test("GitHub sessions isolate personal data and enforce team membership on every
     const res = await app.inject(callback);
     assert.equal(res.statusCode, 302);
     assert.equal((await app.inject(callback)).statusCode, 400);
-    const session = res.cookies.find(c => c.name.endsWith("session"))!;
+    const session = res.cookies.find(c => c.name.endsWith("tag"))!;
     const h = { ...headers, cookie: session.name+"="+session.value };
     const me = (await app.inject({ url: "/account", headers: h })).json();
     return (url: string, payload?: Record<string, unknown>, space = me.personal, source = origin, consent = false) =>
@@ -50,6 +50,8 @@ test("GitHub sessions isolate personal data and enforce team membership on every
     }
     assert.equal(existsSync(join(dir, "..", "escape.sqlite")), false);
     assert.equal((await a("/v1/runtime")).json().engine.mode,"model");
+    assert.equal(existsSync(join(dir, "personal_11.sqlite")), false);
+    assert.ok(readdirSync(dir).some(name => /^[0-9a-f]{32}\.sqlite$/.test(name)));
     assert.equal((await b("/v1/runtime")).json().engine.mode,"template");
     const draft = await a("/v1/fragments",{kind:"text",content:"quiet rooms for students",privacy:"private"});
     const input = { fragment_id: draft.json().id, vertical:"research" };
