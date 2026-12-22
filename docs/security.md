@@ -205,6 +205,30 @@ The ledger, the verifiers, the gate engine and the promotion rule are frozen. An
 evolution candidate that changes them is rejected before evaluation. A change
 requires an ADR and human approval.
 
+### Owner approval on T3 pull requests
+
+An owner approval is a merge gate, not a comment anyone holding the owner login
+can mint. The interim rule, from the Chief ruling of 2026-12-17 on #663, is:
+**any owner-approval comment that does not carry the Owner/Chief delegation
+citation and the exact 40-character head SHA is void and must not be cited by
+any gate.** While the signed nonce below is not operational, a T3 row uses the
+Chief-delegated route already used at #680 and #683: the Chief posts the Owner
+approval at the exact head naming the PASS and Security CLEAR ids, the pull
+request body cites that comment and timestamp, and the checks are rerun at the
+same head. The four forged rows from 2026-12-10 remain void, and historical
+owner rows stay untrusted (#663's sweep is comment `7809127452`).
+
+The durable control is the signed nonce in
+[ADR 0106](decisions/0106-owner-approval-signed-nonce.md): once the base policy
+configures `ownerApprovalNonce`, `pr_lint` verifies an RSASSA-PKCS1-v1_5 SHA-256
+signature over the repository, the exact head, the pull request number and a
+monotonic counter, with the public key read from the base branch. Until that key
+is configured, `pr_lint` still runs the login rule and cannot check the
+delegation citation itself; the interim rule therefore binds the people who
+write and review the row, and a row that fails it is void even if the old gate
+accepts its shape. No production private key or signer is stored in this
+repository.
+
 ### Sandbox
 
 This repository has no code-execution path and no sandbox: the core never executes
@@ -277,7 +301,7 @@ adapter must land with the controls below. `ResearchTools.run(code, input)` and
 any sandbox execution are **out of scope for Latent**: #709 is scoped to
 `literature(query)`, and a future code-execution path needs its own threat
 model, ADR and explicit human consent. The existing Sandbox rule stays in force
-(`docs/security.md:208-213`, `Sandbox`).
+(`docs/security.md:232-237`, `Sandbox`).
 
 **Trust boundary.** The boundary is the process→ScienceDiscovery edge for one
 literature query. Outbound: the query string, the selected service endpoint,
@@ -301,7 +325,7 @@ network. This is the same data-only rule the existing retrieval boundary uses
 **Actors.**
 - The local owner/operator, who alone can opt in to live calls and private-content sending.
 - The agent/model or CLI process that constructs a query; it is not trusted to widen consent.
-- The adapter implementer and reviewers, trusted code under the same review rules (`docs/security.md:245-268`, `Supply chain`).
+- The adapter implementer and reviewers, trusted code under the same review rules (`docs/security.md:269-292`, `Supply chain`).
 - ScienceDiscovery and the network path to it: external and untrusted; they may log queries, fail, or return malicious content.
 - Malicious or malformed retrieved content, which is untrusted data.
 - The sandbox/code-execution actor: **not present** in this boundary; no sandbox is in scope.
@@ -324,8 +348,8 @@ network. This is the same data-only rule the existing retrieval boundary uses
 - **Credential leakage.** Mitigation: tokens are read from the environment or OS secret store, never placed in the query, body, URL, provenance or log. Redaction covers error text (`docs/security.md:155-174`, `Redaction`); failures expose a typed error code, not the remote body. Any research-service credential is separate from model-provider keys, least-privilege, and never passed to a model.
 - **Cross-owner or cross-tenant leakage.** Mitigation: hits, fetched bytes, caches and provenance stay owner-scoped; the adapter must not add a shared global cache or a cross-owner retrieval index. The existing owner scoping rules still apply (`docs/security.md:29-42`, `Data flow`); a shared cache would be a new boundary and needs its own review.
 - **Resource exhaustion and unbounded retries.** Mitigation: finite timeouts, bounded result counts and bounded retries; no retry loop that can spend or fetch without limit. The adapter does not schedule jobs, publish or spend on its own; those remain human decisions (`docs/security.md:44-58`, `Threat model`).
-- **Supply-chain or endpoint compromise.** Mitigation: pinned dependencies, reviewed adapter code, offline tests by default, and the existing supply-chain controls (`docs/security.md:245-268`, `Supply chain`). A compromise of the external service is outside Latent's control, but the local data minimisation, timeout and fail-closed rules still bound the damage.
-- **Code execution through the `run` method.** Mitigation: excluded. #709 must not implement `ResearchTools.run`; the port's presence is not a permission. Any future `run`/sandbox needs a separate threat model, ADR, explicit human consent and review of the code-execution boundary. The current no-sandbox rule is at `docs/security.md:208-213` (`Sandbox`) and the promotion gate remains human.
+- **Supply-chain or endpoint compromise.** Mitigation: pinned dependencies, reviewed adapter code, offline tests by default, and the existing supply-chain controls (`docs/security.md:269-292`, `Supply chain`). A compromise of the external service is outside Latent's control, but the local data minimisation, timeout and fail-closed rules still bound the damage.
+- **Code execution through the `run` method.** Mitigation: excluded. #709 must not implement `ResearchTools.run`; the port's presence is not a permission. Any future `run`/sandbox needs a separate threat model, ADR, explicit human consent and review of the code-execution boundary. The current no-sandbox rule is at `docs/security.md:232-237` (`Sandbox`) and the promotion gate remains human.
 
 **STRIDE coverage.** Against the existing table (`docs/security.md:64-73`, `STRIDE`), the new edge adds **I** (private query, credential), **T** (provenance), **S** (service endpoint/redirect) and **D** (timeout/retry) risks; **E** stays excluded because `run` is not implemented. **R** does not arise here because the adapter makes no gate decision.
 
@@ -341,7 +365,7 @@ network. This is the same data-only rule the existing retrieval boundary uses
 - The PR that enables live retrieval states the exact flag, the endpoint and the data that crosses; it includes tests for the unset-flag refusal, the timeout/parse/auth failure mapping, the provenance round-trip, the private-content consent boundary and the absence of tokens in logs/errors.
 - The offline fixture remains the default; the live path is opt-in only and is never enabled by CI or by a fixture failure.
 - This boundary is reviewed under the existing risk tiers (`docs/security.md:44-58`, `Threat model`); any future code execution or shared cache is a new boundary, not an extension of this one.
-- When the adapter lands, #709 must reconcile the current no-research-adapter and no-external-source statements (`docs/security.md:208-213`, `Sandbox`; `docs/security.md:26`, `no external source is fetched or snapshotted`); neither may remain a stale claim, and the Sandbox section must not be read as permission for `run`.
+- When the adapter lands, #709 must reconcile the current no-research-adapter and no-external-source statements (`docs/security.md:232-237`, `Sandbox`; `docs/security.md:26`, `no external source is fetched or snapshotted`); neither may remain a stale claim, and the Sandbox section must not be read as permission for `run`.
 - Live opt-in is not a merge authorization for T2/T3; those still need the existing ADR, PASS and owner-approval route.
 
 **Residual risk.** Once a live query leaves the host, Latent cannot control ScienceDiscovery's retention or internal handling; live opt-in is the human decision to accept that. The adapter's local controls reduce what is sent and what is believed, but they cannot make an external service trustworthy. Vulnerabilities in the external service itself remain in the existing Out of scope section; this boundary does not widen Latent's security claim to cover them.
