@@ -293,6 +293,11 @@ test("a completion failure rolls back the fragment and the same-key retry writes
   assert.equal(failed.statusCode, 500, failed.body);
   assert.equal(store.counts("local").fragments, 0, "the failed completion rolls the fragment back");
   assert.equal(
+    store.listEvents("local").filter((event) => event.type === "fragment.captured").length,
+    0,
+    "the failed completion writes no fragment.captured event",
+  );
+  assert.equal(
     store.getIdempotency("POST /v1/fragments:key-completion-fragment"),
     null,
     "the failed attempt releases the key",
@@ -301,6 +306,11 @@ test("a completion failure rolls back the fragment and the same-key retry writes
   store.completeIdempotency = complete;
   const retry = await post(app, payload, "key-completion-fragment");
   assert.equal(retry.statusCode, 201, retry.body);
+  assert.equal(
+    store.listEvents("local").filter((event) => event.type === "fragment.captured").length,
+    1,
+    "the same-key retry writes exactly one fragment.captured event",
+  );
   const list = await app.inject({ method: "GET", url: "/v1/fragments" });
   assert.equal((list.json() as { items: unknown[] }).items.length, 1);
 });
@@ -329,6 +339,11 @@ test("a completion failure rolls back the idea and the same-key retry writes one
   assert.equal(counts.claims, 0, "the failed completion rolls its claims back");
   assert.equal(counts.gates, 0, "the failed completion rolls its gates back");
   assert.equal(
+    store.listEvents("local").filter((event) => event.type === "idea.developed").length,
+    0,
+    "the failed completion writes no idea.developed event",
+  );
+  assert.equal(
     store.getIdempotency("POST /v1/ideas:key-completion-idea"),
     null,
     "the failed attempt releases the key",
@@ -342,6 +357,11 @@ test("a completion failure rolls back the idea and the same-key retry writes one
     headers: { "idempotency-key": "key-completion-idea" },
   });
   assert.equal(retry.statusCode, 201, retry.body);
+  assert.equal(
+    store.listEvents("local").filter((event) => event.type === "idea.developed").length,
+    1,
+    "the same-key retry writes exactly one idea.developed event",
+  );
   const list = await app.inject({ method: "GET", url: "/v1/ideas" });
   assert.equal((list.json() as { items: unknown[] }).items.length, 1);
 });
