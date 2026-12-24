@@ -1056,7 +1056,7 @@ export function createApplication(options: ApplicationOptions): Application {
         }
         // `#745`: the caller's post-write hook (idempotency completion) is part
         // of this commit; a throw rolls every row above back.
-        developOptions.afterWrites?.(result);
+        return developOptions.afterWrites?.(result);
       });
       return result;
     },
