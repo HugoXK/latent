@@ -91,7 +91,10 @@ an empty header reads as absent. The body is fingerprinted as canonical JSON —
 object keys sorted, array order kept — so a retry re-serialized with another field
 order is still the same request. The key is reserved **before** the work starts; a
 body refused before the reservation, or a write that throws, releases it, so a
-corrected retry is a fresh attempt.
+corrected retry is a fresh attempt. The route's durable rows and the stored answer
+are one store transaction: if completion fails, the request returns `500` and
+commits none of its rows; the key is released, so a same-key retry is a fresh
+attempt.
 
 A well-formed request that carries more than one `Idempotency-Key` header is
 `400 INVALID_IDEMPOTENCY_KEY`: Node joins duplicate header lines before the
@@ -488,9 +491,10 @@ stored but never used as evidence, so it moves no prior. A row with
 ledger: `prediction.id` is the idea id, and its confidence is the first answered
 variable in the persisted `ConstraintState.variables` order. The idea's other
 answers are not recorded; a missing state or an empty `variables` map appends
-nothing. The outcome row and the pair are one store transaction: if the append
-fails, the request returns `500` with neither row written, and a same-key retry
-writes one outcome and one pair. `latent eval calibration` reads that ledger,
+nothing. The outcome row, its pair and the stored idempotency answer are one store
+transaction: if the append or completion fails, the request returns `500` with
+neither row written, and a same-key retry is a fresh attempt that writes one
+outcome and one pair. `latent eval calibration` reads that ledger,
 while `GET /v1/calibration` still scores every answered variable and is unchanged.
 
 `GET /v1/priors` pools realised outcomes into one prior per vertical question; `source` is
@@ -502,9 +506,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1302`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1338`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1502`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1321`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1354`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1518`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate

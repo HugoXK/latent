@@ -295,6 +295,17 @@ export interface DevelopOptions {
    * default pack. An unknown id is refused before anything is written.
    */
   vertical?: string;
+  /**
+   * Called inside the durable commit, after the idea and its rows are written.
+   * A throw rolls the whole commit back (#745). It must be synchronous:
+   * `Store.transaction` refuses async callbacks.
+   */
+  afterWrites?: (result: {
+    idea: Idea;
+    claims: Claim[];
+    gates: Gate[];
+    constraint: ConstraintState;
+  }) => void;
 }
 
 export type GateDecisionInput = "pass" | "fail" | "unknown" | "waive";
@@ -1043,6 +1054,9 @@ export function createApplication(options: ApplicationOptions): Application {
             at,
           );
         }
+        // `#745`: the caller's post-write hook (idempotency completion) is part
+        // of this commit; a throw rolls every row above back.
+        developOptions.afterWrites?.(result);
       });
       return result;
     },

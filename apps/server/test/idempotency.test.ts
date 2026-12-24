@@ -4,6 +4,7 @@ import { request as httpRequest } from "node:http";
 import { buildServer } from "../src/index.js";
 import { Store } from "@latent/store";
 import { TemplateReconstructor } from "@latent/adapters";
+import type { ConstraintState } from "@latent/core";
 
 /**
  * `#170` AC1 — a retried POST must not become a second row.
@@ -270,4 +271,137 @@ test("two Idempotency-Key headers are 400, not one joined key", async () => {
   } finally {
     await app.close();
   }
+});
+
+
+/**
+ * `#745` — a completion failure must not leave the durable rows behind. The
+ * idempotency answer and the route's writes are one store transaction: a throw
+ * from `completeIdempotency` rolls the writes back, the catch releases the key,
+ * and the same-key retry is a fresh attempt that writes exactly one row.
+ */
+test("a completion failure rolls back the fragment and the same-key retry writes one (#745)", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ auth: "off", store });
+  const complete = store.completeIdempotency.bind(store);
+  store.completeIdempotency = () => {
+    throw new Error("completion failed");
+  };
+  const payload = { content: "a fragment whose completion fails once" };
+
+  const failed = await post(app, payload, "key-completion-fragment");
+  assert.equal(failed.statusCode, 500, failed.body);
+  assert.equal(store.counts("local").fragments, 0, "the failed completion rolls the fragment back");
+  assert.equal(
+    store.getIdempotency("POST /v1/fragments:key-completion-fragment"),
+    null,
+    "the failed attempt releases the key",
+  );
+
+  store.completeIdempotency = complete;
+  const retry = await post(app, payload, "key-completion-fragment");
+  assert.equal(retry.statusCode, 201, retry.body);
+  const list = await app.inject({ method: "GET", url: "/v1/fragments" });
+  assert.equal((list.json() as { items: unknown[] }).items.length, 1);
+});
+
+test("a completion failure rolls back the idea and the same-key retry writes one (#745)", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ auth: "off", store });
+  const fragment = await post(app, { content: "a fragment for the idea completion" });
+  assert.equal(fragment.statusCode, 201);
+  const fragmentId = (fragment.json() as { id: string }).id;
+  const complete = store.completeIdempotency.bind(store);
+  store.completeIdempotency = () => {
+    throw new Error("completion failed");
+  };
+  const body = { fragment_id: fragmentId, vertical: "igem" };
+
+  const failed = await app.inject({
+    method: "POST",
+    url: "/v1/ideas",
+    payload: body,
+    headers: { "idempotency-key": "key-completion-idea" },
+  });
+  assert.equal(failed.statusCode, 500, failed.body);
+  const counts = store.counts("local");
+  assert.equal(counts.ideas, 0, "the failed completion rolls the idea back");
+  assert.equal(counts.claims, 0, "the failed completion rolls its claims back");
+  assert.equal(counts.gates, 0, "the failed completion rolls its gates back");
+  assert.equal(
+    store.getIdempotency("POST /v1/ideas:key-completion-idea"),
+    null,
+    "the failed attempt releases the key",
+  );
+
+  store.completeIdempotency = complete;
+  const retry = await app.inject({
+    method: "POST",
+    url: "/v1/ideas",
+    payload: body,
+    headers: { "idempotency-key": "key-completion-idea" },
+  });
+  assert.equal(retry.statusCode, 201, retry.body);
+  const list = await app.inject({ method: "GET", url: "/v1/ideas" });
+  assert.equal((list.json() as { items: unknown[] }).items.length, 1);
+});
+
+function constraintState(): ConstraintState {
+  return {
+    version: 1,
+    vertical: "igem",
+    variables: {
+      "lab.bsl": {
+        value: 1,
+        confidence: 0.8,
+        source: "user",
+        updated_at: "2026-12-01T00:00:00.000Z",
+      },
+    },
+    unknowns: [],
+    blocking_unknowns: [],
+    schema_version: "1.0.0",
+  };
+}
+
+test("a completion failure rolls back the outcome and its calibration pair (#745)", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ auth: "off", store });
+  const fragment = await post(app, { content: "a fragment for the outcome completion" });
+  assert.equal(fragment.statusCode, 201);
+  const developed = await app.inject({
+    method: "POST",
+    url: "/v1/ideas",
+    payload: { fragment_id: (fragment.json() as { id: string }).id, vertical: "igem" },
+  });
+  assert.equal(developed.statusCode, 201);
+  const ideaId = (developed.json() as { idea: { id: string } }).idea.id;
+  store.putConstraintState(ideaId, constraintState(), "local");
+  const complete = store.completeIdempotency.bind(store);
+  store.completeIdempotency = () => {
+    throw new Error("completion failed");
+  };
+  const body = { decision: "tested", realised_success: true };
+  const headers = { "idempotency-key": "key-completion-outcome" };
+  const url = `/v1/ideas/${ideaId}/outcome`;
+
+  const failed = await app.inject({ method: "POST", url, payload: body, headers });
+  assert.equal(failed.statusCode, 500, failed.body);
+  assert.equal(store.listOutcomes("local").length, 0, "the failed completion rolls the outcome back");
+  assert.equal(
+    store.listCalibrationRecords("local").length,
+    0,
+    "the failed completion rolls the calibration pair back",
+  );
+  assert.equal(
+    store.getIdempotency("POST /v1/ideas/:id/outcome:key-completion-outcome"),
+    null,
+    "the failed attempt releases the key",
+  );
+
+  store.completeIdempotency = complete;
+  const retry = await app.inject({ method: "POST", url, payload: body, headers });
+  assert.equal(retry.statusCode, 201, retry.body);
+  assert.equal(store.listOutcomes("local").length, 1);
+  assert.equal(store.listCalibrationRecords("local").length, 1);
 });
