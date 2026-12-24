@@ -1183,7 +1183,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         .code(400)
         .send({ error: { code: "INVALID_FRAGMENT", message: "content is required" } });
     }
-    const admitted = runAdmission(body.content, 2, "capture");
+    // The transaction callback below loses property narrowing on `body`.
+    const content = body.content;
+    const admitted = runAdmission(content, 2, "capture");
     if (!admitted.ok) return reply.code(admitted.status).send(admitted.body);
     const privacy: Privacy =
       body.privacy === "team" || body.privacy === "public"
@@ -1210,16 +1212,21 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
     }
     try {
-      const fragment = service.capture(body.content, {
-        privacy,
-        source: typeof body.source === "string" ? body.source : "api",
-        ...(kind === undefined ? {} : { kind: kind as FragmentKind }),
-        ...(typeof body.media === "string" ? { media: body.media } : {}),
-        ...(typeof body.language === "string" ? { language: body.language } : {}),
+      // `#745`: capture, its event and the idempotency answer are one commit;
+      // a completion throw rolls the fragment back and the catch releases the key.
+      const fragment = store.transaction(() => {
+        const captured = service.capture(content, {
+          privacy,
+          source: typeof body.source === "string" ? body.source : "api",
+          ...(kind === undefined ? {} : { kind: kind as FragmentKind }),
+          ...(typeof body.media === "string" ? { media: body.media } : {}),
+          ...(typeof body.language === "string" ? { language: body.language } : {}),
+        });
+        if (scoped !== null) {
+          store.completeIdempotency(scoped, 201, JSON.stringify(captured));
+        }
+        return captured;
       });
-      if (scoped !== null) {
-        store.completeIdempotency(scoped, 201, JSON.stringify(fragment));
-      }
       return reply.code(201).send(fragment);
     } catch (error) {
       // A transient write failure must not hold the key: without this, a retry
@@ -1298,11 +1305,20 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       const result = await service.develop(fragmentId, {
         teamBsl: body.bsl,
         vertical,
+        // `#745`: complete the idempotency answer inside `develop`'s durable
+        // commit, so a completion throw rolls the idea rows back. The payload
+        // must match the replay body exactly.
+        afterWrites: (written) => {
+          if (scoped !== null) {
+            store.completeIdempotency(
+              scoped,
+              201,
+              JSON.stringify({ idea: written.idea, claims: written.claims, gates: written.gates }),
+            );
+          }
+        },
       });
       const payload = { idea: result.idea, claims: result.claims, gates: result.gates };
-      if (scoped !== null) {
-        store.completeIdempotency(scoped, 201, JSON.stringify(payload));
-      }
       return reply.code(201).send(payload);
     } catch (error) {
       if (scoped !== null) store.releaseIdempotency(scoped);
@@ -2201,8 +2217,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
               );
             }
           }
+          // `#745`: completion joins the same commit; a completion throw rolls
+          // the outcome and pair back and the catch releases the key.
+          if (scoped !== null) store.completeIdempotency(scoped, 201, JSON.stringify(outcome));
         });
-        if (scoped !== null) store.completeIdempotency(scoped, 201, JSON.stringify(outcome));
         return reply.code(201).send(outcome);
       } catch (error) {
         if (scoped !== null) store.releaseIdempotency(scoped);
