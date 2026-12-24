@@ -7,7 +7,7 @@
 The roadmap is sequenced by **evidence**, not by features. A version ships when
 its exit criteria are met; a version that cannot be evaluated does not ship.
 
-> **Status:** `v0.2.0` is published (2026-12-04) and ships the working vertical
+> **Status:** `v0.3.0` is published (2026-12-21) and ships the working vertical
 > slice (capture → interview → develop → gate → brief), a deterministic
 > reconstructor, an information-gain interviewer and an OpenAI-compatible model
 > adapter. The `v0.2` "first 10 real fragments" criterion has no recorded
