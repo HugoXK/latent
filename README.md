@@ -24,7 +24,7 @@
 ---
 
 > **Status:** alpha, and specific about what that means. The latest published
-> release is [`v0.2.0`](https://github.com/HugoXK/latent/releases); `main` carries
+> release is [`v0.3.0`](https://github.com/HugoXK/latent/releases); `main` carries
 > the work that ships next. What exists is a working vertical slice: the core
 > state machine, the claim ledger, the gate engine, the brief compiler, an
 > information-gain interviewer, a SQLite store, a CLI, a Fastify API, a no-build

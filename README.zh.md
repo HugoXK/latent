@@ -23,7 +23,7 @@
 
 ---
 
-> **状态：** alpha，并且把「alpha」具体说清楚。最新已发布版本是 [`v0.2.0`](https://github.com/HugoXK/latent/releases)，`main` 上是接下来要发的内容。现在存在的是一个可运行的垂直切片：核心状态机、陈述台账、闸门引擎、简报编译器、信息增益访谈器、SQLite 存储、CLI、Fastify API、无需构建的控制台，以及四个垂直 pack（iGEM、科研开题、创业、基金）。复原器默认是确定性模板，**不是模型**；模型适配器随包提供、按需开启（`LATENT_RECONSTRUCTOR=model` 加 `LATENT_MODEL_BASE_URL`、`LATENT_MODEL_API_KEY`、`LATENT_MODEL_NAME`，`LATENT_MODEL_REPLAY=1` 为离线回放）。非 iGEM pack 结构完整，但尚未经过领域专家评审；`v0.3` 的评估退出条件**尚未达成**，见[评估](#评估)。这里不宣称生产级 agent；Schema 与决策记录仍是运行时必须遵守的契约。
+> **状态：** alpha，并且把「alpha」具体说清楚。最新已发布版本是 [`v0.3.0`](https://github.com/HugoXK/latent/releases)，`main` 上是接下来要发的内容。现在存在的是一个可运行的垂直切片：核心状态机、陈述台账、闸门引擎、简报编译器、信息增益访谈器、SQLite 存储、CLI、Fastify API、无需构建的控制台，以及四个垂直 pack（iGEM、科研开题、创业、基金）。复原器默认是确定性模板，**不是模型**；模型适配器随包提供、按需开启（`LATENT_RECONSTRUCTOR=model` 加 `LATENT_MODEL_BASE_URL`、`LATENT_MODEL_API_KEY`、`LATENT_MODEL_NAME`，`LATENT_MODEL_REPLAY=1` 为离线回放）。非 iGEM pack 结构完整，但尚未经过领域专家评审；`v0.3` 的评估退出条件**尚未达成**，见[评估](#评估)。这里不宣称生产级 agent；Schema 与决策记录仍是运行时必须遵守的契约。
 
 **显影（Latent）是一个证据驱动的想法开发平台，不是想法生成器。** 大多数工具优化“产出更多文本”；显影优化的是一个人在半成品想法出现之后真正需要的东西：**一个看得见、问得动、测得了、能动手的版本。**
 
