@@ -48,6 +48,42 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
 - Ten real fragments through the full loop.
 - Generated types and a schema-drift check.
 
+## [0.3.1] - 2026-12-25
+
+### Added
+
+- **#709** — Add the library-only ScienceDiscovery literature `SourceAdapter`, with an offline fixture, an opt-in `LATENT_RESEARCH_LIVE=1` live path, bounded HTTPS requests and provenance-preserving typed failures.
+
+- **#712** — Add `latent eval resurfacing [--json]`, a deterministic per-owner weekly-digest acceptance report with a disclosed sample size and a no-silent-edit guard.
+
+- **#714** — Record weekly-digest resurfacing showings and human accept/ignore decisions as owner-scoped, idempotent events, with a deterministic replay count view.
+
+- **#719** — Record one calibration pair per labelled outcome in the durable ledger, keyed by the idea id and using the first answered variable's confidence, so `latent eval calibration` lists owner-scoped pairs.
+
+### Changed
+
+- **#734** — Start with an editable idea and localized examples. Replace browser token entry with GitHub sign-in, personal workspaces and invitation-based teams.
+
+- **#747** — Point the README and roadmap release pointers and the API runtime version example at v0.3.0, published 2026-12-21.
+
+### Fixed
+
+- **#732** — Reject a short-token claim inside a compound numeric value joined by one of the Unicode arithmetic operators U+2062, U+2064, U+22C6 or U+29F8.
+
+- **#738** — Refuse IPv6 literal endpoints that embed a private IPv4 address (IPv4-compatible, NAT64, 6to4 and site-local forms), and refuse a ScienceDiscovery fetch hit whose echoed id differs from the requested candidate.
+
+- **#742** — Refuse the RFC 8215 local-use NAT64 `64:ff9b:1::/48` and Teredo `2001::/32` IPv6 literal endpoints, extending the existing private-embedding guard.
+
+- **#743** — Make the outcome row and its calibration pair one store transaction: a failed append leaves neither row and releases the idempotency key, and a same-key retry writes exactly one outcome and one pair.
+
+- **#745** — Make the idempotency completion and the durable rows one store transaction on the outcome, fragment and idea routes: a completion throw rolls the rows back, releases the key, and a same-key retry is a fresh attempt.
+
+- **#750** — Reject a thenable returned by `DevelopOptions.afterWrites` before the store transaction commits, so a failed develop leaves no idea, claims, gates or events behind.
+
+### Security
+
+- **#663** — Require a signed owner-approval nonce bound to the head SHA, pull request number and monotonic counter once the base policy configures a key; until then the existing login rule and the Chief-delegated interim row remain.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added
