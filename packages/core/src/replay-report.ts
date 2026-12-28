@@ -20,10 +20,18 @@ export interface ReportMiss {
   readonly actual: string;
 }
 
+export interface ReportGate {
+  readonly available: boolean;
+  readonly agreement: number | null;
+  readonly compared: number;
+}
+
 export interface ReportCase {
   readonly case_id: string;
   readonly passed: boolean;
   readonly misses: readonly ReportMiss[];
+  /** The replay runner's gate axis; absent when the caller did not run one. */
+  readonly gate?: ReportGate;
   /** Demo cases are counted, then reported separately so the rate can be discounted. */
   readonly illustrative?: boolean;
 }
@@ -46,6 +54,13 @@ export interface Disagreement {
   readonly misses: readonly ReportMiss[];
 }
 
+export interface SuiteGateSummary {
+  readonly available_cases: number;
+  readonly compared_cases: number;
+  readonly compared: number;
+  readonly mean_agreement: number | null;
+}
+
 export interface SuiteSummary {
   readonly suite: string;
   readonly cases: number;
@@ -55,6 +70,8 @@ export interface SuiteSummary {
   readonly disagreements: readonly Disagreement[];
   /** How many of `cases` were illustrative, so the rate can be read with that in mind. */
   readonly illustrative: number;
+  /** The gate axis, counted separately from the case pass rate. */
+  readonly gate: SuiteGateSummary;
 }
 
 function round4(value: number): number {
@@ -90,6 +107,14 @@ export function suiteInterval(successes: number, total: number): WilsonInterval 
 export function summarizeReplaySuite(report: SuiteReportInput): SuiteSummary {
   const cases = report.cases;
   const passed = cases.filter((entry) => entry.misses.length === 0).length;
+  const gateCases = cases.filter((entry) => entry.gate?.available === true);
+  const agreements = gateCases
+    .map((entry) => entry.gate?.agreement)
+    .filter((value): value is number => value !== null && value !== undefined);
+  const compared = gateCases.reduce(
+    (total, entry) => total + (entry.gate?.compared ?? 0),
+    0,
+  );
   return {
     suite: report.suite,
     cases: cases.length,
@@ -99,6 +124,18 @@ export function summarizeReplaySuite(report: SuiteReportInput): SuiteSummary {
       .filter((entry) => entry.misses.length > 0)
       .map((entry) => ({ case_id: entry.case_id, misses: entry.misses })),
     illustrative: cases.filter((entry) => entry.illustrative === true).length,
+    gate: {
+      available_cases: gateCases.length,
+      compared_cases: gateCases.filter((entry) => (entry.gate?.compared ?? 0) > 0).length,
+      compared,
+      mean_agreement:
+        agreements.length === 0
+          ? null
+          : round4(
+              agreements.reduce((total, value) => total + value, 0) /
+                agreements.length,
+            ),
+    },
   };
 }
 
@@ -124,6 +161,11 @@ export function renderSuiteSummaryMarkdown(summary: SuiteSummary): string {
       `- illustrative: ${summary.illustrative} of ${summary.cases} (demo cases, not evidence)`,
     );
   }
+  lines.push(
+    summary.gate.available_cases === 0
+      ? `- gate: unavailable (0 of ${summary.cases} case(s))`
+      : `- gate: ${percent(summary.gate.mean_agreement ?? 0)} mean agreement over ${summary.gate.compared} comparison(s), ${summary.gate.compared_cases} of ${summary.cases} case(s) compared`,
+  );
   lines.push("", "## Disagreements");
   if (summary.disagreements.length === 0) {
     lines.push("", `No disagreement: all ${summary.cases} case(s) agreed.`);

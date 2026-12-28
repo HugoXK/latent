@@ -56,8 +56,10 @@ import {
   renderPanelCardsMarkdown,
   PanelScoreError,
   renderSpecMarkdown,
+  createReplayGatePredictor,
   runReplayCase,
   summarizeReplaySuite,
+  type SuiteGateSummary,
   validateReplayCase,
   calibrationFromPairs,
   blocksBrief,
@@ -962,13 +964,19 @@ function renderReplaySuiteMarkdown(report: {
   cases: Array<ReplayResult & { misses: ReplayMiss[] }>;
   misses: ReplayMiss[];
   totals: { cases: number; passed: number; failed: number };
+  gate: SuiteGateSummary;
 }): string {
+  const gate =
+    report.gate.available_cases === 0
+      ? `unavailable (0 of ${report.totals.cases} case(s))`
+      : `${((report.gate.mean_agreement ?? 0) * 100).toFixed(1)}% mean agreement over ${report.gate.compared} comparison(s)`;
   const lines = [
     `# Replay suite ${report.suite}`,
     "",
     `- cases: ${report.totals.cases}`,
     `- passed: ${report.totals.passed}`,
     `- failed: ${report.totals.failed}`,
+    `- gate: ${gate}`,
     "",
     "## Cases",
   ];
@@ -1026,7 +1034,7 @@ Usage:
         [--cutoff YYYY-MM-DD] [--limit N] [--fixtures <dir>] [--mailto <email>]  fetch a source and attach its span
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
-  latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
+  latent eval replay --cases <dir> [--out <path>] [--format md|json]  run a whole suite, write the aggregate report
   latent eval report --suite <dir> [--format json|md]  agreement with a 95% interval
   latent eval panel export --suite <dir> --out <dir> [--seed <n>]  de-identified expert cards + run record
   latent eval panel score --run <run.json> --scores <sheet.jsonl>  panel agreement, interval and disagreements
@@ -1826,7 +1834,7 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval resurfacing [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> [--out <path>] [--format md|json] | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval resurfacing [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
         const panelUsage =
           "latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
         if (sub === "collisions") {
@@ -2129,8 +2137,10 @@ async function main(): Promise<number> {
           // Validated above; the run happens after `readCase` is in scope.
         } else if (casesDir !== undefined) {
           if (sub !== "replay") throw new CliError(evalUsage);
-          if (format !== undefined && format !== "md") {
-            throw new CliError(`--format must be one of md, got "${format}"`);
+          if (format !== undefined && !["md", "json"].includes(format)) {
+            throw new CliError(
+              `--format must be one of md, json, got "${format}"`,
+            );
           }
         } else if (!file) {
           throw new CliError(evalUsage);
@@ -2366,6 +2376,7 @@ async function main(): Promise<number> {
           cases: Array<ReplayResult & { misses: ReplayMiss[] }>;
           misses: ReplayMiss[];
           totals: { cases: number; passed: number; failed: number };
+          gate: SuiteGateSummary;
         }> => {
           const dir = resolve(casesDirPath);
           let names: string[];
@@ -2383,12 +2394,14 @@ async function main(): Promise<number> {
             );
           }
           const cases: Array<ReplayResult & { misses: ReplayMiss[] }> = [];
+          const gatePredictor = createReplayGatePredictor(igem);
           for (const name of names) {
             const replay = readCase(join(dir, name), name);
             const result = await runReplayCase({
               case: replay,
               vertical: igem,
               reconstructor,
+              gatePredictor,
             });
             const caseMisses = replayMisses(result);
             // The named misses are the report's contract, but `result.passed`
@@ -2414,6 +2427,7 @@ async function main(): Promise<number> {
               passed,
               failed: cases.length - passed,
             },
+            gate: summarizeReplaySuite({ suite: dir, cases }).gate,
           };
         };
 
@@ -2441,6 +2455,11 @@ async function main(): Promise<number> {
             );
           }
           console.log(`disagreements: ${summary.disagreements.length}`);
+          console.log(
+            summary.gate.available_cases === 0
+              ? `gate: unavailable (0 of ${summary.cases} case(s))`
+              : `gate: ${((summary.gate.mean_agreement ?? 0) * 100).toFixed(1)}% mean agreement over ${summary.gate.compared} comparison(s)`,
+          );
           for (const disagreement of summary.disagreements) {
             for (const miss of disagreement.misses) {
               console.log(
@@ -2471,6 +2490,10 @@ async function main(): Promise<number> {
           const status = report.totals.failed === 0 ? 0 : 1;
           if (format === "md") {
             console.log(renderReplaySuiteMarkdown(report));
+            return status;
+          }
+          if (format === "json" || flags.json === true) {
+            emit(report);
             return status;
           }
           console.log(`cases: ${report.totals.cases}`);

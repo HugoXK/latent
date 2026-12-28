@@ -116,6 +116,23 @@ test("an illustrative case is counted but flagged, not silently mixed in", () =>
   assert.equal(report.illustrative, 1, "the count a reader needs to discount the rate");
 });
 
+test("the gate axis is counted separately and averaged per case", () => {
+  const report = summarizeReplaySuite(
+    suite([
+      replayCase("a", { agreement: 1 }),
+      replayCase("b", { agreement: 0.5 }),
+      replayCase("c"),
+    ]),
+  );
+
+  assert.deepEqual(report.gate, {
+    available_cases: 2,
+    compared_cases: 2,
+    compared: 6,
+    mean_agreement: 0.75,
+  });
+});
+
 test("no cases reports no rate instead of a confident one", () => {
   const report = summarizeReplaySuite(suite([]));
 
@@ -123,4 +140,10 @@ test("no cases reports no rate instead of a confident one", () => {
   assert.equal(report.agreement, 0);
   assert.equal(report.wilson.high, 1, "an empty suite cannot support a rate");
   assert.equal(report.disagreements.length, 0);
+  assert.deepEqual(report.gate, {
+    available_cases: 0,
+    compared_cases: 0,
+    compared: 0,
+    mean_agreement: null,
+  });
 });

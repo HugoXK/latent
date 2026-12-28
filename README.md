@@ -504,8 +504,8 @@ examples, not evidence) and 16 built from public iGEM Registry part records.
 
 | Command | Result on `main` |
 |---|---|
-| `pnpm latent eval replay --cases data/replay/fixtures/valid` | 20 passed, 0 failed |
-| `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 100.0% (95% CI 83.9%–100.0%), 4 of 20 illustrative |
+| `pnpm latent eval replay --cases data/replay/fixtures/valid` | 18 passed, 2 failed; gate mean 95.0% over 56 comparisons |
+| `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 90.0% (95% CI 69.9%–97.2%), 4 of 20 illustrative; gate mean 95.0% over 56 comparisons |
 | `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 0.714 (95% CI 0.454–0.883), false-positive rate 0.000, 36 labelled pairs |
 
 Read those numbers with three caveats, because each one is easy to over-trust:
@@ -513,9 +513,13 @@ Read those numbers with three caveats, because each one is easy to over-trust:
 - **`agreement` is the case pass rate, not panel agreement.**
   `summarizeReplaySuite` counts a case as agreeing when it has no named miss
   under the harness rule: the seed candidate recovered, no claim that blocks the
-  brief, gate agreement at the threshold. The suite runner passes **no** gate
-  predictor and **no** collision detector, so a run produces no gate verdicts at
-  all and the gate axis is simply unavailable.
+  brief, gate agreement at the threshold. The suite runner now uses a
+  deterministic pre-cutoff gate predictor, so the gate axis is measured: 56
+  compared verdicts, mean per-case agreement 95.0% over 20 cases. The labels
+  behind it are 72 `pass`, 48 `unknown`, 0 `fail`; every case has at least one
+  `unknown`, and the 16 registry cases are not panel-scored. An `unknown` label
+  is not a measured negative, and the mean is the unweighted mean of per-case
+  agreement. These numbers are not a `v0.3` panel measurement.
 - **Collision recall is measured on the illustrative cases only.** All 36
   labelled pairs come from the four illustrative fixtures, whose prior-art URLs
   are `example.org` placeholders. The 16 registry cases are not labelled.

@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import {
+  createReplayGatePredictor,
+  type Claim,
+  type Idea,
+  type ReplayCase,
+} from "../src/index.js";
+import { igem } from "../../vertical-igem/src/index.js";
+
+const replay = JSON.parse(
+  readFileSync(
+    fileURLToPath(
+      new URL(
+        "../../../data/replay/fixtures/valid/igem-illustrative-001.json",
+        import.meta.url,
+      ),
+    ),
+    "utf8",
+  ),
+) as ReplayCase;
+
+const idea: Idea = {
+  id: "idea_replay_gate_test",
+  version: 1,
+  title: replay.metadata.title,
+  one_liner: "",
+  status: "developed",
+  hypotheses: [],
+  assumptions: [],
+  claims: [],
+};
+
+const claims: Claim[] = [];
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+test("the predictor answers every gate in the vertical and is deterministic", async () => {
+  const predictor = createReplayGatePredictor(igem);
+  const first = await predictor.predict({ case: replay, idea, claims });
+  const second = await predictor.predict({ case: replay, idea, claims });
+
+  assert.deepEqual(Object.keys(first).sort(), igem.gates.map((gate) => gate.key).sort());
+  assert.deepEqual(second, first);
+  for (const verdict of Object.values(first)) {
+    assert.ok(["pass", "fail", "unknown"].includes(verdict));
+  }
+});
+
+test("a gate the vertical adds later has an unknown fallback", async () => {
+  const vertical = {
+    ...igem,
+    gates: [
+      ...igem.gates,
+      { ...igem.gates[0]!, key: "custom_gate", name: "custom gate" },
+    ],
+  };
+  const predictions = await createReplayGatePredictor(vertical).predict({
+    case: replay,
+    idea,
+    claims,
+  });
+  assert.equal(predictions.custom_gate, "unknown");
+});
+
+test("withheld labels, candidates, outcome and metadata do not move predictions", async () => {
+  const predictor = createReplayGatePredictor(igem);
+  const clean = await predictor.predict({ case: replay, idea, claims });
+
+  const mutated = clone(replay);
+  mutated.metadata.title = "LEAKED TITLE";
+  mutated.gate_labels = mutated.gate_labels.map((label) => ({
+    ...label,
+    expected: label.expected === "pass" ? "fail" : "pass",
+    rationale: "LEAKED RATIONALE",
+    source: "LEAKED SOURCE",
+  }));
+  mutated.expected_candidates = mutated.expected_candidates.map((candidate) => ({
+    ...candidate,
+    statement: "LEAKED CANDIDATE",
+  }));
+  mutated.outcome.seed_title = "LEAKED OUTCOME";
+  mutated.outcome.seed_doi = "10.0000/leak";
+  mutated.outcome.evidence = ["LEAKED EVIDENCE"];
+  mutated.outcome.notes = "LEAKED NOTES";
+
+  // The proxy throws if the predictor touches a withheld field at all, which is
+  // stronger than checking that the answers happen to agree.
+  const forbidden = new Set([
+    "metadata",
+    "gate_labels",
+    "expected_candidates",
+    "outcome",
+  ]);
+  const leaked = new Proxy(mutated, {
+    get(target, property, receiver) {
+      if (typeof property === "string" && forbidden.has(property)) {
+        throw new Error(`predictor read withheld field: ${property}`);
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const after = await predictor.predict({ case: leaked, idea, claims });
+  assert.deepEqual(after, clean);
+});
+
+test("assumptions are not evidence", async () => {
+  const predictor = createReplayGatePredictor(igem);
+  const clean = await predictor.predict({ case: replay, idea, claims });
+  const withAssumption = await predictor.predict({
+    case: replay,
+    idea: {
+      ...idea,
+      assumptions: [
+        {
+          id: "a1",
+          statement: "Two DBTL loops close within the season, with a two-fold advantage.",
+          status: "confirmed",
+          risk: "low",
+        },
+      ],
+    },
+    claims,
+  });
+  assert.deepEqual(withAssumption, clean);
+});
+
+test("missing required constraints give unknown instead of a guess", async () => {
+  const predictor = createReplayGatePredictor(igem);
+
+  const noReaders = clone(replay);
+  delete noReaders.constraints.variables["lab.readers"];
+  assert.equal(
+    (await predictor.predict({ case: noReaders, idea, claims })).readout,
+    "unknown",
+  );
+
+  const noBsl = clone(replay);
+  delete noBsl.constraints.variables["lab.bsl"];
+  assert.equal(
+    (await predictor.predict({ case: noBsl, idea, claims })).bsl,
+    "unknown",
+  );
+
+  const noWho = clone(replay);
+  delete noWho.constraints.variables["problem.who"];
+  assert.equal(
+    (await predictor.predict({ case: noWho, idea, claims })).stakeholder,
+    "unknown",
+  );
+
+  const withWho = clone(replay);
+  withWho.constraints.variables["problem.who"] = {
+    value: "environmental regulator",
+    confidence: 1,
+    source: "user",
+  };
+  assert.equal(
+    (await predictor.predict({ case: withWho, idea, claims })).stakeholder,
+    "pass",
+  );
+});

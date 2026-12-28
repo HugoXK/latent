@@ -40,6 +40,12 @@ interface Summary {
     misses: Array<{ axis: string; expected: string; actual: string }>;
   }>;
   illustrative: number;
+  gate: {
+    available_cases: number;
+    compared_cases: number;
+    compared: number;
+    mean_agreement: number | null;
+  };
 }
 
 function data<T>(stdout: string): T {
@@ -51,34 +57,39 @@ function data<T>(stdout: string): T {
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 test("the report pairs the pass rate with its interval", () => {
-  const result = run(["eval", "report", "--suite", fixtures, "--json"]);
+  const result = run(["eval", "report", "--suite", fixtures, "--format", "json"]);
   assert.equal(result.status, 0, result.stderr);
   const summary = data<Summary>(result.stdout);
 
   assert.equal(summary.cases, 20);
-  assert.equal(summary.agreement, 1);
-  assert.equal(summary.wilson.point, 1);
+  assert.equal(summary.agreement, 0.9);
+  assert.equal(summary.wilson.point, 0.9);
   assert.ok(
-    summary.wilson.low < 1,
+    summary.wilson.low < 0.9,
     `twenty cases cannot support a lower bound of ${summary.wilson.low}`,
   );
-  assert.equal(summary.wilson.high, 1);
-  assert.equal(summary.disagreements.length, 0);
+  assert.ok(summary.wilson.high < 1);
+  assert.equal(summary.disagreements.length, 2);
   assert.equal(
     summary.illustrative,
     4,
     "the shipped fixtures are illustrative, so the report says so",
   );
+  assert.deepEqual(summary.gate, {
+    available_cases: 20,
+    compared_cases: 20,
+    compared: 56,
+    mean_agreement: 0.95,
+  });
 });
 
 test("a disagreement is printed with both sides and the reason", () => {
   const suite = join(dir, "mixed");
   cpSync(fixtures, suite, { recursive: true });
-  // A valid case whose expected gate answer is flipped is a disagreement the
-  // replay run already detects; the report must carry its reason through.
-  // Gate labels cannot disagree on their own — the template reconstructor
-  // reports no available gate — so the disagreement is made where the run can
-  // see it: an unrelated fragment no candidate can match.
+  // A valid case whose fragment no candidate matches is a disagreement the
+  // replay run already detects; the report must carry its reason through. The
+  // gate axis is separate, so this adds a candidate miss without turning the
+  // two held-out illustrative gate misses into something else.
   const target = join(suite, "igem-illustrative-001.json");
   const parsed = JSON.parse(readFileSync(target, "utf8")) as {
     fragment: { content: string };
@@ -91,21 +102,27 @@ test("a disagreement is printed with both sides and the reason", () => {
   assert.equal(result.status, 0, result.stderr);
   const summary = data<Summary>(result.stdout);
 
-  assert.equal(summary.disagreements.length, 1);
-  const [disagreement] = summary.disagreements;
-  assert.equal(disagreement?.case_id, "replay_igem-illustrative-001");
+  assert.equal(summary.disagreements.length, 3);
+  const disagreement = summary.disagreements.find(
+    (entry) => entry.case_id === "replay_igem-illustrative-001",
+  );
+  assert.equal(disagreement?.misses.length, 1);
   assert.equal(disagreement?.misses[0]?.axis, "candidate");
   assert.equal(disagreement?.misses[0]?.expected, "seed candidate recovered");
   assert.match(disagreement?.misses[0]?.actual ?? "", /best overlap/);
-  assert.equal(summary.agreement, 0.95);
-  assert.ok(summary.wilson.high < 1, "one disagreement is visible in the interval");
+  assert.equal(summary.agreement, 0.85);
+  assert.ok(summary.wilson.high < 1, "disagreements are visible in the interval");
 });
 
 test("the markdown form leads with the interval, not the percentage", () => {
   const result = run(["eval", "report", "--suite", fixtures, "--format", "md"]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /agreement: 100\.0% \(95% CI /);
+  assert.match(result.stdout, /agreement: 90\.0% \(95% CI /);
   assert.match(result.stdout, /illustrative: 4 of 20/);
+  assert.match(
+    result.stdout,
+    /gate: 95\.0% mean agreement over 56 comparison\(s\)/,
+  );
 });
 
 test("the report refuses what it cannot report on", () => {

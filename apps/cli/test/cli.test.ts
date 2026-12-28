@@ -785,11 +785,11 @@ test("every command answers the same envelope, and a refusal is one too", () => 
       disagreements: unknown[];
     }>(report.stdout, "eval report");
     assert.equal(reportData.cases, 20);
-    assert.equal(reportData.agreement, 1);
-    assert.equal(reportData.wilson.point, 1);
-    assert.ok(reportData.wilson.low < 1);
-    assert.equal(reportData.wilson.high, 1);
-    assert.equal(reportData.disagreements.length, 0);
+    assert.equal(reportData.agreement, 0.9);
+    assert.equal(reportData.wilson.point, 0.9);
+    assert.ok(reportData.wilson.low < 0.9);
+    assert.ok(reportData.wilson.high < 1);
+    assert.equal(reportData.disagreements.length, 2);
     pinEnvelope("eval report");
 
     // #414: `eval calibration` shipped with a flag key, a working command and

@@ -382,13 +382,13 @@ token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AU
 
 | 命令 | 在 `main` 上的结果 |
 |---|---|
-| `pnpm latent eval replay --cases data/replay/fixtures/valid` | 20 通过，0 失败 |
-| `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 100.0%（95% CI 83.9%–100.0%），20 个中 4 个为 illustrative |
+| `pnpm latent eval replay --cases data/replay/fixtures/valid` | 18 通过，2 失败；gate 均值 95.0%（56 次比较） |
+| `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 90.0%（95% CI 69.9%–97.2%），20 个中 4 个为 illustrative；gate 均值 95.0%（56 次比较） |
 | `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 0.714（95% CI 0.454–0.883），误报率 0.000，36 对已标注 |
 
 读这三个数字要带上三条限制，因为每一个都很容易被高估：
 
-- **`agreement` 是样例通过率，不是专家小组一致率。** `summarizeReplaySuite` 把「没有具名 miss」记为一致，判定规则是：种子候选被复原、没有 claim 阻塞简报、闸门一致率达到阈值。而 suite runner **没有**传入 gate predictor，也**没有**传入 collision detector，所以一次运行根本不产生任何闸门判定，闸门这一维是 unavailable。
+- **`agreement` 是样例通过率，不是专家小组一致率。** `summarizeReplaySuite` 把「没有具名 miss」记为一致，判定规则是：种子候选被复原、没有 claim 阻塞简报、闸门一致率达到阈值。suite runner 现在使用确定性的 pre-cutoff gate predictor，闸门这一维已经被测量：56 个带标签判定，20 个样例的逐样例一致率均值为 95.0%。这些标签是 72 个 `pass`、48 个 `unknown`、0 个 `fail`；每个样例至少有一个 `unknown`，16 个 registry 样例没有经过专家小组评分。`unknown` 不是测得的否定结果，均值是逐样例一致率的未加权均值。这些数字不是 `v0.3` 的 panel 测量证据。
 - **碰撞 recall 只在 illustrative 样例上测过。** 36 对标注全部来自那 4 个 illustrative fixture，它们的 prior-art URL 是 `example.org` 占位符；16 个 registry 样例没有任何标注。
 - **没有任何专家小组评过一次运行。** `latent eval panel export` 能导出脱敏卡片，`latent eval panel score` 能把回收的评分表归约成带区间的一致率，但本仓库里没有任何一次 panel 运行记录。协议、工具包，以及 illustrative 样例为什么被排除在 panel 之外，见 [docs/eval/expert-panel.md](docs/eval/expert-panel.md)。
 
