@@ -514,12 +514,15 @@ Read those numbers with three caveats, because each one is easy to over-trust:
   `summarizeReplaySuite` counts a case as agreeing when it has no named miss
   under the harness rule: the seed candidate recovered, no claim that blocks the
   brief, gate agreement at the threshold. The suite runner now uses a
-  deterministic pre-cutoff gate predictor, so the gate axis is measured: 56
-  compared verdicts, mean per-case agreement 95.0% over 20 cases. The labels
-  behind it are 72 `pass`, 48 `unknown`, 0 `fail`; every case has at least one
-  `unknown`, and the 16 registry cases are not panel-scored. An `unknown` label
-  is not a measured negative, and the mean is the unweighted mean of per-case
-  agreement. These numbers are not a `v0.3` panel measurement.
+  deterministic pre-cutoff gate predictor, so the gate axis is measured: 20
+  available cases, 20 compared cases, 56 compared verdicts, mean per-case
+  agreement 95.0%. The suite carries 120 held-out labels, but only 56 compare:
+  64 labels (`sequence`, `documentation`, `usage`, `chassis`, 16 each) name
+  keys `vertical.gates` does not define and are never compared. The full label
+  distribution is 72 `pass`, 48 `unknown`, 0 `fail`; every case has at least
+  one `unknown`, and the 16 registry cases are not panel-scored. An `unknown`
+  label is not a measured negative, and the mean is the unweighted mean of
+  per-case agreement. These numbers are not a `v0.3` panel measurement.
 - **Collision recall is measured on the illustrative cases only.** All 36
   labelled pairs come from the four illustrative fixtures, whose prior-art URLs
   are `example.org` placeholders. The 16 registry cases are not labelled.

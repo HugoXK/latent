@@ -215,3 +215,44 @@ test("missing required constraints give unknown instead of a guess", async () =>
     "pass",
   );
 });
+
+test("an explicit no-readout fragment fails the readout gate", async () => {
+  const predictor = createReplayGatePredictor(igem);
+  const noReadout = clone(replay);
+  noReadout.fragment.content = "No readout is available.";
+  noReadout.prior_art = [];
+  const result = await predictor.predict({
+    case: noReadout,
+    idea: { ...idea, title: "A candidate", one_liner: "", hypotheses: [] },
+    claims: [],
+  });
+  assert.equal(result.readout, "fail");
+});
+
+test("a 2× advantage matches the pack criteria", async () => {
+  const predictor = createReplayGatePredictor(igem);
+  const multiplied = clone(replay);
+  multiplied.fragment.content =
+    "Our design gives a 2× improvement over the incumbent.";
+  multiplied.prior_art = [];
+  const result = await predictor.predict({
+    case: multiplied,
+    idea: { ...idea, title: "A candidate", one_liner: "", hypotheses: [] },
+    claims: [],
+  });
+  assert.equal(result.advantage, "pass");
+});
+
+test("a registry caveat about the readout stays unknown, not fail", async () => {
+  const predictor = createReplayGatePredictor(igem);
+  const registry = clone(replay);
+  registry.fragment.content =
+    "A device for arsenic in water: the registry files the device in 2009, not its readout.";
+  registry.prior_art = [];
+  const result = await predictor.predict({
+    case: registry,
+    idea: { ...idea, title: "A candidate", one_liner: "", hypotheses: [] },
+    claims: [],
+  });
+  assert.equal(result.readout, "unknown");
+});

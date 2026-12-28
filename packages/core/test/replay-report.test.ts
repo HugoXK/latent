@@ -147,3 +147,21 @@ test("no cases reports no rate instead of a confident one", () => {
     mean_agreement: null,
   });
 });
+
+test("available cases with no compared label are not compared cases", () => {
+  const report = summarizeReplaySuite(
+    suite([
+      {
+        ...replayCase("available"),
+        gate: { available: true, agreement: null, compared: 0 },
+      },
+      replayCase("compared", { agreement: 1 }),
+    ]),
+  );
+  assert.deepEqual(report.gate, {
+    available_cases: 2,
+    compared_cases: 1,
+    compared: 3,
+    mean_agreement: 1,
+  });
+});

@@ -388,7 +388,7 @@ token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AU
 
 读这三个数字要带上三条限制，因为每一个都很容易被高估：
 
-- **`agreement` 是样例通过率，不是专家小组一致率。** `summarizeReplaySuite` 把「没有具名 miss」记为一致，判定规则是：种子候选被复原、没有 claim 阻塞简报、闸门一致率达到阈值。suite runner 现在使用确定性的 pre-cutoff gate predictor，闸门这一维已经被测量：56 个带标签判定，20 个样例的逐样例一致率均值为 95.0%。这些标签是 72 个 `pass`、48 个 `unknown`、0 个 `fail`；每个样例至少有一个 `unknown`，16 个 registry 样例没有经过专家小组评分。`unknown` 不是测得的否定结果，均值是逐样例一致率的未加权均值。这些数字不是 `v0.3` 的 panel 测量证据。
+- **`agreement` 是样例通过率，不是专家小组一致率。** `summarizeReplaySuite` 把「没有具名 miss」记为一致，判定规则是：种子候选被复原、没有 claim 阻塞简报、闸门一致率达到阈值。suite runner 现在使用确定性的 pre-cutoff gate predictor，闸门这一维已经被测量：20 个可用样例、20 个参与比较的样例、56 个参与比较的判定，逐样例一致率均值为 95.0%。suite 共有 120 个带标签判定，但只有 56 个参与比较；另外 64 个（`sequence`、`documentation`、`usage`、`chassis`，各 16 个）指向 `vertical.gates` 中没有的 key，永远不参与比较。完整标签分布是 72 个 `pass`、48 个 `unknown`、0 个 `fail`；每个样例至少有一个 `unknown`，16 个 registry 样例没有经过专家小组评分。`unknown` 不是测得的否定结果，均值是逐样例一致率的未加权均值。这些数字不是 `v0.3` 的 panel 测量证据。
 - **碰撞 recall 只在 illustrative 样例上测过。** 36 对标注全部来自那 4 个 illustrative fixture，它们的 prior-art URL 是 `example.org` 占位符；16 个 registry 样例没有任何标注。
 - **没有任何专家小组评过一次运行。** `latent eval panel export` 能导出脱敏卡片，`latent eval panel score` 能把回收的评分表归约成带区间的一致率，但本仓库里没有任何一次 panel 运行记录。协议、工具包，以及 illustrative 样例为什么被排除在 panel 之外，见 [docs/eval/expert-panel.md](docs/eval/expert-panel.md)。
 

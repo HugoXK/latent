@@ -54,13 +54,17 @@ of cases than the replay it summarises.
 - **`illustrative` counts demo cases.** They are counted in the rate and named
   beside it, so a reader can discount them instead of discovering later that most
   of the sample was illustrative.
-- **`gate` is the gate axis, not a second pass rate.** It counts cases whose gate
-  run was available and had at least one held-out label, the total compared
-  verdicts and the unweighted mean of each case's agreement. The shipped suite
-  has 20 available cases, 56 comparisons and mean agreement 95.0%. Read that
-  with the label distribution: 72 `pass`, 48 `unknown`, 0 `fail`, with at least
-  one `unknown` in every case. The 16 registry cases are not panel-scored, and
-  the 18/20 case pass rate is not v0.3 gate evidence.
+- **`gate` is the gate axis, not a second pass rate.** `available_cases` counts
+  cases whose gate run was available, whether or not any label matched;
+  `compared_cases` counts those with at least one compared verdict. It also
+  reports the total compared verdicts and the unweighted mean of each compared
+  case's agreement. The shipped suite has 20 available cases, 20 compared
+  cases, 56 comparisons and mean agreement 95.0%. The suite carries 120
+  held-out labels, but only 56 compare: 64 labels (`sequence`, `documentation`,
+  `usage`, `chassis`, 16 each) name keys `vertical.gates` does not define and
+  are never compared. The full label distribution is 72 `pass`, 48 `unknown`,
+  0 `fail`, with at least one `unknown` in every case. The 16 registry cases
+  are not panel-scored, and the 18/20 case pass rate is not v0.3 gate evidence.
 - **The report is not a gate.** It exits `0` with disagreements: every gate that
   should refuse a brief already exists, and a second exit code here would make
   `eval report` a merge blocker nobody asked for.

@@ -81,7 +81,8 @@ function evidence({ case: replay, idea, claims }: PredictInput): string {
 
 const READOUT_NEGATED =
   /\b(?:no|not|without|cannot|can't)\b[^.;]{0,50}\b(?:readout|readouts|measurement|assay|signal)\b/;
-const READOUT_FAILED = /\b(?:no|not|without)\b[^.;]{0,30}\b(?:readout|measurement|assay)\b/;
+const READOUT_FAILED =
+  /\b(?:no|without)\s+(?:(?:a|any|the|measurable|clear|usable|reliable|quantitative)\s+)*(?:readout|readouts|measurement|assay)\b/;
 const STAKEHOLDER_FAILED =
   /\b(?:no|not|without)\b[^.;]{0,30}\b(?:stakeholder|stakeholders|interview)\b/;
 const CONTRIBUTION_FAILED =
@@ -98,8 +99,8 @@ const rules: Record<string, Rule> = {
     }
     if (variable(input, "lab.readers") === undefined) return "unknown";
     if (variable(input, "success.metric") === undefined) return "unknown";
-    if (READOUT_NEGATED.test(signal)) return "unknown";
     if (READOUT_FAILED.test(signal)) return "fail";
+    if (READOUT_NEGATED.test(signal)) return "unknown";
     const readers = text(variable(input, "lab.readers"));
     if (["", "none", "no", "unknown", "n/a"].includes(readers)) return "fail";
     return "pass";
@@ -199,7 +200,7 @@ const rules: Record<string, Rule> = {
       /\b(?:order of magnitude|fold|two[- ]fold|ten[- ]fold|2x|10x)\b/.test(
         signal,
       ) ||
-      /\b\d+(?:\.\d+)?\s*(?:x|×)\b/.test(signal) ||
+      /\b\d+(?:\.\d+)?\s*(?:x\b|×)/.test(signal) ||
       /\b(?:outperform|better than|reduction in failure|reduce[sd]? (?:failure|labour|labor))\b/.test(
         signal,
       )
