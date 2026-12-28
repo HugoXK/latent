@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  renderSuiteSummaryMarkdown,
   suiteInterval,
   summarizeReplaySuite,
   type SuiteReportInput,
@@ -25,6 +26,7 @@ function replayCase(
     agreement?: number;
     illustrative?: boolean;
     misses?: Array<{ axis: string; expected: string; actual: string }>;
+    collision?: { available: boolean; precision: number | null; recall: number | null };
   } = {},
 ) {
   const misses = (options.misses ?? []).map((miss) => ({ case_id: id, ...miss }));
@@ -33,6 +35,7 @@ function replayCase(
     passed: options.passed ?? misses.length === 0,
     misses,
     illustrative: options.illustrative ?? false,
+    collision: options.collision,
     gate: {
       available: options.agreement !== undefined,
       agreement: options.agreement ?? null,
@@ -43,6 +46,17 @@ function replayCase(
 
 function suite(cases: ReturnType<typeof replayCase>[]): SuiteReportInput {
   return { suite: "synthetic", cases };
+}
+
+const noCollision = {
+  cases: 0,
+  available_cases: 0,
+  mean_precision: null,
+  mean_recall: null,
+};
+
+function collision(precision: number, recall: number) {
+  return { available: true, precision, recall };
 }
 
 test("the interval is the calibration Wilson, with a point estimate", () => {
@@ -146,6 +160,15 @@ test("no cases reports no rate instead of a confident one", () => {
     compared: 0,
     mean_agreement: null,
   });
+  assert.deepEqual(report.collision, {
+    ...noCollision,
+    illustrative: noCollision,
+    registry: noCollision,
+  });
+  assert.match(
+    renderSuiteSummaryMarkdown(report),
+    /- collision: unavailable \(0 of 0 case\(s\)\)/,
+  );
 });
 
 test("available cases with no compared label are not compared cases", () => {
@@ -164,4 +187,43 @@ test("available cases with no compared label are not compared cases", () => {
     compared: 3,
     mean_agreement: 1,
   });
+});
+
+test("collision is reported separately, split by population", () => {
+  const report = summarizeReplaySuite(
+    suite([
+      replayCase("i1", {
+        illustrative: true,
+        collision: collision(1, 1),
+      }),
+      replayCase("i2", {
+        illustrative: true,
+        collision: { available: false, precision: null, recall: null },
+      }),
+      replayCase("r1", { collision: collision(0.5, 0) }),
+    ]),
+  );
+
+  assert.deepEqual(report.collision, {
+    cases: 3,
+    available_cases: 2,
+    mean_precision: 0.75,
+    mean_recall: 0.5,
+    illustrative: {
+      cases: 2,
+      available_cases: 1,
+      mean_precision: 1,
+      mean_recall: 1,
+    },
+    registry: {
+      cases: 1,
+      available_cases: 1,
+      mean_precision: 0.5,
+      mean_recall: 0,
+    },
+  });
+  const markdown = renderSuiteSummaryMarkdown(report);
+  assert.ok(markdown.includes("- collision: 2 of 3 case(s) available; mean precision 75.0%, mean recall 50.0%"));
+  assert.ok(markdown.includes("- collision illustrative: 1 of 2 case(s) available; mean precision 100.0%, mean recall 100.0%"));
+  assert.ok(markdown.includes("- collision registry: 1 of 1 case(s) available; mean precision 50.0%, mean recall 0.0%"));
 });
