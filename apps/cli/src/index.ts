@@ -38,6 +38,7 @@ import {
   reconstructionMetrics,
   resolvePrincipal,
   type ReconstructionMetrics,
+  resurfacingDigestWindow,
   resurfacingEvalReport,
   compileSpec,
   createConstraintState,
@@ -3435,6 +3436,11 @@ async function main(): Promise<number> {
         // `generated_at` stays, so a caller can still tell when it ran.
         const items =
           frequency === "off" ? [] : rankResurfacing({ now, ideas: candidates });
+        // #763: record the shown set for this digest week; the writer's stable
+        // id makes reruns and both output forms idempotent.
+        for (const item of items) {
+          app.recordResurfacingShown(item.idea_id, resurfacingDigestWindow(now));
+        }
         if (jsonOutput) {
           emit({ items, generated_at: generatedAt });
           return 0;
