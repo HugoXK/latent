@@ -47,17 +47,17 @@ test("empty prior art and a prior without a mechanism produce no hit", async () 
     [],
   );
 });
-
 test("removing or mutating labels does not change detections", async () => {
   const input = idea("colorimetric");
   const labelled = {
     ...replayCase([prior("pa_one", "colorimetric")]),
-    collisions: [
-      { id: "labelled", kind: "mechanism", prior_art_id: "pa_one", note: "x" },
-    ],
+    collisions: [{ id: "labelled", kind: "mechanism", prior_art_id: "pa_one", note: "x" }],
     expected_candidates: [{ id: "cand_label", statement: "colorimetric", mechanism: "colorimetric", interface: "", host: "", readout: "" }],
   } as ReplayCase;
   const baseline = await detector.detect({ case: labelled, idea: input });
+  (labelled as { collisions?: unknown }).collisions = [{ id: "mutated", kind: "interface", prior_art_id: "pa_two", note: "y" }];
+  (labelled as { expected_candidates?: unknown }).expected_candidates = [{ id: "cand_other", statement: "unrelated", mechanism: "unrelated", interface: "", host: "", readout: "" }];
+  assert.deepEqual(await detector.detect({ case: labelled, idea: input }), baseline);
   delete (labelled as { collisions?: unknown }).collisions;
   delete (labelled as { expected_candidates?: unknown }).expected_candidates;
   assert.deepEqual(await detector.detect({ case: labelled, idea: input }), baseline);
