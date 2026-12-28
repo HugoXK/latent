@@ -5,10 +5,12 @@ import { fileURLToPath } from "node:url";
 
 import {
   createReplayGatePredictor,
+  runReplayCase,
   type Claim,
   type Idea,
   type ReplayCase,
 } from "../src/index.js";
+import { TemplateReconstructor } from "../../adapters/src/index.js";
 import { igem } from "../../vertical-igem/src/index.js";
 
 const replay = JSON.parse(
@@ -50,6 +52,27 @@ test("the predictor answers every gate in the vertical and is deterministic", as
   for (const verdict of Object.values(first)) {
     assert.ok(["pass", "fail", "unknown"].includes(verdict));
   }
+});
+
+test("the gate axis is stable across two clocks", async () => {
+  const predictor = createReplayGatePredictor(igem);
+  const first = await runReplayCase({
+    case: replay,
+    vertical: igem,
+    reconstructor: new TemplateReconstructor(),
+    gatePredictor: predictor,
+    now: "2026-01-01T00:00:00Z",
+  });
+  const second = await runReplayCase({
+    case: replay,
+    vertical: igem,
+    reconstructor: new TemplateReconstructor(),
+    gatePredictor: predictor,
+    now: "2026-12-28T00:00:00Z",
+  });
+  assert.deepEqual(second.gate, first.gate);
+  assert.equal(first.gate.available, true);
+  assert.ok(first.gate.compared > 0);
 });
 
 test("a gate the vertical adds later has an unknown fallback", async () => {
