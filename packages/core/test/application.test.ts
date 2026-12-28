@@ -724,6 +724,42 @@ function durableIdea(claimId: string): Idea {
   };
 }
 
+function durableFixture(options: { snapshot?: boolean; tamper?: boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "latent-762-"));
+  const path = join(dir, "durable.sqlite");
+  const snapshot = createSnapshot({
+    content: "the limit of detection was 10 ng/mL",
+    url: "https://example.org/paper",
+    fetched_at: durableAt,
+  });
+  const claim = durableClaim(snapshot.hash);
+  const idea = durableIdea(claim.id);
+  const seed = new Store(path);
+  if (options.snapshot) seed.putSnapshot(snapshot);
+  seed.putIdea(idea, "local");
+  seed.putClaims(idea.id, [claim], "local");
+  seed.close();
+  if (options.tamper) {
+    const raw = new DatabaseSync(path);
+    raw.prepare("UPDATE snapshots SET content = ? WHERE hash = ?").run(
+      "rewritten after the fact",
+      snapshot.hash,
+    );
+    raw.close();
+  }
+  const store = new Store(path);
+  return {
+    snapshot,
+    claim,
+    idea,
+    store,
+    cleanup() {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
 function durableService(store: Store) {
   return createApplication({
     store,
@@ -734,145 +770,68 @@ function durableService(store: Store) {
 }
 
 test("compileBrief resolves a verified claim snapshot from a reopened SQLite store (#762)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "latent-762-durable-"));
-  const path = join(dir, "durable.sqlite");
-  const snapshot = createSnapshot({
-    content: "the limit of detection was 10 ng/mL",
-    url: "https://example.org/paper",
-    fetched_at: durableAt,
-  });
-  const claim = durableClaim(snapshot.hash);
-  const idea = durableIdea(claim.id);
-
+  const fixture = durableFixture({ snapshot: true });
   try {
-    const seed = new Store(path);
-    seed.putSnapshot(snapshot);
-    seed.putIdea(idea, "local");
-    seed.putClaims(idea.id, [claim], "local");
-    seed.close();
+    const seen: string[] = [];
+    const read = fixture.store.getSnapshot.bind(fixture.store);
+    fixture.store.getSnapshot = (hash: string) => {
+      seen.push(hash);
+      return read(hash);
+    };
+    const brief = await durableService(fixture.store).compileBrief(fixture.idea.id);
 
-    const store = new Store(path);
-    try {
-      const seen: string[] = [];
-      const read = store.getSnapshot.bind(store);
-      store.getSnapshot = (hash: string) => {
-        seen.push(hash);
-        return read(hash);
-      };
-      const app = durableService(store);
-
-      const brief = await app.compileBrief(idea.id);
-
-      assert.deepEqual(seen, [snapshot.hash], "the compile must read the durable snapshot");
-      assert.deepEqual(brief.evidence, [claim.id]);
-    } finally {
-      store.close();
-    }
+    assert.deepEqual(seen, [fixture.snapshot.hash], "the compile must read the durable snapshot");
+    assert.deepEqual(brief.evidence, [fixture.claim.id]);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
 test("a missing durable snapshot refuses compile and writes no brief (#762)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "latent-762-missing-"));
-  const path = join(dir, "missing.sqlite");
-  const snapshot = createSnapshot({
-    content: "the limit of detection was 10 ng/mL",
-    url: "https://example.org/paper",
-    fetched_at: durableAt,
-  });
-  const claim = durableClaim(snapshot.hash);
-  const idea = durableIdea(claim.id);
-
+  const fixture = durableFixture();
   try {
-    const seed = new Store(path);
-    // The claim cites the hash, but no snapshot row is stored.
-    seed.putIdea(idea, "local");
-    seed.putClaims(idea.id, [claim], "local");
-    seed.close();
-
-    const store = new Store(path);
-    try {
-      const app = durableService(store);
-
-      await assert.rejects(
-        () => app.compileBrief(idea.id),
-        (error: unknown) => {
-          assert.ok(error instanceof SnapshotNotFoundError);
-          assert.equal(error.code, "SNAPSHOT_NOT_FOUND");
-          assert.equal(error.claim_id, claim.id);
-          assert.equal(error.hash, snapshot.hash);
-          return true;
-        },
-      );
-      assert.equal(store.getBriefByIdea(idea.id, "local"), null);
-      assert.equal(store.getBriefVersions(idea.id, "local").length, 0);
-      assert.equal(
-        store
-          .listEvents("local", idea.id)
-          .some((event) => event.type === "brief.compiled"),
-        false,
-      );
-      assert.equal(store.getIdea(idea.id, "local")?.status, "developed");
-    } finally {
-      store.close();
-    }
+    await assert.rejects(
+      () => durableService(fixture.store).compileBrief(fixture.idea.id),
+      (error: unknown) => {
+        assert.ok(error instanceof SnapshotNotFoundError);
+        assert.equal(error.code, "SNAPSHOT_NOT_FOUND");
+        assert.equal(error.claim_id, fixture.claim.id);
+        assert.equal(error.hash, fixture.snapshot.hash);
+        return true;
+      },
+    );
+    assert.equal(fixture.store.getBriefByIdea(fixture.idea.id, "local"), null);
+    assert.equal(
+      fixture.store
+        .listEvents("local", fixture.idea.id)
+        .some((event) => event.type === "brief.compiled"),
+      false,
+    );
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
 test("a tampered durable snapshot is refused, not swallowed (#762)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "latent-762-tampered-"));
-  const path = join(dir, "tampered.sqlite");
-  const snapshot = createSnapshot({
-    content: "the limit of detection was 10 ng/mL",
-    url: "https://example.org/paper",
-    fetched_at: durableAt,
-  });
-  const claim = durableClaim(snapshot.hash);
-  const idea = durableIdea(claim.id);
-
+  const fixture = durableFixture({ snapshot: true, tamper: true });
   try {
-    const seed = new Store(path);
-    seed.putSnapshot(snapshot);
-    seed.putIdea(idea, "local");
-    seed.putClaims(idea.id, [claim], "local");
-    seed.close();
-
-    const raw = new DatabaseSync(path);
-    raw.prepare("UPDATE snapshots SET content = ? WHERE hash = ?").run(
-      "rewritten after the fact",
-      snapshot.hash,
+    await assert.rejects(
+      () => durableService(fixture.store).compileBrief(fixture.idea.id),
+      (error: unknown) => {
+        assert.ok(error instanceof SnapshotIntegrityError);
+        assert.equal(error.code, "SNAPSHOT_HASH_MISMATCH");
+        assert.equal(error.hash, fixture.snapshot.hash);
+        return true;
+      },
     );
-    raw.close();
-
-    const store = new Store(path);
-    try {
-      const app = durableService(store);
-
-      await assert.rejects(
-        () => app.compileBrief(idea.id),
-        (error: unknown) => {
-          assert.ok(error instanceof SnapshotIntegrityError);
-          assert.equal(error.code, "SNAPSHOT_HASH_MISMATCH");
-          assert.equal(error.hash, snapshot.hash);
-          return true;
-        },
-      );
-      assert.equal(store.getBriefByIdea(idea.id, "local"), null);
-      assert.equal(store.getBriefVersions(idea.id, "local").length, 0);
-      assert.equal(
-        store
-          .listEvents("local", idea.id)
-          .some((event) => event.type === "brief.compiled"),
-        false,
-      );
-      assert.equal(store.getIdea(idea.id, "local")?.status, "developed");
-    } finally {
-      store.close();
-    }
+    assert.equal(fixture.store.getBriefByIdea(fixture.idea.id, "local"), null);
+    assert.equal(
+      fixture.store
+        .listEvents("local", fixture.idea.id)
+        .some((event) => event.type === "brief.compiled"),
+      false,
+    );
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });

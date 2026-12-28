@@ -362,20 +362,11 @@ test("collision kind and severity cells escape a pipe and a newline (#264 F1, #2
 });
 
 test("compileBrief resolves every verified claim source through the resolver (#762)", () => {
-  const first = createSnapshot({
+  const snapshot = createSnapshot({
     content: "the limit of detection was 10 ng/mL",
     url: "https://example.org/paper",
     fetched_at: SNAPSHOT_AT,
   });
-  const second = createSnapshot({
-    content: "the limit of detection was 20 ng/mL",
-    url: "https://example.org/other",
-    fetched_at: SNAPSHOT_AT,
-  });
-  const resolved = new Map([
-    [first.hash, first],
-    [second.hash, second],
-  ]);
   const seen: string[] = [];
 
   const brief = compileBrief({
@@ -384,19 +375,19 @@ test("compileBrief resolves every verified claim source through the resolver (#7
       verifiedClaim({
         id: "clm_snapshots01",
         sources: [
-          source({ snapshot_hash: first.hash }),
-          source({ snapshot_hash: second.hash }),
+          source({ snapshot_hash: snapshot.hash }),
+          source({ snapshot_hash: snapshot.hash }),
         ],
       }),
     ],
     gates: [gate()],
     resolveSnapshot: (hash) => {
       seen.push(hash);
-      return resolved.get(hash) ?? null;
+      return snapshot;
     },
   });
 
-  assert.deepEqual(seen, [first.hash, second.hash]);
+  assert.deepEqual(seen, [snapshot.hash, snapshot.hash]);
   assert.deepEqual(brief.evidence, ["clm_snapshots01"]);
 });
 

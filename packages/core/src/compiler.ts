@@ -2,6 +2,7 @@ import { newId } from "./ids.js";
 import { assertDiversity, hypothesisVariants } from "./diversity.js";
 import { blockingGates } from "./gates.js";
 import { contradictedClaims, validateLedger } from "./ledger.js";
+import { SnapshotNotFoundError } from "./snapshots.js";
 import type { ContentSnapshot } from "./snapshots.js";
 import type {
   Brief,
@@ -39,10 +40,8 @@ export interface CompileInput {
   nextSteps?: string[];
   now?: string;
   /**
-   * Resolve a verified claim's snapshot from durable storage (#762). The
-   * compiler stays pure: it never imports the store. Without a resolver a
-   * direct caller keeps the previous compile behaviour; `Application` always
-   * supplies the store reader.
+   * Resolve a verified claim's snapshot from durable storage (#762); without
+   * one a direct caller keeps the previous compile behaviour.
    */
   resolveSnapshot?: (hash: string) => ContentSnapshot | null;
   /**
@@ -103,6 +102,18 @@ export function compileBrief(input: CompileInput): Brief {
     hypothesisVariants(input.idea.hypotheses),
     input.diversityFloor,
   );
+
+  // #762: resolve verified snapshot citations; resolver errors pass through.
+  if (input.resolveSnapshot) {
+    for (const claim of input.claims.filter((c) => c.status === "verified")) {
+      for (const source of claim.sources) {
+        const hash = source.snapshot_hash;
+        if (hash && !input.resolveSnapshot(hash)) {
+          throw new SnapshotNotFoundError(claim.id, hash);
+        }
+      }
+    }
+  }
 
   const evidence = input.claims
     .filter((c) => c.status === "verified" || c.status === "inferred")

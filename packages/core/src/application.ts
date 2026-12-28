@@ -90,11 +90,7 @@ export interface ApplicationStore {
   getIdea(id: string, ownerId: string): Idea | null;
   putClaims(ideaId: string, claims: Claim[], ownerId: string): void;
   listClaims(ideaId: string, ownerId: string): Claim[];
-  /**
-   * Resolve a stored snapshot; `null` when the row is missing and
-   * `SnapshotIntegrityError` when the stored content no longer hashes to its
-   * key (#762).
-   */
+  /** Resolve a stored snapshot; throws when stored content no longer hashes (#762). */
   getSnapshot(hash: string): ContentSnapshot | null;
   putGates(ideaId: string, gates: Gate[], ownerId: string): void;
   listGates(ideaId: string, ownerId: string): Gate[];
@@ -1666,6 +1662,7 @@ export function createApplication(options: ApplicationOptions): Application {
             : unanswered,
           sections,
           now: at,
+          resolveSnapshot: (hash) => store.getSnapshot(hash),
         });
         const saved: Idea = { ...next, brief_ref: brief.id };
         // #191: the current row is what every reader sees; the version row is
