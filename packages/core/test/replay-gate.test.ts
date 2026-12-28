@@ -68,6 +68,33 @@ test("a gate the vertical adds later has an unknown fallback", async () => {
   assert.equal(predictions.custom_gate, "unknown");
 });
 
+test("a redrawn gate definition falls back to unknown", async () => {
+  const vertical = {
+    ...igem,
+    gates: igem.gates.map((gate) =>
+      gate.key === "readout"
+        ? {
+            ...gate,
+            criteria: "Unrelated criteria.",
+            falsifier: "Unrelated falsifier.",
+          }
+        : gate,
+    ),
+  };
+  const drifted = await createReplayGatePredictor(vertical).predict({
+    case: replay,
+    idea,
+    claims,
+  });
+  assert.equal(drifted.readout, "unknown");
+  const original = await createReplayGatePredictor(igem).predict({
+    case: replay,
+    idea,
+    claims,
+  });
+  assert.equal(original.readout, "pass");
+});
+
 test("withheld labels, candidates, outcome and metadata do not move predictions", async () => {
   const predictor = createReplayGatePredictor(igem);
   const clean = await predictor.predict({ case: replay, idea, claims });

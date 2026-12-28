@@ -13,7 +13,7 @@ import type {
   ReplayGateVerdict,
 } from "./replay-runner.js";
 import type { Claim, Idea } from "./types.js";
-import type { VerticalPack } from "./vertical.js";
+import type { GateDefinition, VerticalPack } from "./vertical.js";
 
 interface PredictInput {
   case: ReplayCase;
@@ -21,7 +21,24 @@ interface PredictInput {
   claims: Claim[];
 }
 
-type Rule = (input: PredictInput, signal: string) => ReplayGateVerdict;
+type Rule = (
+  input: PredictInput,
+  signal: string,
+  gate: GateDefinition,
+) => ReplayGateVerdict;
+
+/**
+ * The rules below encode the iGEM gate definitions. They only apply while the
+ * pack still says what they were written for; a redesigned gate returns
+ * `unknown` instead of an answer to a different question.
+ */
+function sameDefinition(
+  gate: GateDefinition,
+  criteria: RegExp,
+  falsifier: RegExp,
+): boolean {
+  return criteria.test(gate.criteria) && falsifier.test(gate.falsifier);
+}
 
 function variable(input: PredictInput, key: string): unknown {
   return input.case.constraints.variables[key]?.value;
@@ -73,7 +90,12 @@ const CONTRIBUTION_ARTIFACT =
   /\b(?:part|parts|plasmid|toolkit|protocol|software|hardware|dataset|sequence|device|generator|biobrick|biosensor|paper strip|consortium|pathway|vector|marker|assay|sensor)\b/;
 
 const rules: Record<string, Rule> = {
-  readout(input, signal) {
+  readout(input, signal, gate) {
+    if (
+      !sameDefinition(gate, /readout|assay|measurement/i, /readout|response/i)
+    ) {
+      return "unknown";
+    }
     if (variable(input, "lab.readers") === undefined) return "unknown";
     if (variable(input, "success.metric") === undefined) return "unknown";
     if (READOUT_NEGATED.test(signal)) return "unknown";
@@ -83,7 +105,10 @@ const rules: Record<string, Rule> = {
     return "pass";
   },
 
-  bsl(input, signal) {
+  bsl(input, signal, gate) {
+    if (!sameDefinition(gate, /bsl/i, /clearance/i)) {
+      return "unknown";
+    }
     const level = variable(input, "lab.bsl");
     if (level === undefined || level === null) return "unknown";
     const numeric = Number(level);
@@ -98,7 +123,16 @@ const rules: Record<string, Rule> = {
     return "unknown";
   },
 
-  design(_input, signal) {
+  design(_input, signal, gate) {
+    if (
+      !sameDefinition(
+        gate,
+        /design|characteri[sz]|validat/i,
+        /design|characteri[sz]|validat/i,
+      )
+    ) {
+      return "unknown";
+    }
     const design =
       /\b(?:de novo|design(?:ed)?|engineer(?:ed)?|protein|enzyme|pathway|construct|plasmid)\b/;
     if (!design.test(signal)) return "unknown";
@@ -119,7 +153,12 @@ const rules: Record<string, Rule> = {
     return "unknown";
   },
 
-  dbtl(input, signal) {
+  dbtl(input, signal, gate) {
+    if (
+      !sameDefinition(gate, /dbtl|loop|week/i, /dbtl|loop|week/i)
+    ) {
+      return "unknown";
+    }
     const weeks = variable(input, "time.summer_weeks");
     if (typeof weeks !== "number" || !Number.isFinite(weeks)) return "unknown";
     if (
@@ -139,7 +178,16 @@ const rules: Record<string, Rule> = {
     return "unknown";
   },
 
-  advantage(_input, signal) {
+  advantage(_input, signal, gate) {
+    if (
+      !sameDefinition(
+        gate,
+        /2×|2x|order.of.magnitude|fold/i,
+        /2×|2x|order.of.magnitude|fold/i,
+      )
+    ) {
+      return "unknown";
+    }
     if (
       /\b(?:no|not|without)\b[^.;]{0,30}\b(?:advantage|improvement|better|reduction)\b/.test(
         signal,
@@ -161,7 +209,10 @@ const rules: Record<string, Rule> = {
     return "unknown";
   },
 
-  stakeholder(input, signal) {
+  stakeholder(input, signal, gate) {
+    if (!sameDefinition(gate, /stakeholder/i, /stakeholder/i)) {
+      return "unknown";
+    }
     const who = variable(input, "problem.who");
     if (who === undefined || who === null) return "unknown";
     const name = text(who);
@@ -170,7 +221,16 @@ const rules: Record<string, Rule> = {
     return "pass";
   },
 
-  contribution(_input, signal) {
+  contribution(_input, signal, gate) {
+    if (
+      !sameDefinition(
+        gate,
+        /shareable|part|protocol|software|hardware|dataset/i,
+        /reusable|shareable|part|protocol|software|hardware|dataset/i,
+      )
+    ) {
+      return "unknown";
+    }
     if (
       CONTRIBUTION_FAILED.test(signal) ||
       /\bnothing\s+(?:is\s+)?(?:reusable|shareable|shared|contributed)\b/.test(
@@ -192,7 +252,7 @@ export function createReplayGatePredictor(
       return Object.fromEntries(
         vertical.gates.map((gate) => {
           const rule = rules[gate.key];
-          return [gate.key, rule ? rule(input, signal) : "unknown"];
+          return [gate.key, rule ? rule(input, signal, gate) : "unknown"];
         }),
       );
     },
