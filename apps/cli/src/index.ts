@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { computeSlo } from "./slo.js";
+import { createReplayCollisionDetector } from "./replay-collision.js";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
@@ -49,6 +50,7 @@ import {
   renderBriefMarkdown,
   renderReplayMarkdown,
   renderSuiteSummaryMarkdown,
+  renderSuiteCollisionMarkdown,
   buildPanelExport,
   parsePanelScoreLine,
   summarizePanel,
@@ -60,6 +62,7 @@ import {
   runReplayCase,
   summarizeReplaySuite,
   type SuiteGateSummary,
+  type SuiteCollisionSummary,
   validateReplayCase,
   calibrationFromPairs,
   blocksBrief,
@@ -965,6 +968,7 @@ function renderReplaySuiteMarkdown(report: {
   misses: ReplayMiss[];
   totals: { cases: number; passed: number; failed: number };
   gate: SuiteGateSummary;
+  collision: SuiteCollisionSummary;
 }): string {
   const gate =
     report.gate.available_cases === 0
@@ -977,6 +981,7 @@ function renderReplaySuiteMarkdown(report: {
     `- passed: ${report.totals.passed}`,
     `- failed: ${report.totals.failed}`,
     `- gate: ${gate}`,
+    ...renderSuiteCollisionMarkdown(report.collision),
     "",
     "## Cases",
   ];
@@ -2377,6 +2382,7 @@ async function main(): Promise<number> {
           misses: ReplayMiss[];
           totals: { cases: number; passed: number; failed: number };
           gate: SuiteGateSummary;
+          collision: SuiteCollisionSummary;
         }> => {
           const dir = resolve(casesDirPath);
           let names: string[];
@@ -2395,6 +2401,7 @@ async function main(): Promise<number> {
           }
           const cases: Array<ReplayResult & { misses: ReplayMiss[] }> = [];
           const gatePredictor = createReplayGatePredictor(igem);
+          const collisionDetector = createReplayCollisionDetector();
           for (const name of names) {
             const replay = readCase(join(dir, name), name);
             const result = await runReplayCase({
@@ -2402,6 +2409,7 @@ async function main(): Promise<number> {
               vertical: igem,
               reconstructor,
               gatePredictor,
+              collisionDetector,
             });
             const caseMisses = replayMisses(result);
             // The named misses are the report's contract, but `result.passed`
@@ -2418,6 +2426,7 @@ async function main(): Promise<number> {
           const misses = cases.flatMap((result) => result.misses);
           const passed = cases.filter((result) => result.misses.length === 0)
             .length;
+          const summary = summarizeReplaySuite({ suite: dir, cases });
           return {
             suite: dir,
             cases,
@@ -2427,7 +2436,8 @@ async function main(): Promise<number> {
               passed,
               failed: cases.length - passed,
             },
-            gate: summarizeReplaySuite({ suite: dir, cases }).gate,
+            gate: summary.gate,
+            collision: summary.collision,
           };
         };
 
@@ -2460,6 +2470,9 @@ async function main(): Promise<number> {
               ? `gate: unavailable (0 of ${summary.cases} case(s))`
               : `gate: ${((summary.gate.mean_agreement ?? 0) * 100).toFixed(1)}% mean agreement over ${summary.gate.compared} comparison(s)`,
           );
+          for (const line of renderSuiteCollisionMarkdown(summary.collision)) {
+            console.log(line);
+          }
           for (const disagreement of summary.disagreements) {
             for (const miss of disagreement.misses) {
               console.log(

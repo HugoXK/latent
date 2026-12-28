@@ -30,6 +30,13 @@ function run(args: string[]) {
   });
 }
 
+interface CollisionStats {
+  cases: number;
+  available_cases: number;
+  mean_precision: number | null;
+  mean_recall: number | null;
+}
+
 interface Summary {
   suite: string;
   cases: number;
@@ -45,6 +52,10 @@ interface Summary {
     compared_cases: number;
     compared: number;
     mean_agreement: number | null;
+  };
+  collision: CollisionStats & {
+    illustrative: CollisionStats;
+    registry: CollisionStats;
   };
 }
 
@@ -81,6 +92,14 @@ test("the report pairs the pass rate with its interval", () => {
     compared: 56,
     mean_agreement: 0.95,
   });
+  assert.equal(summary.collision.cases, 20);
+  assert.equal(summary.collision.available_cases, 20);
+  assert.equal(summary.collision.mean_precision, 1);
+  assert.equal(summary.collision.mean_recall, 0);
+  assert.equal(summary.collision.illustrative.cases, 4);
+  assert.equal(summary.collision.illustrative.available_cases, 4);
+  assert.equal(summary.collision.registry.cases, 16);
+  assert.equal(summary.collision.registry.available_cases, 16);
 });
 
 test("a disagreement is printed with both sides and the reason", () => {
@@ -123,6 +142,9 @@ test("the markdown form leads with the interval, not the percentage", () => {
     result.stdout,
     /gate: 95\.0% mean agreement over 56 comparison\(s\)/,
   );
+  assert.ok(result.stdout.includes("- collision: 20 of 20 case(s) available; mean precision 100.0%, mean recall 0.0%"));
+  assert.ok(result.stdout.includes("- collision illustrative: 4 of 4 case(s) available; mean precision 100.0%, mean recall 0.0%"));
+  assert.ok(result.stdout.includes("- collision registry: 16 of 16 case(s) available; mean precision 100.0%, mean recall 0.0%"));
 });
 
 test("the report refuses what it cannot report on", () => {

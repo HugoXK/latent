@@ -33,6 +33,24 @@ of cases than the replay it summarises.
     "compared_cases": 20,
     "compared": 56,
     "mean_agreement": 0.95
+  },
+  "collision": {
+    "cases": 20,
+    "available_cases": 20,
+    "mean_precision": 1,
+    "mean_recall": 0,
+    "illustrative": {
+      "cases": 4,
+      "available_cases": 4,
+      "mean_precision": 1,
+      "mean_recall": 0
+    },
+    "registry": {
+      "cases": 16,
+      "available_cases": 16,
+      "mean_precision": 1,
+      "mean_recall": 0
+    }
   }
 }
 ```
@@ -65,6 +83,14 @@ of cases than the replay it summarises.
   are never compared. The full label distribution is 72 `pass`, 48 `unknown`,
   0 `fail`, with at least one `unknown` in every case. The 16 registry cases
   are not panel-scored, and the 18/20 case pass rate is not v0.3 gate evidence.
+- **`collision` reports availability and scores, split by population.**
+  Availability counts `collision.available === true`; means are over non-null
+  values. The shipped suite reports 20 of 20 available (4 illustrative, 16
+  registry), mean precision 100.0% and mean recall 0.0%. Precision 1 follows the
+  empty-prediction convention when actual hits are empty; recall 0.0% is a real
+  miss against 24 expected labels. The separate 36-pair labelled baseline is
+  illustrative-only and is not the same measure. Collision is not a pass/fail
+  rule and does not affect `passed` or the exit code.
 - **The report is not a gate.** It exits `0` with disagreements: every gate that
   should refuse a brief already exists, and a second exit code here would make
   `eval report` a merge blocker nobody asked for.

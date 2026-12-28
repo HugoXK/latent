@@ -33,6 +33,13 @@ function run(args: string[], env: Record<string, string> = {}) {
   });
 }
 
+interface CollisionPopulation {
+  cases: number;
+  available_cases: number;
+  mean_precision: number | null;
+  mean_recall: number | null;
+}
+
 interface Report {
   generated_at: string;
   suite: string;
@@ -50,6 +57,11 @@ interface Report {
       agreement: number | null;
       compared: number;
     };
+    collision: {
+      available: boolean;
+      precision: number | null;
+      recall: number | null;
+    };
   }>;
   misses: Array<{ case_id: string; axis: string; expected: string; actual: string }>;
   totals: { cases: number; passed: number; failed: number };
@@ -58,6 +70,10 @@ interface Report {
     compared_cases: number;
     compared: number;
     mean_agreement: number | null;
+  };
+  collision: CollisionPopulation & {
+    illustrative: CollisionPopulation;
+    registry: CollisionPopulation;
   };
 }
 
@@ -100,6 +116,14 @@ test("one command replays the shipped suite and writes the aggregate report", ()
     compared: 56,
     mean_agreement: 0.95,
   });
+  assert.equal(report.collision.cases, 20);
+  assert.equal(report.collision.available_cases, 20);
+  assert.equal(report.collision.mean_precision, 1);
+  assert.equal(report.collision.mean_recall, 0);
+  assert.equal(report.collision.illustrative.cases, 4);
+  assert.equal(report.collision.illustrative.available_cases, 4);
+  assert.equal(report.collision.registry.cases, 16);
+  assert.equal(report.collision.registry.available_cases, 16);
   assert.deepEqual(
     report.cases.filter((item) => !item.passed).map((item) => item.case_id),
     ["replay_igem-illustrative-003", "replay_igem-illustrative-004"],
@@ -121,6 +145,9 @@ test("one command replays the shipped suite and writes the aggregate report", ()
     assert.equal(item.gate.available, true);
     assert.ok(item.gate.compared > 0);
     assert.equal("average" in item.gate, false);
+    assert.equal(item.collision.available, true);
+    assert.equal(item.collision.precision, 1);
+    assert.equal(item.collision.recall, 0);
   }
   for (const miss of report.misses) {
     assert.equal(typeof miss.case_id, "string");

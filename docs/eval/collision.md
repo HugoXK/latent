@@ -48,3 +48,25 @@ positives.
 The numbers move with the engine and the label set. Re-run the command after a
 collision or prior-art change; the checked denominator is printed next to the
 rate so a smaller sample cannot look like a better one.
+
+## Replay suite axis
+
+`apps/cli/src/replay-collision.ts` adapts a replay fixture to the collision engine:
+each `prior_art` entry becomes a graph node with its `mechanism` and `interface`,
+and each `hypothesis.statement` is the candidate mechanism. The replay type does
+not carry `host` or `readout`, so those axes stay unknown; a matching mechanism
+therefore produces an `interface` hit, never a full `mechanism` hit. Detection
+reads neither `case.collisions` nor `case.expected_candidates`; changing a label
+cannot move a hit, and the unit tests remove and mutate both to check that.
+
+All 20 shipped cases report `collision.available: true`, split into 4
+illustrative and 16 registry cases. The suite JSON and Markdown report
+availability, mean precision and mean recall for each population; an empty suite
+prints `collision: unavailable (0 of 0 case(s))`. The current run reports 20 of
+20 available, mean precision 100.0% and mean recall 0.0%. Precision 1 uses the
+empty-prediction convention when no hit survives, so it does not mean perfect
+precision on a non-empty prediction set. Recall 0.0% is a miss against 24
+expected labels: 2 per illustrative case and 1 per registry case. The separate
+36-pair labelled baseline above has its own denominator (illustrative only) and
+remains a different measurement. Collision is reported beside `passed`; it is not
+a pass/fail rule and does not change the suite's exit status.

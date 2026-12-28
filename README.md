@@ -504,8 +504,8 @@ examples, not evidence) and 16 built from public iGEM Registry part records.
 
 | Command | Result on `main` |
 |---|---|
-| `pnpm latent eval replay --cases data/replay/fixtures/valid` | 18 passed, 2 failed; gate mean 95.0% over 56 comparisons |
-| `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 90.0% (95% CI 69.9%–97.2%), 4 of 20 illustrative; gate mean 95.0% over 56 comparisons |
+| `pnpm latent eval replay --cases data/replay/fixtures/valid` | 18 passed, 2 failed; gate mean 95.0% over 56 comparisons; collision 20 of 20 available (JSON/Markdown) |
+| `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 90.0% (95% CI 69.9%–97.2%), 4 of 20 illustrative; gate mean 95.0% over 56 comparisons; collision 20 of 20 available (4 illustrative, 16 registry), mean precision 100.0%, mean recall 0.0% |
 | `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 0.714 (95% CI 0.454–0.883), false-positive rate 0.000, 36 labelled pairs |
 
 Read those numbers with three caveats, because each one is easy to over-trust:
@@ -523,9 +523,16 @@ Read those numbers with three caveats, because each one is easy to over-trust:
   one `unknown`, and the 16 registry cases are not panel-scored. An `unknown`
   label is not a measured negative, and the mean is the unweighted mean of
   per-case agreement. These numbers are not a `v0.3` panel measurement.
-- **Collision recall is measured on the illustrative cases only.** All 36
-  labelled pairs come from the four illustrative fixtures, whose prior-art URLs
-  are `example.org` placeholders. The 16 registry cases are not labelled.
+- **Collision availability is measured, but precision and recall need care.**
+  The detector runs on all 20 cases (4 illustrative, 16 registry): availability
+  20 of 20, mean precision 100.0%, mean recall 0.0%. Precision 1 follows the
+  empty-prediction convention — no surviving hypothesis currently matches a
+  prior-art mechanism, so the denominator is empty. Recall 0.0% is a real miss
+  against 24 expected collision labels (2 per illustrative case, 1 per registry
+  case). The separate 36-pair labelled baseline in
+  `data/eval/collision-labels.json` is still illustrative-only and measures
+  recall 0.714 with a different denominator; do not read the two as one
+  number.
 - **No expert panel has scored a run.** `latent eval panel export` writes
   de-identified cards and `latent eval panel score` reduces returned sheets to
   agreement with an interval, but no panel run is recorded in this repository.
