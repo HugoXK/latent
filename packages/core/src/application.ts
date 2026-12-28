@@ -76,6 +76,7 @@ import { LOCAL_PRINCIPAL } from "./principal.js";
 import type { Principal } from "./principal.js";
 import { DeterministicClaimVerifier } from "./verifier.js";
 import type { ClaimVerification } from "./verifier.js";
+import type { ContentSnapshot } from "./snapshots.js";
 
 /**
  * The subset of `@latent/store` the use cases need. It is declared here so
@@ -89,6 +90,12 @@ export interface ApplicationStore {
   getIdea(id: string, ownerId: string): Idea | null;
   putClaims(ideaId: string, claims: Claim[], ownerId: string): void;
   listClaims(ideaId: string, ownerId: string): Claim[];
+  /**
+   * Resolve a stored snapshot; `null` when the row is missing and
+   * `SnapshotIntegrityError` when the stored content no longer hashes to its
+   * key (#762).
+   */
+  getSnapshot(hash: string): ContentSnapshot | null;
   putGates(ideaId: string, gates: Gate[], ownerId: string): void;
   listGates(ideaId: string, ownerId: string): Gate[];
   putBrief(brief: Brief, ownerId: string): void;

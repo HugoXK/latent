@@ -2,6 +2,7 @@ import { newId } from "./ids.js";
 import { assertDiversity, hypothesisVariants } from "./diversity.js";
 import { blockingGates } from "./gates.js";
 import { contradictedClaims, validateLedger } from "./ledger.js";
+import type { ContentSnapshot } from "./snapshots.js";
 import type {
   Brief,
   BriefCollision,
@@ -37,6 +38,13 @@ export interface CompileInput {
    */
   nextSteps?: string[];
   now?: string;
+  /**
+   * Resolve a verified claim's snapshot from durable storage (#762). The
+   * compiler stays pure: it never imports the store. Without a resolver a
+   * direct caller keeps the previous compile behaviour; `Application` always
+   * supplies the store reader.
+   */
+  resolveSnapshot?: (hash: string) => ContentSnapshot | null;
   /**
    * Optional results from vertical-specific checks. When a check is not
    * supplied it is recorded as `skipped`, never as `pass`.
