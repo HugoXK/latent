@@ -55,7 +55,7 @@ test("removing or mutating labels does not change detections", async () => {
     collisions: [
       { id: "labelled", kind: "mechanism", prior_art_id: "pa_one", note: "x" },
     ],
-    expected_candidates: [],
+    expected_candidates: [{ id: "cand_label", statement: "colorimetric", mechanism: "colorimetric", interface: "", host: "", readout: "" }],
   } as ReplayCase;
   const baseline = await detector.detect({ case: labelled, idea: input });
   delete (labelled as { collisions?: unknown }).collisions;
