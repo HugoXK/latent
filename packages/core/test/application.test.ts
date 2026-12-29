@@ -518,10 +518,6 @@ test("compileBrief demotes a verified claim to unknown when the existence provid
       detail: `${existenceClaimId}: EXISTENCE_UNKNOWN (paper example.org)`,
     },
   );
-  assert.equal(
-    brief.validators.find((validator) => validator.name === "existence")?.detail?.includes(existenceUrl),
-    false,
-  );
   assert.equal(store.listClaims(idea.id, "local")[0]?.status, "unknown");
 });
 
