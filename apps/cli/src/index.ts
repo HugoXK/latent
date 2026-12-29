@@ -3513,6 +3513,12 @@ async function main(): Promise<number> {
               `decision must be accepted, rejected or withdrawn, got "${decision}"`,
             );
           }
+          // #775: the book is rehydrated from every owner's rows, so check the
+          // suggestion's parent idea under this run's owner before deciding.
+          const row = store.getSuggestion(id);
+          if (row === null || store.getIdea(row.idea_id, PRINCIPAL.ownerId) === null) {
+            throw new CliError(`no suggestion ${id}`, "NOT_FOUND");
+          }
           const book = openSuggestionBook(store);
           const suggestion = book.decide(
             id,

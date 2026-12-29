@@ -6,6 +6,7 @@ import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Store } from "@latent/store";
 
 /**
  * #576: the CLI half. The critic must propose rows without moving the idea,
@@ -17,13 +18,14 @@ const root = fileURLToPath(new URL("../../..", import.meta.url));
 const cli = join(root, "apps/cli/src/index.ts");
 const dbPath = join(tmpdir(), `latent-redteam-${process.pid}-${Date.now()}.sqlite`);
 
-function run(args: string[]) {
+function run(args: string[], ownerId = "local") {
   return spawnSync(process.execPath, ["--import", "tsx", cli, ...args], {
     cwd: root,
     env: {
       ...process.env,
       LATENT_DB_PATH: dbPath,
       LATENT_RECONSTRUCTOR: "template",
+      LATENT_OWNER_ID: ownerId,
     },
     encoding: "utf8",
   });
@@ -55,6 +57,20 @@ function evidenceState(): unknown {
       ideas: all("SELECT * FROM ideas ORDER BY id"),
       gates: all("SELECT * FROM gates ORDER BY id"),
       claims: all("SELECT * FROM claims ORDER BY id"),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/** The suggestion rows and audit events an ownership refusal must not change. */
+function suggestionState(): unknown {
+  const db = new DatabaseSync(dbPath);
+  try {
+    const all = (sql: string) => db.prepare(sql).all();
+    return {
+      suggestions: all("SELECT * FROM suggestions ORDER BY id"),
+      events: all("SELECT * FROM events ORDER BY id"),
     };
   } finally {
     db.close();
@@ -183,6 +199,52 @@ test("redteam refuses a model it does not have and an idea that does not exist",
     ]);
     assert.equal(missingDecision.status, 2);
     assert.equal(failureOf(missingDecision.stderr).error.code, "NOT_FOUND");
+  } finally {
+    cleanup();
+  }
+});
+
+test("suggestions decide refuses a foreign or parentless suggestion and writes nothing", () => {
+  try {
+    const capture = run(["capture", "a seed owned by another workspace"], "other-owner");
+    assert.equal(capture.status, 0, capture.stderr);
+    const fragment = dataOf<{ id: string }>(capture.stdout, "capture");
+
+    const develop = run(["develop", fragment.id, "--json"], "other-owner");
+    assert.equal(develop.status, 0, develop.stderr);
+    const idea = dataOf<{ id: string }>(develop.stdout, "develop");
+
+    const redteam = run(["redteam", idea.id, "--json"], "other-owner");
+    assert.equal(redteam.status, 0, redteam.stderr);
+    const foreignId = dataOf<RedTeamData>(redteam.stdout, "redteam").created[0]!.id;
+
+    // A suggestion whose parent idea is gone, left behind in a shared database.
+    const store = new Store(dbPath);
+    try {
+      const source = store.getSuggestion(foreignId);
+      assert.ok(source);
+      store.putSuggestion({ ...source, id: "sug_parentless01", idea_id: "idea_missing01" });
+    } finally {
+      store.close();
+    }
+
+    const before = suggestionState();
+    for (const id of [foreignId, "sug_parentless01"]) {
+      const refused = run(["suggestions", "decide", id, "accepted", "--json"]);
+      assert.equal(refused.status, 2, "NOT_FOUND is the documented exit code");
+      assert.equal(refused.stdout, "");
+      assert.equal(failureOf(refused.stderr).error.code, "NOT_FOUND");
+      assert.deepEqual(suggestionState(), before, "a refused decide writes no row or event");
+    }
+
+    const own = run(["suggestions", "decide", foreignId, "accepted", "--json"], "other-owner");
+    assert.equal(own.status, 0, own.stderr);
+    const accepted = dataOf<{ status: string; decided_by: string }>(
+      own.stdout,
+      "suggestions decide",
+    );
+    assert.equal(accepted.status, "accepted");
+    assert.equal(accepted.decided_by, "other-owner");
   } finally {
     cleanup();
   }
