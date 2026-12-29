@@ -19,12 +19,16 @@ const root = fileURLToPath(new URL("../../..", import.meta.url));
 const cli = join(root, "apps/cli/src/index.ts");
 const dbPath = join(tmpdir(), `latent-followup-${process.pid}-${Date.now()}.sqlite`);
 
-function run(args: string[]) {
+function runEnv(extra: Record<string, string>, args: string[]) {
   return spawnSync(process.execPath, ["--import", "tsx", cli, ...args], {
     cwd: root,
-    env: { ...process.env, LATENT_DB_PATH: dbPath },
+    env: { ...process.env, LATENT_DB_PATH: dbPath, ...extra },
     encoding: "utf8",
   });
+}
+
+function run(args: string[]) {
+  return runEnv({}, args);
 }
 
 function data<T>(stdout: string): T {
@@ -42,6 +46,16 @@ function anIdea(): string {
   assert.equal(captured.status, 0, captured.stderr);
   const fragment = data<{ id: string }>(captured.stdout);
   const developed = run(["develop", fragment.id, "--json"]);
+  assert.equal(developed.status, 0, developed.stderr);
+  return data<{ id: string }>(developed.stdout).id;
+}
+
+function anIdeaAs(ownerId: string, text: string): string {
+  const env = { LATENT_OWNER_ID: ownerId };
+  const captured = runEnv(env, ["capture", text, "--json"]);
+  assert.equal(captured.status, 0, captured.stderr);
+  const fragment = data<{ id: string }>(captured.stdout);
+  const developed = runEnv(env, ["develop", fragment.id, "--json"]);
   assert.equal(developed.status, 0, developed.stderr);
   return data<{ id: string }>(developed.stdout).id;
 }
@@ -155,4 +169,46 @@ test("a bare --due date is UTC midnight; an offset keeps its instant (#203 AC3)"
   ]);
   assert.equal(offset.status, 0, offset.stderr);
   assert.equal(data<{ due_at: string }>(offset.stdout).due_at, "2026-05-31T16:00:00.000Z");
+});
+
+test("followup list shows only the current owner's due rows (#776)", () => {
+  const ownerA = "followup_owner_a";
+  const ownerB = "followup_owner_b";
+  const due = "2026-09-01T00:00:00.000Z";
+  const ideaA = anIdeaAs(ownerA, "A heat-stress collar for the north barn");
+  const ideaB = anIdeaAs(ownerB, "A heat-stress collar for the south barn");
+
+  const addedA = runEnv(
+    { LATENT_OWNER_ID: ownerA },
+    ["followup", "add", ideaA, "--due", due, "--note", "owner A reminder", "--json"],
+  );
+  assert.equal(addedA.status, 0, addedA.stderr);
+  const idA = data<{ id: string }>(addedA.stdout).id;
+
+  const addedB = runEnv(
+    { LATENT_OWNER_ID: ownerB },
+    ["followup", "add", ideaB, "--due", due, "--note", "owner B reminder", "--json"],
+  );
+  assert.equal(addedB.status, 0, addedB.stderr);
+  const idB = data<{ id: string }>(addedB.stdout).id;
+
+  const listA = runEnv(
+    { LATENT_OWNER_ID: ownerA },
+    ["followup", "list", "--now", due, "--json"],
+  );
+  assert.equal(listA.status, 0, listA.stderr);
+  assert.deepEqual(
+    data<Array<{ id: string }>>(listA.stdout).map((row) => row.id),
+    [idA],
+  );
+
+  const listB = runEnv(
+    { LATENT_OWNER_ID: ownerB },
+    ["followup", "list", "--now", due, "--json"],
+  );
+  assert.equal(listB.status, 0, listB.stderr);
+  assert.deepEqual(
+    data<Array<{ id: string }>>(listB.stdout).map((row) => row.id),
+    [idB],
+  );
 });

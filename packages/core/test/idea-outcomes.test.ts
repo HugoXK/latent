@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "@latent/store";
 import { createApplication, IdeaOutcomeError } from "../src/application.js";
@@ -173,12 +173,29 @@ test("parking schedules 30 and 90 day follow-ups (#203 finding 5)", () => {
   app.parkIdea("idea_outcome1", { reason: "no budget this quarter", principal: HUMAN });
   const at = (days: number): Date =>
     new Date(new Date(NOW).getTime() + days * 24 * 60 * 60 * 1000);
-  assert.equal(store.dueFollowUps(at(29)).length, 0, "nothing is due before day 30");
-  const day30 = store.dueFollowUps(at(30));
+  assert.equal(store.dueFollowUps("local", at(29)).length, 0, "nothing is due before day 30");
+  const day30 = store.dueFollowUps("local", at(30));
   assert.equal(day30.length, 1);
   assert.match(day30[0]?.note ?? "", /30/);
   assert.equal(day30[0]?.idea_id, "idea_outcome1");
-  const day90 = store.dueFollowUps(at(90));
+  const day90 = store.dueFollowUps("local", at(90));
   assert.equal(day90.length, 2);
   assert.match(day90[1]?.note ?? "", /90/);
+});
+
+test("parking records the follow-ups under the application principal's owner (#776)", () => {
+  const store = new Store(":memory:");
+  store.putIdea(idea("developed"), "owner_alice");
+  const app = createApplication({
+    store,
+    reconstructor,
+    vertical,
+    clock: () => NOW,
+    principal: { id: "user_alice", kind: "human", ownerId: "owner_alice" },
+  });
+  app.parkIdea("idea_outcome1", { reason: "no budget this quarter", principal: HUMAN });
+  const at = (days: number): Date =>
+    new Date(new Date(NOW).getTime() + days * 24 * 60 * 60 * 1000);
+  assert.equal(store.dueFollowUps("owner_alice", at(30)).length, 1);
+  assert.equal(store.dueFollowUps("local", at(30)).length, 0);
 });
