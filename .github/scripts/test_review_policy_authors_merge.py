@@ -27,18 +27,17 @@ history, and the negative matrix exercises a pure function.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
 import unittest
 from pathlib import Path
 
+from review_policy import POLICY_PATH_IN_REPO, load_policy
+
 # `gate-tests.sh` runs the tests from a flat temp directory, so the repository
 # root cannot be derived from __file__ alone; REPO_ROOT is set there and in CI.
 ROOT = Path(os.environ.get("REPO_ROOT") or Path(__file__).resolve().parents[2])
-POLICY = ROOT / ".github" / "agent" / "review-policy.json"
-POLICY_PATH_IN_REPO = ".github/agent/review-policy.json"
 
 #: The GitHub-derived form of a squash-merge author: account id + login.
 MERGE_IDENTITY_PATTERN = re.compile(
@@ -57,11 +56,6 @@ SEAT_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*@latent\.invalid$")
 #: The seat population the card fixes. `authors` stays exactly this wide; new
 #: identities go into `mergeIdentities`, never into `authors`.
 SEAT_COUNT = 8
-
-
-def load_policy() -> dict:
-    with POLICY.open(encoding="utf-8") as handle:
-        return json.load(handle)
 
 
 def main_author_violations(emails: list[str], policy: dict) -> list[str]:
