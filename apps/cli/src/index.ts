@@ -1609,6 +1609,7 @@ async function main(): Promise<number> {
           requireIdea(store, ideaId);
           emit(
             store.recordFollowUp({
+              ownerId: PRINCIPAL.ownerId,
               id: `fu_${randomUUID()}`,
               idea_id: ideaId,
               due_at: dueAt.toISOString(),
@@ -1621,7 +1622,7 @@ async function main(): Promise<number> {
           const raw = typeof flags.now === "string" ? flags.now : new Date().toISOString();
           const now = new Date(raw);
           if (Number.isNaN(now.getTime())) throw new CliError(`--now is not a date: ${raw}`);
-          emit(store.dueFollowUps(now));
+          emit(store.dueFollowUps(PRINCIPAL.ownerId, now));
           return 0;
         }
         throw new CliError("latent followup list | latent followup add <idea-id> --due <iso> --note <text>");

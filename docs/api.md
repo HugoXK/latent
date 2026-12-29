@@ -687,8 +687,8 @@ latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "...
 latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
 latent brief undo <idea-id> [--to <version>]     # appends an earlier version; --to <current> is refused
 latent spec <idea-id> [--format md|json]
-latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due; a bare --due date is UTC midnight
-latent followup list [--now <iso>] [--json]   # follow-ups whose due date has passed, oldest first
+latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due; the current principal's idea only; a bare --due date is UTC midnight
+latent followup list [--now <iso>] [--json]   # the current principal's follow-ups whose due date has passed, oldest first
 latent report decisions [--json]   # total/parked/killed/briefed and the decided share, 3 decimals
 latent park <idea-id> --reason "..." [--json]   # a human parks an idea; revive returns it to where it was
 latent kill <idea-id> --reason "..." [--json]   # a human kills an idea; terminal
@@ -870,8 +870,8 @@ the `orphanedIdeas` of a refused fragment delete).
 |---|---|---|
 | `latent capture <text> --json` | `data: {id, status}` | — |
 | `latent develop <fragment-id> --json` | `data: {id, status, vertical, hypotheses, assumptions, questions, blocking, first_question, gates}`, `--vertical <id>` picks a pack and `--bsl <1-4>` sets the team level | `--vertical` outside the registry is `UNKNOWN_VERTICAL` |
-| `latent followup add <idea-id> --due <iso> --note <text> --json` | `data: {id, idea_id, due_at, note, recorded_at}` | the same note for the same idea and due date is one row; a second call returns it. A bare `--due` date is UTC midnight |
-| `latent followup list [--now <iso>] --json` | `data: [{id, idea_id, due_at, note, recorded_at}]` | oldest due first; `--now` is the clock, so the boundary is exact |
+| `latent followup add <idea-id> --due <iso> --note <text> --json` | `data: {id, idea_id, due_at, note, recorded_at}` | the same note for the same idea and due date is one row; a second call returns it. A bare `--due` date is UTC midnight. The idea must belong to the current principal; a missing or foreign idea is `NOT_FOUND` |
+| `latent followup list [--now <iso>] --json` | `data: [{id, idea_id, due_at, note, recorded_at}]` | only the current principal's due rows, oldest due first; `--now` is the clock, so the boundary is exact |
 | `latent park <idea-id> --reason "…" --json` | `data: {id, status}` | a human decision; one `idea.parked` audit event with the reason |
 | `latent kill <idea-id> --reason "…" --json` | `data: {id, status}` | terminal: a later park is `IDEA_INVALID_TRANSITION`, exit `1` |
 | `latent incubate <idea-id> [--yes] --json` | `data: {idea_id, job_id, ref}` | `--yes` is the non-TTY confirmation; without it a prompt without a TTY is refused |
@@ -981,7 +981,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
 | an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
 | `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
-| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:737` (`#encode(idea)`) and `packages/store/src/index.ts:1818` (`#encode(claim)`) |
+| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:737` (`#encode(idea)`) and `packages/store/src/index.ts:1832` (`#encode(claim)`) |
 | encryption at rest for captured media blobs | implemented: sealed under the store DEK when a key is open; `ops media-check` reports plaintext or unreadable blobs and `ops encrypt-media` migrates them | `apps/cli/test/media-encryption.test.ts`; `packages/store/src/index.ts` (`sealBlob`/`openBlob`, #582) |
 | provider keys stored in the database | not applicable: keys are read from the environment and written to no table | `packages/store/src/crypto.ts:71` (`loadKek`) |
 | owner scoping on every read and write | implemented | `packages/store/test/owner-scoping.test.ts` |
@@ -1029,7 +1029,7 @@ X-Latent-Timestamp: <iso-8601>
 
 The signature covers the key id, job id, timestamp, nonce and the raw body, so a
 callback for another job or a replayed delivery fails verification. The nonce is
-spent in `callback_nonces` (`packages/store/src/index.ts:1341`) in the same
+spent in `callback_nonces` (`packages/store/src/index.ts:1355`) in the same
 transaction as `completeJobOnce`; a replay is `409 CALLBACK_REPLAYED`. The
 server accepts only a configured `x-latent-kid`; rotating two root secrets is the
 remaining part of #183. The core never writes to a user repository.
