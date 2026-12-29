@@ -544,8 +544,9 @@ Read those numbers with three caveats, because each one is easy to over-trust:
 criterion: it replays the `resurface.shown` / `accepted` / `ignored` event log
 per owner, discloses the sample, and reports a zero-accepted week as zero. The
 weekly digest now records one `resurface.shown` event per returned item for its
-ISO week; accepts and ignores remain explicit human actions. This is still a
-harness with fixture coverage, not evidence that the `v0.4` criterion is met
+ISO week; the write side is `latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]`
+(#764), which records one human decision through the existing writer. This is still
+a harness with fixture coverage, not evidence that the `v0.4` criterion is met
 until real weekly usage contributes both. See
 [docs/eval/resurfacing.md](docs/eval/resurfacing.md).
 
