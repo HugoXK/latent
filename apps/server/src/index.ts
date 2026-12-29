@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import {
   ApplicationNotFoundError,
   ApplicationValidationError,
@@ -621,7 +621,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     requestTimeout: options.timeouts?.requestTimeout ?? 10_000,
     connectionTimeout: options.timeouts?.connectionTimeout ?? 5_000,
     maxRequestsPerSocket: options.timeouts?.maxRequestsPerSocket ?? 1_000,
-    requestIdHeader: "x-request-id",
+    requestIdHeader: "x-request-id", frameworkErrors: frameworkErrorHandler,
   });
   const { store } = options;
   // Node's `requestTimeout` bounds how long a client may take to *send* a request;
@@ -2462,7 +2462,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
-  return app;
+  return withNotFoundHandler(app);
 }
 
 /**
@@ -2780,4 +2780,48 @@ export function registerConsole(app: FastifyInstance): void {
   app.get("/assets/favicon.svg", async (_req, reply) =>
     serveStatic(reply, "assets/favicon.svg"),
   );
+}
+
+/**
+ * `#771`: an unknown path or an undeclared method never reaches a route, so the
+ * handler cannot produce the envelope there. Registering the fallback after every
+ * route leaves the auth hook's unmatched-path rule intact and answers in the same
+ * shape as every other refusal.
+ */
+function withNotFoundHandler(app: FastifyInstance): FastifyInstance {
+  app.setNotFoundHandler((req, reply) => {
+    reply.code(404).send({
+      error: {
+        code: "ROUTE_NOT_FOUND",
+        message: `no route for ${req.method} ${req.url}`,
+      },
+    });
+  });
+  return app;
+}
+
+/**
+ * `#771`: a malformed URL is refused by the router before any route or error
+ * handler exists. `frameworkErrors` is the hook that reaches it. Classified
+ * framework errors get the envelope; the rest fall through to Fastify's own error
+ * serialization, so an unrequested path like an over-long parameter keeps its
+ * existing status and code here.
+ */
+function frameworkErrorHandler(
+  error: FastifyError,
+  _request: FastifyRequest,
+  reply: FastifyReply,
+): void {
+  const classified = classifyError(error);
+  if (classified === null) {
+    reply.send(error);
+    return;
+  }
+  reply.code(classified.status).send({
+    error: {
+      code: classified.code,
+      message: classified.message,
+      ...(classified.details === undefined ? {} : { details: classified.details }),
+    },
+  });
 }
