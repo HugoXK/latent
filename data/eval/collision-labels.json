@@ -46,9 +46,9 @@
       "case": "replay_igem-illustrative-001",
       "candidate": "cand_ambitious",
       "prior_id": "pa_paper-strip",
-      "label": "collision",
+      "label": "distinct",
       "kind": "interface",
-      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/paper-strip)"
+      "evidence": "data/replay/fixtures/valid/igem-illustrative-001.json#/prior_art (https://example.org/paper-strip); candidate.mechanism=\"arsenic-responsive repressor\"; prior.mechanism=\"colorimetric paper strip\"; candidate.interface=\"soil bacterium, field colorimetric readout\"; prior.interface=\"water sample, naked eye\""
     },
     {
       "case": "replay_igem-illustrative-001",
@@ -110,9 +110,9 @@
       "case": "replay_igem-illustrative-002",
       "candidate": "cand_002-ambitious",
       "prior_id": "pa_002-prior-2",
-      "label": "collision",
+      "label": "distinct",
       "kind": "interface",
-      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/paper-strip-2)"
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-002.json#/prior_art (https://example.org/paper-strip-2); candidate.mechanism=\"RNA thermosensor\"; prior.mechanism=\"cell-free paper strip\"; candidate.interface=\"paper strip\"; prior.interface=\"colorimetric water sample\""
     },
     {
       "case": "replay_igem-illustrative-002",
@@ -182,9 +182,9 @@
       "case": "replay_igem-illustrative-003",
       "candidate": "cand_003-ambitious",
       "prior_id": "pa_003-prior-2",
-      "label": "collision",
+      "label": "distinct",
       "kind": "interface",
-      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/marker)"
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-003.json#/prior_art (https://example.org/marker); candidate.mechanism=\"modular plasmid toolkit\"; prior.mechanism=\"selection marker\"; candidate.interface=\"antibiotic-free maintenance\"; prior.interface=\"plasmid maintenance\""
     },
     {
       "case": "replay_igem-illustrative-003",
@@ -254,9 +254,9 @@
       "case": "replay_igem-illustrative-004",
       "candidate": "cand_004-ambitious",
       "prior_id": "pa_004-prior-2",
-      "label": "collision",
+      "label": "distinct",
       "kind": "interface",
-      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/landfill)"
+      "evidence": "data/replay/fixtures/valid/replay_igem-illustrative-004.json#/prior_art (https://example.org/landfill); candidate.mechanism=\"microbial consortium\"; prior.mechanism=\"methane oxidation\"; candidate.interface=\"landfill cover soil\"; prior.interface=\"landfill cover soil\" (same interface, different mechanism)"
     },
     {
       "case": "replay_igem-illustrative-004",

@@ -1,10 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Store } from "@latent/store";
 import {
   ApplicationNotFoundError,
   ApplicationValidationError,
   BriefValidationError,
+  SnapshotIntegrityError,
+  SnapshotNotFoundError,
   createApplication,
+  createSnapshot,
 } from "../src/index.js";
 import type {
   ApplicationCounts,
@@ -76,6 +84,8 @@ function memoryStore(): ApplicationStore & {
     getIdea: (id) => ideas.get(id) ?? null,
     putClaims: (id, c) => void claims.set(id, c),
     listClaims: (id) => claims.get(id) ?? [],
+    // The durable snapshot path is covered with a real SQLite Store below.
+    getSnapshot: () => null,
     putGates: (id, g) => void gates.set(id, g),
     listGates: (id) => gates.get(id) ?? [],
     putBrief: (b) => void briefs.set(b.idea_id, b),
@@ -666,4 +676,162 @@ test("diff_size on a decision that is not an edit is refused, not ignored (#194)
       error instanceof ApplicationValidationError && error.code === "INVALID_DIFF_SIZE",
   );
   assert.equal(store.events.length, before);
+});
+
+const durableAt = "2026-12-28T00:00:00.000Z";
+
+function durableClaim(snapshotHash: string): Claim {
+  return {
+    id: "clm_durable0001",
+    text: "The limit of detection is 10 ng/mL.",
+    status: "verified",
+    confidence: 0.8,
+    confidence_basis: "A",
+    verifier: "deterministic-span-v1",
+    verified_at: durableAt,
+    sources: [
+      {
+        kind: "paper",
+        url: "https://example.org/paper",
+        span: "the limit of detection was 10 ng/mL",
+        accessed_at: durableAt,
+        snapshot_hash: snapshotHash,
+      },
+    ],
+  };
+}
+
+function durableIdea(claimId: string): Idea {
+  return {
+    id: "idea_durable0001",
+    version: 1,
+    vertical: "test",
+    title: "Arsenic biosensor",
+    one_liner: "A soil biosensor for arsenic",
+    status: "developed",
+    hypotheses: [
+      {
+        id: "hyp_durable0001",
+        variant: "conservative",
+        statement: "Use a characterised whole-cell reporter.",
+        confidence: 0.4,
+        confidence_basis: "B",
+      },
+    ],
+    assumptions: [],
+    claims: [claimId],
+    schema_version: "1.0.0",
+  };
+}
+
+function durableFixture(options: { snapshot?: boolean; tamper?: boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "latent-762-"));
+  const path = join(dir, "durable.sqlite");
+  const snapshot = createSnapshot({
+    content: "the limit of detection was 10 ng/mL",
+    url: "https://example.org/paper",
+    fetched_at: durableAt,
+  });
+  const claim = durableClaim(snapshot.hash);
+  const idea = durableIdea(claim.id);
+  const seed = new Store(path);
+  if (options.snapshot) seed.putSnapshot(snapshot);
+  seed.putIdea(idea, "local");
+  seed.putClaims(idea.id, [claim], "local");
+  seed.close();
+  if (options.tamper) {
+    const raw = new DatabaseSync(path);
+    raw.prepare("UPDATE snapshots SET content = ? WHERE hash = ?").run(
+      "rewritten after the fact",
+      snapshot.hash,
+    );
+    raw.close();
+  }
+  const store = new Store(path);
+  return {
+    snapshot,
+    claim,
+    idea,
+    store,
+    cleanup() {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function durableService(store: Store) {
+  return createApplication({
+    store,
+    reconstructor: reconstructor(),
+    vertical: pack,
+    clock: () => durableAt,
+  });
+}
+
+test("compileBrief resolves a verified claim snapshot from a reopened SQLite store (#762)", async () => {
+  const fixture = durableFixture({ snapshot: true });
+  try {
+    const seen: string[] = [];
+    const read = fixture.store.getSnapshot.bind(fixture.store);
+    fixture.store.getSnapshot = (hash: string) => {
+      seen.push(hash);
+      return read(hash);
+    };
+    const brief = await durableService(fixture.store).compileBrief(fixture.idea.id);
+
+    assert.deepEqual(seen, [fixture.snapshot.hash], "the compile must read the durable snapshot");
+    assert.deepEqual(brief.evidence, [fixture.claim.id]);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("a missing durable snapshot refuses compile and writes no brief (#762)", async () => {
+  const fixture = durableFixture();
+  try {
+    await assert.rejects(
+      () => durableService(fixture.store).compileBrief(fixture.idea.id),
+      (error: unknown) => {
+        assert.ok(error instanceof SnapshotNotFoundError);
+        assert.equal(error.code, "SNAPSHOT_NOT_FOUND");
+        assert.equal(error.claim_id, fixture.claim.id);
+        assert.equal(error.hash, fixture.snapshot.hash);
+        return true;
+      },
+    );
+    assert.equal(fixture.store.getBriefByIdea(fixture.idea.id, "local"), null);
+    assert.equal(
+      fixture.store
+        .listEvents("local", fixture.idea.id)
+        .some((event) => event.type === "brief.compiled"),
+      false,
+    );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("a tampered durable snapshot is refused, not swallowed (#762)", async () => {
+  const fixture = durableFixture({ snapshot: true, tamper: true });
+  try {
+    await assert.rejects(
+      () => durableService(fixture.store).compileBrief(fixture.idea.id),
+      (error: unknown) => {
+        assert.ok(error instanceof SnapshotIntegrityError);
+        assert.equal(error.code, "SNAPSHOT_HASH_MISMATCH");
+        assert.equal(error.hash, fixture.snapshot.hash);
+        return true;
+      },
+    );
+    assert.equal(fixture.store.getBriefByIdea(fixture.idea.id, "local"), null);
+    assert.equal(
+      fixture.store
+        .listEvents("local", fixture.idea.id)
+        .some((event) => event.type === "brief.compiled"),
+      false,
+    );
+  } finally {
+    fixture.cleanup();
+  }
 });

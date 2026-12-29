@@ -28,6 +28,26 @@ export class SnapshotIntegrityError extends Error {
   }
 }
 
+/**
+ * A verified claim cites a snapshot the caller's resolver cannot produce
+ * (#762). A missing snapshot is a refusal, not a skipped citation: the brief
+ * would otherwise cite evidence whose text is not recoverable. The error names
+ * both the claim and the hash so a caller can act on the gap.
+ */
+export class SnapshotNotFoundError extends Error {
+  readonly code = "SNAPSHOT_NOT_FOUND";
+
+  constructor(
+    readonly claim_id: string,
+    readonly hash: string,
+  ) {
+    super(
+      `SNAPSHOT_NOT_FOUND: verified claim ${claim_id} cites snapshot ${hash}, which cannot be resolved`,
+    );
+    this.name = "SnapshotNotFoundError";
+  }
+}
+
 export function hashContent(content: string): string {
   return createHash("sha256").update(content).digest("hex");
 }
