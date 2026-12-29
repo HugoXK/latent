@@ -1142,12 +1142,20 @@ export class Store {
    * boundaries testable without waiting.
    */
   recordFollowUp(input: {
+    ownerId: string;
     id: string;
     idea_id: string;
     due_at: string;
     note: string;
     at?: Date;
   }): FollowUpRecord {
+    const owner = requireOwner(input.ownerId);
+    // `#776`: a follow-up is a child of an idea, and this write is not inside
+    // the idea-creation transaction. Unlike `#assertIdeaOwner`, a missing parent
+    // is refused as well: there is no owner to attach the row to.
+    if (this.getIdea(input.idea_id, owner) === null) {
+      throw ownerMismatch("idea", input.idea_id, owner);
+    }
     // Idempotent on (idea_id, due_at, note): a second identical call is the same
     // reminder and returns the row that already exists, including its original
     // `recorded_at` and id.
@@ -1167,10 +1175,16 @@ export class Store {
   }
 
   /** Oldest due first: the thing that has been waiting longest is read first. */
-  dueFollowUps(now: Date): FollowUpRecord[] {
+  dueFollowUps(ownerId: string, now: Date): FollowUpRecord[] {
+    const owner = requireOwner(ownerId);
     const rows = this.#db
-      .prepare("SELECT * FROM idea_followups WHERE due_at <= ? ORDER BY due_at ASC, id ASC")
-      .all(now.toISOString()) as unknown as FollowUpRecord[];
+      .prepare(
+        `SELECT f.* FROM idea_followups f
+           JOIN ideas i ON i.id = f.idea_id
+          WHERE i.owner_id = ? AND f.due_at <= ?
+          ORDER BY f.due_at ASC, f.id ASC`,
+      )
+      .all(owner, now.toISOString()) as unknown as FollowUpRecord[];
     return rows.map((row) => ({ ...row }));
   }
 

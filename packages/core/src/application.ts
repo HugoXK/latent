@@ -118,10 +118,12 @@ export interface ApplicationStore {
   transaction<T>(fn: () => T & (T extends PromiseLike<unknown> ? never : T)): T;
   /**
    * Optional: record a follow-up that is due later. A park or a kill schedules
-   * one at 30 and one at 90 days through this, so `dueFollowUps(now)` has rows
-   * the user did not have to type (#203 AC3).
+   * one at 30 and one at 90 days through this, so `dueFollowUps(ownerId, now)`
+   * has rows the user did not have to type (#203 AC3). The idea must belong to
+   * `ownerId` (#776).
    */
   recordFollowUp?(input: {
+    ownerId: string;
     id: string;
     idea_id: string;
     due_at: string;
@@ -759,6 +761,7 @@ export function createApplication(options: ApplicationOptions): Application {
     const base = new Date(at);
     for (const days of [30, 90] as const) {
       store.recordFollowUp({
+        ownerId,
         id: `fu_${idea.id}_${days}_${base.getTime()}`,
         idea_id: idea.id,
         due_at: new Date(base.getTime() + days * 24 * 60 * 60 * 1000).toISOString(),
