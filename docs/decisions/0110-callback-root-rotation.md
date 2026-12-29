@@ -17,8 +17,10 @@ old secret fail.
 default `v1`) plus an optional previous root (`callbackPreviousSecret` /
 `LATENT_CALLBACK_SECRET_PREVIOUS`, key id `callbackPreviousKeyId` /
 `LATENT_CALLBACK_PREVIOUS_KID`, default `v0`). An empty or absent previous
-secret is no key, never an empty secret. Duplicate key ids across the sets and
-root secrets shorter than `MIN_ROOT_SECRET_LENGTH` are refused at boot.
+secret is no key, never an empty secret. Blank key ids, and a previous root
+without a current root, are refused at boot with an error naming the configured
+field(s). Duplicate key ids across the sets and root secrets shorter than
+`MIN_ROOT_SECRET_LENGTH` are refused at boot.
 
 The callback route selects exactly one root by `x-latent-kid` and derives the
 job secret with that kid; it never tries every secret. Unknown kid and bad
