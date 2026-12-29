@@ -263,9 +263,10 @@ pnpm latent memory import memory.json        # restore edges from an export; nod
 pnpm latent novelty check <candidate.json>   # collision report; needs a candidate file you write
 ```
 
-The CLI contract is specified in [docs/api.md](docs/api.md). The default
-reconstructor is a deterministic template so the pipeline is testable without a
-provider.
+The CLI contract is specified in [docs/api.md](docs/api.md). The local job queue
+is readable with `latent job list [--status <status>] [--limit N] [--json]`,
+newest first. The default reconstructor is a deterministic template so the
+pipeline is testable without a provider.
 
 ### Using a model
 
