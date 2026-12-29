@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Store, auditCutoff } from "../src/index.js";
+import { Store, auditCutoff, PURGEABLE_EVENT_TYPES } from "../src/index.js";
 
 /**
  * A purge is a retention control: once it deletes an event, the `outbox` copy of
@@ -226,6 +226,143 @@ test("purge deletes a delivery row by event_id even when the row's id differs", 
     } finally {
       after.close();
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function purgeCounts(path: string): {
+  events: number;
+  outbox: number;
+  delivered: number;
+  orphans: number;
+} {
+  const raw = new DatabaseSync(path);
+  try {
+    const count = (sql: string): number =>
+      Number((raw.prepare(sql).get() as { n: number | bigint } | undefined)?.n ?? -1);
+    return {
+      events: count("SELECT COUNT(*) AS n FROM events"),
+      outbox: count("SELECT COUNT(*) AS n FROM outbox"),
+      delivered: count("SELECT COUNT(*) AS n FROM outbox WHERE delivered_at IS NOT NULL"),
+      orphans: count(
+        "SELECT COUNT(*) AS n FROM outbox o LEFT JOIN events e ON e.id = o.event_id WHERE e.id IS NULL",
+      ),
+    };
+  } finally {
+    raw.close();
+  }
+}
+
+test("a purge over more than SQLite's variable ceiling deletes exactly its selection", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-purge-ceiling-"));
+  const path = join(dir, "purge.sqlite");
+  try {
+    // Create the schema with the store's own migrations, then bulk-load the
+    // fixture in one explicit transaction: more purgeable rows than SQLite's
+    // variable ceiling, plus rows the purge must keep.
+    const initialize = new Store(path);
+    initialize.close();
+
+    const old = new Date(Date.now() - 400 * DAY).toISOString();
+    const fresh = new Date(Date.now() - 2 * DAY).toISOString();
+    const purgeableFragments = 33_000;
+    const raw = new DatabaseSync(path);
+    try {
+      raw.exec("BEGIN");
+      const insertEvent = raw.prepare(
+        "INSERT INTO events (id, at, type, subject, data, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
+      );
+      const insertOutbox = raw.prepare(
+        "INSERT INTO outbox (id, event_id, type, subject, payload, created_at, delivered_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      );
+      const add = (id: string, at: string, type: string, owner: string): void => {
+        insertEvent.run(id, at, type, `subject_${id}`, JSON.stringify({ id }), owner);
+        insertOutbox.run(id, id, type, `subject_${id}`, JSON.stringify({ id }), at, null);
+      };
+      for (let i = 0; i < purgeableFragments; i += 1) {
+        add(`evt_purge_${i}`, old, "fragment.captured", "local");
+      }
+      add("evt_purge_idea_1", old, "idea.developed", "local");
+      add("evt_purge_idea_2", old, "idea.developed", "local");
+      add("evt_purge_brief_1", old, "brief.compiled", "local");
+      add("evt_kept_protected", old, "idea.revised", "local");
+      add("evt_kept_evidence_gate", old, "gate.decided", "local");
+      add("evt_kept_evidence_refused", old, "biosafety.refused", "local");
+      add("evt_kept_fresh", fresh, "fragment.captured", "local");
+      add("evt_kept_other_owner", old, "fragment.captured", "other");
+      // The selected event's delivery row was already acked; an acked row must
+      // go with its event just like a pending one.
+      raw.prepare("UPDATE outbox SET delivered_at = ? WHERE event_id = ?").run(old, "evt_purge_0");
+      raw.exec("COMMIT");
+    } finally {
+      raw.close();
+    }
+
+    const store = new Store(path);
+    try {
+      const before = purgeCounts(path);
+      assert.equal(before.events, purgeableFragments + 8);
+      assert.equal(before.outbox, purgeableFragments + 8);
+      assert.equal(before.delivered, 1);
+      assert.equal(before.orphans, 0);
+
+      const dry = store.purgeAuditEvents("local", { windowDays: 90, dryRun: true });
+      assert.equal(dry.deleted, 0, "a dry run deleted an event");
+      assert.equal(dry.would_delete, purgeableFragments + 3);
+      assert.deepEqual(dry.by_type, {
+        "fragment.captured": purgeableFragments,
+        "idea.developed": 2,
+        "brief.compiled": 1,
+      });
+      assert.equal(dry.include_evidence, false);
+      assert.deepEqual(purgeCounts(path), before, "a dry run changed a row count");
+
+      const report = store.purgeAuditEvents("local", { windowDays: 90 });
+      assert.equal(report.deleted, purgeableFragments + 3);
+      assert.equal(report.deleted, report.would_delete);
+      assert.deepEqual(report.by_type, dry.by_type);
+      assert.equal(report.window_days, 90);
+      assert.equal(report.dry_run, false);
+      assert.equal(report.include_evidence, false);
+      assert.deepEqual(report.purgeable_types, [...PURGEABLE_EVENT_TYPES]);
+      assert.deepEqual(report.retained_types, ["idea.revised"]);
+      assert.deepEqual(
+        store.listEvents("local").map((event) => event.id).sort(),
+        [
+          "evt_kept_evidence_gate",
+          "evt_kept_evidence_refused",
+          "evt_kept_fresh",
+          "evt_kept_protected",
+        ],
+      );
+      assert.deepEqual(
+        store.listEvents("other").map((event) => event.id),
+        ["evt_kept_other_owner"],
+      );
+      assert.deepEqual(
+        store
+          .drainOutbox(10)
+          .map((row) => row.event_id)
+          .sort(),
+        [
+          "evt_kept_evidence_gate",
+          "evt_kept_evidence_refused",
+          "evt_kept_fresh",
+          "evt_kept_other_owner",
+          "evt_kept_protected",
+        ],
+        "an outbox row survived for a purged event or vanished for a kept one",
+      );
+    } finally {
+      store.close();
+    }
+
+    const after = purgeCounts(path);
+    assert.equal(after.events, 5, "the purge did not delete exactly the selected events");
+    assert.equal(after.outbox, 5, "the purge did not delete exactly the selected outbox rows");
+    assert.equal(after.delivered, 0, "the acked row for a purged event survived");
+    assert.equal(after.orphans, 0, "an outbox row points at a purged event");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
