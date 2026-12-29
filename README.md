@@ -263,11 +263,13 @@ pnpm latent memory import memory.json        # restore edges from an export; nod
 pnpm latent novelty check <candidate.json>   # collision report; needs a candidate file you write
 ```
 
-The CLI contract is specified in [docs/api.md](docs/api.md). The default
-reconstructor is a deterministic template so the pipeline is testable without a
-provider. `latent export <idea-id> --out <dir>` writes a portable package
-(`manifest.json`, `idea.json`, `claims.json`, `gates.json`, and `brief.md`/
-`spec.json` when they compile) into an empty existing directory.
+The CLI contract is specified in [docs/api.md](docs/api.md). The local job queue
+is readable with `latent job list [--status <status>] [--limit N] [--json]`,
+newest first. The default reconstructor is a deterministic template so the
+pipeline is testable without a provider. `latent export <idea-id> --out <dir>`
+writes a portable package (`manifest.json`, `idea.json`, `claims.json`,
+`gates.json`, and `brief.md`/`spec.json` when they compile) into an empty
+existing directory.
 
 ### Using a model
 
@@ -545,8 +547,9 @@ Read those numbers with three caveats, because each one is easy to over-trust:
 criterion: it replays the `resurface.shown` / `accepted` / `ignored` event log
 per owner, discloses the sample, and reports a zero-accepted week as zero. The
 weekly digest now records one `resurface.shown` event per returned item for its
-ISO week; accepts and ignores remain explicit human actions. This is still a
-harness with fixture coverage, not evidence that the `v0.4` criterion is met
+ISO week; the write side is `latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]`
+(#764), which records one human decision through the existing writer. This is still
+a harness with fixture coverage, not evidence that the `v0.4` criterion is met
 until real weekly usage contributes both. See
 [docs/eval/resurfacing.md](docs/eval/resurfacing.md).
 

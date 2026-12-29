@@ -168,6 +168,9 @@ type CliCode =
   | "INVALID_PRIOR"
   | "NEEDS_TTY"
   | "INVALID_FREQUENCY"
+  | "INVALID_STATUS"
+  | "INVALID_DIGEST_WINDOW"
+  | "RESURFACE_ALREADY_DECIDED"
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
   | "HUMAN_REQUIRED"
@@ -221,6 +224,9 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_PRIOR: 1,
   NEEDS_TTY: 1,
   INVALID_FREQUENCY: 1,
+  INVALID_STATUS: 1,
+  INVALID_DIGEST_WINDOW: 1,
+  RESURFACE_ALREADY_DECIDED: 1,
   INTERNAL: 1,
   BIOSAFETY_BLOCKED: 3,
   HUMAN_REQUIRED: 3,
@@ -306,6 +312,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "source fetch": ["adapter", "query", "cutoff", "limit", "fixtures", "mailto"],
   show: [],
   list: ["limit"],
+  "job list": ["status", "limit"],
   status: [],
   export: ["format", "out"],
   search: ["min-score"],
@@ -319,6 +326,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval panel": ["suite", "out", "seed", "run-id", "force", "run", "scores", "format"],
   "eval reconstruction": ["days"],
   "eval resurfacing": [],
+  resurface: ["window"],
   novelty: [],
   redteam: ["model"],
   suggestions: [],
@@ -344,6 +352,15 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   help: [],
 };
 
+const JOB_STATUSES = [
+  "queued",
+  "running",
+  "paused",
+  "done",
+  "failed",
+  "cancelled",
+] as const;
+
 /**
  * Commands whose first positional is a subcommand only for a known word. The
  * rest of the grouped commands (`memory`, `eval`, …) always group, because
@@ -360,6 +377,7 @@ const GROUPED_COMMANDS = new Set([
   "source",
   "followup",
   "list",
+  "job",
   "report",
   "memory",
   "eval",
@@ -388,6 +406,7 @@ const REPEATABLE_FLAGS = new Set(["exclude"]);
  */
 const VALUE_FLAGS = new Set([
   "limit",
+  "status",
   "owner",
   "format",
   // `brief undo --to <version>` (#191): a version number is a value, so a bare
@@ -426,6 +445,8 @@ const VALUE_FLAGS = new Set([
   "due",
   "note",
   "now",
+  // `#764`: an optional digest window (`YYYY-Www`) is a value, not a switch.
+  "window",
   "span",
   "title",
   "content-file",
@@ -1149,6 +1170,7 @@ Usage:
   latent eval calibration [--format json|md]   confidence vs outcomes from stored calibration pairs, first decision per prediction
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
   latent eval resurfacing [--json]   weekly resurfacing per owner, with the sample disclosed
+  latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]   record a resurfacing decision
   latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
   latent memory search <query>                search fragments and ideas
@@ -1167,6 +1189,7 @@ Usage:
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
   latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
+  latent job list [--status <status>] [--limit N]  local job queue, newest first (default limit 20)
   latent status <idea-id>                     one line: status, open assumptions, blocking gates, spend
   latent export <idea-id> [--format md|json|html] [-o file] [--out <dir>]
                                               write the brief/spec package; -o - is stdout
@@ -1200,7 +1223,7 @@ Environment:
   LATENT_DB_PATH   SQLite path (default: data/runtime/latent.sqlite)
   LATENT_AUDIT_RETENTION_DAYS  audit-event window in days (default: 90)
   LATENT_DIGEST_FREQUENCY  digest frequency: off | daily (default) | weekly
-  LATENT_NOW       ISO 8601 timestamp that replaces the system clock (digest, eval resurfacing)
+  LATENT_NOW       ISO 8601 timestamp that replaces the system clock (digest, eval resurfacing, resurface)
   LATENT_TASTE     off disables taste learning without touching the stored marker
 `;
 
@@ -3096,6 +3119,51 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "job": {
+        if (positionals[0] !== "list") {
+          throw new CliError(`unknown command: ${commandName}\n\n${HELP}`, "UNKNOWN_COMMAND");
+        }
+        const rawStatus = flags.status;
+        const status =
+          rawStatus === undefined
+            ? undefined
+            : JOB_STATUSES.find((candidate) => candidate === rawStatus);
+        if (rawStatus !== undefined && status === undefined) {
+          throw new CliError(
+            `--status must be one of: ${JOB_STATUSES.join(", ")}`,
+            "INVALID_STATUS",
+          );
+        }
+        const rawLimit = flags.limit;
+        let limit = 20;
+        if (rawLimit !== undefined) {
+          if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit)) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+          limit = Number(rawLimit);
+          if (limit < 1 || limit > 200) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+        }
+        const { jobs } = store.listJobsPage({ status, limit });
+        if (jsonOutput) {
+          emit({ items: jobs });
+          return 0;
+        }
+        if (jobs.length === 0) {
+          console.log("no jobs");
+          return 0;
+        }
+        for (const job of jobs) {
+          const errorLine = job.error?.split(/\r?\n/, 1)[0];
+          console.log(
+            `${job.id}  ${job.kind}  ${job.status}  ${job.key}  ${job.attempts}  ${job.updated_at}` +
+              (errorLine === undefined ? "" : `  error=${errorLine}`),
+          );
+        }
+        return 0;
+      }
+
       case "list": {
         // #187 AC1: the loop cannot be run by someone who has to remember ids.
         const subject = positionals[0] ?? "ideas";
@@ -3528,6 +3596,50 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "resurface": {
+        // `#764`: the CLI surface of `recordResurfacingDecision`, not a second
+        // writer. The application owns the owner scope, the one-decision rule and
+        // the human-principal check; this case parses the verb, defaults the
+        // window from the same clock as the digest/eval, and prints the event.
+        const decision =
+          positionals[0] === "accept"
+            ? "accepted"
+            : positionals[0] === "ignore"
+              ? "ignored"
+              : undefined;
+        const ideaId = positionals[1];
+        if (decision === undefined || ideaId === undefined || positionals.length > 2) {
+          throw new CliError(
+            "latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]",
+          );
+        }
+        const nowRaw = process.env.LATENT_NOW;
+        const now = nowRaw === undefined ? new Date() : new Date(nowRaw);
+        if (Number.isNaN(now.getTime())) {
+          throw new CliError(
+            `LATENT_NOW must be an ISO 8601 timestamp: ${nowRaw}`,
+          );
+        }
+        const windowValue = flags.window;
+        const digestWindow =
+          typeof windowValue === "string"
+            ? windowValue.trim()
+            : resurfacingDigestWindow(now);
+        const result = app.recordResurfacingDecision(ideaId, decision, digestWindow);
+        if (jsonOutput) {
+          emit({
+            event_id: result.event_id,
+            type: result.type,
+            stable_id: result.stable_id,
+            idea_id: ideaId,
+            digest_window: digestWindow,
+          });
+        } else {
+          console.log(`resurface ${decision} ${ideaId} for ${digestWindow}`);
+        }
+        return 0;
+      }
+
       case "digest": {
         // #199: the CLI surface of `rankResurfacing`, not a second ranker. The
         // pool is every idea the store has, with the two counters the ranker
@@ -3892,6 +4004,13 @@ function failureOf(error: unknown): Failure {
     return { code: "USAGE", message: `${error.code}: ${error.message}` };
   }
   if (error instanceof ApplicationValidationError) {
+    if (
+      error.code === "INVALID_DIGEST_WINDOW" ||
+      error.code === "RESURFACE_ALREADY_DECIDED" ||
+      error.code === "HUMAN_REQUIRED"
+    ) {
+      return { code: error.code, message: error.message };
+    }
     return { code: "USAGE", message: error.message };
   }
   // An unexpected throw is not a usage error: reporting it as one told the
