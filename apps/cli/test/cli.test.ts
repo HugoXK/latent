@@ -517,6 +517,24 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.equal(resurfacingBody.active_users, 0);
     pinEnvelope("eval resurfacing");
 
+    // #764: a human accept/ignore decision uses the same envelope as the report.
+    const resurfaced = runEnv(
+      { LATENT_NOW: "2026-12-22T07:00:00.000Z" },
+      ["resurface", "accept", ideaId, "--window", "2026-W52", "--json"],
+    );
+    assert.equal(resurfaced.status, 0, resurfaced.stderr);
+    const resurfaceBody = dataOf<{
+      event_id: string;
+      type: string;
+      stable_id: string;
+      idea_id: string;
+      digest_window: string;
+    }>(resurfaced.stdout, "resurface");
+    assert.equal(resurfaceBody.type, "resurface.accepted");
+    assert.equal(resurfaceBody.idea_id, ideaId);
+    assert.equal(resurfaceBody.digest_window, "2026-W52");
+    pinEnvelope("resurface");
+
     const variant = developBody.hypotheses[0]?.variant;
     assert.ok(variant, "a developed idea carries at least one variant");
     const decision = run(["variant", "keep", ideaId, variant, "--json"]);

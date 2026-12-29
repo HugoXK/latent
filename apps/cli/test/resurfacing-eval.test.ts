@@ -11,6 +11,7 @@ import {
   assertNoSilentResurfacingEdits,
   createApplication,
   resurfacingIdeaState,
+  resurfacingStableId,
 } from "../../../packages/core/src/index.js";
 import type { Idea, Principal, ResurfacingEvalReport } from "../../../packages/core/src/index.js";
 import { Store } from "../../../packages/store/src/index.js";
@@ -133,6 +134,67 @@ function makeApp(store: Store) {
     vertical: igem,
     principal: HUMAN,
   });
+}
+
+function recordShown(db: string, ideaIds: string[], window = WINDOW): void {
+  const store = new Store(db);
+  try {
+    const app = makeApp(store);
+    for (const ideaId of ideaIds) app.recordResurfacingShown(ideaId, window);
+  } finally {
+    store.close();
+  }
+}
+
+function decisionsFor(db: string, ideaId: string): Array<{ data?: unknown }> {
+  const store = new Store(db);
+  try {
+    return store
+      .listEvents("local", ideaId)
+      .filter((event) => event.type === "resurface.accepted" || event.type === "resurface.ignored");
+  } finally {
+    store.close();
+  }
+}
+
+function ideaStates(db: string): ReturnType<typeof resurfacingIdeaState>[] {
+  const store = new Store(db);
+  try {
+    return store.listIdeas("local").map(resurfacingIdeaState);
+  } finally {
+    store.close();
+  }
+}
+
+interface ResurfaceData {
+  event_id: string;
+  type: string;
+  stable_id: string;
+  idea_id: string;
+  digest_window: string;
+}
+
+function resurfaceData(stdout: string): ResurfaceData {
+  const envelope = JSON.parse(stdout) as {
+    ok: boolean;
+    command: string;
+    data: ResurfaceData;
+  };
+  assert.equal(envelope.ok, true, `expected a success envelope: ${stdout}`);
+  assert.equal(envelope.command, "resurface");
+  return envelope.data;
+}
+
+function failureOf(stderr: string): {
+  ok: boolean;
+  command: string;
+  error: { code: string; message: string };
+} {
+  return JSON.parse(stderr) as {
+    ok: boolean;
+    command: string;
+    error: { code: string; message: string };
+  };
 }
 
 test("real digest + real #714 events report known per-owner counts and sample", () => {
@@ -259,13 +321,178 @@ test("eval resurfacing refuses an unparseable LATENT_NOW", () => {
   const result = run(["eval", "resurfacing", "--json"], { LATENT_NOW: "not-a-time" }, db);
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
-  const failure = JSON.parse(result.stderr) as {
-    ok: boolean;
-    command: string;
-    error: { code: string; message: string };
-  };
+  const failure = failureOf(result.stderr);
   assert.equal(failure.ok, false);
   assert.equal(failure.command, "eval resurfacing");
   assert.equal(failure.error.code, "USAGE");
   assert.match(failure.error.message, /LATENT_NOW/);
+});
+
+test("latent resurface accept defaults to the LATENT_NOW week and the report counts it", () => {
+  const db = dbPath();
+  const ideaId = "idea_resurfaceaccept";
+  seed(db, [ideaId]);
+
+  const digest = run(["digest", "--json"], { LATENT_NOW: NOW }, db);
+  assert.equal(digest.status, 0, digest.stderr);
+  assert.deepEqual(digestIds(digest.stdout), [ideaId]);
+  recordShown(db, [ideaId]);
+  const before = ideaStates(db);
+
+  const accepted = run(
+    ["resurface", "accept", ideaId, "--json"],
+    { LATENT_NOW: NOW },
+    db,
+  );
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.stderr, "");
+  const data = resurfaceData(accepted.stdout);
+  assert.match(data.event_id, /^evt_/);
+  assert.equal(data.type, "resurface.accepted");
+  assert.equal(data.stable_id, resurfacingStableId("local", WINDOW, ideaId));
+  assert.equal(data.idea_id, ideaId);
+  assert.equal(data.digest_window, WINDOW);
+
+  const decisions = decisionsFor(db, ideaId);
+  assert.equal(decisions.length, 1);
+  const payload = decisions[0]?.data as
+    | { principal_id?: string; principal_kind?: string }
+    | undefined;
+  assert.equal(payload?.principal_id, "local");
+  assert.equal(payload?.principal_kind, "human");
+  assert.deepEqual(ideaStates(db), before, "a resurfacing decision must not edit the idea");
+
+  const result = run(["eval", "resurfacing", "--json"], { LATENT_NOW: NOW }, db);
+  assert.equal(result.status, 0, result.stderr);
+  const report = evalData(result.stdout);
+  assert.equal(report.accepted, 1);
+  assert.equal(report.accept_rate, 1);
+  assert.equal(report.sample_size, 1);
+});
+
+test("latent resurface ignore prints one human line and reports no acceptance", () => {
+  const db = dbPath();
+  const ideaId = "idea_resurfaceignore";
+  seed(db, [ideaId]);
+  recordShown(db, [ideaId]);
+
+  const ignored = run(
+    ["resurface", "ignore", ideaId, "--window", WINDOW],
+    { LATENT_NOW: NOW },
+    db,
+  );
+  assert.equal(ignored.status, 0, ignored.stderr);
+  assert.equal(ignored.stderr, "");
+  const lines = ignored.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, 1);
+  assert.match(lines[0] ?? "", /ignored/);
+  assert.match(lines[0] ?? "", new RegExp(WINDOW));
+
+  const result = run(["eval", "resurfacing", "--json"], { LATENT_NOW: NOW }, db);
+  assert.equal(result.status, 0, result.stderr);
+  const report = evalData(result.stdout);
+  assert.equal(report.accepted, 0);
+  assert.equal(report.ignored, 1);
+  assert.equal(report.accept_rate, 0);
+  assert.equal(report.sample_size, 1);
+});
+
+test("a conflicting decision refuses without an extra event and another week is independent", () => {
+  const db = dbPath();
+  const ideaId = "idea_resurfaceconflict";
+  seed(db, [ideaId]);
+  recordShown(db, [ideaId]);
+
+  const accepted = run(
+    ["resurface", "accept", ideaId, "--window", WINDOW, "--json"],
+    { LATENT_NOW: NOW },
+    db,
+  );
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(decisionsFor(db, ideaId).length, 1);
+
+  const conflicting = run(
+    ["resurface", "ignore", ideaId, "--window", WINDOW, "--json"],
+    { LATENT_NOW: NOW },
+    db,
+  );
+  assert.equal(conflicting.status, 1);
+  assert.equal(conflicting.stdout, "");
+  const failure = failureOf(conflicting.stderr);
+  assert.equal(failure.ok, false);
+  assert.equal(failure.command, "resurface");
+  assert.equal(failure.error.code, "RESURFACE_ALREADY_DECIDED");
+  assert.equal(decisionsFor(db, ideaId).length, 1, "the refused decision must append no event");
+
+  const otherWeek = run(
+    ["resurface", "ignore", ideaId, "--window", "2026-W53", "--json"],
+    { LATENT_NOW: NOW },
+    db,
+  );
+  assert.equal(otherWeek.status, 0, otherWeek.stderr);
+  const otherData = resurfaceData(otherWeek.stdout);
+  assert.equal(otherData.type, "resurface.ignored");
+  assert.equal(otherData.digest_window, "2026-W53");
+  assert.equal(decisionsFor(db, ideaId).length, 2);
+
+  const result = run(["eval", "resurfacing", "--json"], { LATENT_NOW: NOW }, db);
+  assert.equal(result.status, 0, result.stderr);
+  const report = evalData(result.stdout);
+  assert.equal(report.accepted, 1);
+  assert.equal(report.ignored, 0);
+  assert.equal(report.sample_size, 1);
+});
+
+test("latent resurface maps its refusals to CLI codes without writing a decision", () => {
+  const db = dbPath();
+  const ideaId = "idea_resurfacerefusal";
+  seed(db, [ideaId]);
+
+  const unknown = run(
+    ["resurface", "accept", "idea_missing0000", "--window", WINDOW, "--json"],
+    { LATENT_NOW: NOW },
+    db,
+  );
+  // The CLI has one NOT_FOUND mapping (exit 2) in every command and in
+  // docs/api.md; #764's card says exit 1, but this must not invent a
+  // per-command exception to that contract.
+  assert.equal(unknown.status, 2, "NOT_FOUND uses the existing CLI exit-2 mapping");
+  assert.equal(unknown.stdout, "");
+  const unknownFailure = failureOf(unknown.stderr);
+  assert.equal(unknownFailure.command, "resurface");
+  assert.equal(unknownFailure.error.code, "NOT_FOUND");
+
+  const invalidWindow = run(
+    ["resurface", "accept", ideaId, "--window", "   ", "--json"],
+    { LATENT_NOW: NOW },
+    db,
+  );
+  assert.equal(invalidWindow.status, 1);
+  assert.equal(invalidWindow.stdout, "");
+  const windowFailure = failureOf(invalidWindow.stderr);
+  assert.equal(windowFailure.command, "resurface");
+  assert.equal(windowFailure.error.code, "INVALID_DIGEST_WINDOW");
+
+  const badNow = run(
+    ["resurface", "accept", ideaId, "--json"],
+    { LATENT_NOW: "not-a-time" },
+    db,
+  );
+  assert.equal(badNow.status, 1);
+  assert.equal(badNow.stdout, "");
+  const nowFailure = failureOf(badNow.stderr);
+  assert.equal(nowFailure.command, "resurface");
+  assert.equal(nowFailure.error.code, "USAGE");
+  assert.match(nowFailure.error.message, /LATENT_NOW/);
+
+  assert.equal(decisionsFor(db, ideaId).length, 0);
+});
+
+test("help lists latent resurface", () => {
+  const help = run(["help"]);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(
+    help.stdout,
+    /latent resurface <accept\|ignore> <idea-id> \[--window YYYY-Www\] \[--json\]/,
+  );
 });

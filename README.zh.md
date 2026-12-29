@@ -394,7 +394,8 @@ token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AU
 
 `latent eval resurfacing` 是每周重现退出条件的验收报告：它按 owner 回放
 `resurface.shown` / `accepted` / `ignored` 事件日志，披露样本量，并把一个没有接受项的
-周如实报成零。每周 digest 目前还不会记录 shown，所以这是一个有 fixture 覆盖的
+周如实报成零。写入侧是 `latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]`
+（#764），它通过现有 writer 记录一次人工决定。每周 digest 目前还不会记录 shown，所以这是一个有 fixture 覆盖的
 harness，不是 `v0.4` 条件已经达成的证据。见
 [docs/eval/resurfacing.md](docs/eval/resurfacing.md)。
 

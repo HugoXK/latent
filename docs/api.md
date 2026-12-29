@@ -699,6 +699,7 @@ latent eval replay --cases <dir> [--out <report.json>] [--format md|json]  # who
 latent eval calibration [--format json|md]   # confidence vs outcomes from stored calibration pairs, first decision per prediction
 latent eval reconstruction [--days 7] [--json]   # accept/keep rates over what was shown; low sample is disclosed
 latent eval resurfacing [--json]   # weekly resurfacing per owner; sample size and zero-accepted weeks are disclosed
+latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]   # one human decision; the window defaults to the UTC ISO week of LATENT_NOW
 latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>]
 latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]
 latent variant accept|edit|keep|delete <idea-id> <variant> [--diff-size N]   # one decision, one event
@@ -757,12 +758,27 @@ acceptance test wraps the real digest with it and proves it fails when a digest
 edits an idea. The full metric and event definitions are in
 [docs/eval/resurfacing.md](eval/resurfacing.md).
 
+`latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]` is the
+write side for that log (#764). It calls the application's existing
+`recordResurfacingDecision`; the CLI does not add a second writer or a second
+one-decision rule. Without `--window` the window is the UTC ISO week of
+`LATENT_NOW`, or the system clock read once; `--window` overrides it, and an
+empty or whitespace-only window is `INVALID_DIGEST_WINDOW`, exit `1`. At most one
+decision is appended per `(window, idea)`: a repeated same decision returns the
+existing event, while a conflicting second decision is
+`RESURFACE_ALREADY_DECIDED`, exit `1`, and writes no event. An unknown idea is
+`NOT_FOUND`, exit `2` — the CLI's global not-found mapping, not a
+resurface-only exception. Without `--json` the command prints one line naming
+the decision and the window; with `--json` it returns `event_id`, `type`,
+`stable_id`, `idea_id` and `digest_window` in the normal envelope. It never
+writes `resurface.shown`, never prompts, and never auto-accepts.
+
 Exit codes:
 
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`), an `ops encrypt-media` run without a store key (`ENC_KEY_MISSING`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `ENC_KEY_MISSING`, `INVALID_PRIVACY`, `INVALID_MEMORY_EXPORT`, `MEMORY_IMPORT_OWNER_MISMATCH` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an invalid resurfacing window (`INVALID_DIGEST_WINDOW`), a conflicting resurfacing decision (`RESURFACE_ALREADY_DECIDED`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`), an `ops encrypt-media` run without a store key (`ENC_KEY_MISSING`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `INVALID_DIGEST_WINDOW`, `RESURFACE_ALREADY_DECIDED`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `ENC_KEY_MISSING`, `INVALID_PRIVACY`, `INVALID_MEMORY_EXPORT`, `MEMORY_IMPORT_OWNER_MISMATCH` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, a biosafety refusal (#167), or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `DIVERSITY_BLOCKED` |
 | `4` | Auth error — not produced today; a CLI auth failure surfaces as `1` | — |
@@ -782,7 +798,9 @@ table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `FRAGMENT_IN_USE` and `UNREACHABLE` exit `1`; `NOT_FOUND` exits `2`; and
 `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `CONSTRAINT_BLOCKED`,
 `SPEC_BLOCKED` and `DIVERSITY_BLOCKED` exit `3`; `MODEL_UNAVAILABLE` is pinned at
-exit `1` by `apps/cli/test/redteam.test.ts`.
+exit `1` by `apps/cli/test/redteam.test.ts`; `apps/cli/test/resurfacing-eval.test.ts`
+pins `INVALID_DIGEST_WINDOW` and `RESURFACE_ALREADY_DECIDED` at exit `1`, and its
+resurface unknown-idea probe pins the global `NOT_FOUND` map at exit `2`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
 `MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`;
 `apps/cli/test/media-encryption.test.ts` pins `ENC_KEY_MISSING` at exit `1`, and
@@ -864,6 +882,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent eval collisions --labels <file> --json` | `data: {labelled, n, recall, false_positive_rate, ci: {recall: [lo, hi], fpr: [lo, hi]}, unchecked_share, misclassified}` | reads the labelled set and the replay cases; a label that names a missing case or prior is `INVALID_LABELS`, exit `1`. `--cases` defaults to `data/replay/fixtures/valid`; `--format md` prints the same numbers and the misclassified table |
 | `latent eval reconstruction [--days <n>] --json` | `data: {shown, accepted, kept, edited, deleted, accept_rate, keep_rate, sample_size, low_sample, bias_note, mean_edit_size}`; `shown` is the denominator (`reconstruction.shown` events), `sample_size` equals it, and `low_sample` is `shown < 30` | an empty store is `{shown: 0, low_sample: true}` and exit 0, not an error; `--days` must be a positive whole number or the command is a `USAGE` refusal |
 | `latent eval resurfacing --json` | `data: {generated_at, digest_window, users: [{owner_id, digest_window, shown, accepted, ignored, accept_rate, sample_size, active}], active_users, shown, accepted, ignored, accept_rate, sample_size}`; it replays the `#714` resurfacing events for the current owner and the UTC ISO week of `LATENT_NOW`, with `sample_size` equal to unique shown items; it never writes | an empty log is a zero-sample report and exit 0, not an error; an unparseable `LATENT_NOW` is a `USAGE` refusal; the guard against a digest editing an idea is `assertNoSilentResurfacingEdits`, exercised by `apps/cli/test/resurfacing-eval.test.ts` |
+| `latent resurface <accept\|ignore> <idea-id> [--window YYYY-Www] --json` | `data: {event_id, type, stable_id, idea_id, digest_window}` | calls `recordResurfacingDecision`; the window defaults to the UTC ISO week of `LATENT_NOW`; a repeated same decision returns the existing event, a conflicting one is `RESURFACE_ALREADY_DECIDED`, exit `1`, and writes no event; an empty or whitespace-only window is `INVALID_DIGEST_WINDOW`, exit `1`; an unknown idea is `NOT_FOUND`, exit `2`; never writes `resurface.shown` and never auto-accepts |
 | `latent eval panel <export|score> ... --json` | **export** writes `run.json`, `cards.jsonl` and `cards.md`, and `data` is `{run_id, seed, out, cases, excluded}`; **score** returns `data: {run_id, cases, scored, agreement, wilson: {point, low, high}, disagreements, unscored, arbitrated, unresolved, reviewers}`, where `agreement` is `matching / scored` over cases with two first-pass reviewers | export excludes an illustrative case and records it, refuses an existing `run.json` unless `--force`, and refuses a suite with no eligible case (`INVALID_REPLAY_CASE`); `--seed` is an unsigned 32-bit integer and `--run-id` is 3–64 lowercase letters, digits or hyphens. score refuses a malformed line, a duplicate `(case, reviewer)`, a level/decision mismatch, a missing rationale or COI, an unknown case or a wrong run id as `INVALID_PANEL_SCORE`, exit `1`; a low agreement still exits `0` (a report is a measurement, not a gate) |
 | `latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N] --json` | `data: {idea_id, variant, decision, event_id, event_type}`; exactly one `events` row per call | a variant the idea does not have is `UNKNOWN_VARIANT`; `--diff-size` on anything but `edit` is `DIFF_SIZE_REQUIRES_EDIT` and writes nothing |
 | `latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] --json` | `data` is the collision report (`verdict`, `hits` with `matched`/`blocks`/`evidence`, counts) | `--format md` prints the escaped table; a candidate missing a core axis is `INVALID_CANDIDATE` with `details.issues` |
@@ -920,18 +939,18 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
 | `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/test/cli.test.ts:168-248` (`develop`, `ask`, `confirm`, `decide`) |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2394-2396` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2412-2414` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/test/interview.test.ts:351-392` (`runInterview`, `prompts`) |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:858` (`CONSTRAINT_BLOCKED`) |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:876` (`CONSTRAINT_BLOCKED`) |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:863` (`SPEC_BLOCKED`) |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:881` (`SPEC_BLOCKED`) |
 | `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/test/cli.test.ts:180-185` (`clm_`) |
 | `latent source fetch` fetches through one `SourceAdapter`, stores the snapshot and attaches the supporting span | implemented | `packages/core/test/source-acquisition.test.ts`, `packages/adapters/test/crossref-source.test.ts` |
 | a source published after `--cutoff` is refused with `SOURCE_AFTER_CUTOFF` and nothing is written | implemented | `packages/core/test/source-acquisition.test.ts` |
 | `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/test/cli.test.ts:373-392` (`LATENT_OWNER_ID`, `hits`) |
 | `latent eval validate` validates a replay fixture | implemented | `apps/cli/test/cli.test.ts:114-140` (`INVALID_REPLAY_CASE`) |
 | a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/test/cli.test.ts:327-342` (`envelope.error.code`) |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1545-1551` (`idea_nope`, `frg_nope`) |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1563-1569` (`idea_nope`, `frg_nope`) |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |

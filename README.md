@@ -542,7 +542,9 @@ Read those numbers with three caveats, because each one is easy to over-trust:
 `latent eval resurfacing` is the acceptance report for the weekly-resurfacing
 criterion: it replays the `resurface.shown` / `accepted` / `ignored` event log
 per owner, discloses the sample, and reports a zero-accepted week as zero. The
-weekly digest does not yet record showings, so this is a harness with fixture
+write side is `latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]`
+(#764), which records one human decision through the existing writer. The weekly
+digest still does not yet record showings, so this is a harness with fixture
 coverage, not evidence that the `v0.4` criterion is met. See
 [docs/eval/resurfacing.md](docs/eval/resurfacing.md).
 
