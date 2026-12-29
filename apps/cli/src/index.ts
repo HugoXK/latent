@@ -180,6 +180,8 @@ type CliCode =
   | "FRAGMENT_IN_USE"
   | "NOT_FOUND"
   | "NO_BRIEF"
+  | "OUT_DIR_MISSING"
+  | "OUT_DIR_NOT_EMPTY"
   | "GATE_BLOCKED"
   | "CONSTRAINT_BLOCKED"
   | "SPEC_BLOCKED"
@@ -234,6 +236,8 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   FRAGMENT_IN_USE: 1,
   NOT_FOUND: 2,
   NO_BRIEF: 2,
+  OUT_DIR_MISSING: 1,
+  OUT_DIR_NOT_EMPTY: 1,
   GATE_BLOCKED: 3,
   CONSTRAINT_BLOCKED: 3,
   SPEC_BLOCKED: 3,
@@ -683,6 +687,103 @@ function describeError(error: unknown): string {
   return label === null ? message : `${label}: ${message}`;
 }
 
+const EXPORT_SCHEMA = "latent.export.v1";
+
+interface ExportedFile {
+  name: string;
+  sha256: string;
+  bytes: number;
+}
+
+/** `#770`: a target is a directory when it exists as one or ends in `/`. */
+function isDirectoryTarget(target: string): boolean {
+  return (
+    target.endsWith("/") ||
+    (existsSync(target) && statSync(target).isDirectory())
+  );
+}
+
+/** The package only fills an empty existing directory; it never merges files. */
+function assertEmptyExportDirectory(target: string): void {
+  if (!existsSync(target) || !statSync(target).isDirectory()) {
+    throw new CliError(
+      `export directory does not exist: ${target}\ncreate it before exporting`,
+      "OUT_DIR_MISSING",
+    );
+  }
+  if (readdirSync(target).length > 0) {
+    throw new CliError(
+      `export directory is not empty: ${target}\nrefusing to merge or overwrite its contents`,
+      "OUT_DIR_NOT_EMPTY",
+    );
+  }
+}
+
+/**
+ * `#770`: write the directory package. The manifest lists every payload file
+ * except itself — a file cannot carry its own final SHA-256 — and last, so the
+ * manifest is the package's completion record.
+ */
+function writeExportDirectory(
+  target: string,
+  ideaId: string,
+  input: {
+    idea: unknown;
+    claims: unknown;
+    gates: unknown;
+    brief: unknown;
+    briefError: string | null;
+    spec: unknown;
+    specError: string | null;
+  },
+): ExportedFile[] {
+  const entries: Array<{ name: string; content: string }> = [
+    { name: "idea.json", content: JSON.stringify(input.idea, null, 2) },
+    { name: "claims.json", content: JSON.stringify(input.claims, null, 2) },
+    { name: "gates.json", content: JSON.stringify(input.gates, null, 2) },
+  ];
+  if (input.brief !== null) {
+    entries.push({
+      name: "brief.md",
+      content: renderBriefMarkdown(
+        input.brief as Parameters<typeof renderBriefMarkdown>[0],
+      ),
+    });
+  }
+  if (input.spec !== null) {
+    entries.push({
+      name: "spec.json",
+      content: JSON.stringify(input.spec, null, 2),
+    });
+  }
+  const files = entries.map(({ name, content }) => {
+    const bytes = Buffer.from(
+      content.endsWith("\n") ? content : `${content}\n`,
+      "utf8",
+    );
+    writeFileSync(join(target, name), bytes);
+    return {
+      name,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      bytes: bytes.length,
+    };
+  });
+  const manifest = {
+    schema: EXPORT_SCHEMA,
+    idea_id: ideaId,
+    exported_at: new Date().toISOString(),
+    files,
+    brief_error: input.briefError,
+    spec_error: input.specError,
+  };
+  writeFileSync(
+    join(target, "manifest.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    "utf8",
+  );
+  return files;
+}
+
 /**
  * The suggestion state machine is in memory, so every CLI invocation rebuilds
  * it from the durable rows (#201, #447 finding 1). One helper for `redteam` and
@@ -1094,8 +1195,11 @@ Usage:
   latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
   latent job list [--status <status>] [--limit N]  local job queue, newest first (default limit 20)
   latent status <idea-id>                     one line: status, open assumptions, blocking gates, spend
-  latent export <idea-id> [--format md|json|html] [-o file]
+  latent export <idea-id> [--format md|json|html] [-o file] [--out <dir>]
                                               write the brief/spec package; -o - is stdout
+                                              --out <dir> (existing dir or trailing /) writes
+                                              manifest.json, idea.json, claims.json, gates.json,
+                                              and brief.md/spec.json when they compile
   latent verify <idea-id>                     re-check the ledger and count the claims
   latent redteam <idea-id> [--json]           propose adversarial risks, falsifiers and counterexamples
   latent suggestions <idea-id> [--json]       list the proposals for an idea
@@ -1702,7 +1806,7 @@ async function main(): Promise<number> {
         const ideaId = positionals[0];
         if (!ideaId) {
           throw new CliError(
-            "latent export <idea-id> [--format md|json|html] [-o file]",
+            "latent export <idea-id> [--format md|json|html] [-o file] [--out <dir>]",
           );
         }
         const format = typeof flags.format === "string" ? flags.format : undefined;
@@ -1712,6 +1816,10 @@ async function main(): Promise<number> {
           );
         }
         const target = typeof flags.out === "string" ? flags.out : "-";
+        // `#770`: a target is a directory when it already is one or is written
+        // with a trailing slash. Refuse before compiling or writing anything.
+        const directory = isDirectoryTarget(target);
+        if (directory) assertEmptyExportDirectory(target);
 
         // `compileBrief` is the one compiler: an export that compiled its own
         // document would be a second source of truth for the same brief.
@@ -1727,7 +1835,7 @@ async function main(): Promise<number> {
           briefError = describeError(error);
         }
 
-        if (format !== undefined && format !== "json" && brief === null) {
+        if (!directory && format !== undefined && format !== "json" && brief === null) {
           // A document export needs a document. Refusing names the next step
           // instead of writing an empty file that looks like a real brief.
           throw new CliError(
@@ -1757,6 +1865,27 @@ async function main(): Promise<number> {
           spec,
           spec_error: specError,
         };
+        // `#770`: a directory target is a portable package, not a single
+        // document. `--format` is validated, but the package always carries the
+        // brief and spec when they compile; a missing brief is recorded in the
+        // manifest instead of being fatal.
+        if (directory) {
+          const files = writeExportDirectory(target, view.idea.id, {
+            idea: view.idea,
+            claims: view.claims,
+            gates: view.gates,
+            brief,
+            briefError,
+            spec,
+            specError,
+          });
+          if (jsonOutput) {
+            emit({ out: target, files });
+          } else {
+            console.error(`wrote ${target}`);
+          }
+          return 0;
+        }
         // `--json` alone asks for the envelope (the JSON package inside it),
         // `--format json` prints that package as the document. Same rule as
         // `brief`, so a caller does not learn two behaviours for one flag.

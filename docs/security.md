@@ -113,7 +113,7 @@ exist in this repository yet, whatever a README says.
 
 The default deployment is one machine and one SQLite database. The CLI keeps
 captured audio and images in a content-addressed directory named by sha256
-(`retainMedia`, `apps/cli/src/index.ts:3707`; default `data/runtime/media`). When
+(`retainMedia`, `apps/cli/src/index.ts:3836`; default `data/runtime/media`). When
 the store has an open data key the blob is sealed under the same DEK as the rows;
 without one the deployment is plaintext end to end and the copy is a plain copy.
 The HTTP API accepts a media hash but has no upload route, so a server-only
@@ -378,9 +378,9 @@ existing retrieval boundary uses (`docs/security.md:189-200`, `Untrusted retriev
 
 ## Data lifecycle
 
-- **Export**: the claim ledger (`latent ledger export`, JSON Lines or Markdown)
-  and the memory graph (`latent memory export`) export today. A whole-idea
-  directory export is `planned #187`.
+- **Export**: the claim ledger (`latent ledger export`, JSON Lines or Markdown),
+  the memory graph (`latent memory export`), and a whole-idea directory
+  (`latent export <idea-id> --out <dir>`, #770) export today.
 - **Delete**: deleting a fragment deletes it and its derived rows; derived ideas
   are marked `orphaned` and require an explicit decision (`orphanedIdeas`, `packages/store/src/index.ts`).
 - **Retention**: audit events expire on a 90-day window

@@ -7,7 +7,10 @@ would make that list mean two different things. This policy therefore carries a
 second key with a second meaning:
 
 * ``authors`` — the seat worktrees' own commit addresses;
-* ``mergeIdentities`` — the addresses GitHub writes when a merge lands on ``main``.
+* ``mergeIdentities`` — the addresses GitHub writes when a merge lands on ``main``;
+* ``legacyAuthors`` — historical pre-policy seat-bot identities admitted for the
+  main-history and PR-head author checks only (issue #786); never a general
+  allowlist and never added to ``authors`` or ``mergeIdentities``.
 
 The classification is exact match only. GitHub App authors (``<id>+<login>[bot]``
 noreply addresses) are admitted by derivation, not by listing them: the set of
@@ -65,14 +68,15 @@ def main_author_violations(emails: list[str], policy: dict) -> list[str]:
     """Return the addresses in ``emails`` the policy does not admit.
 
     Pure: no filesystem, no git, no network. Classification is exact match
-    against ``authors`` plus ``mergeIdentities``; GitHub App authors are admitted
-    by their derived address shape. Anything else — a look-alike, a different
-    case, a trailing space, the empty string — is a violation. Duplicates are
-    reported once, in first-seen order, so a 70-commit history names the address
-    once.
+    against ``authors`` plus ``mergeIdentities`` plus ``legacyAuthors`` (issue
+    #786); GitHub App authors are admitted by their derived address shape.
+    Anything else — a look-alike, a different case, a trailing space, the empty
+    string — is a violation. Duplicates are reported once, in first-seen order,
+    so a 70-commit history names the address once.
     """
     admitted = set(policy.get("authors") or [])
     admitted |= set(policy.get("mergeIdentities") or [])
+    admitted |= set(policy.get("legacyAuthors") or [])
 
     violations: list[str] = []
     for email in emails:
@@ -266,6 +270,58 @@ class ViolationMatrix(unittest.TestCase):
     def test_a_bot_suffix_without_the_derived_id_is_a_violation(self) -> None:
         # `[bot]` alone is not the rule; the numeric account id is.
         email = "dependabot[bot]@users.noreply.github.com"
+        self.assertEqual(main_author_violations([email], self.policy), [email])
+
+
+class LegacyAuthorsKey(unittest.TestCase):
+    """The narrow ``legacyAuthors`` escape hatch for pre-policy history (#786)."""
+
+    def setUp(self) -> None:
+        self.policy = load_policy()
+
+    def test_key_is_a_non_empty_list_of_strings(self) -> None:
+        self.assertIn(
+            "legacyAuthors",
+            self.policy,
+            "review-policy.json has no legacyAuthors key; the historical #785 "
+            "author then has no key that names it",
+        )
+        legacy = self.policy["legacyAuthors"]
+        self.assertIsInstance(legacy, list)
+        self.assertTrue(legacy, "legacyAuthors must name the identity, not be empty")
+        for entry in legacy:
+            self.assertIsInstance(entry, str)
+
+    def test_key_names_exactly_the_historical_seat_bot_identity(self) -> None:
+        self.assertEqual(
+            self.policy["legacyAuthors"],
+            ["latent-dev@users.noreply.github.com"],
+            "only the historical #785 seat-bot identity is admitted as legacy",
+        )
+
+    def test_key_is_disjoint_from_authors_and_merge_identities(self) -> None:
+        legacy = set(self.policy["legacyAuthors"])
+        self.assertEqual(legacy & set(self.policy["authors"]), set())
+        self.assertEqual(legacy & set(self.policy["mergeIdentities"]), set())
+
+    def test_note_explains_legacy_authors_is_not_an_allowlist(self) -> None:
+        note = self.policy["note"].lower()
+        self.assertIn("legacyauthors", note)
+        self.assertIn("not a general allowlist", note)
+        self.assertIn("not added to `authors`", note)
+        self.assertIn("not added to `mergeidentities`", note)
+
+    def test_legacy_author_is_admitted_by_the_classifier(self) -> None:
+        self.assertEqual(
+            main_author_violations(
+                ["latent-dev@users.noreply.github.com"], self.policy
+            ),
+            [],
+        )
+
+    def test_an_unlisted_noreply_identity_is_still_a_violation(self) -> None:
+        email = "other-dev@users.noreply.github.com"
+        self.assertNotIn(email, self.policy["legacyAuthors"])
         self.assertEqual(main_author_violations([email], self.policy), [email])
 
 

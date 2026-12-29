@@ -266,7 +266,11 @@ pnpm latent novelty check <candidate.json>   # collision report; needs a candida
 The CLI contract is specified in [docs/api.md](docs/api.md). The local job queue
 is readable with `latent job list [--status <status>] [--limit N] [--json]`,
 newest first. The default reconstructor is a deterministic template so the
-pipeline is testable without a provider. The brief's `existence` validator stays `skipped` without an existence provider; the CLI's `--existence-fixture` is test-only.
+pipeline is testable without a provider. `latent export <idea-id> --out <dir>`
+writes a portable package (`manifest.json`, `idea.json`, `claims.json`,
+`gates.json`, and `brief.md`/`spec.json` when they compile) into an empty
+existing directory. The brief's `existence` validator stays `skipped` without an
+existence provider; the CLI's `--existence-fixture` is test-only.
 
 ### Using a model
 

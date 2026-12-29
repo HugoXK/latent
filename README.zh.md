@@ -211,6 +211,9 @@ CLI 契约见 [docs/api.md](docs/api.md)。本地 job 队列可用
 `latent job list [--status <status>] [--limit N] [--json]` 读取，最新的在前。
 默认复原器是确定性模板，目的是让管道在没有模型提供方时也能测试。未注入 existence provider 时，brief 的 `existence` 校验保持 `skipped`；CLI 的 `--existence-fixture` 仅用于测试。
 
+`latent export <idea-id> --out <dir>` 把便携包（`manifest.json`、`idea.json`、`claims.json`、
+`gates.json`，以及编译成功时的 `brief.md`/`spec.json`）写入一个已存在的空目录。
+
 ### 使用模型
 
 `ModelReconstructor` 实现同一端口，兼容 OpenAI 的 chat-completions：
