@@ -167,6 +167,7 @@ type CliCode =
   | "INVALID_PRIOR"
   | "NEEDS_TTY"
   | "INVALID_FREQUENCY"
+  | "INVALID_STATUS"
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
   | "HUMAN_REQUIRED"
@@ -218,6 +219,7 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_PRIOR: 1,
   NEEDS_TTY: 1,
   INVALID_FREQUENCY: 1,
+  INVALID_STATUS: 1,
   INTERNAL: 1,
   BIOSAFETY_BLOCKED: 3,
   HUMAN_REQUIRED: 3,
@@ -301,6 +303,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "source fetch": ["adapter", "query", "cutoff", "limit", "fixtures", "mailto"],
   show: [],
   list: ["limit"],
+  "job list": ["status", "limit"],
   status: [],
   export: ["format", "out"],
   search: ["min-score"],
@@ -339,6 +342,15 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   help: [],
 };
 
+const JOB_STATUSES = [
+  "queued",
+  "running",
+  "paused",
+  "done",
+  "failed",
+  "cancelled",
+] as const;
+
 /**
  * Commands whose first positional is a subcommand only for a known word. The
  * rest of the grouped commands (`memory`, `eval`, …) always group, because
@@ -355,6 +367,7 @@ const GROUPED_COMMANDS = new Set([
   "source",
   "followup",
   "list",
+  "job",
   "report",
   "memory",
   "eval",
@@ -383,6 +396,7 @@ const REPEATABLE_FLAGS = new Set(["exclude"]);
  */
 const VALUE_FLAGS = new Set([
   "limit",
+  "status",
   "owner",
   "format",
   // `brief undo --to <version>` (#191): a version number is a value, so a bare
@@ -1065,6 +1079,7 @@ Usage:
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
   latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
+  latent job list [--status <status>] [--limit N]  local job queue, newest first (default limit 20)
   latent status <idea-id>                     one line: status, open assumptions, blocking gates, spend
   latent export <idea-id> [--format md|json|html] [-o file]
                                               write the brief/spec package; -o - is stdout
@@ -2963,6 +2978,51 @@ async function main(): Promise<number> {
             `${blocking.length} blocking gate${blocking.length === 1 ? "" : "s"} · ` +
             `spent ¥${spend.cost_cny.toFixed(2)}`,
         );
+        return 0;
+      }
+
+      case "job": {
+        if (positionals[0] !== "list") {
+          throw new CliError(`unknown command: ${commandName}\n\n${HELP}`, "UNKNOWN_COMMAND");
+        }
+        const rawStatus = flags.status;
+        const status =
+          rawStatus === undefined
+            ? undefined
+            : JOB_STATUSES.find((candidate) => candidate === rawStatus);
+        if (rawStatus !== undefined && status === undefined) {
+          throw new CliError(
+            `--status must be one of: ${JOB_STATUSES.join(", ")}`,
+            "INVALID_STATUS",
+          );
+        }
+        const rawLimit = flags.limit;
+        let limit = 20;
+        if (rawLimit !== undefined) {
+          if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit)) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+          limit = Number(rawLimit);
+          if (limit < 1 || limit > 200) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+        }
+        const { jobs } = store.listJobsPage({ status, limit });
+        if (jsonOutput) {
+          emit({ items: jobs });
+          return 0;
+        }
+        if (jobs.length === 0) {
+          console.log("no jobs");
+          return 0;
+        }
+        for (const job of jobs) {
+          const errorLine = job.error?.split(/\r?\n/, 1)[0];
+          console.log(
+            `${job.id}  ${job.kind}  ${job.status}  ${job.key}  ${job.attempts}  ${job.updated_at}` +
+              (errorLine === undefined ? "" : `  error=${errorLine}`),
+          );
+        }
         return 0;
       }
 

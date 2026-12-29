@@ -565,6 +565,17 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     );
     pinEnvelope("list");
 
+    // #769: the local job queue is readable from the CLI; its envelope is
+    // pinned here even though its behaviour is tested in `job-list.test.ts`.
+    const jobList = run(["job", "list", "--json"]);
+    assert.equal(jobList.status, 0, jobList.stderr);
+    const jobListBody = dataOf<{ items: Array<{ id: string; status: string }> }>(
+      jobList.stdout,
+      "job list",
+    );
+    assert.ok(Array.isArray(jobListBody.items));
+    pinEnvelope("job list");
+
     const status = run(["status", ideaId, "--json"]);
     assert.equal(status.status, 0, status.stderr);
     const statusBody = dataOf<{ id: string; spend: { cost_cny: number } }>(
