@@ -33,6 +33,7 @@ import {
 import type { SourceChange } from "./claim-versioning.js";
 import { develop as developIdea } from "./develop.js";
 import { verifyEvidence } from "./evidence.js";
+import { existenceValidator, type ExistenceProvider } from "./existence.js";
 import { validateLedger } from "./ledger.js";
 import { decideGate as applyGateDecision, deciderOf } from "./gates.js";
 import { newId } from "./ids.js";
@@ -271,6 +272,8 @@ export interface ApplicationOptions {
   taste?: {
     record(input: { idea_id: string; variant: string; signal: TasteSignal }): unknown;
   };
+  /** `#782`: optional external-object check; absent keeps the skipped stub. */
+  existence?: ExistenceProvider;
   /** Injectable clock so a test can pin every timestamp in one use case. */
   clock?: () => string;
 }
@@ -882,10 +885,10 @@ export function createApplication(options: ApplicationOptions): Application {
    * the result back has to compare the ledger against what it actually judged
    * (`#546`), not against a read taken before the await.
    */
-  async function verifiedClaims(idea: Idea, at: string) {
+  async function verifiedClaims(idea: Idea, at: string, existence?: ExistenceProvider) {
     const rows = store.listClaims(idea.id, principal.ownerId);
     const report = await verifyEvidence(rows, {
-      verifier: new DeterministicClaimVerifier(),
+      verifier: new DeterministicClaimVerifier(), ...(existence ? { existence } : {}),
       now: at,
     });
     const ledgerIssues = validateLedger(report.claims);
@@ -1556,7 +1559,7 @@ export function createApplication(options: ApplicationOptions): Application {
       // evidence, not of a flag. `verifiedClaims` also refuses a legacy row the
       // schema would reject (ADR 0037) with the compiler's typed error, so the
       // route answers 422 and the CLI exits 3 instead of a 500.
-      const { report } = await verifiedClaims(idea, at);
+      const { report } = await verifiedClaims(idea, at, options.existence);
       const claims = report.claims;
       // The verifier above already awaited; everything from here is sync and
       // one transaction, so a throw at any write leaves no half-compiled brief.
@@ -1665,6 +1668,10 @@ export function createApplication(options: ApplicationOptions): Application {
             : unanswered,
           sections,
           now: at,
+          // Ignore claims with no external source so an empty query stays skipped.
+          ...(options.existence
+            ? { validators: { existence: existenceValidator([...report.existence.values()].filter((check) => check.results.length > 0)) } }
+            : {}),
           resolveSnapshot: (hash) => store.getSnapshot(hash),
         });
         const saved: Idea = { ...next, brief_ref: brief.id };
