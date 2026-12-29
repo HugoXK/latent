@@ -204,3 +204,52 @@ export interface SourceAdapter {
   search(query: string, options?: SourceSearchOptions): Promise<SourceCandidate[]>;
   fetch(candidate: SourceCandidate, options?: { now?: string }): Promise<FetchedSource>;
 }
+
+/** An evolvable prompt, skill, harness or template: a named set of files. */
+export interface Artifact {
+  id: string;
+  /** Repository-relative POSIX paths; the guard refuses frozen ones. */
+  files: readonly { path: string; content: string }[];
+}
+
+/**
+ * Examples for proposals or evaluation. An `evaluate` caller passes a held-out
+ * dataset rather than the one it proposed from; the port cannot prove the split.
+ */
+export interface Dataset {
+  id: string;
+  examples: readonly { id: string; input: string; expected: string }[];
+}
+
+/**
+ * A proposed replacement for an artifact (#783). `files` is the whole candidate,
+ * not a patch, so `evaluate` can judge it without the base artifact.
+ */
+export interface Candidate {
+  id: string;
+  artifactId: string;
+  files: Artifact["files"];
+  rationale?: string;
+}
+
+/**
+ * A held-out evaluation. `passed` is true only after positive held-out evidence;
+ * `score` is null when the evaluator could not produce one.
+ */
+export interface Evaluation {
+  candidateId: string;
+  datasetId: string;
+  passed: boolean;
+  score: number | null;
+  reason: string;
+}
+
+/**
+ * The evolution port (#783): propose candidates from examples, then judge each
+ * against a held-out dataset. Implementations must refuse frozen-path candidates
+ * before evaluation.
+ */
+export interface Evolver {
+  propose(artifact: Artifact, dataset: Dataset): Promise<Candidate[]>;
+  evaluate(candidate: Candidate, holdout: Dataset): Promise<Evaluation>;
+}

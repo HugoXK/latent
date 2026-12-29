@@ -9,6 +9,7 @@ export * from "./compiler.js";
 export * from "./readiness.js";
 export type * as GeneratedSchemas from "./generated/schemas.js";
 export * from "./ports.js";
+export * from "./evolver.js";
 export * from "./vertical.js";
 export * from "./replay.js";
 export * from "./replay-report.js";
