@@ -1,0 +1,37 @@
+[
+  {
+    "prediction": { "id": "idea_cal_a", "confidence": 0.9 },
+    "outcome": { "id": "outcome_cal_a1", "value": true },
+    "recorded_at": "2026-12-01T00:00:00.000Z"
+  },
+  {
+    "prediction": { "id": "idea_cal_b", "confidence": 0.7 },
+    "outcome": { "id": "outcome_cal_b1", "value": true },
+    "recorded_at": "2026-12-02T00:00:00.000Z"
+  },
+  {
+    "prediction": { "id": "idea_cal_c", "confidence": 0.3 },
+    "outcome": { "id": "outcome_cal_c1", "value": false },
+    "recorded_at": "2026-12-03T00:00:00.000Z"
+  },
+  {
+    "prediction": { "id": "idea_cal_d", "confidence": 0.1 },
+    "outcome": { "id": "outcome_cal_d1", "value": false },
+    "recorded_at": "2026-12-04T00:00:00.000Z"
+  },
+  {
+    "prediction": { "id": "idea_cal_e", "confidence": 0.8 },
+    "outcome": { "id": "outcome_cal_e1", "value": true },
+    "recorded_at": "2026-12-05T00:00:00.000Z"
+  },
+  {
+    "prediction": { "id": "idea_cal_f", "confidence": 0.2 },
+    "outcome": { "id": "outcome_cal_f1", "value": false },
+    "recorded_at": "2026-12-06T00:00:00.000Z"
+  },
+  {
+    "prediction": { "id": "idea_cal_a", "confidence": 0.9 },
+    "outcome": { "id": "outcome_cal_a2", "value": false },
+    "recorded_at": "2026-12-07T00:00:00.000Z"
+  }
+]

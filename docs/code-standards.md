@@ -131,8 +131,13 @@ The merge-gate copy is checkable from the pull request body alone:
 `- ADR: docs/decisions/NNNN-<slug>.md` is required when the checked tier is T2 or
 T3 and must name a file on the base branch or in the pull request, and
 `- Owner approval: <comment id> at <ISO timestamp>` is required when the checked
-tier is T3. `pr_lint.py` reads the checked tier and never computes one from the
-diff — that would be a second enforcement point for the same invariant.
+tier is T3. `pr_lint.py` decides those rows from one checked tier and never
+computes a requirement from the diff — a second place that decides what is owed
+would be a second enforcement point for the same invariant. It does compare the
+declaration with the touched paths, in one direction only: the paths may raise a
+declared tier, never lower it, so a body that says T0 while touching
+`apps/server/src/auth.ts` fails with the path named. The table and its limits are
+recorded in `docs/decisions/0105-tier-from-paths.md`.
 
 ### ADR frozen-path statement
 

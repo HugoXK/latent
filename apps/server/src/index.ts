@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import Fastify, {
+  type FastifyError,
   type FastifyInstance,
   type FastifyReply,
   type FastifyRequest,
@@ -48,13 +49,14 @@ import type {
 } from "@latent/core";
 import {
   BudgetExceededError,
+  MIN_ROOT_SECRET_LENGTH,
   TemplateReconstructor,
   reconstructorFromEnv,
   runtimeFromEnv,
   verifyJobCallback,
 } from "@latent/adapters";
 import { JobRunner } from "./job-runner.js";
-import { JobError, Store } from "@latent/store";
+import { JobError, Store, StoreCalibrator } from "@latent/store";
 import type { JobStatus } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import type { LocalRetrievalIndex } from "@latent/retrieval";
@@ -112,6 +114,18 @@ export interface ServerOptions {
   metrics?: Metrics;
   /** Label for `model_calls_total`; the reconstructor does not expose one. */
   modelProvider?: string;
+  /**
+   * `#665`: the model identifier a person configured, for the read-only
+   * `/v1/runtime` report. The reconstructor keeps it private; the entry point
+   * already has the environment value. Never a key or a base URL.
+   */
+  modelName?: string | null;
+  /**
+   * `#665`: the model reconstructor is serving recorded responses, not a live
+   * call. The runtime report must say so, and the console must not draw a plain
+   * model badge over canned readings.
+   */
+  modelReplay?: boolean;
   /** Every selectable vertical pack. The iGEM pack is the default. */
   verticals?: VerticalPack[];
   /**
@@ -141,6 +155,13 @@ export interface ServerOptions {
    * refused rather than quietly derived. Rotation adds ids here.
    */
   callbackKeyIds?: readonly string[];
+  /**
+   * `#781`: the previous root secret and its key id, accepted during a rotation
+   * window. Empty or absent means no previous key, never an empty secret.
+   */
+  callbackPreviousSecret?: string;
+  /** Key id of the previous root secret; defaults to `v0` (env `LATENT_CALLBACK_PREVIOUS_KID`). */
+  callbackPreviousKeyId?: string;
   /**
    * `#183`: the callback route is reachable without credentials, so it is also
    * the cheapest place to make the server do HMAC work. CodeQL flagged the first
@@ -615,7 +636,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     requestTimeout: options.timeouts?.requestTimeout ?? 10_000,
     connectionTimeout: options.timeouts?.connectionTimeout ?? 5_000,
     maxRequestsPerSocket: options.timeouts?.maxRequestsPerSocket ?? 1_000,
-    requestIdHeader: "x-request-id",
+    requestIdHeader: "x-request-id", frameworkErrors: frameworkErrorHandler,
   });
   const { store } = options;
   // Node's `requestTimeout` bounds how long a client may take to *send* a request;
@@ -639,7 +660,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     done();
   });
   const metrics = options.metrics ?? createMetrics();
-  const provider = options.modelProvider ?? "template";
+  // `#665`: an injected reconstructor is not the template engine, and the
+  // `model_calls_total` label plus the console badge must say so. Without an
+  // explicit provider, infer it from what the entry point actually wired.
+  const provider =
+    options.modelProvider ?? (options.reconstructor ? "custom" : "template");
   const base = options.reconstructor ?? new TemplateReconstructor();
   // #205 AC1: count the model boundary the server actually calls, so
   // `model_calls_total` cannot drift from the code path that makes the call.
@@ -732,6 +757,20 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
     return { id: candidate.id, kind: candidate.kind };
   };
+  /**
+   * `#630`: the write identity for the gate decision and the two claim write
+   * routes. With a token, `principalFor` binds the body to it (mismatch 403,
+   * malformed 400). In `auth: "off"` there is no token principal, so an absent
+   * body principal falls back to the deployment principal — the local UI calls
+   * these routes without naming one — while a body that does name a principal
+   * is still parsed and used.
+   */
+  const requestPrincipal = (req: unknown, stated: unknown): PrincipalRef =>
+    principalFor(
+      req,
+      stated ?? ((req as { principal?: Principal }).principal === undefined ? principal : undefined),
+      principalFrom,
+    );
 
   // #172: the corpus this server answers from is the store's own fragments and
   // claims, read once per server and never written to disk — a persistent index
@@ -902,30 +941,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     }
   });
 
-  app.get("/", async (_req, reply) => serveStatic(reply, "index.html"));
-  app.get("/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
-  app.get("/ui", async (_req, reply) => serveStatic(reply, "index.html"));
-  app.get("/ui/", async (_req, reply) => serveStatic(reply, "index.html"));
-  app.get("/ui/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
-  app.get("/assets/app.js", async (_req, reply) => serveStatic(reply, "assets/app.js"));
-  app.get("/assets/boot.js", async (_req, reply) =>
-    serveStatic(reply, "assets/boot.js"),
-  );
-  app.get("/assets/lib/render.js", async (_req, reply) =>
-    serveStatic(reply, "assets/lib/render.js"),
-  );
-  app.get("/assets/lib/i18n.js", async (_req, reply) =>
-    serveStatic(reply, "assets/lib/i18n.js"),
-  );
-  app.get("/assets/lib/outcomes.js", async (_req, reply) =>
-    serveStatic(reply, "assets/lib/outcomes.js"),
-  );
-  app.get("/assets/style.css", async (_req, reply) =>
-    serveStatic(reply, "assets/style.css"),
-  );
-  app.get("/assets/favicon.svg", async (_req, reply) =>
-    serveStatic(reply, "assets/favicon.svg"),
-  );
+  registerConsole(app);
+  app.get("/account", async () => ({ local: options.auth === "off" }));
 
   app.get("/v1/verticals", async () => {
     const packs = verticalPacks;
@@ -941,6 +958,34 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         gates: pack.gates.length,
         brief_template: pack.briefTemplate,
       })),
+    };
+  });
+
+  // `#665`: the console must be able to say what produced a reading. The
+  // template engine is deliberately honest enough to be the default in tests,
+  // but a person reading a brief is entitled to know that its three "readings"
+  // are scaffolds and its confidence values are placeholders. This route never
+  // returns a key, a base URL or any other part of the provider credential.
+  app.get("/v1/runtime", async () => {
+    const mode =
+      provider === "template"
+        ? "template"
+        : provider === "model"
+          ? "model"
+          : "custom";
+    const replay = mode === "model" && options.modelReplay === true;
+    return {
+      version: VERSION,
+      engine: {
+        mode,
+        model:
+          mode === "model"
+            ? (options.modelName ?? (replay ? "replay-model" : null))
+            : null,
+        replay,
+        scaffolding: mode === "template" || replay,
+      },
+      auth: { mode: options.auth === "off" ? "off" : "token" },
     };
   });
 
@@ -1153,7 +1198,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         .code(400)
         .send({ error: { code: "INVALID_FRAGMENT", message: "content is required" } });
     }
-    const admitted = runAdmission(body.content, 2, "capture");
+    // The transaction callback below loses property narrowing on `body`.
+    const content = body.content;
+    const admitted = runAdmission(content, 2, "capture");
     if (!admitted.ok) return reply.code(admitted.status).send(admitted.body);
     const privacy: Privacy =
       body.privacy === "team" || body.privacy === "public"
@@ -1180,16 +1227,21 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }
     }
     try {
-      const fragment = service.capture(body.content, {
-        privacy,
-        source: typeof body.source === "string" ? body.source : "api",
-        ...(kind === undefined ? {} : { kind: kind as FragmentKind }),
-        ...(typeof body.media === "string" ? { media: body.media } : {}),
-        ...(typeof body.language === "string" ? { language: body.language } : {}),
+      // `#745`: capture, its event and the idempotency answer are one commit;
+      // a completion throw rolls the fragment back and the catch releases the key.
+      const fragment = store.transaction(() => {
+        const captured = service.capture(content, {
+          privacy,
+          source: typeof body.source === "string" ? body.source : "api",
+          ...(kind === undefined ? {} : { kind: kind as FragmentKind }),
+          ...(typeof body.media === "string" ? { media: body.media } : {}),
+          ...(typeof body.language === "string" ? { language: body.language } : {}),
+        });
+        if (scoped !== null) {
+          store.completeIdempotency(scoped, 201, JSON.stringify(captured));
+        }
+        return captured;
       });
-      if (scoped !== null) {
-        store.completeIdempotency(scoped, 201, JSON.stringify(fragment));
-      }
       return reply.code(201).send(fragment);
     } catch (error) {
       // A transient write failure must not hold the key: without this, a retry
@@ -1268,11 +1320,20 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       const result = await service.develop(fragmentId, {
         teamBsl: body.bsl,
         vertical,
+        // `#745`: complete the idempotency answer inside `develop`'s durable
+        // commit, so a completion throw rolls the idea rows back. The payload
+        // must match the replay body exactly.
+        afterWrites: (written) => {
+          if (scoped !== null) {
+            store.completeIdempotency(
+              scoped,
+              201,
+              JSON.stringify({ idea: written.idea, claims: written.claims, gates: written.gates }),
+            );
+          }
+        },
       });
       const payload = { idea: result.idea, claims: result.claims, gates: result.gates };
-      if (scoped !== null) {
-        store.completeIdempotency(scoped, 201, JSON.stringify(payload));
-      }
       return reply.code(201).send(payload);
     } catch (error) {
       if (scoped !== null) store.releaseIdempotency(scoped);
@@ -1475,6 +1536,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       status?: string;
       reason?: string;
       approval_id?: string;
+      principal?: unknown;
     } | null;
     const status = body?.status;
     if (
@@ -1503,9 +1565,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return service.decideGate(id, gateId, status, {
       reason: body?.reason ?? null,
       // `#166`: the human approval record behind a waiver. The status is read
-      // from the body by this route, but the principal is not: it comes from the
-      // deployment, so a request cannot promote itself to `human`.
+      // from the body by this route; since `#630` the principal is the token's
+      // (or the deployment's when `auth` is off), and a body that names a
+      // different one is refused before the gate is touched.
       approval_id: typeof body?.approval_id === "string" ? body.approval_id : null,
+      principal: requestPrincipal(req, body?.principal),
     });
   });
 
@@ -1523,7 +1587,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         },
       });
     }
-    // `#158`/ADR 0084: the actor is the *authenticated* caller, never a request
+    // `#158`/ADR 0102: the actor is the *authenticated* caller, never a request
     // field. The token principal installed by `installAuth` wins over the
     // deployment principal. A body that claims a different kind is refused
     // instead of silently recorded, so a `service`/`agent` token cannot label
@@ -1670,6 +1734,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
             content?: unknown;
             snapshot_hash?: unknown;
             accessed_at?: unknown;
+            principal?: unknown;
           }
         | null;
       if (
@@ -1718,6 +1783,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       if (typeof body.accessed_at === "string" || body.accessed_at === null) {
         input.accessed_at = body.accessed_at;
       }
+      // `#630`: claim writes carry no actor field, so binding the route is the
+      // whole check here: a token caller whose body names another principal is
+      // refused before the source is attached, and a malformed one is a 400.
+      requestPrincipal(req, body.principal);
       const result = await service.attachClaimSource(id, claimId, input);
       return reply.code(200).send(result);
     },
@@ -1728,6 +1797,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     { schema: { body: { type: ["object", "null"] } } },
     async (req) => {
       const { id, claimId } = req.params as { id: string; claimId: string };
+      // `#630`: same binding as the attach route; the re-judge itself records
+      // no actor, so the check is the request-level identity rule.
+      requestPrincipal(req, (req.body as { principal?: unknown } | null)?.principal);
       return service.rejudgeClaim(id, claimId);
     },
   );
@@ -1760,11 +1832,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         "payload must be an object",
       );
     }
+    // #775: a suggestion is a child of an idea. Validate the idea under the
+    // deployment owner before the state machine opens a proposal, so a missing
+    // or foreign parent writes no suggestion and emits no audit event.
+    const proposer = principalFor(req, body.principal, principalFrom);
+    requireIdea(store, id, principal.ownerId);
     const suggestion = suggestions.propose({
       idea_id: id,
       kind: body.kind,
       payload: body.payload as Record<string, unknown>,
-      principal: principalFor(req, body.principal, principalFrom),
+      principal: proposer,
     });
     persistSuggestion(suggestion);
     return reply.code(201).send({ suggestion });
@@ -1772,6 +1849,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/v1/ideas/:id/suggestions", async (req) => {
     const { id } = req.params as { id: string };
+    // #775: the list is owner-scoped through the parent idea, never by the
+    // unowned child rows alone.
+    requireIdea(store, id, principal.ownerId);
     return { suggestions: suggestions.list(id) };
   });
 
@@ -1796,7 +1876,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         "decision must be accepted, rejected or withdrawn",
       );
     }
-    const suggestion = suggestions.decide(id, decision, principalFor(req, body?.principal, principalFrom));
+    // #775: resolve the actor once, then check the suggestion's parent idea
+    // before the state machine can write or append an audit event. An unknown
+    // suggestion falls through to the book's existing 404.
+    const decider = principalFor(req, body?.principal, principalFrom);
+    const row = store.getSuggestion(id);
+    if (row !== null && store.getIdea(row.idea_id, principal.ownerId) === null) {
+      throw new ApplicationNotFoundError("idea", row.idea_id);
+    }
+    const suggestion = suggestions.decide(id, decision, decider);
     persistSuggestion(suggestion);
     return { suggestion };
   });
@@ -1821,10 +1909,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         "payload must be an object",
       );
     }
+    // #775: same parent-idea fence as decide; the book is never called for a
+    // suggestion whose idea is missing or belongs to another owner.
+    const editor = principalFor(req, body?.principal, principalFrom);
+    const row = store.getSuggestion(id);
+    if (row !== null && store.getIdea(row.idea_id, principal.ownerId) === null) {
+      throw new ApplicationNotFoundError("idea", row.idea_id);
+    }
     const suggestion = suggestions.edit(
       id,
       body.payload as Record<string, unknown>,
-      principalFor(req, body?.principal, principalFrom),
+      editor,
     );
     persistSuggestion(suggestion);
     return { suggestion };
@@ -2186,8 +2281,35 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         schema_version: "1.0.0",
       };
       try {
-        store.putOutcome(outcome, principal.ownerId);
-        if (scoped !== null) store.completeIdempotency(scoped, 201, JSON.stringify(outcome));
+        const realised = outcome.realised_success;
+        store.transaction(() => {
+          store.putOutcome(outcome, principal.ownerId);
+          // `#719`/`#743`: the outcome route is the production producer of
+          // calibration pairs. The outcome and its pair commit in one
+          // transaction: a failed append rolls the outcome back, so a 500
+          // cannot leave an invisible outcome for the caller's retry to
+          // duplicate. The port has no idea or variable field (ADR 0107 §4),
+          // so the idea id is the prediction key and its k answers collapse to
+          // one pair: the first answered variable in the persisted state order
+          // supplies the confidence. A replay returned above; an unlabelled
+          // outcome or a state with no answered variable records nothing
+          // rather than inventing a label.
+          if (typeof realised === "boolean") {
+            const state = store.getConstraintState(id, principal.ownerId);
+            const first = state
+              ? Object.entries(state.variables)[0]
+              : undefined;
+            if (first !== undefined) {
+              new StoreCalibrator(store, principal.ownerId).append(
+                { id, confidence: first[1].confidence },
+                { id: outcome.id, value: realised },
+              );
+            }
+          }
+          // `#745`: completion joins the same commit; a completion throw rolls
+          // the outcome and pair back and the catch releases the key.
+          if (scoped !== null) store.completeIdempotency(scoped, 201, JSON.stringify(outcome));
+        });
         return reply.code(201).send(outcome);
       } catch (error) {
         if (scoped !== null) store.releaseIdempotency(scoped);
@@ -2277,6 +2399,36 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // `parseAs: "buffer"` is what makes the exact bytes available, and the limit is
   // the same 64 KiB ceiling the signer enforces (`MAX_PAYLOAD_BYTES`, adapters).
   const callbackSecret = options.callbackSecret ?? process.env.LATENT_CALLBACK_SECRET;
+  // `#781`: build the closed root-key map once at boot. The route selects exactly
+  // one root by `x-latent-kid`; it never tries every secret.
+  const currentKeyIds = options.callbackKeyIds ?? ["v1"];
+  const previousSecret = options.callbackPreviousSecret ?? process.env.LATENT_CALLBACK_SECRET_PREVIOUS;
+  const previousKeyId =
+    options.callbackPreviousKeyId ?? process.env.LATENT_CALLBACK_PREVIOUS_KID ?? "v0";
+  if (new Set(currentKeyIds).size !== currentKeyIds.length) {
+    throw new Error("duplicate callback key id in callbackKeyIds");
+  }
+  if (callbackSecret && callbackSecret.length < MIN_ROOT_SECRET_LENGTH) {
+    throw new Error(
+      `a callback root secret of at least ${MIN_ROOT_SECRET_LENGTH} characters is required`,
+    );
+  }
+  if (previousSecret && previousSecret.length < MIN_ROOT_SECRET_LENGTH) {
+    throw new Error(
+      `a previous callback root secret of at least ${MIN_ROOT_SECRET_LENGTH} characters is required`,
+    );
+  }
+  const callbackRoots = new Map<string, string>();
+  if (callbackSecret) {
+    for (const id of currentKeyIds) callbackRoots.set(id, callbackSecret);
+  }
+  const hasPrevious = Boolean(previousSecret);
+  if (hasPrevious && currentKeyIds.includes(previousKeyId)) {
+    throw new Error(
+      `callback key id ${JSON.stringify(previousKeyId)} cannot be both current and previous`,
+    );
+  }
+  if (hasPrevious && previousSecret) callbackRoots.set(previousKeyId, previousSecret);
   void app.register(rateLimit, { global: false });
   void app.register(async (scope) => {
     // `#183`: the route is reachable without credentials and compares an HMAC per
@@ -2337,12 +2489,12 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           },
         });
       }
-      const keyIds = options.callbackKeyIds ?? ["v1"];
-      if (!keyIds.includes(kid)) {
+      const rootSecret = callbackRoots.get(kid);
+      if (!rootSecret) {
         return reply.code(401).send({
           error: {
             code: "CALLBACK_KID_UNKNOWN",
-            message: `key id ${JSON.stringify(kid)} is not configured; this server accepts ${keyIds.join(", ")}`,
+            message: `key id ${JSON.stringify(kid)} is not configured; this server accepts ${[...callbackRoots.keys()].join(", ")}`,
           },
         });
       }
@@ -2375,7 +2527,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       // below. A process-local Set would accept the second delivery after a
       // restart, and two instances would each accept the same nonce.
       const accepted = verifyJobCallback({
-        secret: callbackSecret,
+        secret: rootSecret,
         jobId,
         timestamp,
         nonce,
@@ -2429,7 +2581,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
-  return app;
+  return withNotFoundHandler(app);
 }
 
 /**
@@ -2587,7 +2739,9 @@ const isMain =
   process.argv[1] !== undefined &&
   import.meta.url === pathToFileURL(process.argv[1]).href;
 
-if (isMain) {
+if (isMain && (process.env.LATENT_GITHUB_CLIENT_ID || process.env.LATENT_GITHUB_CLIENT_SECRET || process.env.LATENT_ORIGIN)) {
+  void import("./workspaces.js").then(({ startWorkspaces }) => startWorkspaces());
+} else if (isMain) {
   // A local tool binds loopback by default. A container or a reverse-proxied
   // deployment sets `LATENT_HOST=0.0.0.0`; the Host allowlist and the bearer
   // token are what keep that from becoming an open endpoint.
@@ -2626,12 +2780,26 @@ if (isMain) {
   // `#577`: resolved before listen, started after it, so the callback route the
   // runtime answers is already accepting deliveries when the first job goes out.
   const runner = jobRunnerFromEnv(store);
+  // `#665`: the console reports this through `/v1/runtime`. The mode is the
+  // same value `reconstructorFromEnv` reads, so the badge cannot disagree with
+  // the engine that actually produced the reading.
+  const reconstructorMode = (process.env.LATENT_RECONSTRUCTOR ?? "template").trim();
+  const modelReplay =
+    reconstructorMode === "model" && process.env.LATENT_MODEL_REPLAY === "1";
   const app = buildServer({
     store,
     logger: true,
     auth,
     host,
     port,
+    modelProvider:
+      reconstructorMode === "model"
+        ? "model"
+        : reconstructorMode === "template"
+          ? "template"
+          : "custom",
+    modelName: process.env.LATENT_MODEL_NAME ?? null,
+    modelReplay,
     reconstructor: reconstructorFromEnv(process.env, {
       meter: store,
       // The adapter sink predates owner scoping and names no owner; the
@@ -2704,4 +2872,75 @@ function principalFor(
     throw new PrincipalMismatchError(declared, authenticated);
   }
   return { id: authenticated.id, kind: authenticated.kind };
+}
+
+export function registerConsole(app: FastifyInstance): void {
+  app.get("/", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/ui", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/ui/", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/ui/index.html", async (_req, reply) => serveStatic(reply, "index.html"));
+  app.get("/assets/app.js", async (_req, reply) => serveStatic(reply, "assets/app.js"));
+  app.get("/assets/boot.js", async (_req, reply) =>
+    serveStatic(reply, "assets/boot.js"),
+  );
+  app.get("/assets/lib/render.js", async (_req, reply) =>
+    serveStatic(reply, "assets/lib/render.js"),
+  );
+  app.get("/assets/lib/i18n.js", async (_req, reply) =>
+    serveStatic(reply, "assets/lib/i18n.js"),
+  );
+  app.get("/assets/lib/outcomes.js", async (_req, reply) =>
+    serveStatic(reply, "assets/lib/outcomes.js"),
+  );
+  app.get("/assets/style.css", async (_req, reply) =>
+    serveStatic(reply, "assets/style.css"),
+  );
+  app.get("/assets/favicon.svg", async (_req, reply) =>
+    serveStatic(reply, "assets/favicon.svg"),
+  );
+}
+
+/**
+ * `#771`: an unknown path or an undeclared method never reaches a route, so the
+ * handler cannot produce the envelope there. Registering the fallback after every
+ * route leaves the auth hook's unmatched-path rule intact and answers in the same
+ * shape as every other refusal.
+ */
+function withNotFoundHandler(app: FastifyInstance): FastifyInstance {
+  app.setNotFoundHandler((req, reply) => {
+    reply.code(404).send({
+      error: {
+        code: "ROUTE_NOT_FOUND",
+        message: `no route for ${req.method} ${req.url}`,
+      },
+    });
+  });
+  return app;
+}
+
+/**
+ * `#771`: a malformed URL is refused by the router before any route or error
+ * handler exists. `frameworkErrors` is the hook that reaches it. Classified
+ * framework errors get the envelope; the rest fall through to Fastify's own error
+ * serialization, so an unrequested path like an over-long parameter keeps its
+ * existing status and code here.
+ */
+function frameworkErrorHandler(
+  error: FastifyError,
+  _request: FastifyRequest,
+  reply: FastifyReply,
+): void {
+  const classified = classifyError(error);
+  if (classified === null) {
+    reply.send(error);
+    return;
+  }
+  reply.code(classified.status).send({
+    error: {
+      code: classified.code,
+      message: classified.message,
+      ...(classified.details === undefined ? {} : { details: classified.details }),
+    },
+  });
 }

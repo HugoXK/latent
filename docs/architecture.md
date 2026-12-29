@@ -111,7 +111,7 @@ viable ──outcome──► learned
 - `viable` has one entry point: `promote()` records the gates, the actor and the
   mode, `transition()` refuses the move with `PROMOTION_REQUIRED`, and the idea
   schema requires a `promotion` record while the row is `viable` or `briefed`
-  (ADR 0084).
+  (ADR 0102).
 - A state transition is atomic with its event; a failed transition leaves the prior
   state and writes a `transition_rejected` event with the reason.
 - A new version of an idea never mutates an old version. Versions are immutable.
@@ -446,10 +446,10 @@ export interface ResearchTools {
 
 Adapters shipped or planned: a local OpenAI-compatible model, a local search
 index, FlyBot as `AgentRuntime`, AgentDescent as `Evolver`, a Janus-style ledger
-as `Calibrator`, and ScienceDiscovery as `ResearchTools`. Source acquisition
-ships as `FixtureSourceAdapter` (offline, deterministic) and
-`CrossrefSourceAdapter` (live, opt-in) behind one `SourceAdapter` port (#573,
-ADR 0094).
+as `Calibrator`. Source acquisition ships as `FixtureSourceAdapter` (offline,
+deterministic), `CrossrefSourceAdapter` (live, opt-in) and the library-only
+`ScienceDiscoverySourceAdapter` (live, opt-in, #709) behind one `SourceAdapter`
+port (#573, ADR 0094); ScienceDiscovery literature uses that port, not `ResearchTools`.
 
 **Frozen paths.** The ledger, the verifiers, the gate engine and the promotion
 rule are frozen. An evolution candidate that changes them is rejected before

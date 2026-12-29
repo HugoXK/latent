@@ -2,6 +2,8 @@
 
 - Status: proposed (T3: a PASS at the tip and Owner approval are the gate)
 - Date: 2026-12-09
+- Amended: 2026-12-20 — the envelope shape is checked, not only the `v1:` prefix
+  (#686); see the amendment at the end.
 - Decision owner: Latent Product, on the Owner's authority for the v0.4 security boundary
 - Context issue: #582, with #168 and #190
 
@@ -93,3 +95,31 @@ there is no per-blob key version to migrate.
   "plaintext end to end" branch is removed.
 - Media grows beyond the size where base64 expansion is acceptable: a binary
   envelope with the same primitives is a format change behind the `v1:` prefix.
+
+## Amendment — 2026-12-20: the envelope shape is narrower than the `v1:` prefix
+
+- Context: `#686`. `#582` treated any blob whose first three bytes were `v1:` as
+  sealed. A plaintext capture that happened to start with those bytes was
+  reported unreadable and never migrated, while a genuine sealed blob under
+  another key was still counted as `sealed` even though it never opened.
+- Decision: A blob is an envelope only when it has the `v1:` prefix **and** the
+  remainder strictly base64-decodes to at least the 12-byte nonce plus 16-byte
+  tag. `hasSealedEnvelopeShape` in `packages/store/src/crypto.ts` is that single
+  predicate; `openBytes` and both CLI media commands use it, while `isSealed`
+  stays prefix-only for row dispatch (rows are JSON and cannot begin `v1:`).
+  A shape-invalid blob is legacy plaintext and migrates. A shape-valid blob that
+  does not open — missing key, wrong key, or corrupt — is `unreadable`, never
+  migrated and never re-sealed; `ops encrypt-media` counts it as `failed` and
+  exits `1`. `media-check` reports a shape-valid envelope as `sealed` only after
+  it opens.
+- Limit (accepted): a plaintext file whose bytes happen to be exactly a
+  well-formed envelope is indistinguishable from a real envelope without the
+  key. It is reported `unreadable` and left untouched, so it stays non-zero
+  instead of being silently migrated. Envelope layout, key lifecycle and row
+  decoding are unchanged.
+- Evidence: `apps/cli/test/media-encryption.test.ts`; the new cases are red at
+  `main` `806ea56` and green at the fix tip. `openBytes` also refuses a
+  prefix-only value through the same predicate.
+- Reconsider when: a second binary envelope format is added, a streaming decode
+  cannot afford a shape pass, or media metadata lets plaintext avoid the base64
+  shape entirely.

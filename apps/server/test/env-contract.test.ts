@@ -39,7 +39,7 @@ function sourceFiles(dir: string, out: string[] = []): string[] {
     const path = join(dir, entry);
     const stat = statSync(path);
     if (stat.isDirectory()) sourceFiles(path, out);
-    else if (path.endsWith(".ts") && !path.includes("/test/")) out.push(path);
+    else if (path.endsWith(".ts") && !path.slice(ROOT.length).includes("/test/")) out.push(path);
   }
   return out;
 }

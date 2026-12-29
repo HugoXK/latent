@@ -29,11 +29,9 @@ const ASSETS: Array<{ path: string; type: RegExp }> = [
   { path: "/assets/lib/render.js", type: /javascript/ },
 ];
 
-/* Keys whose Chinese copy is deliberately identical to English: a token label
-   and two percentile names. Everything else must change, so an untranslated
+/* Keys whose Chinese copy is deliberately identical to English: percentile names and formats. Everything else must change, so an untranslated
    sentence cannot hide behind the silent English fallback. */
 const SAME_IN_BOTH = new Set([
-  "access.tokenLabel",
   "plan.p50",
   "plan.p90",
   "brief.markdown",
@@ -70,10 +68,12 @@ test("UI: every served asset keeps its content type and an unknown one is a 404"
     }
     const missing = await app.inject({ method: "GET", url: "/assets/nope.js" });
     assert.equal(missing.statusCode, 404);
-    assert.equal(
-      (missing.json() as { statusCode: number }).statusCode,
-      404,
-    );
+    assert.deepEqual(missing.json(), {
+      error: {
+        code: "ROUTE_NOT_FOUND",
+        message: "no route for GET /assets/nope.js",
+      },
+    });
   } finally {
     app.close();
   }
@@ -266,3 +266,36 @@ test("UI: every shipped pack has a complete Chinese overlay", async () => {
 // question renderer now lives behind the render seam, and
 // `render.test.ts` drives each kind's control with a fake document — that test is
 // the one that fails when a branch stops being reachable.
+
+// `#665`: the shell must have a place for the engine notice and a badge on the
+// exposures block, and the page must actually call the runtime route and the
+// claim source/verify routes. The render tests prove the form's behaviour; this
+// test keeps the wiring from being deleted while the renderers stay green.
+test("UI: the shell carries the engine notice and the evidence-entry wiring", async () => {
+  const app = buildServer({ auth: "off", store: new Store(":memory:") });
+  try {
+    const page = await app.inject({ method: "GET", url: "/ui" });
+    assert.match(page.body, /id="engine-note"/);
+    assert.match(page.body, /id="engine-badge"/);
+    assert.match(page.body, /id="exposures"/);
+
+    const script = await app.inject({ method: "GET", url: "/assets/app.js" });
+    assert.match(script.body, /\/v1\/runtime/);
+    assert.match(script.body, /\/sources/);
+    assert.match(script.body, /\/verify/);
+    assert.match(script.body, /engine\.template/);
+  } finally {
+    app.close();
+  }
+});
+
+test("UI: examples supply editable idea text in the selected language", () => {
+  const en = createTranslator("en");
+  const zh = createTranslator("zh");
+  for (const id of ["research", "startup", "grant", "igem"]) {
+    const key = `example.${id}`;
+    assert.match(zh(key), /[\u4e00-\u9fff]/);
+    assert.ok(en(key).length > 30);
+    assert.notEqual(en(key), zh(key));
+  }
+});

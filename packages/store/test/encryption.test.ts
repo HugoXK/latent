@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Store, StoreCryptoError, loadKek, openBytes, sealBytes } from "../src/index.js";
+import { Store, StoreCryptoError, hasSealedEnvelopeShape, loadKek, openBytes, sealBytes } from "../src/index.js";
 import type { Fragment, Idea } from "@latent/core";
 
 /**
@@ -86,6 +86,19 @@ test("#582 the binary envelope round-trips arbitrary bytes and rejects a tamper"
   assert.throws(() => openBytes(randomBytes(32), sealed), isCryptoError("DECRYPT_FAILED"));
   const tampered = `${sealed.slice(0, -4)}AAAA`;
   assert.throws(() => openBytes(key, tampered), isCryptoError("DECRYPT_FAILED"));
+});
+
+test("#686 the envelope shape is stricter than the v1: prefix", () => {
+  const key = randomBytes(32);
+  const sealed = sealBytes(key, Buffer.from("notes"));
+  assert.equal(hasSealedEnvelopeShape(sealed), true);
+  assert.equal(hasSealedEnvelopeShape("v1: plaintext notes\n"), false);
+  assert.equal(hasSealedEnvelopeShape("v1: aGVsbG8="), false, "fewer than the nonce and tag");
+  assert.equal(hasSealedEnvelopeShape("v1: " + "A".repeat(39)), false, "not base64 quanta");
+  assert.throws(
+    () => openBytes(key, "v1: plaintext notes\n"),
+    isCryptoError("DECRYPT_FAILED"),
+  );
 });
 
 test("opening an encrypted store without a key throws ENC_KEY_MISSING", () => {

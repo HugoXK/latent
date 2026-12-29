@@ -10,14 +10,16 @@ test("UI: static document, assets and a real 404", async () => {
     const index = await app.inject({ method: "GET", url: "/" });
     assert.equal(index.statusCode, 200);
     assert.match(String(index.headers["content-type"]), /text\/html/);
-    assert.match(index.body, /latent/);
+    assert.match(index.body, /Latent/);
     assert.match(index.body, /\/assets\/app\.js/);
     assert.match(String(index.headers["content-security-policy"]), /default-src 'self'/);
 
     for (const path of ["/ui", "/ui/"]) {
       const alias = await app.inject({ method: "GET", url: path });
       assert.equal(alias.statusCode, 200);
-      assert.match(alias.body, /Contact sheet/);
+      assert.match(alias.body, /id="capture-form"/);
+      assert.match(alias.body, /href="\/auth\/github"/);
+      assert.doesNotMatch(alias.body, /id="token-form"/);
     }
 
     const js = await app.inject({ method: "GET", url: "/assets/app.js" });

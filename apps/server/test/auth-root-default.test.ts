@@ -91,7 +91,7 @@ test("#567 an existing token outside root is read, not refused", () => {
     assert.equal(resolved.mode, "token");
     if (resolved.mode === "token") {
       assert.equal(resolved.token, strong);
-      assert.equal(resolved.source, "generated");
+      assert.equal(resolved.source, "default-file");
       assert.equal(resolved.path, path);
     }
     assert.equal(readFileSync(path, "utf8"), `${strong}\n`, "the token is read, not rewritten");
@@ -137,7 +137,7 @@ test("#629 generate: false reads an existing default-path token without a root",
     assert.equal(resolved.mode, "token");
     if (resolved.mode === "token") {
       assert.equal(resolved.token, strong);
-      assert.equal(resolved.source, "generated");
+      assert.equal(resolved.source, "default-file");
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -185,6 +185,26 @@ test("#629 LATENT_AUTH=off needs no root", () => {
     assert.deepEqual(resolveAuthFromEnv({ LATENT_AUTH: "off" }, { cwd }), {
       mode: "off",
     });
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+// `#648`: a default-path token has two provenances. One this process writes is
+// `"generated"`; one already on disk that it only reads is `"default-file"`.
+test("#648 an empty default path reports generated when this call writes it", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "latent-auth-generated-"));
+  try {
+    const path = join(cwd, DEFAULT_TOKEN_PATH);
+    assert.equal(existsSync(path), false, "nothing may be at the default path before the call");
+    const resolved = resolveAuthFromEnv({}, { cwd, root: cwd, generate: true });
+    assert.equal(resolved.mode, "token");
+    if (resolved.mode === "token") {
+      assert.equal(resolved.source, "generated");
+      assert.equal(resolved.token, readFileSync(path, "utf8").trim());
+      assert.equal(resolved.path, path);
+    }
+    assert.equal(existsSync(path), true, "this call created the token file");
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

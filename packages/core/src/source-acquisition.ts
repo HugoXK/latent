@@ -49,6 +49,38 @@ function instant(value: string | null | undefined): number | null {
 const DATE_ONLY = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
 
 /**
+ * The leading date of a value that also carries a time or an offset.
+ * `Date.parse` also reads a one-digit month or day, a lower-case `t` and a tab
+ * as the separator, and skips the calendar rule for any form this does not
+ * match — the value then rolls forward (#684), so the guard takes those forms.
+ */
+const LEADING_DATE = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt\s]|$)/;
+
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * Whether `year-month-day` names a day the month has. Arithmetic, not
+ * `Date.UTC`, because `Date.UTC` rolls an impossible day forward and treats a
+ * year in `0..99` as `19xx`; both would answer about a date other than the one
+ * it was given (#658).
+ */
+function isRealDay(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const limit = month === 2 && leap ? 29 : (MONTH_DAYS[month - 1] ?? 31);
+  return day <= limit;
+}
+
+function utcEndOfDay(year: number, monthIndex: number, dayIndex: number): number {
+  // `Date.UTC` reads a year in 0..99 as 1900+year; `setUTCFullYear` does not.
+  // A cutoff of 0050 bounded at 1950 through the constructor (#678).
+  const date = new Date(0);
+  date.setUTCFullYear(year, monthIndex, dayIndex);
+  date.setUTCHours(23, 59, 59, 999);
+  return date.getTime();
+}
+
+/**
  * The latest instant a reported date can denote. A date without a day is a
  * range, not an instant: `2019` means the source may have been published on any
  * day of 2019, and `2019-06` any day of June. Comparing the end of that range is
@@ -57,18 +89,61 @@ const DATE_ONLY = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/;
  */
 function latestInstant(value: string | null | undefined): number | null {
   if (typeof value !== "string") return null;
-  const matched = DATE_ONLY.exec(value.trim());
-  if (matched === null) return instant(value);
+  const trimmed = value.trim();
+  const matched = DATE_ONLY.exec(trimmed);
+  if (matched === null) {
+    // A value that carries a time (`2019-04-31T00:00:00Z`) leaves through
+    // `Date.parse`, which rolls the impossible day forward too, so the calendar
+    // rule has to be applied to the leading date before the parser sees it
+    // (#658). Otherwise the guard covers only the date-only syntax.
+    const leading = LEADING_DATE.exec(trimmed);
+    if (leading !== null) {
+      if (!isRealDay(Number(leading[1]), Number(leading[2]), Number(leading[3]))) {
+        return null;
+      }
+    }
+    // A leading sign hides the year from `^\d{4}`; V8 still reads
+    // `+0050-06-30` as 1950 (#700), so inspect the unsigned prefix.
+    const unsigned = trimmed.replace(/^[+-]/, "");
+    if (/^\d{4}/.test(unsigned) && Number(unsigned.slice(0, 4)) < 100) {
+      // `Date.parse` reads a space- or tab-separated time for a year below 100
+      // as 19xx (`0050-06-30 12:00:00Z` becomes 1950), while the `T` form keeps
+      // the year (#694). A one-digit month/day or a year-month time also
+      // bypasses `DATE_ONLY` and the day rule; V8 reads those as 19xx/20xx too
+      // (#698). A signed lower-century value likewise has no canonical
+      // date-with-day form here and fails closed. Keep the canonical date-only
+      // and date-with-day forms, which are normalized to `T` and parsed at the
+      // year they name.
+      if (leading === null || !/^\d{4}-\d{2}-\d{2}[Tt\s]/.test(trimmed)) {
+        return null;
+      }
+      return instant(trimmed.replace(/^(\d{4}-\d{2}-\d{2})\s+/, "$1T"));
+    }
+    // The guard above starts at four digits, so a one- to three-digit leading
+    // year below 100 still reaches Date.parse: `050-06-30` becomes 1950,
+    // `99` becomes 1999 and `005-06-30` becomes 2030. These have no canonical
+    // form here, so refuse them before the parser can widen the cutoff (#702).
+    // The boundary must stop at any non-digit, not only `-` or end of string:
+    // `50 12:00:00Z`, `050/06/30` and `050.06.30` reach Date.parse too.
+    const shortYear = /^(\d{1,3})(?!\d)/.exec(unsigned);
+    if (shortYear !== null && Number(shortYear[1]) < 100) {
+      return null;
+    }
+    return instant(value);
+  }
   const year = Number(matched[1]);
   const month = matched[2] === undefined ? null : Number(matched[2]);
-  if (month === null) return Date.UTC(year, 11, 31, 23, 59, 59, 999);
+  if (month === null) return utcEndOfDay(year, 11, 31);
   if (month < 1 || month > 12) return null;
   const day = matched[3] === undefined ? null : Number(matched[3]);
-  if (day !== null && (day < 1 || day > 31)) return null;
+  // A cutoff that moves is a cutoff that can be passed by a source it should
+  // refuse: `2019-04-31` must not become May 1 (#658), the same class of value
+  // `isIsoDateTime` in `apps/server/src/index.ts` refuses.
+  if (day !== null && !isRealDay(year, month, day)) return null;
   // `Date.UTC` takes a 0-based month; day 0 of the next month is the last day of
   // the reported one, which is the end of a month-precision range.
-  if (day === null) return Date.UTC(year, month, 0, 23, 59, 59, 999);
-  return Date.UTC(year, month - 1, day, 23, 59, 59, 999);
+  if (day === null) return utcEndOfDay(year, month, 0);
+  return utcEndOfDay(year, month - 1, day);
 }
 
 /**
@@ -83,7 +158,14 @@ export function publishedOnOrBefore(
   cutoff: string | null | undefined,
 ): boolean {
   const bound = latestInstant(cutoff);
-  if (bound === null) return true;
+  // An absent cutoff is no bound at all, and everything predates it. A cutoff
+  // that is present but cannot be read is a different thing: the caller asked
+  // for a bound the code cannot honour, and `latestInstant` refuses exactly the
+  // values that would widen it (#658). Passing those through as "no bound"
+  // re-opens the hole one level up, so a present-but-unreadable cutoff refuses.
+  if (bound === null) {
+    return typeof cutoff !== "string" || cutoff.trim() === "";
+  }
   const published = latestInstant(publishedAt);
   if (published === null) return false;
   return published <= bound;
@@ -136,6 +218,28 @@ function escapeRegExp(value: string): string {
 }
 
 /**
+ * Characters that join two numbers, or sign a negative one (#681, #692, #696,
+ * #704, #706, #732). Colon-like joiners are ambiguous: punctuation after a word,
+ * or a ratio between values, so they get a numeric-context lookbehind below.
+ * U+2063 INVISIBLE SEPARATOR and U+2216 SET MINUS are intentionally outside the
+ * enumerated class (#732).
+ */
+const NUMERIC_JOINERS = "[\\u2010-\\u2015\\u2212\\uFE63\\uFF0D\\u00D7\\u00B7\\u22C5+*\\/\\^÷\\u00B1\\uFF0B\\uFE62\\uFF0A\\uFE61\\u2217\\uFF0F\\u2215\\u2044\\uFF3E\\u2219\\u2213~\\u301C\\uFF5E\\u223C\\u2062\\u2064\\u22C6\\u29F8-]";
+const COLON_JOINERS = "[:\\u2236\\uFF1A]";
+const NUMERIC_JOINERS_OR_COLON = `(?:${NUMERIC_JOINERS}|${COLON_JOINERS})`;
+
+/**
+ * The claim side of a colon pair is numeric when it begins with a digit or a
+ * numeric sign/decimal mark followed by a digit (#708). It reuses the joiner
+ * set the right boundary already treats as numeric, so signed and decimal
+ * forms such as `5：-5` and `5：.5` stay blocked.
+ */
+const NUMERIC_CLAIM_START = new RegExp(
+  `^(?:${NUMERIC_JOINERS})?[.,]?\\p{N}`,
+  "u",
+);
+
+/**
  * A claim with no indexable token can still be supported verbatim: take the
  * sentence that carries it as whole words. The match is on a word boundary on
  * both sides, so `pH 7` does not match inside `pH 70`, `pH 7.4` or `n = 3–5`,
@@ -150,9 +254,13 @@ function verbatimShortTokenSpan(
   const needle = claimText.trim().toLowerCase();
   if (needle === "") return null;
   const boundary = new RegExp(
-    `(?<![\\p{L}\\p{N}])(?<![\\p{N}][.,])(?<![\\p{N}][\u2013\u2014-])` +
+    // A colon before the claim is a joiner only when both sides are numeric:
+    // `5：10`, `5：-5` and `5：.5` are ratios; `温度：5°C` and `5：pH 7` are
+    // labels. A numeric start may carry a sign or a leading decimal mark.
+    `(?<![\\p{L}\\p{N}])(?<![\\p{N}][.,])(?<!${NUMERIC_JOINERS})` +
+      (NUMERIC_CLAIM_START.test(needle) ? `(?<!\\p{N}${COLON_JOINERS})` : "") +
       `${escapeRegExp(needle)}` +
-      `(?![\\p{L}\\p{N}]|[.,]\\p{N}|[\u2013\u2014-]\\p{N})`,
+      `(?![\\p{L}\\p{N}]|[.,]\\p{N}|${NUMERIC_JOINERS_OR_COLON}\\p{N})`,
     "u",
   );
   for (const raw of content.split(SENTENCE_BREAK)) {

@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Store, StoreCalibrator } from "@latent/store";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const cli = join(root, "apps/cli/src/index.ts");
@@ -518,6 +519,36 @@ test("every command answers the same envelope, and a refusal is one too", () => 
     assert.ok(metricBody.shown >= 1, "the develop above is the showing");
     pinEnvelope("eval reconstruction");
 
+    // #712: the weekly-resurfacing acceptance report answers the envelope too,
+    // even on an empty log (a zero-sample report is still a success).
+    const resurfacing = run(["eval", "resurfacing", "--json"]);
+    assert.equal(resurfacing.status, 0, resurfacing.stderr);
+    const resurfacingBody = dataOf<{ sample_size: number; active_users: number }>(
+      resurfacing.stdout,
+      "eval resurfacing",
+    );
+    assert.equal(resurfacingBody.sample_size, 0);
+    assert.equal(resurfacingBody.active_users, 0);
+    pinEnvelope("eval resurfacing");
+
+    // #764: a human accept/ignore decision uses the same envelope as the report.
+    const resurfaced = runEnv(
+      { LATENT_NOW: "2026-12-22T07:00:00.000Z" },
+      ["resurface", "accept", ideaId, "--window", "2026-W52", "--json"],
+    );
+    assert.equal(resurfaced.status, 0, resurfaced.stderr);
+    const resurfaceBody = dataOf<{
+      event_id: string;
+      type: string;
+      stable_id: string;
+      idea_id: string;
+      digest_window: string;
+    }>(resurfaced.stdout, "resurface");
+    assert.equal(resurfaceBody.type, "resurface.accepted");
+    assert.equal(resurfaceBody.idea_id, ideaId);
+    assert.equal(resurfaceBody.digest_window, "2026-W52");
+    pinEnvelope("resurface");
+
     const variant = developBody.hypotheses[0]?.variant;
     assert.ok(variant, "a developed idea carries at least one variant");
     const decision = run(["variant", "keep", ideaId, variant, "--json"]);
@@ -565,6 +596,17 @@ test("every command answers the same envelope, and a refusal is one too", () => 
       "the idea just developed is in the list",
     );
     pinEnvelope("list");
+
+    // #769: the local job queue is readable from the CLI; its envelope is
+    // pinned here even though its behaviour is tested in `job-list.test.ts`.
+    const jobList = run(["job", "list", "--json"]);
+    assert.equal(jobList.status, 0, jobList.stderr);
+    const jobListBody = dataOf<{ items: Array<{ id: string; status: string }> }>(
+      jobList.stdout,
+      "job list",
+    );
+    assert.ok(Array.isArray(jobListBody.items));
+    pinEnvelope("job list");
 
     const status = run(["status", ideaId, "--json"]);
     assert.equal(status.status, 0, status.stderr);
@@ -786,11 +828,11 @@ test("every command answers the same envelope, and a refusal is one too", () => 
       disagreements: unknown[];
     }>(report.stdout, "eval report");
     assert.equal(reportData.cases, 20);
-    assert.equal(reportData.agreement, 1);
-    assert.equal(reportData.wilson.point, 1);
-    assert.ok(reportData.wilson.low < 1);
-    assert.equal(reportData.wilson.high, 1);
-    assert.equal(reportData.disagreements.length, 0);
+    assert.equal(reportData.agreement, 0.9);
+    assert.equal(reportData.wilson.point, 0.9);
+    assert.ok(reportData.wilson.low < 0.9);
+    assert.ok(reportData.wilson.high < 1);
+    assert.equal(reportData.disagreements.length, 2);
     pinEnvelope("eval report");
 
     // #414: `eval calibration` shipped with a flag key, a working command and
@@ -1067,6 +1109,64 @@ test("eval calibration --format md prints the # Calibration document its docs ro
   }
 });
 
+test("eval calibration reads stored pairs for the principal and no other owner (#710)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-calibration-cli-"));
+  const path = join(dir, "calibration.sqlite");
+  try {
+    const store = new Store(path);
+    try {
+      const calibrator = new StoreCalibrator(
+        store,
+        "owner_a",
+        () => new Date("2026-12-01T00:00:00.000Z"),
+      );
+      await calibrator.record(
+        { id: "idea_a", confidence: 0.8 },
+        { id: "outcome_a", value: true },
+      );
+      await calibrator.record(
+        { id: "idea_b", confidence: 0.2 },
+        { id: "outcome_b", value: false },
+      );
+    } finally {
+      store.close();
+    }
+
+    const mine = runEnv(
+      {
+        LATENT_DB_PATH: path,
+        LATENT_OWNER_ID: "owner_a",
+        LATENT_RECONSTRUCTOR: "template",
+      },
+      ["eval", "calibration", "--json"],
+    );
+    assert.equal(mine.status, 0, mine.stderr);
+    const report = JSON.parse(mine.stdout) as {
+      n: number;
+      brier: number;
+      excluded_unlabelled: number;
+      excluded_backdated: number;
+    };
+    assert.equal(report.n, 2);
+    assert.equal(report.brier, 0.04);
+    assert.equal(report.excluded_unlabelled, 0);
+    assert.equal(report.excluded_backdated, 0);
+
+    const other = runEnv(
+      {
+        LATENT_DB_PATH: path,
+        LATENT_OWNER_ID: "owner_b",
+        LATENT_RECONSTRUCTOR: "template",
+      },
+      ["eval", "calibration", "--json"],
+    );
+    assert.equal(other.status, 0, other.stderr);
+    assert.equal((JSON.parse(other.stdout) as { n: number }).n, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // #426: deleting the command-list line left every existing test green, because
 // the `--json` table row also contains `latent eval calibration`. Pin the list
 // line itself, including the comment that says what the command is for.
@@ -1081,7 +1181,7 @@ test("the command list states `eval calibration`'s role, not only its name in th
   );
   assert.equal(
     line,
-    "latent eval calibration [--format json|md]   # confidence vs outcomes, first decision per answered variable",
+    "latent eval calibration [--format json|md]   # confidence vs outcomes from stored calibration pairs, first decision per prediction",
     "the command-list line keeps the role comment; the --json table row is not the advertised surface",
   );
 });
@@ -1208,7 +1308,7 @@ test("eval collisions answers an envelope with the labelled baseline (#193 AC4)"
   );
   assert.equal(payload.labelled, 36);
   assert.equal(payload.n, 36);
-  assert.equal(payload.recall, 0.714);
+  assert.equal(payload.recall, 1);
   pinEnvelope("eval collisions");
 });
 
@@ -1280,6 +1380,96 @@ test("redteam and suggestions answer the envelope (#576)", () => {
     pinEnvelope("suggestions decide");
   } finally {
     cleanup();
+  }
+});
+
+test("memory import restores an export and reports refusals (#711)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "latent-memory-import-"));
+  const importDb = join(dir, "import.sqlite");
+  const importRun = (args: string[]) =>
+    runEnv({ LATENT_DB_PATH: importDb }, args);
+  try {
+    const document = {
+      schema_version: "1.0.0",
+      exported_at: "2026-12-21T00:00:00.000Z",
+      owner_id: "local",
+      nodes: [
+        { type: "fragment", id: "frg_cli711" },
+        { type: "idea", id: "idea_cli711" },
+      ],
+      edges: [
+        {
+          id: "edg_cli7110001",
+          owner_id: "local",
+          from: { type: "fragment", id: "frg_cli711" },
+          to: { type: "idea", id: "idea_cli711" },
+          relation: "derived_from",
+          weight: 1,
+          provenance: "import",
+          created_at: "2026-12-21T00:00:00.000Z",
+          deleted_at: null,
+          schema_version: "1.0.0",
+        },
+      ],
+    };
+    const file = join(dir, "memory.json");
+    writeFileSync(file, JSON.stringify(document));
+
+    const imported = importRun(["memory", "import", file, "--json"]);
+    assert.equal(imported.status, 0, imported.stderr);
+    assert.deepEqual(dataOf(imported.stdout, "memory import"), {
+      owner_id: "local",
+      imported: 1,
+      skipped: 0,
+      conflicts: 0,
+    });
+    pinEnvelope("memory import");
+
+    const again = importRun(["memory", "import", file, "--json"]);
+    assert.equal(again.status, 0, again.stderr);
+    assert.deepEqual(dataOf(again.stdout, "memory import"), {
+      owner_id: "local",
+      imported: 0,
+      skipped: 1,
+      conflicts: 0,
+    });
+
+    const notJson = join(dir, "not-json.json");
+    writeFileSync(notJson, "{");
+    const invalidJson = importRun(["memory", "import", notJson, "--json"]);
+    assert.equal(invalidJson.status, 1, invalidJson.stderr);
+    assert.equal(
+      failureOf(invalidJson.stderr).error.code,
+      "INVALID_JSON",
+    );
+
+    const future = join(dir, "future.json");
+    writeFileSync(
+      future,
+      JSON.stringify({ ...document, schema_version: "2.0.0" }),
+    );
+    const invalidVersion = importRun(["memory", "import", future, "--json"]);
+    assert.equal(invalidVersion.status, 1, invalidVersion.stderr);
+    assert.equal(
+      failureOf(invalidVersion.stderr).error.code,
+      "INVALID_MEMORY_EXPORT",
+    );
+
+    const mismatch = importRun([
+      "memory",
+      "import",
+      file,
+      "--owner",
+      "other",
+      "--json",
+    ]);
+    assert.equal(mismatch.status, 1, mismatch.stderr);
+    assert.equal(
+      failureOf(mismatch.stderr).error.code,
+      "MEMORY_IMPORT_OWNER_MISMATCH",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -2382,6 +2572,49 @@ test("source fetch attaches a fixture span, records the licence and refuses a cu
       assert.equal(failureOf(refused.stderr).error.code, "SOURCE_AFTER_CUTOFF");
       assert.deepEqual(rowCounts(), before);
     }
+  } finally {
+    cleanup();
+  }
+});
+
+test("source fetch refuses a cutoff that is not an ISO date instead of rolling it", () => {
+  cleanup();
+  try {
+    const captured = run(["capture", "soil biosensor for heavy metals", "--json"]);
+    assert.equal(captured.status, 0, captured.stderr);
+    const fragmentId = dataOf<{ id: string }>(captured.stdout, "capture").id;
+
+    const developed = run(["develop", fragmentId, "--json"]);
+    assert.equal(developed.status, 0, developed.stderr);
+    const idea = dataOf<{ id: string }>(developed.stdout, "develop");
+
+    const ledger = run(["ledger", "export", idea.id]);
+    assert.equal(ledger.status, 0, ledger.stderr);
+    const claim = JSON.parse(ledger.stdout.trim().split("\n")[0] ?? "{}") as {
+      id: string;
+    };
+    assert.ok(claim.id?.startsWith("clm_"));
+
+    const before = rowCounts();
+    // `Date.parse` reads both of these and rolls the impossible day forward
+    // (February 30 -> March 1 local), so the CLI used to accept them and attach
+    // the source; the advertised contract is an ISO date or date-time only.
+    for (const cutoff of ["2020/02/30", "February 30, 2020"]) {
+      const refused = run([
+        "source",
+        "fetch",
+        idea.id,
+        claim.id,
+        "--query",
+        "readout host sample matrix",
+        "--cutoff",
+        cutoff,
+        "--json",
+      ]);
+      assert.equal(refused.status, 1, `${cutoff}: ${refused.stdout}`);
+      assert.equal(failureOf(refused.stderr).error.code, "USAGE");
+    }
+    assert.deepEqual(rowCounts(), before);
   } finally {
     cleanup();
   }

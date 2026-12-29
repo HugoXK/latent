@@ -1,6 +1,6 @@
 {
   "name": "@latent/server",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -21,7 +21,7 @@
     "@latent/vertical-research": "workspace:*",
     "@latent/vertical-startup": "workspace:*",
     "@latent/vertical-grant": "workspace:*",
-    "fastify": "^5.2.0"
+    "fastify": "^5.12.10"
   },
   "devDependencies": {
     "ajv": "^8.17.1"

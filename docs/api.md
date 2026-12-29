@@ -35,9 +35,11 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   | 400 | `INVALID_INPUT` | a field has the wrong type, with `details` naming each path |
   | 400 | `INVALID_QUERY` | a query parameter is outside its documented set |
   | 400 | `INVALID_IDEMPOTENCY_KEY` | more than one `Idempotency-Key` header was sent |
+  | 400 | `INVALID_URL` | the request URL is malformed |
   | 401 | `AUTH_REQUIRED` | no bearer token, or one the store does not recognise; the reply carries `WWW-Authenticate: Bearer realm="latent"` |
   | 403 | `SCOPE_DENIED` | the principal does not hold the route's required scope |
   | 404 | `NOT_FOUND` | the fragment or idea does not exist |
+  | 404 | `ROUTE_NOT_FOUND` | the method and path match no route |
   | 408 | `REQUEST_TIMEOUT` | the handler did not finish within its deadline |
   | 413 | `PAYLOAD_TOO_LARGE` | the body exceeds the limit |
   | 415 | `UNSUPPORTED_MEDIA_TYPE` | the `Content-Type` is not JSON |
@@ -52,8 +54,8 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
 
   | Status | `code` | Named by |
   |---|---|---|
-  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE`, `APPROVAL_REQUIRED`, `INVALID_PRINCIPAL` | the route or the use case that read the argument; the gate engine for a waiver missing its reason or its approval id; the suggestion routes, when a body `principal` is malformed |
-  | 403 | `HUMAN_REQUIRED`, `PRINCIPAL_MISMATCH` | the gate engine, when a non-human principal tries to pass or waive a gate, and the biosafety admission for a non-human override; the suggestion routes, when a well-formed body principal disagrees with the bearer token |
+  | 400 | `INVALID_KIND`, `INVALID_MEDIA`, `UNKNOWN_VERTICAL`, `INVALID_IDEA`, `INVALID_FRAGMENT`, `INVALID_MIN_SCORE`, `INVALID_CONSTRAINT`, `INVALID_GATE_STATUS`, `INVALID_ASSUMPTION_STATUS`, `INVALID_ASSUMPTION_TARGET`, `INVALID_CONFIDENCE`, `INVALID_CONSTRAINT_ANSWER`, `INVALID_BSL`, `RUNTIME_UNAVAILABLE`, `APPROVAL_REQUIRED`, `INVALID_PRINCIPAL` | the route or the use case that read the argument; the gate engine for a waiver missing its reason or its approval id; the write routes (suggestions, the gate decision and the two claim writes), when a body `principal` is malformed |
+  | 403 | `HUMAN_REQUIRED`, `PRINCIPAL_MISMATCH` | the gate engine, when a non-human principal tries to pass or waive a gate, and the biosafety admission for a non-human override; the write routes (suggestions, the gate decision and the two claim writes), when a well-formed body principal disagrees with the bearer token |
   | 404 | `NOT_FOUND` | a route or the application, with the id in the message |
   | 409 | `ILLEGAL_TRANSITION`, `NO_HYPOTHESES`, `BLOCKING_ASSUMPTIONS`, `BLOCKING_CONSTRAINTS`, `MODEL_BUDGET_EXCEEDED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` | the state machine, the model budget, the idempotency key |
   | 422 | `BIOSAFETY_BLOCKED`, `BRIEF_VALIDATION_FAILED`, `DIVERSITY_TOO_LOW`, `DUPLICATE_VARIANTS` | the biosafety verdict, the brief compiler, the diversity gate |
@@ -66,11 +68,11 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   socket serves at most 1000 requests. `SIGTERM` and `SIGINT` close the listener,
   let the in-flight request finish, close the store and exit 0.
 
-  Three refusals still leave through Fastify's own body, before any handler sees
-  them: an unknown route (`GET /nope`) and a method the route does not declare
-  (`DELETE /v1/fragments`) are Fastify's default `404`, and a malformed URL
-  (`GET /%`) is `400` with `{"error":"Bad Request","code":"FST_ERR_BAD_URL"}`.
-  Mapping them is a follow-up; the envelope does not claim to cover them.
+  An unknown route (`GET /nope`) and an undeclared method (`DELETE /v1/fragments`)
+  answer `404` with `ROUTE_NOT_FOUND`; a malformed URL (`GET /%`) answers `400`
+  with `INVALID_URL`. Each uses the envelope above, so no Fastify body escapes for
+  those refusals. A `405` with `Allow` remains a follow-up because the router does
+  not expose the method list here.
 
 ## Idempotency
 
@@ -91,7 +93,10 @@ an empty header reads as absent. The body is fingerprinted as canonical JSON —
 object keys sorted, array order kept — so a retry re-serialized with another field
 order is still the same request. The key is reserved **before** the work starts; a
 body refused before the reservation, or a write that throws, releases it, so a
-corrected retry is a fresh attempt.
+corrected retry is a fresh attempt. The route's durable rows and the stored answer
+are one store transaction: if completion fails, the request returns `500` and
+commits none of its rows; the key is released, so a same-key retry is a fresh
+attempt.
 
 A well-formed request that carries more than one `Idempotency-Key` header is
 `400 INVALID_IDEMPOTENCY_KEY`: Node joins duplicate header lines before the
@@ -184,11 +189,12 @@ plan projection need `ideas:read`.
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
 | Jobs | `/v1/jobs` | Read-only `GET`, newest first, `?status=&limit=&before=`. One job at `/v1/jobs/{id}`. Jobs are not owner-scoped in this revision (#580); there is no create, start or cancel route (#577) |
 | Verticals | `/v1/verticals` | Read-only `GET`: the packs this server can develop against |
+| Runtime | `/v1/runtime` | Read-only `GET`: the active engine (`template`, `model` or `custom`), the configured model name, whether it is replaying recorded responses and whether the output is scaffolding; never a key or a base URL |
 | Plan | `/v1/ideas/{id}/plan` | Read-only `GET`: pack metadata, answers, unanswered prompts and an illustrative iGEM timeline |
 | Components | `/v1/verticals/igem/components` | Read-only `POST`: assess a caller-supplied component table (reuse / re-characterise / build) |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
 
-Memory is CLI-only today (`latent memory search|connect|export|delete`, see
+Memory is CLI-only today (`latent memory search|connect|import|export|delete`, see
 `## CLI`); there is no HTTP memory route.
 
 ### Capture a fragment
@@ -373,6 +379,35 @@ GET /v1/verticals
 This route needs a bearer token like every other `/v1` route, and its scope is
 `ideas:read`. It exposes pack metadata only, never an idea.
 
+### Read the active engine
+
+```http
+GET /v1/runtime
+```
+
+```json
+{
+  "version": "0.3.0",
+  "engine": {
+    "mode": "template",
+    "model": null,
+    "replay": false,
+    "scaffolding": true
+  },
+  "auth": { "mode": "token" }
+}
+```
+
+`mode` is `template` when `LATENT_RECONSTRUCTOR` is unset or `template`, `model`
+when it is `model`, and `custom` for an injected reconstructor. `replay` is true
+when the model engine is serving recorded responses from `LATENT_MODEL_REPLAY=1`;
+that is not a live model call, so `scaffolding` is true for it as well. `scaffolding`
+is also true for the template engine: its three readings are deterministic prose
+and its confidence values are placeholders, not measurements. The console uses this
+to label the readings and to hide the confidence bars instead of presenting them as
+evidence. The response never includes the bearer token, the provider key or the
+provider base URL.
+
 ### Read the plan
 
 ```http
@@ -454,7 +489,16 @@ and an `Idempotency-Key` (the request shape is in `openapi/latent.openapi.json`)
 omitted; when sent it must be ISO 8601, or the route answers `400`. The table is append-only:
 a correction is a new outcome whose `supersedes` names an earlier one of the same idea, and
 `GET` returns the history oldest first. A row without `realised_success` is
-stored but never used as evidence, so it moves no prior.
+stored but never used as evidence, so it moves no prior. A row with
+`realised_success` also appends one calibration pair to the owner's durable
+ledger: `prediction.id` is the idea id, and its confidence is the first answered
+variable in the persisted `ConstraintState.variables` order. The idea's other
+answers are not recorded; a missing state or an empty `variables` map appends
+nothing. The outcome row, its pair and the stored idempotency answer are one store
+transaction: if the append or completion fails, the request returns `500` with
+neither row written, and a same-key retry is a fresh attempt that writes one
+outcome and one pair. `latent eval calibration` reads that ledger,
+while `GET /v1/calibration` still scores every answered variable and is unchanged.
 
 `GET /v1/priors` pools realised outcomes into one prior per vertical question; `source` is
 `uniform` under the minimum sample count. `GET /v1/calibration` scores the confidence each
@@ -465,9 +509,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1272`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1308`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1472`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1336`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1369`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1533`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -489,8 +533,15 @@ POST /v1/ideas/{id}/gates/{gate_id}/decide
 }
 ```
 
-The principal is not in the body: it is the deployment's, resolved once
-(`LATENT_PRINCIPAL_KIND`), so a request cannot name itself `human` (#166).
+The principal is the bearer token's (`#630`). The body may restate it: a
+well-formed body that names another principal is `403 PRINCIPAL_MISMATCH` and a
+malformed one is `400 INVALID_PRINCIPAL`. With `auth: "off"` there is no token,
+so the deployment's principal, resolved once (`LATENT_PRINCIPAL_KIND`), is used
+when the body names none; a body that does name one is parsed and used. A token
+request cannot become `human` by naming itself so (#166): the engine still
+refuses a non-human principal that tries to pass or waive a hard gate. The
+claim source attach and re-judge routes follow the same body-principal rule; they
+record no actor, so the check is the request's identity rule and nothing more.
 A hard gate can only be passed by a human and any gate can only be waived by a
 human; a non-human principal gets `403 HUMAN_REQUIRED`. A soft gate
 (`hard: false`) may be passed by an agent, recorded with `decided_by: "model"`.
@@ -616,6 +667,23 @@ hash is derived from the stored `span` at read time; it is not persisted.
 
 An unknown idea answers `404 NOT_FOUND`.
 
+### Suggestions
+
+`POST /v1/ideas/{id}/suggestions` and its `GET` list take the parent idea;
+`POST /v1/suggestions/{id}/decide` and `/edit` take a suggestion. A suggestion is
+a child of an idea, so all four routes resolve the parent idea under the
+deployment owner's `principal.ownerId` before touching the suggestion state
+machine. An unknown idea, or an idea owned by another workspace, answers
+`404 {"error":{"code":"NOT_FOUND",...}}` and writes no suggestion, decision, edit
+or audit event. `decide` and `edit` also load the suggestion's `idea_id` and
+require that parent idea to be owned; a missing or foreign parent gets the same
+`404 NOT_FOUND`, with no `SuggestionBook` call and no persistence. An unknown
+suggestion id keeps the existing `404 SUGGESTION_NOT_FOUND`. The decide/edit body
+may restate the bearer token's principal; a well-formed body naming another
+principal is `403 PRINCIPAL_MISMATCH` (#581). The CLI `latent suggestions decide`
+applies the same parent-idea ownership check, exits `2` with `NOT_FOUND` (the
+documented `NOT_FOUND` exit), and writes nothing.
+
 ### Search retrieval evidence
 
 ```http
@@ -691,6 +759,7 @@ latent ops restore-drill --db <path> --backup <path> [--json]   # proves a backu
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
 latent digest [--json]              # unresolved ideas, most urgent first
 latent list [fragments|ideas] [--limit N] [--json]   # newest first, default 20
+latent job list [--status <status>] [--limit N] [--json]   # local job queue, newest first, default 20
 latent status <idea-id> [--json]    # status, open assumptions, blocking gates, spend
 latent export <idea-id> [--format md|json|html] [-o file]   # the brief/spec package
 latent verify <idea-id> [--json]    # re-check the ledger; unsupported or contradicted exits 3
@@ -700,9 +769,11 @@ latent suggestions decide <suggestion-id> <accepted|rejected|withdrawn> [--json]
 latent show <id>
 latent eval validate <fixture.json>
 latent eval replay <fixture.json> [--format md|json]       # one case
-latent eval replay --cases <dir> [--out <report.json>] [--format md]  # whole suite; `--out` is suite-only
-latent eval calibration [--format json|md]   # confidence vs outcomes, first decision per answered variable
+latent eval replay --cases <dir> [--out <report.json>] [--format md|json]  # whole suite; `--out` is suite-only
+latent eval calibration [--format json|md]   # confidence vs outcomes from stored calibration pairs, first decision per prediction
 latent eval reconstruction [--days 7] [--json]   # accept/keep rates over what was shown; low sample is disclosed
+latent eval resurfacing [--json]   # weekly resurfacing per owner; sample size and zero-accepted weeks are disclosed
+latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]   # one human decision; the window defaults to the UTC ISO week of LATENT_NOW
 latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>]
 latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]
 latent variant accept|edit|keep|delete <idea-id> <variant> [--diff-size N]   # one decision, one event
@@ -710,6 +781,7 @@ latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--fo
 latent memory search <query> [--owner <id>]
 latent memory connect <from-id> <to-id> [--depth N]
 latent memory export [--owner <id>]
+latent memory import <file> [--owner <id>]
 latent memory delete <fragment-id> [--mark]
 latent token list [--owner <id>] [--json]   # token ids, owner, kind and timestamps; never the secret
 latent token revoke <id> [--owner <id>] [--json]   # retire one token by id; other tokens keep working
@@ -749,12 +821,38 @@ refused as `INVALID_FREQUENCY`, exit `1`. The frequency decides what one
 invocation prints, not when it runs: scheduling and delivery are out of scope
 (#199).
 
+`latent eval resurfacing [--json]` reports the `#714` resurfacing log for the
+current owner and the UTC ISO week of `LATENT_NOW`; it does not write. The
+report has per-owner `shown`, `accepted`, `ignored`, `accept_rate` and
+`sample_size`, plus the aggregate and `active_users`; an undecided showing stays
+in the sample and a zero-accepted week is printed as zero. The command is
+read-only, deterministic with an injected clock, and has no network path.
+`assertNoSilentResurfacingEdits` is the accompanying guard; the weekly-digest
+acceptance test wraps the real digest with it and proves it fails when a digest
+edits an idea. The full metric and event definitions are in
+[docs/eval/resurfacing.md](eval/resurfacing.md).
+
+`latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]` is the
+write side for that log (#764). It calls the application's existing
+`recordResurfacingDecision`; the CLI does not add a second writer or a second
+one-decision rule. Without `--window` the window is the UTC ISO week of
+`LATENT_NOW`, or the system clock read once; `--window` overrides it, and an
+empty or whitespace-only window is `INVALID_DIGEST_WINDOW`, exit `1`. At most one
+decision is appended per `(window, idea)`: a repeated same decision returns the
+existing event, while a conflicting second decision is
+`RESURFACE_ALREADY_DECIDED`, exit `1`, and writes no event. An unknown idea is
+`NOT_FOUND`, exit `2` — the CLI's global not-found mapping, not a
+resurface-only exception. Without `--json` the command prints one line naming
+the decision and the window; with `--json` it returns `event_id`, `type`,
+`stable_id`, `idea_id` and `digest_window` in the normal envelope. It never
+writes `resurface.shown`, never prompts, and never auto-accepts.
+
 Exit codes:
 
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`), an `ops encrypt-media` run without a store key (`ENC_KEY_MISSING`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `ENC_KEY_MISSING`, `INVALID_PRIVACY` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown job status (`INVALID_STATUS`), an invalid resurfacing window (`INVALID_DIGEST_WINDOW`), a conflicting resurfacing decision (`RESURFACE_ALREADY_DECIDED`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`), an `ops encrypt-media` run without a store key (`ENC_KEY_MISSING`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `INVALID_STATUS`, `INVALID_DIGEST_WINDOW`, `RESURFACE_ALREADY_DECIDED`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `ENC_KEY_MISSING`, `INVALID_PRIVACY`, `INVALID_MEMORY_EXPORT`, `MEMORY_IMPORT_OWNER_MISMATCH` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a promotion the gates do not support (`NOT_PROMOTABLE`), a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, a biosafety refusal (#167), or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `DIVERSITY_BLOCKED`, `NOT_PROMOTABLE` |
 | `4` | Auth error — not produced today; a CLI auth failure surfaces as `1` | — |
@@ -774,13 +872,19 @@ table is pinned by a test: `apps/cli/test/cli.test.ts` asserts exit `1` for
 `FRAGMENT_IN_USE` and `UNREACHABLE` exit `1`; `NOT_FOUND` exits `2`; and
 `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `CONSTRAINT_BLOCKED`,
 `SPEC_BLOCKED` and `DIVERSITY_BLOCKED` exit `3`; `MODEL_UNAVAILABLE` is pinned at
-exit `1` by `apps/cli/test/redteam.test.ts`.
+exit `1` by `apps/cli/test/redteam.test.ts`; `apps/cli/test/resurfacing-eval.test.ts`
+pins `INVALID_DIGEST_WINDOW` and `RESURFACE_ALREADY_DECIDED` at exit `1`, and its
+resurface unknown-idea probe pins the global `NOT_FOUND` map at exit `2`.
 `apps/cli/test/capture-kinds.test.ts` pins `TRANSCRIBER_UNAVAILABLE`,
 `MEDIA_UNREADABLE` and `INVALID_PRIVACY` at exit `1`;
 `apps/cli/test/media-encryption.test.ts` pins `ENC_KEY_MISSING` at exit `1`, and
+`apps/cli/test/cli.test.ts` pins `INVALID_MEMORY_EXPORT` and
+`MEMORY_IMPORT_OWNER_MISMATCH` at exit `1`; its `memory import` probe also
+pins `INVALID_JSON`, and
 `apps/cli/test/diversity-brief.test.ts` pins `DIVERSITY_BLOCKED` at exit `3` with
-`details.diversity_code`, `details.score` and `details.floor`. `INVALID_JSON`,
-`INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
+`details.diversity_code`, `details.score` and `details.floor`.
+`apps/cli/test/job-list.test.ts` pins `INVALID_STATUS` at exit `1` and names all
+six legal job statuses. `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
 are not driven by any test, so those rows rest on a read of `failureOf` and
 `EXIT_BY_CODE` rather than on a check: an edit that flipped one would keep
 `pnpm check` green. `2` is produced by
@@ -843,23 +947,27 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent source fetch <idea-id> <claim-id> --query <text> --json` | `data: {claim_id, status, outcome, reason, source, snapshot_hash, candidates}` | searches the named adapter (`fixture` by default, `crossref` only when named), stores the content-addressed snapshot, then attaches the supporting span through `attachClaimSource`; `--mailto <email>` (or `LATENT_CROSSREF_MAILTO`) is the polite-pool contact the `crossref` adapter sends; `--cutoff <iso>` refuses a source published after it with `SOURCE_AFTER_CUTOFF`, exit `1`, and writes nothing; a source with no supporting span is attached without promoting the claim, and a claim made only of short tokens is first matched verbatim against the sentence — when no sentence carries it the `reason` is `SOURCE_SPAN_UNSUPPORTED`, not `no source span` (#624) |
 | `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency, corpus_truncated}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0`; a capped index prints `Corpus truncated to the newest 200 fragments; older fragments were not searched.` before the result |
 | `latent list <ideas\|fragments> [--limit N] [--json]` | `data: {items}`, newest first (default 20, `--limit` 1..200) | without `--json` one line per item; an empty database prints `no ideas` / `no fragments` and exits `0` |
+| `latent job list [--status <status>] [--limit N] --json` | `data: {items}` of complete `Job` rows (`id, kind, key, status, attempts, checkpoint, created_at, updated_at, error, not_before`), newest first (default 20, `--limit` 1..200) | without `--json` one line per job, `id  kind  status  key  attempts  updated_at`, with `error=<first line>` when set; an empty store prints `no jobs` and exits `0`; `--status` is one of `queued`, `running`, `paused`, `done`, `failed`, `cancelled`, and an unknown value is `INVALID_STATUS`, exit `1` |
 | `latent status <idea-id> [--json]` | `data: {id, status, title, open_assumptions, assumptions, blocking_gates, blocking_questions, gates, spend: {cost_cny, calls}}` | without `--json` one line: status, open assumptions, blocking gates, spend; `spend` is the recorded model spend for the whole database, because usage rows carry a job id and not an idea id; an unknown id is `NOT_FOUND`, exit `2` |
 | `latent verify <idea-id> [--json]` | `data: {idea_id, total, counts: {verified, inferred, unsupported, contradicted, unknown}, changed, verifications}` | re-checks the ledger without compiling a brief; an unsupported or contradicted claim exits `3`, the same refusal `brief` gives; an unknown id is `NOT_FOUND`, exit `2` |
 | `latent export <idea-id> [--format md\|json\|html] [--json] [-o file]` | JSON: `{idea, claims, gates, brief, brief_error, spec, spec_error}`; `--json` alone puts that package in the envelope, `--format json` prints it as the document; `md`/`html` print the brief | `-o -` (or no `-o`) writes to stdout and `-o file` writes the file with the confirmation on stderr; `md`/`html` without a compilable brief is `NO_BRIEF`, exit `2`, and says to run `latent brief`; a bad format lists the three it accepts |
 | `latent show <id> --json` | `data` is the fragment, the brief, or `{idea, claims, gates, brief}` | — |
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |
-| `latent eval replay --cases <dir> [--out <path>]` | the suite prints `cases:`/`passed:`/`failed:`/`report:` and writes `{generated_at, suite, cases, misses, totals}` to `--out` (default `data/runtime/replay-report.json`); the process exits `1` when `totals.failed > 0` | each case carries `case_id`, `passed` and its named `misses[]`; one invalid case fails the run instead of being skipped and its reason is printed as `code at path: message`; `--format md` prints a `## Misses` section with one line per miss; `--out` without `--cases` is a `USAGE` refusal |
-| `latent eval report --suite <dir> --json` | `data: {suite, cases, agreement, wilson: {point, low, high}, disagreements: [{case_id, misses}], illustrative}`; `agreement` is `passed / cases` and the Wilson interval is the same one `calibration.ts` computes, at 95% | a suite with no disagreement is `disagreements: []` and exit 0 even when a case failed a judgement (the report is not a gate); `--format md` prints `agreement: … (95% CI …)` and one `### <case>` block per disagreement; `--suite` is the only directory flag, so `--cases` is an unknown flag here |
-| `latent eval calibration [--format json|md]` | a bare top-level object `{n, excluded_backdated, excluded_unlabelled, brier, bins}`, **not** the `{ok, command, data}` envelope; `n` counts answered variables with a first human decision, `excluded_backdated` counts a first decision that precedes its prediction or whose timestamps are unreadable (a missing `decided_at`, or a present but unparseable `predicted_at`), and `excluded_unlabelled` counts the adapter drops per first outcome (no boolean `realised_success`, or no constraint state), so neither enters `n`; `brier` is the mean squared error of the published confidence and `bins` is the reliability table | an empty store is `n: 0` and `bins: []`, not an error; `--format md` prints the `# Calibration` document (the counts, and `No labelled observation:` on an empty store) and `--format` with any other value is a `USAGE` refusal |
+| `latent eval replay --cases <dir> [--out <path>] [--format md\|json]` | the suite prints `cases:`/`passed:`/`failed:`/`report:` and writes `{generated_at, suite, cases, misses, totals, gate: {available_cases, compared_cases, compared, mean_agreement}}` to `--out` (default `data/runtime/replay-report.json`); the process exits `1` when `totals.failed > 0` | each case carries `case_id`, `passed`, its named `misses[]` and `gate: {available, agreement, compared}`; one invalid case fails the run instead of being skipped and its reason is printed as `code at path: message`; `--format md` prints a `## Misses` section and a gate line; `--format json` (or `--json`) emits the same suite report as an envelope; `--out` without `--cases` is a `USAGE` refusal |
+| `latent eval report --suite <dir> --json` | `data: {suite, cases, agreement, wilson: {point, low, high}, disagreements: [{case_id, misses}], illustrative, gate: {available_cases, compared_cases, compared, mean_agreement}}`; `agreement` is `passed / cases`, `gate.mean_agreement` is the unweighted mean of per-case gate agreement, and the Wilson interval is the same one `calibration.ts` computes, at 95% | a suite with no disagreement is `disagreements: []` and exit 0 even when a case failed a judgement (the report is not a gate); `--format md` prints `agreement: … (95% CI …)`, one `### <case>` block per disagreement and the gate line; `--suite` is the only directory flag, so `--cases` is an unknown flag here |
+| `latent eval calibration [--format json|md]` | a bare top-level object `{n, excluded_backdated, excluded_unlabelled, brier, bins}`, **not** the `{ok, command, data}` envelope; it reads the owner-scoped `calibration_records` ledger and `n` counts stored prediction/outcome pairs with a first decision, keyed by the prediction id (the `Calibrator` port has no answered-variable field, so one prediction contributes one observation); `excluded_backdated` counts a stored pair whose `recorded_at` is missing or unreadable (the pair carries no separate prediction time, so prediction-before-decision is not compared); `excluded_unlabelled` is `0` here because every stored pair carries a boolean outcome; `brier` is the mean squared error of the published confidence and `bins` is the reliability table | an empty store, or another owner's rows, is `n: 0` and `bins: []`, not an error; a later pair for the same prediction is appended to the ledger but the first decision is still the one scored; the HTTP `/v1/calibration` read is separate and still scores outcomes against answered constraint variables; `--format md` prints the `# Calibration` document (the counts, and `No labelled observation:` on an empty store) and `--format` with any other value is a `USAGE` refusal |
 | `latent eval collisions --labels <file> --json` | `data: {labelled, n, recall, false_positive_rate, ci: {recall: [lo, hi], fpr: [lo, hi]}, unchecked_share, misclassified}` | reads the labelled set and the replay cases; a label that names a missing case or prior is `INVALID_LABELS`, exit `1`. `--cases` defaults to `data/replay/fixtures/valid`; `--format md` prints the same numbers and the misclassified table |
 | `latent eval reconstruction [--days <n>] --json` | `data: {shown, accepted, kept, edited, deleted, accept_rate, keep_rate, sample_size, low_sample, bias_note, mean_edit_size}`; `shown` is the denominator (`reconstruction.shown` events), `sample_size` equals it, and `low_sample` is `shown < 30` | an empty store is `{shown: 0, low_sample: true}` and exit 0, not an error; `--days` must be a positive whole number or the command is a `USAGE` refusal |
+| `latent eval resurfacing --json` | `data: {generated_at, digest_window, users: [{owner_id, digest_window, shown, accepted, ignored, accept_rate, sample_size, active}], active_users, shown, accepted, ignored, accept_rate, sample_size}`; it replays the `#714` resurfacing events for the current owner and the UTC ISO week of `LATENT_NOW`, with `sample_size` equal to unique shown items; it never writes | an empty log is a zero-sample report and exit 0, not an error; an unparseable `LATENT_NOW` is a `USAGE` refusal; the guard against a digest editing an idea is `assertNoSilentResurfacingEdits`, exercised by `apps/cli/test/resurfacing-eval.test.ts` |
+| `latent resurface <accept\|ignore> <idea-id> [--window YYYY-Www] --json` | `data: {event_id, type, stable_id, idea_id, digest_window}` | calls `recordResurfacingDecision`; the window defaults to the UTC ISO week of `LATENT_NOW`; a repeated same decision returns the existing event, a conflicting one is `RESURFACE_ALREADY_DECIDED`, exit `1`, and writes no event; an empty or whitespace-only window is `INVALID_DIGEST_WINDOW`, exit `1`; an unknown idea is `NOT_FOUND`, exit `2`; never writes `resurface.shown` and never auto-accepts |
 | `latent eval panel <export|score> ... --json` | **export** writes `run.json`, `cards.jsonl` and `cards.md`, and `data` is `{run_id, seed, out, cases, excluded}`; **score** returns `data: {run_id, cases, scored, agreement, wilson: {point, low, high}, disagreements, unscored, arbitrated, unresolved, reviewers}`, where `agreement` is `matching / scored` over cases with two first-pass reviewers | export excludes an illustrative case and records it, refuses an existing `run.json` unless `--force`, and refuses a suite with no eligible case (`INVALID_REPLAY_CASE`); `--seed` is an unsigned 32-bit integer and `--run-id` is 3–64 lowercase letters, digits or hyphens. score refuses a malformed line, a duplicate `(case, reviewer)`, a level/decision mismatch, a missing rationale or COI, an unknown case or a wrong run id as `INVALID_PANEL_SCORE`, exit `1`; a low agreement still exits `0` (a report is a measurement, not a gate) |
 | `latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N] --json` | `data: {idea_id, variant, decision, event_id, event_type}`; exactly one `events` row per call | a variant the idea does not have is `UNKNOWN_VARIANT`; `--diff-size` on anything but `edit` is `DIFF_SIZE_REQUIRES_EDIT` and writes nothing |
 | `latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] --json` | `data` is the collision report (`verdict`, `hits` with `matched`/`blocks`/`evidence`, counts) | `--format md` prints the escaped table; a candidate missing a core axis is `INVALID_CANDIDATE` with `details.issues` |
 | `latent memory search <query> [--owner <id>] --json` | `data: {owner_id, hits}` | — |
 | `latent memory connect <from-id> <to-id> [--depth N] --json` | `data` is the connection explanation | — |
 | `latent memory export [--owner <id>] --json` | `data` is the owner's memory graph | — |
+| `latent memory import <file> [--owner <id>] --json` | `data: {owner_id, imported, skipped, conflicts}` | each input edge is classified once against the owner's graph; an invalid export or a `--owner` that differs from the file owner is `INVALID_MEMORY_EXPORT`/`MEMORY_IMPORT_OWNER_MISMATCH`, exit `1`, before any write |
 | `latent memory delete <fragment-id> [--mark] --json` | `data: {deleted, orphanedIdeas, media?}`; `media` is `removed <bytes>` when a retained blob was removed | a refusal is `FRAGMENT_IN_USE` with `details.reason`, exit `1`, empty stdout |
 | `latent audit retention --json` | `data: {window_days, configured, …}` | — |
 | `latent digest [--json]` | `data: {items, generated_at}` | each item is a `rankResurfacing()` recommendation; `off` returns `items: []`, exit `0`, and an unknown frequency is `INVALID_FREQUENCY`, exit `1` |
@@ -908,19 +1016,19 @@ with the issue that will do it, or `removed` if this repository will not do it.
 |---|---|---|
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
-| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/test/cli.test.ts:167-247` (`develop`, `ask`, `confirm`, `decide`) |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2247-2249` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
+| `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/test/cli.test.ts:168-248` (`develop`, `ask`, `confirm`, `decide`) |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2436-2440` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/test/interview.test.ts:351-392` (`runInterview`, `prompts`) |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:859` (`CONSTRAINT_BLOCKED`) |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:901` (`CONSTRAINT_BLOCKED`) |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:65` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:864` (`SPEC_BLOCKED`) |
-| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/test/cli.test.ts:179-184` (`clm_`) |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:906` (`SPEC_BLOCKED`) |
+| `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/test/cli.test.ts:180-185` (`clm_`) |
 | `latent source fetch` fetches through one `SourceAdapter`, stores the snapshot and attaches the supporting span | implemented | `packages/core/test/source-acquisition.test.ts`, `packages/adapters/test/crossref-source.test.ts` |
 | a source published after `--cutoff` is refused with `SOURCE_AFTER_CUTOFF` and nothing is written | implemented | `packages/core/test/source-acquisition.test.ts` |
-| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/test/cli.test.ts:372-391` (`LATENT_OWNER_ID`, `hits`) |
-| `latent eval validate` validates a replay fixture | implemented | `apps/cli/test/cli.test.ts:113-139` (`INVALID_REPLAY_CASE`) |
-| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/test/cli.test.ts:316-331` (`envelope.error.code`) |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1398-1404` (`idea_nope`, `frg_nope`) |
+| `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/test/cli.test.ts:373-392` (`LATENT_OWNER_ID`, `hits`) |
+| `latent eval validate` validates a replay fixture | implemented | `apps/cli/test/cli.test.ts:114-140` (`INVALID_REPLAY_CASE`) |
+| a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/test/cli.test.ts:342-357` (`envelope.error.code`) |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1588` (`idea_nope`, `frg_nope`) |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
@@ -928,14 +1036,14 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | authentication and token scopes | implemented | `apps/server/test/auth.test.ts` |
 | an owner can list tokens and revoke one by id without the secret | implemented | `apps/cli/test/token.test.ts` |
 | `HEAD` on a read route requires the same scope and answers like `GET` | implemented | `apps/server/test/auth.test.ts` |
-| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:648` (`#encode(idea)`) and `packages/store/src/index.ts:1672` (`#encode(claim)`) |
+| encryption at rest for store payloads (fragments, ideas, claims, events and idea versions) | implemented | `packages/store/test/encryption.test.ts`; ideas and claims are sealed at `packages/store/src/index.ts:737` (`#encode(idea)`) and `packages/store/src/index.ts:1818` (`#encode(claim)`) |
 | encryption at rest for captured media blobs | implemented: sealed under the store DEK when a key is open; `ops media-check` reports plaintext or unreadable blobs and `ops encrypt-media` migrates them | `apps/cli/test/media-encryption.test.ts`; `packages/store/src/index.ts` (`sealBlob`/`openBlob`, #582) |
-| provider keys stored in the database | not applicable: keys are read from the environment and written to no table | `packages/store/src/crypto.ts:52` (`loadKek`) |
+| provider keys stored in the database | not applicable: keys are read from the environment and written to no table | `packages/store/src/crypto.ts:71` (`loadKek`) |
 | owner scoping on every read and write | implemented | `packages/store/test/owner-scoping.test.ts` |
 | idempotency keys on the HTTP API | implemented | `apps/server/test/idempotency.test.ts` |
 | pagination on the HTTP API | implemented | `apps/server/test/pagination.test.ts` |
 | `latent export <idea-id> --out <dir>` | planned #187 | — |
-| `latent job list [--status running]` | planned #187 | — |
+| `latent job list [--status <status>] [--limit N]` reads the local job queue newest first (default 20) with the six statuses and a `USAGE` refusal for a bad `--limit` | implemented | `apps/cli/test/job-list.test.ts` |
 | `latent list`, `latent status`, `latent verify` | implemented | `apps/cli/test/loop.test.ts` |
 
 `docs/security.md` keeps its own control-status column under #156; this table
@@ -949,7 +1057,6 @@ reader can tell a missing feature from an undocumented one.
 | Command | What it adds | Issue |
 |---|---|---|
 | `latent export <idea-id> --out <dir>` | write an idea as a portable directory (the file form ships today; the directory form is still planned) | #187 |
-| `latent job list [--status running]` | list incubation and research jobs | #187 |
 | `latent` with an auth token | a `--token` flag that forwards the server's bearer token; the server side landed in `#164` | #187 |
 
 ## Jobs and callbacks
@@ -964,7 +1071,7 @@ callback below. The outbound contract an adapter implements is
 `docs/runtime.md`.
 
 A runtime adapter calls back after a job reaches a terminal state (#183,
-implemented except two-root-key rotation):
+including two-root-key rotation):
 
 ```http
 POST /v1/jobs/callback
@@ -978,7 +1085,7 @@ X-Latent-Timestamp: <iso-8601>
 
 The signature covers the key id, job id, timestamp, nonce and the raw body, so a
 callback for another job or a replayed delivery fails verification. The nonce is
-spent in `callback_nonces` (`packages/store/src/index.ts:1222`) in the same
+spent in `callback_nonces` (`packages/store/src/index.ts:1341`) in the same
 transaction as `completeJobOnce`; a replay is `409 CALLBACK_REPLAYED`. The
 server accepts only a configured `x-latent-kid`; rotating two root secrets is the
 remaining part of #183. The core never writes to a user repository.
@@ -996,6 +1103,10 @@ remaining part of #183. The core never writes to a user repository.
 ## Compatibility
 
 - Additive fields are non-breaking.
+- A body `principal` that disagrees with the bearer token is refused (`403
+  PRINCIPAL_MISMATCH`) on the write routes; a caller that sends none, or the
+  token's own principal, is unchanged. With `auth: "off"` the deployment
+  principal remains the fallback when no body principal is sent.
 - A removed or renamed field bumps the major version.
 - Schema versions are independent of API versions; the `$id` carries the schema
   version.

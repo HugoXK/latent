@@ -185,6 +185,42 @@ fails the merge instead of merging an unverdicted tip:
 gh pr merge <number> --squash --match-head-commit <head>
 ```
 
+## A red leg from queue starvation is not a verdict
+
+`ci-ok` turns red when a required leg does not succeed, and a leg that **never got
+a runner** does not succeed. Before reading a red `ci-ok` as evidence about the
+code, read the leg's own timestamps:
+
+```sh
+gh api "repos/HugoXK/latent/actions/runs/<run>/attempts/<n>/jobs?per_page=100" \
+  --jq '.jobs[] | [.name,.status,(.conclusion//"-"),.created_at,(.started_at//"-"),
+        (.completed_at//"-"),(.runner_name//"-"),(.labels|join(","))] | @tsv'
+```
+
+An empty `runner_name` with a `created_at`→`completed_at` gap in the tens of
+minutes means the job was queued and then cancelled, not run and failed.
+`started_at` alone proves nothing: GitHub writes it for a job that is still
+queued (#636).
+
+Two rules follow. The starvation shape is `#610` at `1b89be60`, which carries the
+cancelled `node-macos` leg quoted above; rule 2's superseded shape is `#615` at
+`7396f2f7`, where the three cancelled runs are `review-gate` /
+`review-gate-runner`, not a required leg that never got a runner.
+
+1. **At most one manual re-run per head.** A re-run of a queued-then-cancelled leg
+   is a queue lottery, not a fix. If the leg is cancelled again for the same
+   reason, the answer is a new head or an explicit note — never a loop of
+   `gh run rerun --failed`. Old runs are evidence; they are not re-run to "make
+   them green".
+2. **A cancelled leg may belong to a superseded run.** Both workflows cancel the
+   older run when a newer one starts, under different keys: `.github/workflows/ci.yml` groups on
+   `ci-${{ github.ref }}` (the branch), while `.github/workflows/pr-lint.yml` groups on
+   `pr-lint-${{ github.event.pull_request.number }}` (the PR). A newer run then
+   cancels the older one — the mechanism working, not a defect. Before re-running,
+   check `gh api "repos/HugoXK/latent/actions/runs?head_sha=<sha>"`: a sha-scoped
+   query covers both keys, and if a newer run already exists on that head, wait
+   for it and re-run nothing.
+
 ## The merged tip is frozen
 
 A merge is a squash commit on `main`, and that commit is never rewritten: the

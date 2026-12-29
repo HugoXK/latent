@@ -46,6 +46,15 @@ export interface CalibrationRecord {
   predicted_at?: string | null;
 }
 
+export interface CalibrationPair {
+  /** The prediction that was recorded; its id is the calibration key. */
+  prediction: { id: string; confidence: number };
+  /** The outcome that was paired with that prediction. */
+  outcome: { id: string; value: boolean };
+  /** When the pair was recorded; this becomes the record's `decided_at`. */
+  recorded_at: string;
+}
+
 export interface CalibrationBin {
   /** Mean predicted confidence of the records in this bin. */
   confidence: number;
@@ -59,7 +68,7 @@ export interface CalibrationBin {
 }
 
 export interface CalibrationReport {
-  /** Observations that count: one per (idea, answered variable), duplicates collapsed, backdated excluded. */
+  /** Observations that count: one per calibration key, duplicates collapsed, backdated excluded. */
   n: number;
   /** Records dropped because a timestamp was missing, unparseable or backdated. */
   excluded_backdated: number;
@@ -217,6 +226,27 @@ export function calibration(
     brier,
     bins: reliabilityBins(kept, options.bins ?? DEFAULT_BINS),
   };
+}
+
+/**
+ * Turn stored `(prediction, outcome)` pairs into the same report. The
+ * `Calibrator` port carries no separate idea id or answered variable, so the
+ * prediction id is the key; each pair contributes at most one observation and
+ * the no-variable dedupe rule from `calibration` applies.
+ */
+export function calibrationFromPairs(
+  pairs: readonly CalibrationPair[],
+  options: { bins?: number } = {},
+): CalibrationReport {
+  return calibration(
+    pairs.map((pair) => ({
+      idea_id: pair.prediction.id,
+      confidence: pair.prediction.confidence,
+      success: pair.outcome.value,
+      decided_at: pair.recorded_at,
+    })),
+    options,
+  );
 }
 
 /**

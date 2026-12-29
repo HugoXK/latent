@@ -10,7 +10,7 @@ the token gate are recorded in [ADR 0083](../docs/decisions/0083-server-exposure
 
 | Variable | Why |
 |---|---|
-| `LATENT_AUTH_TOKEN` | Bearer token for the console and every data route. At least 16 characters. The static shell, `/healthz` and `/readyz` stay public; every `/v1` route, `/v1/verticals` included, needs the token. |
+| `LATENT_AUTH_TOKEN` | Bearer token for the console and every data route. Refused with `AUTH_TOKEN_WEAK` unless it has **at least 43 characters and at least 128 estimated bits of entropy**; `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` produces one that passes. The static shell, `/healthz` and `/readyz` stay public; every `/v1` route, `/v1/verticals` included, needs the token. |
 | `LATENT_ALLOWED_HOSTS` | Comma-separated public hostnames. The server answers `421 HOST_NOT_ALLOWED` to anything else, which blocks DNS-rebinding and stray vhosts. |
 | `LATENT_HOST=0.0.0.0` | Bind inside the container. A non-loopback bind without the two values above is a startup error. |
 | `LATENT_DB_PATH=/data/latent.sqlite` | SQLite lives on the persistent volume. |

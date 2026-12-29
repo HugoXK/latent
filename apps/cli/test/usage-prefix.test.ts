@@ -46,7 +46,7 @@ const cases: Array<{ args: string[]; line: string }> = [
   {
     args: ["eval"],
     line:
-      "USAGE: latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]",
+      "USAGE: latent eval <validate|replay> <file> | latent eval replay --cases <dir> [--out <path>] [--format md|json] | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval resurfacing [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]",
   },
   {
     args: ["eval", "panel"],
@@ -64,7 +64,7 @@ const cases: Array<{ args: string[]; line: string }> = [
     line: "USAGE: latent ledger export <idea-id> [--format jsonl|md]",
   },
   { args: ["show"], line: "USAGE: latent show <id>" },
-  { args: ["memory"], line: "USAGE: latent memory <search|connect|export|delete>" },
+  { args: ["memory"], line: "USAGE: latent memory <search|connect|import|export|delete>" },
   {
     args: ["memory", "search"],
     line: "USAGE: latent memory search <query>",
@@ -72,6 +72,10 @@ const cases: Array<{ args: string[]; line: string }> = [
   {
     args: ["memory", "connect"],
     line: "USAGE: latent memory connect <from-id> <to-id> [--depth N]",
+  },
+  {
+    args: ["memory", "import"],
+    line: "USAGE: latent memory import <file> [--owner <id>]",
   },
   {
     args: ["memory", "delete"],

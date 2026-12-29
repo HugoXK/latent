@@ -75,11 +75,12 @@ Two more surfaces were unbound and are not any more:
 
 The durable read is `getSnapshot(hash)`: the store returns the exact stored text
 or throws `SNAPSHOT_HASH_MISMATCH` when the content no longer hashes to its key.
-It is delivered as a store method, not yet wired into the application's compile
-path: `compileBriefDocument` takes `{ idea, claims, gates, now }` and no store
-(`packages/core/src/compiler.ts:28-51`, `now?: string`), so a real brief still resolves snapshots
-in process. Wiring ingest and compile to `getSnapshot` is the remainder of #174;
-this PR keeps that card open with `Refs #174` rather than claiming `Fixes`.
+`compileBrief` now takes an optional `resolveSnapshot`
+(`packages/core/src/compiler.ts:30-57`, `resolveSnapshot`) and resolves every verified claim's
+source hash through it (#762); `Application.compileBrief` passes the store's
+`getSnapshot`. A missing row throws `SNAPSHOT_NOT_FOUND` naming the claim and
+hash, and leaves no brief row or `brief.compiled` event; a direct caller without
+a resolver keeps the previous pure behaviour.
 
 ## Alternatives
 

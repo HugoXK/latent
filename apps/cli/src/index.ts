@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { computeSlo } from "./slo.js";
+import { createReplayCollisionDetector } from "./replay-collision.js";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
@@ -37,6 +38,8 @@ import {
   reconstructionMetrics,
   resolvePrincipal,
   type ReconstructionMetrics,
+  resurfacingDigestWindow,
+  resurfacingEvalReport,
   compileSpec,
   createConstraintState,
   GATE_AGREEMENT_THRESHOLD,
@@ -48,6 +51,7 @@ import {
   renderBriefMarkdown,
   renderReplayMarkdown,
   renderSuiteSummaryMarkdown,
+  renderSuiteCollisionMarkdown,
   buildPanelExport,
   parsePanelScoreLine,
   summarizePanel,
@@ -55,10 +59,13 @@ import {
   renderPanelCardsMarkdown,
   PanelScoreError,
   renderSpecMarkdown,
+  createReplayGatePredictor,
   runReplayCase,
   summarizeReplaySuite,
+  type SuiteGateSummary,
+  type SuiteCollisionSummary,
   validateReplayCase,
-  calibrationFromOutcomes,
+  calibrationFromPairs,
   blocksBrief,
   rankResurfacing,
   TasteError,
@@ -79,6 +86,7 @@ import type {
   ReplayResult,
   PanelRunRecord,
   SourceAdapter,
+  ResurfacingEvalReport,
 } from "@latent/core";
 import {
   MediaUnreadable,
@@ -93,7 +101,7 @@ import {
   loadFixtureSourceAdapter,
   reconstructorFromEnv,
 } from "@latent/adapters";
-import { RestoreDrillError, Store, auditRetentionDays, restoreDrill } from "@latent/store";
+import { MemoryImportError, RestoreDrillError, Store, auditRetentionDays, hasSealedEnvelopeShape, restoreDrill } from "@latent/store";
 import { buildStoreIndex } from "@latent/retrieval";
 import { igem } from "@latent/vertical-igem";
 import { research } from "@latent/vertical-research";
@@ -160,6 +168,9 @@ type CliCode =
   | "INVALID_PRIOR"
   | "NEEDS_TTY"
   | "INVALID_FREQUENCY"
+  | "INVALID_STATUS"
+  | "INVALID_DIGEST_WINDOW"
+  | "RESURFACE_ALREADY_DECIDED"
   | "INTERNAL"
   | "BIOSAFETY_BLOCKED"
   | "HUMAN_REQUIRED"
@@ -193,7 +204,9 @@ type CliCode =
   | "SOURCE_AFTER_CUTOFF"
   | "SOURCE_HASH_MISMATCH"
   | "SOURCE_URL_MISSING"
-  | "SOURCE_ADAPTER_FAILED";
+  | "SOURCE_ADAPTER_FAILED"
+  | "INVALID_MEMORY_EXPORT"
+  | "MEMORY_IMPORT_OWNER_MISMATCH";
 
 const EXIT_BY_CODE: Record<CliCode, number> = {
   USAGE: 1,
@@ -209,6 +222,9 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   INVALID_PRIOR: 1,
   NEEDS_TTY: 1,
   INVALID_FREQUENCY: 1,
+  INVALID_STATUS: 1,
+  INVALID_DIGEST_WINDOW: 1,
+  RESURFACE_ALREADY_DECIDED: 1,
   INTERNAL: 1,
   BIOSAFETY_BLOCKED: 3,
   HUMAN_REQUIRED: 3,
@@ -242,6 +258,8 @@ const EXIT_BY_CODE: Record<CliCode, number> = {
   SOURCE_HASH_MISMATCH: 1,
   SOURCE_URL_MISSING: 1,
   SOURCE_ADAPTER_FAILED: 1,
+  INVALID_MEMORY_EXPORT: 1,
+  MEMORY_IMPORT_OWNER_MISMATCH: 1,
 };
 
 // `--json` and `--help` are accepted before the command as well as after it.
@@ -291,6 +309,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "source fetch": ["adapter", "query", "cutoff", "limit", "fixtures", "mailto"],
   show: [],
   list: ["limit"],
+  "job list": ["status", "limit"],
   status: [],
   export: ["format", "out"],
   search: ["min-score"],
@@ -303,6 +322,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "eval report": ["format", "suite"],
   "eval panel": ["suite", "out", "seed", "run-id", "force", "run", "scores", "format"],
   "eval reconstruction": ["days"],
+  "eval resurfacing": [],
+  resurface: ["window"],
   novelty: [],
   redteam: ["model"],
   suggestions: [],
@@ -315,6 +336,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "memory search": ["owner"],
   "memory connect": ["owner", "depth"],
   "memory export": ["owner"],
+  "memory import": ["owner"],
   "memory delete": ["owner", "mark"],
   audit: [],
   digest: [],
@@ -326,6 +348,15 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   "token revoke": ["owner"],
   help: [],
 };
+
+const JOB_STATUSES = [
+  "queued",
+  "running",
+  "paused",
+  "done",
+  "failed",
+  "cancelled",
+] as const;
 
 /**
  * Commands whose first positional is a subcommand only for a known word. The
@@ -343,6 +374,7 @@ const GROUPED_COMMANDS = new Set([
   "source",
   "followup",
   "list",
+  "job",
   "report",
   "memory",
   "eval",
@@ -371,6 +403,7 @@ const REPEATABLE_FLAGS = new Set(["exclude"]);
  */
 const VALUE_FLAGS = new Set([
   "limit",
+  "status",
   "owner",
   "format",
   // `brief undo --to <version>` (#191): a version number is a value, so a bare
@@ -412,6 +445,8 @@ const VALUE_FLAGS = new Set([
   "due",
   "note",
   "now",
+  // `#764`: an optional digest window (`YYYY-Www`) is a value, not a switch.
+  "window",
   "span",
   "title",
   "content-file",
@@ -471,6 +506,30 @@ function reconstructionReport(metrics: ReconstructionMetrics, days: number): str
     lines.push(`  mean edit ${metrics.mean_edit_size}`);
   }
   lines.push(`  note      ${metrics.bias_note}`);
+  return lines.join("\n");
+}
+
+/**
+ * `#712`: the per-user weekly-digest report. The sample is the number of unique
+ * items shown in the window, printed next to every rate for the same reason the
+ * reconstruction report does: a percentage without its denominator hides a
+ * zero-accepted week.
+ */
+function resurfacingReport(report: ResurfacingEvalReport): string {
+  const pct = (value: number): string => `${(value * 100).toFixed(1)}%`;
+  const lines = [
+    `resurfacing for ${report.digest_window} (generated ${report.generated_at}):`,
+    `  active users ${report.active_users}  shown ${report.shown}  accepted ${report.accepted}  ignored ${report.ignored}  (${pct(report.accept_rate)} of shown)`,
+    `  sample       ${report.sample_size} shown item(s)`,
+  ];
+  if (report.users.length === 0) {
+    lines.push("  no resurfacing events in this window");
+  }
+  for (const user of report.users) {
+    lines.push(
+      `  ${user.owner_id}: shown ${user.shown}, accepted ${user.accepted}, ignored ${user.ignored}, sample ${user.sample_size}, accept rate ${pct(user.accept_rate)}${user.active ? "" : " (inactive)"}`,
+    );
+  }
   return lines.join("\n");
 }
 
@@ -827,7 +886,7 @@ function renderCalibrationMarkdown(report: CalibrationReport): string {
     "",
     `- observations: ${report.n}`,
     `- excluded, timestamp (backdated or unreadable): ${report.excluded_backdated}`,
-    `- excluded, unlabelled (no outcome or no constraint state): ${report.excluded_unlabelled}`,
+    `- excluded, unlabelled (no usable label): ${report.excluded_unlabelled}`,
     `- brier: ${report.brier.toFixed(3)}`,
     "",
   ];
@@ -934,13 +993,21 @@ function renderReplaySuiteMarkdown(report: {
   cases: Array<ReplayResult & { misses: ReplayMiss[] }>;
   misses: ReplayMiss[];
   totals: { cases: number; passed: number; failed: number };
+  gate: SuiteGateSummary;
+  collision: SuiteCollisionSummary;
 }): string {
+  const gate =
+    report.gate.available_cases === 0
+      ? `unavailable (0 of ${report.totals.cases} case(s))`
+      : `${((report.gate.mean_agreement ?? 0) * 100).toFixed(1)}% mean agreement over ${report.gate.compared} comparison(s)`;
   const lines = [
     `# Replay suite ${report.suite}`,
     "",
     `- cases: ${report.totals.cases}`,
     `- passed: ${report.totals.passed}`,
     `- failed: ${report.totals.failed}`,
+    `- gate: ${gate}`,
+    ...renderSuiteCollisionMarkdown(report.collision),
     "",
     "## Cases",
   ];
@@ -1001,18 +1068,21 @@ Usage:
         [--cutoff YYYY-MM-DD] [--limit N] [--fixtures <dir>] [--mailto <email>]  fetch a source and attach its span
   latent eval validate <file>                 validate a replay case
   latent eval replay <file> [--format md|json]  run one replay case
-  latent eval replay --cases <dir> [--out <path>]  run a whole suite, write the aggregate report
+  latent eval replay --cases <dir> [--out <path>] [--format md|json]  run a whole suite, write the aggregate report
   latent eval report --suite <dir> [--format json|md]  agreement with a 95% interval
   latent eval panel export --suite <dir> --out <dir> [--seed <n>]  de-identified expert cards + run record
   latent eval panel score --run <run.json> --scores <sheet.jsonl>  panel agreement, interval and disagreements
   latent eval collisions --labels <file> [--cases <dir>] [--format md|json]  collision recall/false positives
-  latent eval calibration [--format json|md]   confidence vs outcomes: first decision per answered variable
+  latent eval calibration [--format json|md]   confidence vs outcomes from stored calibration pairs, first decision per prediction
   latent eval reconstruction [--days 7] [--json]   accept/keep rates over what was shown, with the sample disclosed
+  latent eval resurfacing [--json]   weekly resurfacing per owner, with the sample disclosed
+  latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]   record a resurfacing decision
   latent variant <accept|edit|keep|delete> <idea-id> <variant> [--diff-size N]   one decision, one event
   latent novelty check <candidate.json> [--prior <file>] [--blast <tabular>] [--format md|json]
   latent memory search <query>                search fragments and ideas
   latent memory connect <from-id> <to-id>     explain why two nodes are connected
   latent memory export [--owner <id>]         export the owner's memory graph
+  latent memory import <file> [--owner <id>]  import an exported memory graph
   latent memory delete <fragment-id> [--mark] delete a fragment (blocks if referenced)
   latent audit retention [--json]             report the audit-event retention window (JSON output)
   latent audit purge [--dry-run] [--yes] [--include-evidence] [--json]
@@ -1025,6 +1095,7 @@ Usage:
   latent search <query...> [--min-score 0..1] answer whether your corpus supports a query
   latent digest [--json]                      the ideas that need attention, most urgent first
   latent list [fragments|ideas] [--limit N]   list recent fragments or ideas, newest first
+  latent job list [--status <status>] [--limit N]  local job queue, newest first (default limit 20)
   latent status <idea-id>                     one line: status, open assumptions, blocking gates, spend
   latent export <idea-id> [--format md|json|html] [-o file]
                                               write the brief/spec package; -o - is stdout
@@ -1055,7 +1126,7 @@ Environment:
   LATENT_DB_PATH   SQLite path (default: data/runtime/latent.sqlite)
   LATENT_AUDIT_RETENTION_DAYS  audit-event window in days (default: 90)
   LATENT_DIGEST_FREQUENCY  digest frequency: off | daily (default) | weekly
-  LATENT_NOW       ISO 8601 timestamp that replaces the system clock (digest)
+  LATENT_NOW       ISO 8601 timestamp that replaces the system clock (digest, eval resurfacing, resurface)
   LATENT_TASTE     off disables taste learning without touching the stored marker
 `;
 
@@ -1799,7 +1870,7 @@ async function main(): Promise<number> {
         // suite form is named here so an undersupplied `--cases` prints the
         // whole contract once instead of a misleading single-file usage.
         const evalUsage =
-          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
+          "latent eval <validate|replay> <file> | latent eval replay --cases <dir> [--out <path>] [--format md|json] | latent eval report --suite <dir> [--format json|md] | latent eval collisions --labels <file> [--cases <dir>] [--format md|json] | latent eval calibration [--format json|md] | latent eval reconstruction [--days <n>] [--json] | latent eval resurfacing [--json] | latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
         const panelUsage =
           "latent eval panel export --suite <dir> --out <dir> [--seed <n>] [--run-id <id>] | latent eval panel score --run <run.json> --scores <sheet.jsonl> [--format md|json]";
         if (sub === "collisions") {
@@ -1998,11 +2069,38 @@ async function main(): Promise<number> {
           }
           return 0;
         }
+        if (sub === "resurfacing") {
+          // `latent eval resurfacing [--json]` (#712). It reads the resurfacing
+          // log and derives the UTC ISO week from `LATENT_NOW`, so the report
+          // is reproducible and a zero-accepted week keeps its real sample.
+          if (file !== undefined || casesDir !== undefined) {
+            throw new CliError("latent eval resurfacing [--json]");
+          }
+          const nowRaw = process.env.LATENT_NOW;
+          const now = nowRaw === undefined ? new Date() : new Date(nowRaw);
+          if (Number.isNaN(now.getTime())) {
+            throw new CliError(
+              `LATENT_NOW must be an ISO 8601 timestamp: ${nowRaw}`,
+            );
+          }
+          const report = resurfacingEvalReport(
+            store.listEvents(PRINCIPAL.ownerId),
+            { now },
+          );
+          if (flags.json) {
+            emit(report);
+          } else {
+            console.log(resurfacingReport(report));
+          }
+          return 0;
+        }
         if (sub === "calibration") {
-          // `latent eval calibration [--format json|md]` (#196). It reads the
-          // store, not a file: the outcomes and the answered variables are
-          // already persisted, and a file argument here would be a second,
-          // hand-built source of truth for the same numbers.
+          // `latent eval calibration [--format json|md]` (#196, #710). It reads
+          // the durable calibration ledger, not a file: the pairs the
+          // `Calibrator` recorded are already persisted, and a file argument
+          // here would be a second, hand-built source of truth for the same
+          // numbers. The port carries no answered variable, so the prediction
+          // id is the calibration key.
           if (file !== undefined || casesDir !== undefined) {
             throw new CliError("latent eval calibration [--format json|md]");
           }
@@ -2011,23 +2109,9 @@ async function main(): Promise<number> {
               `--format must be one of md, json, got "${format}"`,
             );
           }
-          const states = new Map<
-            string,
-            { variables: Record<string, { confidence: number; updated_at?: string | null }>; updated_at?: string | null }
-          >();
-          const outcomes: Array<{ idea_id: string; realised_success?: boolean; decided_at?: string | null }> = [];
-          for (const idea of store.listIdeas(PRINCIPAL.ownerId)) {
-            const state = store.getConstraintState(idea.id, PRINCIPAL.ownerId);
-            if (state) states.set(idea.id, state);
-            for (const outcome of store.readOutcomes(idea.id, PRINCIPAL.ownerId)) {
-              outcomes.push({
-                idea_id: outcome.idea_id,
-                realised_success: outcome.realised_success,
-                decided_at: outcome.decided_at ?? null,
-              });
-            }
-          }
-          const report = calibrationFromOutcomes(outcomes, states);
+          const report = calibrationFromPairs(
+            store.listCalibrationRecords(PRINCIPAL.ownerId),
+          );
           if (format === "md") {
             process.stdout.write(renderCalibrationMarkdown(report));
           } else {
@@ -2089,8 +2173,10 @@ async function main(): Promise<number> {
           // Validated above; the run happens after `readCase` is in scope.
         } else if (casesDir !== undefined) {
           if (sub !== "replay") throw new CliError(evalUsage);
-          if (format !== undefined && format !== "md") {
-            throw new CliError(`--format must be one of md, got "${format}"`);
+          if (format !== undefined && !["md", "json"].includes(format)) {
+            throw new CliError(
+              `--format must be one of md, json, got "${format}"`,
+            );
           }
         } else if (!file) {
           throw new CliError(evalUsage);
@@ -2326,6 +2412,8 @@ async function main(): Promise<number> {
           cases: Array<ReplayResult & { misses: ReplayMiss[] }>;
           misses: ReplayMiss[];
           totals: { cases: number; passed: number; failed: number };
+          gate: SuiteGateSummary;
+          collision: SuiteCollisionSummary;
         }> => {
           const dir = resolve(casesDirPath);
           let names: string[];
@@ -2343,12 +2431,16 @@ async function main(): Promise<number> {
             );
           }
           const cases: Array<ReplayResult & { misses: ReplayMiss[] }> = [];
+          const gatePredictor = createReplayGatePredictor(igem);
+          const collisionDetector = createReplayCollisionDetector();
           for (const name of names) {
             const replay = readCase(join(dir, name), name);
             const result = await runReplayCase({
               case: replay,
               vertical: igem,
               reconstructor,
+              gatePredictor,
+              collisionDetector,
             });
             const caseMisses = replayMisses(result);
             // The named misses are the report's contract, but `result.passed`
@@ -2365,6 +2457,7 @@ async function main(): Promise<number> {
           const misses = cases.flatMap((result) => result.misses);
           const passed = cases.filter((result) => result.misses.length === 0)
             .length;
+          const summary = summarizeReplaySuite({ suite: dir, cases });
           return {
             suite: dir,
             cases,
@@ -2374,6 +2467,8 @@ async function main(): Promise<number> {
               passed,
               failed: cases.length - passed,
             },
+            gate: summary.gate,
+            collision: summary.collision,
           };
         };
 
@@ -2401,6 +2496,14 @@ async function main(): Promise<number> {
             );
           }
           console.log(`disagreements: ${summary.disagreements.length}`);
+          console.log(
+            summary.gate.available_cases === 0
+              ? `gate: unavailable (0 of ${summary.cases} case(s))`
+              : `gate: ${((summary.gate.mean_agreement ?? 0) * 100).toFixed(1)}% mean agreement over ${summary.gate.compared} comparison(s)`,
+          );
+          for (const line of renderSuiteCollisionMarkdown(summary.collision)) {
+            console.log(line);
+          }
           for (const disagreement of summary.disagreements) {
             for (const miss of disagreement.misses) {
               console.log(
@@ -2431,6 +2534,10 @@ async function main(): Promise<number> {
           const status = report.totals.failed === 0 ? 0 : 1;
           if (format === "md") {
             console.log(renderReplaySuiteMarkdown(report));
+            return status;
+          }
+          if (format === "json" || flags.json === true) {
+            emit(report);
             return status;
           }
           console.log(`cases: ${report.totals.cases}`);
@@ -2756,7 +2863,18 @@ async function main(): Promise<number> {
         const query = typeof flags.query === "string" ? flags.query.trim() : "";
         if (query === "") throw new CliError("--query needs a value", "USAGE");
         const cutoff = typeof flags.cutoff === "string" ? flags.cutoff : null;
-        if (cutoff !== null && !Number.isFinite(Date.parse(cutoff))) {
+        // `Date.parse` reads much more than ISO: slash dates, dot dates and
+        // month names, and it rolls an impossible day (`2020/02/30` becomes
+        // March 1) instead of refusing it. The core calendar guard only knows
+        // the hyphenated ISO leading date (`#658`, `#664`, `#678`, `#684`), so
+        // a non-ISO spelling would slip past it and widen the cutoff. This
+        // command advertises an ISO date or date-time, so the date part has to
+        // be one before a time suffix reaches the guard.
+        const isoCutoff = /^\d{4}(?:-\d{2}(?:-\d{2})?)?(?:[Tt \t]|$)/;
+        if (
+          cutoff !== null &&
+          (!isoCutoff.test(cutoff.trim()) || !Number.isFinite(Date.parse(cutoff)))
+        ) {
           throw new CliError(
             `--cutoff must be an ISO date or date-time, got "${cutoff}"`,
             "USAGE",
@@ -2904,6 +3022,51 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "job": {
+        if (positionals[0] !== "list") {
+          throw new CliError(`unknown command: ${commandName}\n\n${HELP}`, "UNKNOWN_COMMAND");
+        }
+        const rawStatus = flags.status;
+        const status =
+          rawStatus === undefined
+            ? undefined
+            : JOB_STATUSES.find((candidate) => candidate === rawStatus);
+        if (rawStatus !== undefined && status === undefined) {
+          throw new CliError(
+            `--status must be one of: ${JOB_STATUSES.join(", ")}`,
+            "INVALID_STATUS",
+          );
+        }
+        const rawLimit = flags.limit;
+        let limit = 20;
+        if (rawLimit !== undefined) {
+          if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit)) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+          limit = Number(rawLimit);
+          if (limit < 1 || limit > 200) {
+            throw new CliError("--limit must be a whole number from 1 to 200");
+          }
+        }
+        const { jobs } = store.listJobsPage({ status, limit });
+        if (jsonOutput) {
+          emit({ items: jobs });
+          return 0;
+        }
+        if (jobs.length === 0) {
+          console.log("no jobs");
+          return 0;
+        }
+        for (const job of jobs) {
+          const errorLine = job.error?.split(/\r?\n/, 1)[0];
+          console.log(
+            `${job.id}  ${job.kind}  ${job.status}  ${job.key}  ${job.attempts}  ${job.updated_at}` +
+              (errorLine === undefined ? "" : `  error=${errorLine}`),
+          );
+        }
+        return 0;
+      }
+
       case "list": {
         // #187 AC1: the loop cannot be run by someone who has to remember ids.
         const subject = positionals[0] ?? "ideas";
@@ -3024,6 +3187,31 @@ async function main(): Promise<number> {
           emit(store.exportMemory({ ownerId }));
           return 0;
         }
+        if (sub === "import") {
+          const file = positionals[1];
+          if (!file) {
+            throw new CliError(
+              "latent memory import <file> [--owner <id>]",
+            );
+          }
+          let raw: string;
+          try {
+            raw = readFileSync(resolve(file), "utf8");
+          } catch {
+            throw new CliError(`memory export not found: ${file}`, "NOT_FOUND");
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(raw) as unknown;
+          } catch {
+            throw new CliError(
+              `memory export is not valid JSON: ${file}`,
+              "INVALID_JSON",
+            );
+          }
+          emit(store.importMemory(parsed, { ownerId: ownerFlag }));
+          return 0;
+        }
         if (sub === "delete") {
           const fragmentId = positionals[1];
           if (!fragmentId) {
@@ -3056,7 +3244,7 @@ async function main(): Promise<number> {
           emit(result);
           return 0;
         }
-        throw new CliError("latent memory <search|connect|export|delete>");
+        throw new CliError("latent memory <search|connect|import|export|delete>");
       }
 
       case "audit": {
@@ -3311,6 +3499,50 @@ async function main(): Promise<number> {
         return 0;
       }
 
+      case "resurface": {
+        // `#764`: the CLI surface of `recordResurfacingDecision`, not a second
+        // writer. The application owns the owner scope, the one-decision rule and
+        // the human-principal check; this case parses the verb, defaults the
+        // window from the same clock as the digest/eval, and prints the event.
+        const decision =
+          positionals[0] === "accept"
+            ? "accepted"
+            : positionals[0] === "ignore"
+              ? "ignored"
+              : undefined;
+        const ideaId = positionals[1];
+        if (decision === undefined || ideaId === undefined || positionals.length > 2) {
+          throw new CliError(
+            "latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]",
+          );
+        }
+        const nowRaw = process.env.LATENT_NOW;
+        const now = nowRaw === undefined ? new Date() : new Date(nowRaw);
+        if (Number.isNaN(now.getTime())) {
+          throw new CliError(
+            `LATENT_NOW must be an ISO 8601 timestamp: ${nowRaw}`,
+          );
+        }
+        const windowValue = flags.window;
+        const digestWindow =
+          typeof windowValue === "string"
+            ? windowValue.trim()
+            : resurfacingDigestWindow(now);
+        const result = app.recordResurfacingDecision(ideaId, decision, digestWindow);
+        if (jsonOutput) {
+          emit({
+            event_id: result.event_id,
+            type: result.type,
+            stable_id: result.stable_id,
+            idea_id: ideaId,
+            digest_window: digestWindow,
+          });
+        } else {
+          console.log(`resurface ${decision} ${ideaId} for ${digestWindow}`);
+        }
+        return 0;
+      }
+
       case "digest": {
         // #199: the CLI surface of `rankResurfacing`, not a second ranker. The
         // pool is every idea the store has, with the two counters the ranker
@@ -3348,6 +3580,11 @@ async function main(): Promise<number> {
         // `generated_at` stays, so a caller can still tell when it ran.
         const items =
           frequency === "off" ? [] : rankResurfacing({ now, ideas: candidates });
+        // #763: record the shown set for this digest week; the writer's stable
+        // id makes reruns and both output forms idempotent.
+        for (const item of items) {
+          app.recordResurfacingShown(item.idea_id, resurfacingDigestWindow(now));
+        }
         if (jsonOutput) {
           emit({ items, generated_at: generatedAt });
           return 0;
@@ -3419,6 +3656,12 @@ async function main(): Promise<number> {
             throw new CliError(
               `decision must be accepted, rejected or withdrawn, got "${decision}"`,
             );
+          }
+          // #775: the book is rehydrated from every owner's rows, so check the
+          // suggestion's parent idea under this run's owner before deciding.
+          const row = store.getSuggestion(id);
+          if (row === null || store.getIdea(row.idea_id, PRINCIPAL.ownerId) === null) {
+            throw new CliError(`no suggestion ${id}`, "NOT_FOUND");
           }
           const book = openSuggestionBook(store);
           const suggestion = book.decide(
@@ -3501,6 +3744,14 @@ function retainMedia(store: Store, path: string, sha256: string): string {
   try {
     if (store.hasDataKey()) {
       writeFileSync(temp, store.sealBlob(readFileSync(path)), { mode: 0o600 });
+    } else if (existsSync(target)) {
+      // Sealing is monotonic (`#646`). The name is the content hash alone, so an
+      // existing blob at this path already holds these bytes; without a key this
+      // process cannot tell whether they are sealed, and a plaintext copy here
+      // would replace a sealed envelope with the original. Leave it untouched:
+      // the same content twice is still one blob, and a deployment that lost its
+      // key does not silently decrypt what it wrote when it had one.
+      return target;
     } else {
       copyFileSync(path, temp);
     }
@@ -3624,6 +3875,9 @@ function failureOf(error: unknown): Failure {
       plain: `error: ${error.code}: ${error.message}`,
     };
   }
+  if (error instanceof MemoryImportError) {
+    return { code: error.code, message: error.message, details: error.details };
+  }
   if (error instanceof RestoreDrillError) {
     // The error already carries `CODE: text`; a plain without the prefix would
     // print the code twice (`BACKUP_NOT_FOUND: BACKUP_NOT_FOUND: …`).
@@ -3653,6 +3907,13 @@ function failureOf(error: unknown): Failure {
     return { code: "USAGE", message: `${error.code}: ${error.message}` };
   }
   if (error instanceof ApplicationValidationError) {
+    if (
+      error.code === "INVALID_DIGEST_WINDOW" ||
+      error.code === "RESURFACE_ALREADY_DECIDED" ||
+      error.code === "HUMAN_REQUIRED"
+    ) {
+      return { code: error.code, message: error.message };
+    }
     return { code: "USAGE", message: error.message };
   }
   // An unexpected throw is not a usage error: reporting it as one told the
@@ -3702,17 +3963,16 @@ main()
   });
 
 /**
- * `#582`: the read side of the media envelope. A blob that starts with `v1:` is
- * sealed and must open with the current key; anything else is a legacy
- * plaintext blob the migration command has to name. `plaintext_bytes` is `null`
- * when the blob could not be opened, so a caller cannot mistake ciphertext for
- * content.
+ * `#582`/`#686`: the read side of the media envelope. Only a shape-valid envelope
+ * goes to `openBlob`; anything else is legacy plaintext the migration command
+ * has to name, even when it starts with `v1:`. A shape-valid blob that cannot
+ * open is `unreadable`, not sealed, and `plaintext_bytes` is `null` for it.
  */
 function opsMediaReport(store: Store): {
   dir: string;
   blobs: Array<{
     name: string;
-    status: "sealed" | "plaintext";
+    status: "sealed" | "plaintext" | "unreadable";
     bytes: number;
     plaintext_bytes: number | null;
     error: string | null;
@@ -3735,7 +3995,7 @@ function opsMediaReport(store: Store): {
     : [];
   const blobs = names.map((name) => {
     const stored = readFileSync(join(dir, name));
-    if (stored.subarray(0, 3).toString("utf8") !== "v1:") {
+    if (!hasSealedEnvelopeShape(stored.toString("utf8"))) {
       return {
         name,
         status: "plaintext" as const,
@@ -3757,7 +4017,7 @@ function opsMediaReport(store: Store): {
       const code = (error as { code?: unknown }).code;
       return {
         name,
-        status: "sealed" as const,
+        status: "unreadable" as const,
         bytes: stored.length,
         plaintext_bytes: null,
         error: typeof code === "string" ? code : "DECRYPT_FAILED",
@@ -3767,7 +4027,7 @@ function opsMediaReport(store: Store): {
   const counts = {
     sealed: blobs.filter((blob) => blob.status === "sealed").length,
     plaintext: blobs.filter((blob) => blob.status === "plaintext").length,
-    unreadable: blobs.filter((blob) => blob.error !== null).length,
+    unreadable: blobs.filter((blob) => blob.status === "unreadable").length,
   };
   return {
     dir,
@@ -3785,10 +4045,12 @@ function opsMediaCheck(store: Store): number {
 }
 
 /**
- * `#582` scope 4: migrate legacy plaintext blobs, never silently. The command
- * refuses before touching the directory when no key is open, so a dry run and a
- * real run agree about whether migration is possible. `--dry-run` writes
- * nothing and reports what would move.
+ * `#582`/`#686` scope 4: migrate legacy plaintext blobs, never silently. The
+ * command refuses before touching the directory when no key is open, so a dry
+ * run and a real run agree about whether migration is possible. A shape-valid
+ * envelope is opened before it is called `already_sealed`; a wrong-key or corrupt
+ * one is `failed`, left untouched, and makes the command exit `1`. `--dry-run`
+ * writes nothing and reports what would move.
  */
 function opsEncryptMedia(store: Store, dryRun: boolean): number {
   if (!store.hasDataKey()) {
@@ -3816,8 +4078,13 @@ function opsEncryptMedia(store: Store, dryRun: boolean): number {
   for (const name of names) {
     const path = join(dir, name);
     const stored = readFileSync(path);
-    if (stored.subarray(0, 3).toString("utf8") === "v1:") {
-      alreadySealed += 1;
+    if (hasSealedEnvelopeShape(stored.toString("utf8"))) {
+      try {
+        store.openBlob(stored);
+        alreadySealed += 1;
+      } catch {
+        failed += 1;
+      }
       continue;
     }
     if (dryRun) {

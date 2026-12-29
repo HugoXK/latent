@@ -32,6 +32,18 @@ export interface ConstraintResponse {
   priors?: QuestionPrior[];
 }
 
+/** `GET /v1/runtime`: what produced a reading, never a credential. */
+export interface RuntimeReport {
+  version: string;
+  engine: {
+    mode: "template" | "model" | "custom";
+    model: string | null;
+    replay: boolean;
+    scaffolding: boolean;
+  };
+  auth: { mode: "token" | "off" };
+}
+
 /** One selectable pack, as `GET /v1/verticals` reports it. */
 export interface VerticalSummary {
   id: string;
@@ -301,12 +313,14 @@ export interface ClientOperation {
  * spec in the test suite, so a route change without a client/spec update fails.
  */
 export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
+  { operationId: "consoleAccount", method: "get", path: "/account" },
   { operationId: "health", method: "get", path: "/healthz" },
   { operationId: "ready", method: "get", path: "/readyz" },
   // #205: text, not JSON — listed so the spec/client parity test keeps both
   // sides honest, and read with `text()` rather than the JSON helper.
   { operationId: "metrics", method: "get", path: "/metrics" },
   { operationId: "listVerticals", method: "get", path: "/v1/verticals" },
+  { operationId: "getRuntime", method: "get", path: "/v1/runtime" },
   { operationId: "assessIgemComponents", method: "post", path: "/v1/verticals/igem/components" },
   { operationId: "listFragments", method: "get", path: "/v1/fragments" },
   { operationId: "captureFragment", method: "post", path: "/v1/fragments" },
@@ -399,6 +413,10 @@ export class LatentClient {
       );
     }
     return (await response.json()) as T;
+  }
+
+  consoleAccount(): Promise<{ local: boolean }> {
+    return this.#request<{ local: boolean }>("GET", "/account");
   }
 
   health(): Promise<Health> {
@@ -622,6 +640,10 @@ export class LatentClient {
 
   listPriors(): Promise<PriorsResponse> {
     return this.#request<PriorsResponse>("GET", "/v1/priors");
+  }
+
+  getRuntime(): Promise<RuntimeReport> {
+    return this.#request<RuntimeReport>("GET", "/v1/runtime");
   }
 
   getCalibration(input: { bins?: number } = {}): Promise<CalibrationReport> {

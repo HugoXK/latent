@@ -195,7 +195,7 @@ requires the repository owner's approval in addition to the PASS at the tip
 (`T3` at `docs/code-standards.md:68`, `:130-135`); that approval is recorded as
 an `Owner approval — <head sha> — by <signer> (delegated)` comment at the PR
 tip, and no author or reviewer signs it.
-The `It is not a frozen path` sentence on `docs/code-standards.md:142` does
+The `It is not a frozen path` sentence on `docs/code-standards.md:147` does
 not apply and is deliberately not used: the file is the verifier. It does not
 touch the ledger, the gate engine or the promotion rule, and it cannot
 manufacture support — no new acceptance invents a span, and every veto cites

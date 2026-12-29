@@ -15,14 +15,15 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache_2.0-green"></a>
   <img alt="Node" src="https://img.shields.io/badge/node-%E2%89%A522.9-339933?logo=node.js&logoColor=white">
   <img alt="Schemas" src="https://img.shields.io/badge/schemas-JSON%20Schema%202020--12-6e7781">
-  <img alt="Status" src="https://img.shields.io/badge/status-v0.2%20alpha-orange">
+  <a href="https://github.com/HugoXK/latent/releases"><img alt="Release" src="https://img.shields.io/github/v/release/HugoXK/latent?label=release"></a>
+  <img alt="Status" src="https://img.shields.io/badge/status-alpha-orange">
 </p>
 
 <p align="center"><a href="README.md">English</a> | 中文 · <a href="docs/vision.md">愿景</a> · <a href="docs/architecture.md">架构</a> · <a href="docs/prior-art.md">已有工作</a></p>
 
 ---
 
-> **状态：** `0.2.0-alpha.1` 是一个可运行的早期垂直切片。它包含核心状态机、陈述台账、闸门引擎、简报编译器、信息增益访谈器、SQLite 存储、CLI、Fastify API、无需构建的控制台，以及四个垂直 pack（iGEM、科研开题、创业、基金）。复原器默认是确定性模板，**不是模型**；模型适配器随包提供、按需开启（`LATENT_RECONSTRUCTOR=model` 加 `LATENT_MODEL_BASE_URL`、`LATENT_MODEL_API_KEY`、`LATENT_MODEL_NAME`，`LATENT_MODEL_REPLAY=1` 为离线回放）。非 iGEM pack 结构完整，但尚未经过领域专家评审。这里不宣称生产级 agent；Schema 与决策记录仍是运行时必须遵守的契约。
+> **状态：** alpha，并且把「alpha」具体说清楚。最新已发布版本是 [`v0.3.0`](https://github.com/HugoXK/latent/releases)，`main` 上是接下来要发的内容。现在存在的是一个可运行的垂直切片：核心状态机、陈述台账、闸门引擎、简报编译器、信息增益访谈器、SQLite 存储、CLI、Fastify API、无需构建的控制台，以及四个垂直 pack（iGEM、科研开题、创业、基金）。复原器默认是确定性模板，**不是模型**；模型适配器随包提供、按需开启（`LATENT_RECONSTRUCTOR=model` 加 `LATENT_MODEL_BASE_URL`、`LATENT_MODEL_API_KEY`、`LATENT_MODEL_NAME`，`LATENT_MODEL_REPLAY=1` 为离线回放）。非 iGEM pack 结构完整，但尚未经过领域专家评审；`v0.3` 的评估退出条件**尚未达成**，见[评估](#评估)。这里不宣称生产级 agent；Schema 与决策记录仍是运行时必须遵守的契约。
 
 **显影（Latent）是一个证据驱动的想法开发平台，不是想法生成器。** 大多数工具优化“产出更多文本”；显影优化的是一个人在半成品想法出现之后真正需要的东西：**一个看得见、问得动、测得了、能动手的版本。**
 
@@ -37,7 +38,7 @@
 - [五个原语](#五个原语)
 - [它如何工作](#它如何工作)
 - [快速开始](#快速开始)
-- [接触印相](#接触印相)
+- [想法工作台](#想法工作台)
 - [部署](#部署)
 - [设计原则](#设计原则)
 - [垂直场景](#垂直场景)
@@ -158,14 +159,16 @@ flowchart TB
 
 ## 快速开始
 
-依赖：**Node 22.9+**、**pnpm 11+**，以及 Python 3.10+（仅用于 Schema 校验）。存储使用 `node:sqlite`，因此必须 Node 22.9+。
+依赖：**Node 22.9+** 与 **pnpm 11+**。存储使用 `node:sqlite`，因此必须 Node 22.9+。运行显影本身**不需要** Python；仓库的 CI 会用它跑 `.github/scripts/` 下的闸门脚本，以及 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 里 `spec` job 的内联检查——schema metaschema 校验、本地链接与必需文件。
 
 ```sh
 git clone https://github.com/HugoXK/latent.git
 cd latent
 pnpm install
 
-# 校验 JSON Schema（仅标准库）
+# 检查每个 schema 文件能被解析。这只是 JSON 语法检查，不是 schema 校验，标准库
+# 也只能做到这一步。CI 做得更多：`spec` job 会断言每个文件声明的是 2020-12 方言，
+# 并用 `jsonschema` 对照 metaschema 校验。
 python3 - <<'PY'
 import glob, json
 for path in glob.glob("data/schemas/*.schema.json"):
@@ -173,6 +176,10 @@ for path in glob.glob("data/schemas/*.schema.json"):
         json.load(fh)
     print("ok", path)
 PY
+
+# 本地闸门：类型检查、全部测试，以及文档 anchor 自检。
+# CI 会在此之上再加 `spec` job 的 schema 与本地链接检查。
+pnpm check
 
 # 离线垂直切片：碎片 -> 复原 -> 确认 -> 闸门 -> 简报
 export LATENT_DB_PATH=/tmp/latent-demo.sqlite
@@ -185,13 +192,24 @@ pnpm latent constraints <idea-id>            # 还有哪些未知或 blocking
 pnpm latent confirm <idea-id> --all          # 人的决定，写入审计
 pnpm latent decide <idea-id> --all pass --reason "设计伙伴试点"
 pnpm latent brief <idea-id>                  # 约束/闸门/假设未过时拒绝编译
+
+# 证据。在你真正读过的来源支持之前，claim 一直是 `inferred`：这是通往
+# `verified` 的唯一路径，无论判定结果如何，校验器都会给出原因。
+pnpm latent ledger export <idea-id>          # 每条 claim 以及它依据什么
+pnpm latent claim add-source <idea-id> <claim-id> --kind paper \
+  --url https://example.org/study --span "你读到的那句原文"
+pnpm latent claim verify <idea-id> <claim-id>  # 重新判定已附加的来源
+
 pnpm latent memory search "biosensor"        # 搜索碎片与想法
 pnpm latent memory connect <fragment-id> <idea-id>  # 解释连接路径
 pnpm latent memory export                    # 开放 JSON 图谱；删除在仍被引用时拒绝
-pnpm latent novelty check <candidate.json> --prior <priors.json> --blast <hits.tsv>  # 新颖性碰撞报告
+pnpm latent memory import memory.json        # 从导出恢复边；节点只校验、不创建
+pnpm latent novelty check <candidate.json>   # 碰撞报告；需要你自己写的 candidate 文件
 ```
 
-CLI 契约见 [docs/api.md](docs/api.md)。默认复原器是确定性模板，目的是让管道在没有模型提供方时也能测试。
+CLI 契约见 [docs/api.md](docs/api.md)。本地 job 队列可用
+`latent job list [--status <status>] [--limit N] [--json]` 读取，最新的在前。
+默认复原器是确定性模板，目的是让管道在没有模型提供方时也能测试。
 
 ### 使用模型
 
@@ -243,21 +261,30 @@ token 计（BPE 下偏保守：一个 CJK 字符约等于一个 token）。检�
 4. [docs/vertical-igem.md](docs/vertical-igem.md) —— 第一个端到端垂直场景。
 5. [docs/roadmap.md](docs/roadmap.md) —— 接下来做什么，怎么判定。
 
-## 接触印相
+## 想法工作台
 
-`apps/server/public/` 是一个无需构建的控制台，由 API 进程直接提供。规范路径是
-`/ui`，`/` 是别名：
+按[登录与部署说明](docs/decisions/0108-github-workspaces.md)设置环境变量
+`LATENT_GITHUB_CLIENT_ID` 和 `LATENT_GITHUB_CLIENT_SECRET`，运行 `pnpm dev`，
+打开 http://127.0.0.1:4310/ui 。本机 GitHub OAuth 回调地址为
+`http://127.0.0.1:4310/auth/callback`。未设置 GitHub 配置时，可用
+`LATENT_AUTH=off LATENT_DB_PATH=:memory: pnpm dev` 在本机临时体验，退出后数据清空。
 
-```sh
-pnpm dev
-# 打开 http://127.0.0.1:4310/
-```
+写下一句话，或选择示例再修改。选好项目类型后比较方向，回答关键问题，补充证据，
+核对审核条件后生成简报。在右上角工作区菜单里创建团队，填写已登录本站的成员的
+GitHub 数字 ID 发出邀请。对方在同一菜单里接受邀请后，可查看和编辑团队全部内容。
+GitHub 工作区默认使用模板。配置模型服务后，设置 `LATENT_RECONSTRUCTOR=model`，
+在 `LATENT_MODEL_WORKSPACES` 中用逗号列出获准使用模型的工作区 ID（如
+`personal_123`，团队 ID 见工作区菜单）。个人空间还需设置
+`LATENT_MODEL_SEND_PRIVATE=true`。发送想法前会请用户确认。预算按工作区分别计算。
 
-它的比喻是一张接触印相：每个碎片是底片条上的一格，选中一格打开的是单个想法的
-工作台，而不是一墙卡片。工作台给出三个复原版本、假设台账、带置信依据的 claim
-台账、gate 栈、那个最能消除不确定性的下一个问题、按 pack 生成的**计划**页，以及
-当前垂直场景全部问题的**访谈**页。回答通过约束路由写回，所以这张纸记录的是做过
-的决定，而不是现有什么的仪表盘。
+页面会向服务器询问这次解读由什么产生（`GET /v1/runtime`）。确定性模板启用时，
+曝光区会明确说明这一点，每个置信度都标为占位值，不再绘制置信度条：模板解读是
+脚手架，不是模型分析。如果模型引擎通过 `LATENT_MODEL_REPLAY=1` 回放已记录的回答，
+`engine.mode` 仍然是 `"model"`，另外置 `engine.replay: true`；页面同样显示脚手架
+提示，并标为**模型回放**，而不是普通的模型标签。台账里的每条主张都可以附加一个人真正读过的来源（类型、链接、标题和原句），
+走 CLI 使用的同一条附加路由；页面会显示这条主张是被提升、被反驳、仍未支持还是未
+改变，并给出校验器的原因和结果对应的那条主张。**重新检查来源** 会重新判定已经
+附加的来源。
 
 捕获表单先选场景：**iGEM 赛季**、**科研开题**、**创业验证** 或 **基金申请**。pack
 记录在 idea 上，因此同一个 store 可以同时容纳四种场景，每个 idea 保留自己的访谈、
@@ -280,18 +307,18 @@ idea 版本、gate 决定或 claim 复核变得过时，会显示警告。
 **跟随系统**、**浅色** 和 **深色**；两个选择都会持久化，`/assets/boot.js`
 在首次绘制前应用它们，刷新时不会先闪出错误的配色。
 
-API 默认只绑定回环地址。公开部署需要设置 `LATENT_HOST`、`LATENT_AUTH_TOKEN` 和
-`LATENT_ALLOWED_HOSTS`；非回环绑定缺少任一保护都会在启动时退出。控制台把 bearer
-token 保存在当前标签页（只有勾选 **Remember** 时才写入 `localStorage`），并在每个
-数据请求上发送。容器、Caddy 反向代理、备份和诚实的限制（单租户、无账号；存储载荷
-与采集的媒体 blob 仅在设置 `LATENT_STORE_KEK` 时加密）见 [deploy/README.md](deploy/README.md)。
+浏览器已移除令牌输入。原有 API 仍可单独运行，旧数据保留在原数据库中。
 
 ## 部署
 
+以下说明适用于未配置 GitHub 的原有 API。
+
 `pnpm dev` 是回环工具。共享实例见 [`deploy/`](deploy/README.md)：compose 文件、
 Caddy TLS 反向代理和持久化 SQLite 卷。非回环绑定需要三个变量——`LATENT_HOST`、
-`LATENT_AUTH_TOKEN`（至少 16 字符）和 `LATENT_ALLOWED_HOSTS`；缺少后两个时进程会在
-启动阶段退出。控制台把 token 保存在当前标签页，并作为 bearer token 发送。
+`LATENT_AUTH_TOKEN` 和 `LATENT_ALLOWED_HOSTS`；缺少后两个时进程会在启动阶段退出。
+token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AUTH_TOKEN_WEAK` 拒绝；
+`node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`
+生成的就是能通过的一个。
 
 当前部署刻意保持**单租户**：一个共享 token、一个 store、没有账号体系，也没有按调用者
 隔离（#580）。设置 `LATENT_STORE_KEK` 时存储载荷与采集的媒体 blob 才静态加密（#168、#454、#582），否则 SQLite 文件和媒体目录都是明文；模型提供方密钥只从环境读取、不落库。
@@ -349,7 +376,35 @@ Caddy TLS 反向代理和持久化 SQLite 卷。非回环绑定需要三个变�
 | 验证质量 | 闸门判定与专家小组的一致率 | `> 75%` |
 | 结果 | 进入已决状态（上线、验证、搁置、放弃）的想法 | 追踪，不看虚荣指标 |
 
-评估方案见 [docs/roadmap.md](docs/roadmap.md)。第一个 benchmark 是对历史 iGEM 项目的盲测回放：只给赛季前信息，显影能否恢复出可行选题，并给出正确的撞车报告？
+第一个 benchmark 是对历史 iGEM 项目的盲测回放：只给赛季前信息，显影能否恢复出可行选题，并给出正确的撞车报告？样例格式与 fixture 在 [`data/replay/`](data/replay/)，用 `pnpm latent eval validate <file>` 校验单个样例，计划见 [docs/replay-plan.md](docs/replay-plan.md)。
+
+### 今天实际测到了什么
+
+`data/replay/fixtures/valid/` 里有 **20 个样例**：4 个 illustrative（构造出来的示例，不算证据）和 16 个基于公开 iGEM Registry 元件记录构建的样例。
+
+| 命令 | 在 `main` 上的结果 |
+|---|---|
+| `pnpm latent eval replay --cases data/replay/fixtures/valid` | 18 通过，2 失败；gate 均值 95.0%（56 次比较）；collision 20 个中 20 个可用（JSON/Markdown） |
+| `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 90.0%（95% CI 69.9%–97.2%），20 个中 4 个为 illustrative；gate 均值 95.0%（56 次比较）；collision 20 个中 20 个可用（4 个 illustrative，16 个 registry），平均 precision 100.0%，平均 recall 0.0% |
+| `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 1.000（95% CI 0.722–1.000），误报率 0.000，36 对已标注 |
+
+读这三个数字要带上三条限制，因为每一个都很容易被高估：
+
+- **`agreement` 是样例通过率，不是专家小组一致率。** `summarizeReplaySuite` 把「没有具名 miss」记为一致，判定规则是：种子候选被复原、没有 claim 阻塞简报、闸门一致率达到阈值。suite runner 现在使用确定性的 pre-cutoff gate predictor，闸门这一维已经被测量：20 个可用样例、20 个参与比较的样例、56 个参与比较的判定，逐样例一致率均值为 95.0%。suite 共有 120 个带标签判定，但只有 56 个参与比较；另外 64 个（`sequence`、`documentation`、`usage`、`chassis`，各 16 个）指向 `vertical.gates` 中没有的 key，永远不参与比较。完整标签分布是 72 个 `pass`、48 个 `unknown`、0 个 `fail`；每个样例至少有一个 `unknown`，16 个 registry 样例没有经过专家小组评分。`unknown` 不是测得的否定结果，均值是逐样例一致率的未加权均值。这些数字不是 `v0.3` 的 panel 测量证据。
+- **collision 可用性已测量，但 precision 和 recall 要谨慎读。** 检测器在全部 20 个样例上运行（4 个 illustrative、16 个 registry）：可用 20/20，平均 precision 100.0%，平均 recall 0.0%。precision 为 1 来自空预测约定——目前没有 hypothesis 命中 prior-art mechanism，因此分母为空。recall 0.0% 是对 24 个预期 collision 标签的真实漏检（4 个 illustrative 样例各 2 个，16 个 registry 样例各 1 个）。`data/eval/collision-labels.json` 中单独的 36 对标注基线仍只覆盖 illustrative，用不同分母测得 recall 1.000（10/10）；#760 修正了四条 prior mechanism 不同的标签，不要把两者当成同一个数字。
+- **没有任何专家小组评过一次运行。** `latent eval panel export` 能导出脱敏卡片，`latent eval panel score` 能把回收的评分表归约成带区间的一致率，但本仓库里没有任何一次 panel 运行记录。协议、工具包，以及 illustrative 样例为什么被排除在 panel 之外，见 [docs/eval/expert-panel.md](docs/eval/expert-panel.md)。
+
+`latent eval resurfacing` 是每周重现退出条件的验收报告：它按 owner 回放
+`resurface.shown` / `accepted` / `ignored` 事件日志，披露样本量，并把一个没有接受项的
+周如实报成零。每周 digest 现在会为返回的每一项记录一条对应 ISO 周的
+`resurface.shown` 事件；写入侧是 `latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]`
+（#764），它通过现有 writer 记录一次人工决定。这仍是一个有 fixture 覆盖的
+harness，在真实每周使用同时产生曝光与决策之前，不是 `v0.4` 条件已经达成的证据。见
+[docs/eval/resurfacing.md](docs/eval/resurfacing.md)。
+
+### `v0.3` 的退出条件尚未达成
+
+[docs/roadmap.md](docs/roadmap.md) 给 `v0.3` 设的退出条件是「在 20 个回放的 iGEM 项目上，闸门判定与专家小组一致；碰撞 recall 已测量」。现在确实有 20 个样例，但其中 4 个是 illustrative；16 个 registry 样例的 `license` 为 `null`，没有同意、脱敏或评审人记录，`village` 是 `unstated`，闸门标签是从 registry 记录里读出来的而不是专家判的；也没有任何一次 panel 评分。因此它们还不满足 [`data/replay/README.md`](data/replay/README.md) 对「真实样例」的定义。harness、panel 导出和评分路径都在；缺的是证据。
 
 ## 仓库结构
 
@@ -363,19 +418,27 @@ Caddy TLS 反向代理和持久化 SQLite 卷。非回环绑定需要三个变�
 | `docs/api.md` | REST 与 CLI 契约 |
 | `docs/security.md` | 威胁模型与数据处理 |
 | `docs/replay-plan.md` | 回放计划：样例、种子与评分 |
+| `docs/eval/` | 每条评估命令测的是什么、不是什么 |
 | `docs/decisions/` | 架构决策记录 |
 | `data/schemas/` | 五个原语的 JSON Schema 2020-12 |
 | `packages/core/` | 状态机、台账、闸门、编译器、端口，以及 CLI 与 API 共用的应用服务 |
 | `packages/store/` | SQLite 存储（`node:sqlite`）、事件、计数 |
-| `packages/adapters/` | 确定性复原器与离线 fake |
+| `packages/adapters/` | 确定性复原器、模型适配器与离线 fake |
+| `packages/novelty/` | 碰撞检查、候选归一化与新颖性图谱 |
+| `packages/retrieval/` | 本地 store 上的 BM25 索引、embedding 与重排 |
 | `packages/vertical-igem/` | 作为运行时数据的 iGEM pack |
-| `packages/vertical-research/`、`vertical-startup/`、`vertical-grant/` | 其余三个垂直 pack |
+| `packages/vertical-research/`、`packages/vertical-startup/`、`packages/vertical-grant/` | 其余三个垂直 pack |
 | `packages/client/` | HTTP API 的类型化客户端 |
+| `data/replay/` | 回放样例：4 个 illustrative 与 16 个 iGEM Registry 来源 |
+| `data/eval/` | `latent eval collisions` 使用的人工标注碰撞对 |
 | `openapi/` | HTTP API 的 OpenAPI 3.1 描述 |
 | `apps/cli/` | `latent` CLI |
 | `apps/server/` | Fastify API 与控制台 |
 | `deploy/` | 容器、Caddy 反向代理、备份与公网检查清单 |
-| `verticals/igem/` | iGEM 垂直场景说明与一页纸模板 |
+| `verticals/` | 四个垂直场景的说明与一页纸简报模板 |
+| `changelog.d/` | 发布片段；`pending/` 存放尚未合入工作的片段 |
+| `scripts/` | 文档 anchor 与发布工具 |
+| `.github/` | CI、review gate 与两阶段发布 workflow |
 | `pnpm-workspace.yaml`、`pnpm-lock.yaml` | 工作区与锁定的依赖图 |
 | `AGENTS.md` | 在本仓库工作的 AI agent 必须遵守的规则 |
 | `LESSONS.md` | 带日期的开放约束 |
@@ -387,8 +450,8 @@ Caddy TLS 反向代理和持久化 SQLite 卷。非回环绑定需要三个变�
 | 版本 | 重点 | 退出条件 |
 |---|---|---|
 | `v0.1` | 规格：Schema、架构、iGEM 垂直场景、评估计划 | Schema 通过校验；文档评审；访谈 3 个设计伙伴 |
-| `v0.2` | **Alpha 已发布**：捕获 + 访谈 + 复原 + 闸门 + 简报、SQLite、CLI、API、iGEM pack、模型适配器 | 用户能从碎片走到简报，且零无来源陈述；剩余退出条件是十个真实碎片 |
-| `v0.3` | 验证：检索适配器、新颖性图谱、闸门引擎、红队 | 在 20 个回放项目上闸门判定与专家一致 |
+| `v0.2` | **已发布**为 [`v0.2.0`](https://github.com/HugoXK/latent/releases)（2026-12-04）：捕获 + 访谈 + 复原 + 闸门 + 简报、SQLite、CLI、API、控制台、四个 pack、模型适配器 | 从碎片走到简报，且零无来源陈述。「前十个真实碎片」这一条在本仓库没有任何记录证据 |
+| `v0.3` | **进行中**：检索适配器、新颖性图谱、闸门引擎、红队、校准报告 | 在 20 个回放项目上闸门判定与专家小组一致。**尚未达成**，见[评估](#评估) |
 | `v0.4` | 孵化：后台 agent、重现、记忆、品味模型 | 每周重现至少产生一条被活跃用户接受的联系 |
 | `v0.5` | 生态：FlyBot 运行时、AgentDescent 演化、Janus 校准、ScienceDiscovery 工具 | 一个垂直场景在共享栈上端到端跑通 |
 | `v1.0` | 团队工作区、Postgres、公开 API、垂直场景 SDK | D30 留存与真实团队的付费试点 |

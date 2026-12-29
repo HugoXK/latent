@@ -179,7 +179,7 @@ test("the store checks a promotion's shape, not its evidence", () => {
   const path = join(dir, "latent.sqlite");
   const store = new Store(path);
   try {
-    // The trust boundary ADR 0084 states: `transition` accepts a caller-supplied
+    // The trust boundary ADR 0102 states: `transition` accepts a caller-supplied
     // `restore` record, checks only that it is coherent (`#545`), and `putIdea`
     // validates only the shape. A `gates` record whose ids never ran therefore
     // reaches the store, so the schema must not be read as evidence. Pinned here

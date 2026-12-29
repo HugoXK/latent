@@ -7,6 +7,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Store } from "../../../packages/store/src/index.js";
+import {
+  resurfacingDigestWindow,
+  resurfacingStableId,
+} from "../../../packages/core/src/index.js";
 import type { Claim, Idea } from "../../../packages/core/src/index.js";
 
 /**
@@ -225,6 +229,64 @@ test("digest --json: envelope, ranking and the exact arithmetic", () => {
     false,
     "a verified claim does not block the brief and must not resurface the idea",
   );
+});
+
+test("digest records one resurface.shown per ranked item in the digest week", () => {
+  const db = join(dbDir, "digest-events.sqlite");
+  const store = new Store(db);
+  try {
+    store.putIdea(alpha, "local");
+    store.putIdea(beta, "local");
+    store.putClaims(
+      beta.id,
+      [claim({ id: "clm_digestblocking", status: "unsupported" })],
+      "local",
+    );
+  } finally {
+    store.close();
+  }
+
+  const result = run(["digest", "--json"], {}, db);
+  assert.equal(result.status, 0, result.stderr);
+  const data = dataOf(result.stdout, "digest");
+  assert.deepEqual(
+    data.items.map((item) => item.idea_id),
+    ["idea_digestalpha", "idea_digestbeta"],
+  );
+
+  const window = resurfacingDigestWindow(new Date(NOW));
+  const verify = new Store(db);
+  try {
+    const shown = verify
+      .listEvents("local")
+      .filter((event) => event.type === "resurface.shown");
+    assert.equal(shown.length, 2);
+    assert.deepEqual(
+      shown.map((event) => event.subject).sort(),
+      ["idea_digestalpha", "idea_digestbeta"],
+    );
+    for (const event of shown) {
+      const eventData = event.data as {
+        owner_id: string;
+        idea_id: string;
+        digest_window: string;
+        stable_id: string;
+        principal_id: string;
+        principal_kind: string;
+      };
+      assert.equal(eventData.owner_id, "local");
+      assert.equal(eventData.idea_id, event.subject);
+      assert.equal(eventData.digest_window, window);
+      assert.equal(
+        eventData.stable_id,
+        resurfacingStableId("local", window, event.subject),
+      );
+      assert.equal(eventData.principal_id, "local");
+      assert.equal(eventData.principal_kind, "human");
+    }
+  } finally {
+    verify.close();
+  }
 });
 
 test("digest: one human line per item, and an empty pool is a sentence", () => {

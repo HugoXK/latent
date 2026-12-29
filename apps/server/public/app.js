@@ -44,7 +44,7 @@ function statusText(value) {
 
 /* ------------------------------------------------------------------ state */
 
-const STORE = { token: "latent.token", lang: "latent.lang", theme: "latent.theme" };
+const STORE = { lang: "latent.lang", theme: "latent.theme" };
 
 const state = {
   locale,
@@ -64,17 +64,9 @@ const state = {
   query: "",
   stage: "empty",
   previousStage: "empty",
+  runtime: null,
+  ledgerOutcome: null,
 };
-
-function getToken() {
-  return sessionStorage.getItem(STORE.token) || localStorage.getItem(STORE.token) || "";
-}
-
-function putToken(token, remember) {
-  sessionStorage.setItem(STORE.token, token);
-  if (remember) localStorage.setItem(STORE.token, token);
-  else localStorage.removeItem(STORE.token);
-}
 
 const statusNode = $("#stage-status");
 const captureNote = $("#capture-note");
@@ -108,8 +100,11 @@ async function api(path, options = {}) {
     throw new ApiError(t("error.crossOrigin"), 0);
   }
   const headers = { accept: "application/json" };
-  const token = getToken();
-  if (token) headers.authorization = `Bearer ${token}`;
+  if (account?.id) {
+    headers["x-account"] = account.id;
+    headers["x-workspace"] = options.space ?? workspace;
+  }
+  if (options.modelConsent) headers["x-model-consent"] = "yes";
   if (options.body !== undefined) headers["content-type"] = "application/json";
   const response = await fetch(url, {
     method: options.method || "GET",
@@ -117,9 +112,13 @@ async function api(path, options = {}) {
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
     cache: "no-store",
   });
+  if (response.status === 403 && account?.id && path.startsWith("/v1/")) {
+    const latest = await api("/account");
+    if (latest.id !== account.id || (workspace !== latest.personal && !latest.teams.some(team => team.id === workspace && !team.pending))) location.replace("/ui");
+  }
   if (response.status === 401) {
-    setAccessOpen(true);
-    throw new ApiError(t("error.token"), 401);
+    if (account?.id) location.replace("/ui");
+    throw new ApiError(t("account.error"), 401);
   }
   const text = await response.text();
   let payload = null;
@@ -232,6 +231,8 @@ function setLocale(next) {
     /* the page still switches for this session */
   }
   resetFormatters();
+  renderAccount();
+  if (document.body.classList.contains("signed-out")) { applyStatic(); updateLangButtons(); return; }
   note(statusNode, "");
   renderCurrent();
 }
@@ -269,7 +270,7 @@ if (sidebar) {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     setSidebarOpen(false);
-    if (!$("#access")?.hidden) setAccessOpen(false);
+
   }
 });
 
@@ -280,36 +281,117 @@ function updateContext(code, title) {
   if (titleNode) titleNode.textContent = title || t("sidebar.frames");
 }
 
-/* ----------------------------------------------------------------- access */
+let account;
+let workspace;
 
-const access = $("#access");
-const accessToggle = $("#access-toggle");
-
-function setAccessOpen(open) {
-  access.hidden = !open;
-  accessToggle.setAttribute("aria-expanded", String(open));
-  if (open) setTimeout(() => $("#token").focus(), 30);
+function chooseSpace(id) {
+  sessionStorage.setItem("latent.space." + account.id, id);
+  history.replaceState(null, "", "/ui");
+  location.reload();
 }
 
-accessToggle.addEventListener("click", () => setAccessOpen(access.hidden));
+async function manage(action, body, space = workspace) {
+  const message = $("#account-message");
+  try {
+    const result = await api(`/account/${action}`, { method: "POST", body: body ?? {}, space });
+    auditCache.invalidate();
+    if (action === "logout") {
+      sessionStorage.removeItem("latent.space." + account.id);
+      location.replace("/ui");
+    } else if (action === "team" || action === "accept") {
+      chooseSpace(result.id ?? space);
+    } else {
+      account = await api("/account");
+      renderAccount();
+      message.textContent = t("account.saved");
+      if (state.tab === "audit") await renderAuditTab();
+    }
+  } catch (error) {
+    message.textContent = t(error.status === 409 ? "account.duplicate" : "account.error");
+  }
+}
 
-$("#token-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const token = $("#token").value.trim();
-  if (!token) return;
-  putToken(token, $("#token-remember").checked);
-  $("#token").value = "";
-  setAccessOpen(false);
-  stageNote(t("access.stored"));
-  loadSheet();
-  if (state.selection) loadIdea(state.selection.id, { silent: true });
-});
+function renderAccount() {
+  if (!account?.id) return;
+  const current = account.teams.find(team => team.id === workspace);
+  const pending = account.teams.filter(team => team.pending).length;
+  $("#account-toggle").textContent = (pending ? `(${pending}) ` : "") + (current?.name ?? t("account.personal")) + " ▾";
+  const box = clear($("#account-body"));
+  const button = (key, onclick) => el("button", { type: "button", class: "btn", text: t(key), onclick });
+  const row = (...items) => el("div", { class: "account-row" }, ...items);
+  const field = (action, key, name) => {
+    const input = el("input", { required: true, maxlength: 60, placeholder: t(key), "aria-label": t(key) });
+    const form = el("form", { class: "account-row", onsubmit(event) {
+      event.preventDefault();
+      manage(action, { [name]: input.value.trim() });
+    } }, input, el("button", { class: "btn btn--primary", text: t(`account.${action}`) }));
+    return form;
+  };
+  box.append(row(el("strong", { text: "@" + account.login + " · GitHub ID " + account.id }),
+    button("account.logout", () => manage("logout"))));
+  for (const team of [{ id: account.personal, name: t("account.personal") }, ...account.teams]) {
+    const title = team.name + (team.owner ? " · " + t("account.owner") + " " + team.owner : "");
+    box.append(row(el("span", { text: title }), team.pending
+      ? button("account.accept", () => manage("accept", {}, team.id))
+      : team.id === workspace ? t("account.active") : button("account.switch", () => chooseSpace(team.id))));
+  }
+  box.append(field("team", "account.name", "name"));
+  if (current) box.append(el("small", { text: current.id }));
+  if (current?.owner === account.id) {
+    box.append(el("h3", { text: t("account.members") }), el("p", { text: t("account.hint") }),
+      field("invite", "account.number", "user"));
+    for (const member of current.members) {
+      box.append(row(el("span", { text: "@" + member.login + " · " + member.user }),
+        button(member.pending ? "account.cancel" : "account.remove", () => {
+          if (confirm(t("account.confirm", { name: member.login }))) manage("remove", { user: member.user });
+        })));
+    }
+  }
+}
 
-$("#token-clear").addEventListener("click", () => {
-  sessionStorage.removeItem(STORE.token);
-  localStorage.removeItem(STORE.token);
-  stageNote(t("access.cleared"));
+$("#account-toggle").addEventListener("click", async () => {
+  $("#account-message").textContent = "";
+  clear($("#account-body"));
+  $("#account-dialog").showModal();
+  try {
+    const updated = await api("/account");
+    if (updated.id !== account.id) return location.reload();
+    account = updated;
+    renderAccount();
+  } catch {
+    $("#account-message").textContent = t("account.error");
+  }
 });
+$("#account-close").addEventListener("click", () => $("#account-dialog").close());
+
+async function connect() {
+  try {
+    account = await api("/account");
+  } catch {
+    $("#login").hidden = false;
+    $("#login-status").textContent = t("account.error");
+    return false;
+  }
+  if (!account.local && !account.id) {
+    $("#login").hidden = false;
+    $("#github-login").hidden = !account.github;
+    $("#setup").hidden = !!account.github;
+    return false;
+  }
+  if (account.id) {
+    const saved = sessionStorage.getItem("latent.space." + account.id);
+    const team = account.teams.find(item => item.id === saved && !item.pending);
+    workspace = team?.id ?? account.personal;
+    $("#account-toggle").hidden = false;
+    window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+    $("#privacy").value = team ? "team" : "private";
+    $("#privacy").disabled = true;
+    $("#account-toggle").title = t("account.titleDialog");
+    renderAccount();
+  }
+  document.body.classList.remove("signed-out");
+  return true;
+}
 
 /* ---------------------------------------------------------------- capture */
 
@@ -353,6 +435,53 @@ function describePack() {
   packLine.textContent = bits.join(" · ");
 }
 
+// `#665`: what produced the reading. Until this arrives the page makes no
+// claim about the engine; a template server must never look like a model.
+async function loadRuntime() {
+  try {
+    state.runtime = await api("/v1/runtime");
+  } catch {
+    state.runtime = null;
+  }
+  renderEngine();
+}
+
+function renderEngine() {
+  const engine = state.runtime?.engine;
+  const noteNode = $("#engine-note");
+  const badge = $("#engine-badge");
+  const scaffold = engine?.scaffolding === true;
+  const replay = engine?.replay === true;
+  const exposures = $("#exposures");
+  if (exposures) exposures.classList.toggle("is-scaffold", scaffold);
+  if (noteNode) {
+    noteNode.hidden = !scaffold && engine?.mode !== "model";
+    if (!scaffold && engine?.mode === "model") noteNode.textContent = t("engine.live", { model: engine.model });
+    if (scaffold) noteNode.textContent = t(replay ? "engine.replay" : "engine.template");
+  }
+  if (badge) {
+    if (!engine || engine.mode === "template") {
+      badge.hidden = !engine;
+      badge.textContent = engine ? t("engine.badge.template") : "";
+      badge.dataset.mode = "template";
+    } else if (replay) {
+      badge.hidden = false;
+      badge.textContent =
+        engine.model
+          ? `${t("engine.badge.replay")} · ${engine.model}`
+          : t("engine.badge.replay");
+      badge.dataset.mode = "replay";
+    } else {
+      badge.hidden = false;
+      badge.textContent =
+        engine.mode === "model" && engine.model
+          ? `${t("engine.badge.model")} · ${engine.model}`
+          : t(`engine.badge.${engine.mode}`);
+      badge.dataset.mode = engine.mode;
+    }
+  }
+}
+
 async function loadVerticals() {
   try {
     const data = await api("/v1/verticals");
@@ -378,48 +507,41 @@ async function loadVerticals() {
 
 verticalSelect.addEventListener("change", describePack);
 
-/* The capture sheet is a stage of its own: opening it must not leave an idea
-   or the empty state visible underneath. */
-function showCapture(open, text = "") {
-  const next = open ? "capture" : state.previousStage || "empty";
-  if (open) state.previousStage = state.stage;
-  showStage(next);
-  $("#capture-toggle").setAttribute("aria-expanded", String(open));
-  if (open) {
-    $("#fragment-text").value = text;
+function openCapture() {
+  setSidebarOpen(false);
+  if (state.stage !== "capture") {
+    state.previousStage = state.stage;
+    showStage("capture");
     updateContext(t("capture.new"), t("capture.formTitle"));
-    setTimeout(() => $("#fragment-text").focus(), 30);
   }
+  window.scrollTo(0, 0);
+  $("#fragment-text").focus();
 }
 
-function openCapture(text = "") {
-  showCapture(true, text);
-}
-
-$("#capture-toggle").addEventListener("click", () => {
-  const open = state.stage !== "capture";
-  showCapture(open);
-});
+$("#capture-toggle").addEventListener("click", openCapture);
+$("#sidebar-new").addEventListener("click", openCapture);
 $("#capture-close").addEventListener("click", () => {
-  showCapture(false);
+  showStage(state.previousStage);
   if (state.data) renderIdea();
   else if (state.selection?.kind === "fragment") renderFragmentView();
   $("#stage").focus({ preventScroll: true });
 });
-$("#sidebar-new").addEventListener("click", () => {
-  setSidebarOpen(false);
-  openCapture();
-});
-$("#start-capture").addEventListener("click", () => openCapture());
 
 for (const button of document.querySelectorAll(".example")) {
   button.addEventListener("click", () => {
-    openCapture(button.dataset.example);
-    if (button.dataset.vertical) {
-      verticalSelect.value = button.dataset.vertical;
-      describePack();
-    }
+    const input = $("#fragment-text");
+    input.value = t(`example.${button.dataset.vertical}`);
+    verticalSelect.value = button.dataset.vertical;
+    describePack();
+    note(captureNote, "");
+    input.focus();
   });
+}
+
+function confirmEngine() {
+  const engine = state.runtime?.engine;
+  return engine?.mode !== "model" || engine.replay ||
+    confirm(t("engine.consent", { model: engine.model }));
 }
 
 async function developFragment(fragment, button) {
@@ -431,10 +553,11 @@ async function developFragment(fragment, button) {
     const body = { fragment_id: fragment.id, vertical: verticalSelect.value };
     const bsl = verticalSelect.value === "igem" ? $("#bsl").value : "";
     if (bsl) body.bsl = Number(bsl);
-    const result = await api("/v1/ideas", { method: "POST", body });
-    note(captureNote, t("capture.developed", { title: result.idea.title }));
+    const result = await api("/v1/ideas", { method: "POST", body, modelConsent: state.runtime?.engine?.mode === "model" && !state.runtime.engine.replay });
+    note(captureNote, "");
     await loadSheet();
     await loadIdea(result.idea.id);
+    window.scrollTo(0, 0);
     $("#capture-toggle").setAttribute("aria-expanded", "false");
     $("#fragment-text").value = "";
   } catch (error) {
@@ -465,6 +588,7 @@ $("#capture-form").addEventListener("submit", async (event) => {
     $("#fragment-text").focus();
     return;
   }
+  if (!confirmEngine()) return;
   const button = $("#develop");
   button.disabled = true;
   try {
@@ -610,8 +734,12 @@ function renderFrames() {
 
 function showStage(which) {
   state.stage = which;
-  $("#stage-empty").hidden = which !== "empty";
-  $("#capture").hidden = which !== "capture";
+  const composing = which === "empty" || which === "capture";
+  document.body.classList.toggle("first-visit", which === "empty");
+  $("#capture-toggle").hidden = composing;
+  $("#capture-close").hidden = which === "empty";
+  $("#capture-toggle").setAttribute("aria-expanded", String(composing));
+  $("#capture").hidden = !composing;
   $("#idea").hidden = which !== "idea";
   $("#fragment-view").hidden = which !== "fragment";
   const inspector = $("#inspector");
@@ -646,7 +774,7 @@ function renderFragmentView() {
   }
   const button = $("#develop-fragment");
   button.disabled = false;
-  button.onclick = () => developFragment(fragment, button);
+  button.onclick = () => { if (confirmEngine()) developFragment(fragment, button); };
   note($("#fragment-note"), "");
   $("#stage").focus({ preventScroll: true });
 }
@@ -669,6 +797,11 @@ async function loadIdea(id, { silent = false } = {}) {
       api(`/v1/ideas/${id}/plan`).catch(() => null),
     ]);
     if (seq !== state.loadSeq) return;
+    // The outcome belongs to one idea. `refresh()` reloads the same idea after a
+    // write and must keep it; selecting a different idea must not carry it over.
+    if (state.ledgerOutcome && state.ledgerOutcome.ideaId !== id) {
+      state.ledgerOutcome = null;
+    }
     state.data = data;
     state.brief = data.brief || null;
     state.constraintView = constraintView;
@@ -693,6 +826,7 @@ function renderCurrent() {
   applyPackOptions();
   updateThemeButtons();
   updateLangButtons();
+  renderEngine();
   describePack();
   renderFrames();
   updateFrameCount();
@@ -719,17 +853,18 @@ const UI_PRINCIPAL = { id: "ui", kind: "human" };
 async function moveIdea(kind, button) {
   if (!state.data) return;
   const id = state.data.idea.id;
-  const reason = kind === "revive" ? null : window.prompt(`Why ${kind} this idea?`);
+  const actor = account?.id ? { kind: "human", id: "github_" + account.id } : UI_PRINCIPAL;
+  const reason = kind === "revive" ? null : window.prompt(t(kind === "park" ? "idea.pauseWhy" : "idea.stopWhy"));
   if (kind !== "revive" && !reason) return;
   if (button) button.disabled = true;
-  stageNote(`${kind === "revive" ? "Reviving" : kind === "park" ? "Parking" : "Killing"}…`);
+  stageNote(t("idea.saving"));
   try {
     await api(`/v1/ideas/${id}/${kind}`, {
       method: "POST",
-      body: kind === "revive" ? { principal: UI_PRINCIPAL } : { reason, principal: UI_PRINCIPAL },
+      body: kind === "revive" ? { principal: actor } : { reason, principal: actor },
     });
     await refresh();
-    stageNote(`Idea is now ${$("#idea-status").textContent}.`);
+    stageNote($("#idea-status").textContent);
   } catch (error) {
     stageNote(error.message, { error: true });
     if (button) button.disabled = false;
@@ -924,7 +1059,8 @@ function renderPipeline() {
 function renderIdea() {
   const { idea, claims, gates, constraint, blocking, next_question } = state.data;
   const pack = localizedPack(idea.vertical || "igem");
-  $("#frame-code").textContent = `${frameCode(idea.id)} · ${statusText(idea.status)} · v${idea.version}`;
+  $("#frame-code").textContent = frameCode(idea.id);
+  $("#idea-version").textContent = `v${idea.version}`;
   $("#idea-title").textContent = idea.title || t("idea.untitled");
   $("#idea-one-liner").textContent =
     idea.one_liner && idea.one_liner !== idea.title ? idea.one_liner : "";
@@ -932,7 +1068,7 @@ function renderIdea() {
   // #203 AC5: the status is visible on the card, and the buttons that are legal
   // from that status are the only ones offered (`lib/outcomes.js` holds the rule).
   const actions = outcomeActions(idea.status);
-  $("#idea-status").textContent = idea.status;
+  $("#idea-status").textContent = statusText(idea.status);
   const park = $("#park-idea");
   const kill = $("#kill-idea");
   const revive = $("#revive-idea");
@@ -957,6 +1093,7 @@ function renderIdea() {
   renderReadiness();
 
   const list = clear($("#hypotheses"));
+  const scaffold = state.runtime?.engine?.scaffolding === true;
   if (idea.hypotheses.length === 0) {
     list.append(el("li", { class: "hint", text: t("idea.noHypotheses") }));
   }
@@ -965,10 +1102,14 @@ function renderIdea() {
       el("li", { class: "hypothesis" },
         el("span", { class: "variant", text: t(`variant.${hypothesis.variant}`) }),
         el("p", { text: hypothesis.statement }),
-        el("span", { class: "conf" }, num(hypothesis.confidence), el("small", { text: t("idea.confidence") })),
-        el("span", { class: "bar" },
-          el("span", { dataset: { fill: String(Math.max(0, Math.min(10, Math.round((hypothesis.confidence || 0) * 10)))) } }),
-        ),
+        scaffold
+          ? el("span", { class: "conf" }, el("small", { text: t("idea.scaffoldConfidence") }))
+          : el("span", { class: "conf" }, num(hypothesis.confidence), el("small", { text: t("idea.confidence") })),
+        scaffold
+          ? null
+          : el("span", { class: "bar" },
+            el("span", { dataset: { fill: String(Math.max(0, Math.min(10, Math.round((hypothesis.confidence || 0) * 10)))) } }),
+          ),
       ),
     );
   }
@@ -982,7 +1123,29 @@ function renderIdea() {
   renderers.renderQuestion($("#question"), localizedNext, blockingLabels, { answer, stageNote });
   renderInterview();
   renderPlan();
-  renderLedger(claims, state.brief);
+  renderLedger(claims, state.brief, {
+    outcome: state.ledgerOutcome?.ideaId === idea.id ? state.ledgerOutcome : null,
+    attachSource: async (claimId, body) => {
+      const result = await api(
+        `/v1/ideas/${encodeURIComponent(idea.id)}/claims/${encodeURIComponent(claimId)}/sources`,
+        { method: "POST", body },
+      );
+      state.ledgerOutcome = result?.promotion
+        ? { ...result.promotion, ideaId: idea.id, claimId }
+        : null;
+      await refresh();
+    },
+    verifyClaim: async (claimId) => {
+      const result = await api(
+        `/v1/ideas/${encodeURIComponent(idea.id)}/claims/${encodeURIComponent(claimId)}/verify`,
+        { method: "POST", body: {} },
+      );
+      state.ledgerOutcome = result?.promotion
+        ? { ...result.promotion, ideaId: idea.id, claimId }
+        : null;
+      await refresh();
+    },
+  });
   const localizedGates = gates.map((gate) => localizeGate(idea.vertical || "igem", gate, state.locale));
   renderGates(localizedGates);
   renderBriefTab();
@@ -1287,7 +1450,7 @@ function blankComponent() {
 
 function loadComponents(id) {
   try {
-    const raw = localStorage.getItem(componentKey(id));
+    const raw = account?.id ? null : localStorage.getItem(componentKey(id));
     const parsed = raw ? JSON.parse(raw) : null;
     if (!Array.isArray(parsed)) return [blankComponent()];
     return parsed.map((item) => ({
@@ -1308,7 +1471,7 @@ function saveComponents() {
   const id = state.data?.idea?.id;
   if (!id) return;
   try {
-    localStorage.setItem(componentKey(id), JSON.stringify(state.components));
+    if (!account?.id) localStorage.setItem(componentKey(id), JSON.stringify(state.components));
   } catch {
     /* storage is a convenience here, not the record */
   }
@@ -1816,6 +1979,8 @@ async function boot() {
   updateLangButtons();
   renderFrames();
   updateFrameCount();
+  if (!await connect()) return;
+  await loadRuntime();
   await loadVerticals();
   await loadSheet();
   const hash = fromHash();
@@ -1841,6 +2006,7 @@ async function boot() {
 }
 
 window.addEventListener("hashchange", async () => {
+  if (document.body.classList.contains("signed-out")) return;
   const hash = fromHash();
   if (!hash) return;
   await loadSheet();

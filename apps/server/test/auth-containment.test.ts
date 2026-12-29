@@ -83,7 +83,7 @@ test("#539 an existing in-root token file is returned unchanged", () => {
     assert.equal(resolved.mode, "token");
     if (resolved.mode === "token") {
       assert.equal(resolved.token, strong);
-      assert.equal(resolved.source, "generated");
+      assert.equal(resolved.source, "default-file");
       assert.equal(resolved.path, path);
     }
   } finally {
@@ -106,7 +106,7 @@ test("#539 an existing default-path token outside root is read, not refused", ()
     assert.equal(resolved.mode, "token");
     if (resolved.mode === "token") {
       assert.equal(resolved.token, strong);
-      assert.equal(resolved.source, "generated");
+      assert.equal(resolved.source, "default-file");
       assert.equal(resolved.path, path);
     }
     // No `stat` before the read: a check-then-use pair on the same path is the

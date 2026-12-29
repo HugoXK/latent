@@ -1,12 +1,20 @@
 # 0051 — Calibration measures the first decision, per answered variable
 
-- Status: proposed (T2; a PASS at the tip is the gate)
+- Status: proposed (T2; a PASS at the tip is the gate); the CLI read path is superseded by 0107, but the HTTP `/v1/calibration` path and the scoring rules still stand
 - Date: 2026-12-05
 - Issue: #196 (Wave 6, G7)
 - Numbering: `0049` is `#205`'s observability record; `0050` is `#404`'s
 gate-verdict-quality record, merged before this one.
 
 ## Context
+
+> **0107 update (2026-12-20):** `latent eval calibration` now reads the durable
+> `calibration_records` ledger described in 0107; it no longer derives its
+> confidence/outcome pairs from `constraint_states` and `outcomes`. The HTTP
+> `/v1/calibration` path still follows this record. The dedupe, backdating and
+> Wilson rules here still govern both readers; the pair reader uses the
+> prediction id as its key because the `Calibrator` port has no answered-variable
+> field.
 
 `packages/core/src/priors.ts` already turned outcomes into prior observations,
 but nothing measured whether the confidence we published matched what happened.
