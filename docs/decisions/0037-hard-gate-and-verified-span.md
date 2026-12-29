@@ -61,7 +61,7 @@ derived from it rather than deleted.**
   `#/properties/confidence/` → `CONFIDENCE_OUT_OF_RANGE`). A schema error with no
   row does not become a `ClaimIssue` — the `id` pattern is a store rule, not a
   ledger diagnostic, which keeps the `citationCodes` / `numericCodes` sets at
-  `packages/core/src/compiler.ts:144-152` untouched (`citationCodes` at `:144`).
+  `packages/core/src/compiler.ts:163-171` untouched (`citationCodes` at `:163`).
 - The gate rule has no code twin, so no runtime file changes for it: the store,
   the CLI and the server inherit it from `assertValid`.
 - **Read old, refuse new.** Stored rows are not rewritten and no
@@ -75,7 +75,7 @@ derived from it rather than deleted.**
    is two implementations again, and the moment they disagree the store and the
    compiler disagree about the same claim.
 2. **Delete `validateClaim` and let the store be the only check.** Rejected: the
-   five codes are load-bearing. `packages/core/src/compiler.ts:146-160` builds the `citation` and
+   five codes are load-bearing. `packages/core/src/compiler.ts:179-205` builds the `citation` and
    `numeric` brief validators from exactly those codes, and `ledger.test.ts`,
    `contradiction.test.ts` and `units.test.ts` assert them; the compiler and the
    spec also run on claims that never went through a store.
@@ -128,7 +128,7 @@ derived from it rather than deleted.**
   `data/schemas/claim.schema.json` (the `allOf` if/then entries), and
   `packages/core/src/ledger.ts`, which is the frozen ledger that the gate and
   claim judgement reaches: `blocksBrief` at `packages/core/src/ledger.ts:57-59`,
-  surfaced by `UNSUPPORTED_CLAIMS` at `packages/core/src/compiler.ts:63` and `packages/core/src/spec.ts:97`. A T3 change merges only on green CI, a PASS
+  surfaced by `UNSUPPORTED_CLAIMS` at `packages/core/src/compiler.ts:70` and `packages/core/src/spec.ts:97`. A T3 change merges only on green CI, a PASS
   at the tip and a recorded owner approval at the same head, and the approval is
   written at the head that merges rather than cited here: a comment id in this
   file would be a new commit, which moves the head and voids the approval it

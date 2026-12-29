@@ -508,7 +508,7 @@ examples, not evidence) and 16 built from public iGEM Registry part records.
 |---|---|
 | `pnpm latent eval replay --cases data/replay/fixtures/valid` | 18 passed, 2 failed; gate mean 95.0% over 56 comparisons; collision 20 of 20 available (JSON/Markdown) |
 | `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 90.0% (95% CI 69.9%–97.2%), 4 of 20 illustrative; gate mean 95.0% over 56 comparisons; collision 20 of 20 available (4 illustrative, 16 registry), mean precision 100.0%, mean recall 0.0% |
-| `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 0.714 (95% CI 0.454–0.883), false-positive rate 0.000, 36 labelled pairs |
+| `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 1.000 (95% CI 0.722–1.000), false-positive rate 0.000, 36 labelled pairs |
 
 Read those numbers with three caveats, because each one is easy to over-trust:
 
@@ -533,8 +533,8 @@ Read those numbers with three caveats, because each one is easy to over-trust:
   against 24 expected collision labels (2 per illustrative case, 1 per registry
   case). The separate 36-pair labelled baseline in
   `data/eval/collision-labels.json` is still illustrative-only and measures
-  recall 0.714 with a different denominator; do not read the two as one
-  number.
+  recall 1.000 (10/10) with a different denominator; #760 corrected four labels
+  whose priors state a different mechanism. Do not read the two as one number.
 - **No expert panel has scored a run.** `latent eval panel export` writes
   de-identified cards and `latent eval panel score` reduces returned sheets to
   agreement with an interval, but no panel run is recorded in this repository.
@@ -544,8 +544,10 @@ Read those numbers with three caveats, because each one is easy to over-trust:
 `latent eval resurfacing` is the acceptance report for the weekly-resurfacing
 criterion: it replays the `resurface.shown` / `accepted` / `ignored` event log
 per owner, discloses the sample, and reports a zero-accepted week as zero. The
-weekly digest does not yet record showings, so this is a harness with fixture
-coverage, not evidence that the `v0.4` criterion is met. See
+weekly digest now records one `resurface.shown` event per returned item for its
+ISO week; accepts and ignores remain explicit human actions. This is still a
+harness with fixture coverage, not evidence that the `v0.4` criterion is met
+until real weekly usage contributes both. See
 [docs/eval/resurfacing.md](docs/eval/resurfacing.md).
 
 ### The `v0.3` exit criterion is not met

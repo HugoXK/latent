@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { buildServer } from "../src/index.js";
 import { Store } from "@latent/store";
@@ -105,6 +106,69 @@ test("a deliberate 4xx keeps its status and its words", async () => {
     });
   } finally {
     await close();
+  }
+});
+
+test("an unknown route is the ROUTE_NOT_FOUND envelope", async () => {
+  const { server, close } = app();
+  try {
+    const res = await server.inject({ method: "GET", url: "/nope" });
+    assert.equal(res.statusCode, 404);
+    assert.deepEqual(res.json(), {
+      error: { code: "ROUTE_NOT_FOUND", message: "no route for GET /nope" },
+    });
+  } finally {
+    await close();
+  }
+});
+
+test("an undeclared method on a known path is the same ROUTE_NOT_FOUND envelope", async () => {
+  const { server, close } = app();
+  try {
+    const res = await server.inject({ method: "DELETE", url: "/v1/fragments" });
+    assert.equal(res.statusCode, 404);
+    assert.deepEqual(res.json(), {
+      error: { code: "ROUTE_NOT_FOUND", message: "no route for DELETE /v1/fragments" },
+    });
+  } finally {
+    await close();
+  }
+});
+
+test("a malformed URL is INVALID_URL, not Fastify's framework body", async () => {
+  const { server, close } = app();
+  try {
+    const res = await server.inject({ method: "GET", url: "/%" });
+    assert.equal(res.statusCode, 400);
+    assert.deepEqual(res.json(), {
+      error: { code: "INVALID_URL", message: "the request URL is malformed" },
+    });
+    assert.ok(!res.body.includes("FST_ERR_BAD_URL"));
+  } finally {
+    await close();
+  }
+});
+
+test("the auth gate still guards declared routes while an unmatched path is 404", async () => {
+  // The issue text says an unauthenticated `/v1/nope` is 401. The base branch
+  // deliberately leaves an unmatched path alone in the auth hook (`auth.ts`), and
+  // `auth.test.ts` pins that contract. A declared route still needs a token.
+  const store = new Store(":memory:");
+  const server = buildServer({
+    auth: { token: randomBytes(32).toString("base64url") },
+    store,
+  });
+  try {
+    const unmatched = await server.inject({ method: "GET", url: "/v1/nope" });
+    assert.equal(unmatched.statusCode, 404);
+    assert.deepEqual(unmatched.json(), {
+      error: { code: "ROUTE_NOT_FOUND", message: "no route for GET /v1/nope" },
+    });
+    const declared = await server.inject({ method: "GET", url: "/v1/fragments" });
+    assert.equal(declared.statusCode, 401);
+    assert.equal((declared.json() as { error: { code: string } }).error.code, "AUTH_REQUIRED");
+  } finally {
+    await server.close();
   }
 });
 

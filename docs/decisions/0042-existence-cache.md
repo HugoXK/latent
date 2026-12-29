@@ -136,7 +136,7 @@ What this change does at this head, stated so the tier can be read off it:
   are no longer skipped, and a provider answer now demotes a claim instead of
   releasing it.
 - The product's verdicts do not change: `packages/core/src/application.ts`
-  supplies no provider and `packages/core/src/compiler.ts:164-168` still emits `existence` = `skipped` / "not implemented in v0.2", so no compiled brief or spec
+  supplies no provider and `packages/core/src/compiler.ts:206-210` still emits `existence` = `skipped` / "not implemented in v0.2", so no compiled brief or spec
   reaches `applyExistence` and none changes its answer.
 
 The step that would change a compiled brief — passing a provider in
