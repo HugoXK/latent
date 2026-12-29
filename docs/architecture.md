@@ -441,7 +441,7 @@ export interface ResearchTools {
 ```
 
 Adapters shipped or planned: a local OpenAI-compatible model, a local search
-index, FlyBot as `AgentRuntime`, AgentDescent as `Evolver`, a Janus-style ledger
+index, FlyBot as `AgentRuntime`, `NoopEvolver` as the default `Evolver`, AgentDescent as the model-backed `Evolver`, a Janus-style ledger
 as `Calibrator`. Source acquisition ships as `FixtureSourceAdapter` (offline,
 deterministic), `CrossrefSourceAdapter` (live, opt-in) and the library-only
 `ScienceDiscoverySourceAdapter` (live, opt-in, #709) behind one `SourceAdapter`
