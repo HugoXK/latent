@@ -13,11 +13,44 @@ import { Store } from "@latent/store";
 
 const MODEL = { id: "model_reconstructor", kind: "agent" as const };
 const HUMAN = { id: "user_owner", kind: "human" as const };
+const IDEA = "idea_arsenic01";
+
+/** #775: the suggestion routes now require an idea the deployment owns. */
+function seedIdea(store: Store): void {
+  store.putIdea(
+    {
+      id: IDEA,
+      version: 1,
+      title: "soil arsenic reporter",
+      one_liner: "A whole-cell reporter for arsenic in soil.",
+      status: "developed",
+      hypotheses: [
+        {
+          id: "hyp_00000001",
+          variant: "conservative",
+          statement: "A whole-cell arsenic reporter with a low-copy plasmid.",
+          confidence: 0.4,
+          confidence_basis: "C",
+        },
+      ],
+      assumptions: [],
+      claims: [],
+      schema_version: "1.0.0",
+    },
+    "local",
+  );
+}
+
+function ownStore(): Store {
+  const store = new Store(":memory:");
+  seedIdea(store);
+  return store;
+}
 
 async function propose(app: ReturnType<typeof buildServer>) {
   const res = await app.inject({
     method: "POST",
-    url: "/v1/ideas/idea_arsenic/suggestions",
+    url: `/v1/ideas/${IDEA}/suggestions`,
     payload: { kind: "hypothesis", payload: { title: "Cheaper sensor" }, principal: MODEL },
   });
   assert.equal(res.statusCode, 201);
@@ -25,7 +58,7 @@ async function propose(app: ReturnType<typeof buildServer>) {
 }
 
 test("a model proposes over HTTP and the row is stored", async () => {
-  const store = new Store(":memory:");
+  const store = ownStore();
   const app = buildServer({ auth: "off", store });
   try {
     const suggestion = await propose(app);
@@ -39,7 +72,7 @@ test("a model proposes over HTTP and the row is stored", async () => {
 });
 
 test("a model cannot accept over HTTP, and nothing is written", async () => {
-  const store = new Store(":memory:");
+  const store = ownStore();
   const app = buildServer({ auth: "off", store });
   try {
     const suggestion = await propose(app);
@@ -58,7 +91,7 @@ test("a model cannot accept over HTTP, and nothing is written", async () => {
 });
 
 test("a human accepts, the row records who and when", async () => {
-  const store = new Store(":memory:");
+  const store = ownStore();
   const app = buildServer({ auth: "off", store });
   try {
     const suggestion = await propose(app);
@@ -79,7 +112,7 @@ test("a human accepts, the row records who and when", async () => {
 });
 
 test("an illegal edge is 409 and an unknown id is 404", async () => {
-  const store = new Store(":memory:");
+  const store = ownStore();
   const app = buildServer({ auth: "off", store });
   try {
     const suggestion = await propose(app);
@@ -111,7 +144,7 @@ test("an illegal edge is 409 and an unknown id is 404", async () => {
 });
 
 test("an edit returns the diff, and a no-op edit is 409", async () => {
-  const store = new Store(":memory:");
+  const store = ownStore();
   const app = buildServer({ auth: "off", store });
   try {
     const suggestion = await propose(app);
@@ -139,12 +172,12 @@ test("an edit returns the diff, and a no-op edit is 409", async () => {
 });
 
 test("a malformed principal is a 400, not a 500", async () => {
-  const store = new Store(":memory:");
+  const store = ownStore();
   const app = buildServer({ auth: "off", store });
   try {
     const res = await app.inject({
       method: "POST",
-      url: "/v1/ideas/idea_arsenic/suggestions",
+      url: `/v1/ideas/${IDEA}/suggestions`,
       payload: { kind: "hypothesis", payload: { title: "x" }, principal: { kind: "robot" } },
     });
     assert.equal(res.statusCode, 400);
@@ -159,6 +192,7 @@ test("suggestions survive a server restart over one database file (#447 finding 
   const dir = mkdtempSync(join(tmpdir(), "latent-suggestions-"));
   const path = join(dir, "store.sqlite");
   const first = new Store(path);
+  seedIdea(first);
   const app1 = buildServer({ auth: "off", store: first });
   const suggestion = await propose(app1);
   await app1.close();
@@ -169,7 +203,7 @@ test("suggestions survive a server restart over one database file (#447 finding 
   try {
     const list = await app2.inject({
       method: "GET",
-      url: "/v1/ideas/idea_arsenic/suggestions",
+      url: `/v1/ideas/${IDEA}/suggestions`,
     });
     assert.equal(list.statusCode, 200);
     assert.deepEqual(

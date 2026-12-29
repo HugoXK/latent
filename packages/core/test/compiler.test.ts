@@ -2,10 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   BriefValidationError,
+  SnapshotIntegrityError,
+  SnapshotNotFoundError,
   compileBrief,
+  createSnapshot,
   renderBriefMarkdown,
 } from "../src/index.js";
-import type { Claim, Gate, Idea } from "../src/index.js";
+import type { Claim, Gate, Idea, Source } from "../src/index.js";
 
 function idea(overrides: Partial<Idea> = {}): Idea {
   return {
@@ -63,6 +66,32 @@ function claim(overrides: Partial<Claim> = {}): Claim {
     sources: [],
     ...overrides,
   };
+}
+
+const SNAPSHOT_AT = "2026-12-28T00:00:00Z";
+
+function source(overrides: Partial<Source> = {}): Source {
+  return {
+    kind: "paper",
+    url: "https://example.org/paper",
+    span: "the limit of detection was 10 ng/mL",
+    accessed_at: SNAPSHOT_AT,
+    ...overrides,
+  };
+}
+
+function verifiedClaim(overrides: Partial<Claim> = {}): Claim {
+  return claim({
+    id: "clm_verified0001",
+    text: "The limit of detection is 10 ng/mL.",
+    status: "verified",
+    confidence: 0.8,
+    confidence_basis: "A",
+    verifier: "deterministic-span-v1",
+    verified_at: SNAPSHOT_AT,
+    sources: [source()],
+    ...overrides,
+  });
 }
 
 test("a valid idea compiles to a brief with explicit unknowns", () => {
@@ -330,4 +359,128 @@ test("collision kind and severity cells escape a pipe and a newline (#264 F1, #2
     1,
     "the collision row must stay one line",
   );
+});
+
+test("compileBrief resolves every verified claim source through the resolver (#762)", () => {
+  const snapshot = createSnapshot({
+    content: "the limit of detection was 10 ng/mL",
+    url: "https://example.org/paper",
+    fetched_at: SNAPSHOT_AT,
+  });
+  const seen: string[] = [];
+
+  const brief = compileBrief({
+    idea: idea(),
+    claims: [
+      verifiedClaim({
+        id: "clm_snapshots01",
+        sources: [
+          source({ snapshot_hash: snapshot.hash }),
+          source({ snapshot_hash: snapshot.hash }),
+        ],
+      }),
+    ],
+    gates: [gate()],
+    resolveSnapshot: (hash) => {
+      seen.push(hash);
+      return snapshot;
+    },
+  });
+
+  assert.deepEqual(seen, [snapshot.hash, snapshot.hash]);
+  assert.deepEqual(brief.evidence, ["clm_snapshots01"]);
+});
+
+test("a verified claim whose snapshot cannot be resolved is refused with its id and hash (#762)", () => {
+  const hash = "c".repeat(64);
+
+  assert.throws(
+    () =>
+      compileBrief({
+        idea: idea(),
+        claims: [
+          verifiedClaim({
+            id: "clm_missing0001",
+            sources: [source({ snapshot_hash: hash })],
+          }),
+        ],
+        gates: [gate()],
+        resolveSnapshot: () => null,
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof SnapshotNotFoundError);
+      assert.equal(error.code, "SNAPSHOT_NOT_FOUND");
+      assert.equal(error.claim_id, "clm_missing0001");
+      assert.equal(error.hash, hash);
+      assert.match(error.message, /clm_missing0001/);
+      assert.ok(error.message.includes(hash));
+      return true;
+    },
+  );
+});
+
+test("SnapshotIntegrityError from the resolver is not swallowed (#762)", () => {
+  const hash = "d".repeat(64);
+  const original = new SnapshotIntegrityError(hash, "e".repeat(64));
+
+  assert.throws(
+    () =>
+      compileBrief({
+        idea: idea(),
+        claims: [
+          verifiedClaim({
+            id: "clm_tampered01",
+            sources: [source({ snapshot_hash: hash })],
+          }),
+        ],
+        gates: [gate()],
+        resolveSnapshot: () => {
+          throw original;
+        },
+      }),
+    (error: unknown) => error === original,
+  );
+});
+
+test("compileBrief without a resolver keeps its pure behavior (#762)", () => {
+  const brief = compileBrief({
+    idea: idea(),
+    claims: [verifiedClaim()],
+    gates: [gate()],
+  });
+
+  assert.deepEqual(brief.evidence, ["clm_verified0001"]);
+});
+
+test("the resolver is only consulted for verified claims carrying a snapshot hash (#762)", () => {
+  const seen: string[] = [];
+  const brief = compileBrief({
+    idea: idea(),
+    claims: [
+      claim({
+        id: "clm_inferred0001",
+        text: "The limit of detection is 10 ng/mL.",
+        status: "inferred",
+        confidence_basis: "B",
+        sources: [source({ snapshot_hash: "a".repeat(64) })],
+      }),
+      claim({
+        id: "clm_unknown0001",
+        text: "The host is not confirmed.",
+        sources: [source({ snapshot_hash: "b".repeat(64) })],
+      }),
+      verifiedClaim({
+        id: "clm_nohash0001",
+        sources: [source({ snapshot_hash: null })],
+      }),
+    ],
+    gates: [gate()],
+    resolveSnapshot: (hash) => {
+      seen.push(hash);
+      return null;
+    },
+  });
+
+  assert.deepEqual(seen, []);
+  assert.deepEqual(brief.evidence, ["clm_inferred0001", "clm_nohash0001"]);
 });

@@ -263,9 +263,13 @@ pnpm latent memory import memory.json        # restore edges from an export; nod
 pnpm latent novelty check <candidate.json>   # collision report; needs a candidate file you write
 ```
 
-The CLI contract is specified in [docs/api.md](docs/api.md). The default
-reconstructor is a deterministic template so the pipeline is testable without a
-provider.
+The CLI contract is specified in [docs/api.md](docs/api.md). The local job queue
+is readable with `latent job list [--status <status>] [--limit N] [--json]`,
+newest first. The default reconstructor is a deterministic template so the
+pipeline is testable without a provider. `latent export <idea-id> --out <dir>`
+writes a portable package (`manifest.json`, `idea.json`, `claims.json`,
+`gates.json`, and `brief.md`/`spec.json` when they compile) into an empty
+existing directory.
 
 ### Using a model
 
@@ -504,21 +508,35 @@ examples, not evidence) and 16 built from public iGEM Registry part records.
 
 | Command | Result on `main` |
 |---|---|
-| `pnpm latent eval replay --cases data/replay/fixtures/valid` | 20 passed, 0 failed |
-| `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 100.0% (95% CI 83.9%–100.0%), 4 of 20 illustrative |
-| `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 0.714 (95% CI 0.454–0.883), false-positive rate 0.000, 36 labelled pairs |
+| `pnpm latent eval replay --cases data/replay/fixtures/valid` | 18 passed, 2 failed; gate mean 95.0% over 56 comparisons; collision 20 of 20 available (JSON/Markdown) |
+| `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 90.0% (95% CI 69.9%–97.2%), 4 of 20 illustrative; gate mean 95.0% over 56 comparisons; collision 20 of 20 available (4 illustrative, 16 registry), mean precision 100.0%, mean recall 0.0% |
+| `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 1.000 (95% CI 0.722–1.000), false-positive rate 0.000, 36 labelled pairs |
 
 Read those numbers with three caveats, because each one is easy to over-trust:
 
 - **`agreement` is the case pass rate, not panel agreement.**
   `summarizeReplaySuite` counts a case as agreeing when it has no named miss
   under the harness rule: the seed candidate recovered, no claim that blocks the
-  brief, gate agreement at the threshold. The suite runner passes **no** gate
-  predictor and **no** collision detector, so a run produces no gate verdicts at
-  all and the gate axis is simply unavailable.
-- **Collision recall is measured on the illustrative cases only.** All 36
-  labelled pairs come from the four illustrative fixtures, whose prior-art URLs
-  are `example.org` placeholders. The 16 registry cases are not labelled.
+  brief, gate agreement at the threshold. The suite runner now uses a
+  deterministic pre-cutoff gate predictor, so the gate axis is measured: 20
+  available cases, 20 compared cases, 56 compared verdicts, mean per-case
+  agreement 95.0%. The suite carries 120 held-out labels, but only 56 compare:
+  64 labels (`sequence`, `documentation`, `usage`, `chassis`, 16 each) name
+  keys `vertical.gates` does not define and are never compared. The full label
+  distribution is 72 `pass`, 48 `unknown`, 0 `fail`; every case has at least
+  one `unknown`, and the 16 registry cases are not panel-scored. An `unknown`
+  label is not a measured negative, and the mean is the unweighted mean of
+  per-case agreement. These numbers are not a `v0.3` panel measurement.
+- **Collision availability is measured, but precision and recall need care.**
+  The detector runs on all 20 cases (4 illustrative, 16 registry): availability
+  20 of 20, mean precision 100.0%, mean recall 0.0%. Precision 1 follows the
+  empty-prediction convention — no surviving hypothesis currently matches a
+  prior-art mechanism, so the denominator is empty. Recall 0.0% is a real miss
+  against 24 expected collision labels (2 per illustrative case, 1 per registry
+  case). The separate 36-pair labelled baseline in
+  `data/eval/collision-labels.json` is still illustrative-only and measures
+  recall 1.000 (10/10) with a different denominator; #760 corrected four labels
+  whose priors state a different mechanism. Do not read the two as one number.
 - **No expert panel has scored a run.** `latent eval panel export` writes
   de-identified cards and `latent eval panel score` reduces returned sheets to
   agreement with an interval, but no panel run is recorded in this repository.
@@ -528,8 +546,11 @@ Read those numbers with three caveats, because each one is easy to over-trust:
 `latent eval resurfacing` is the acceptance report for the weekly-resurfacing
 criterion: it replays the `resurface.shown` / `accepted` / `ignored` event log
 per owner, discloses the sample, and reports a zero-accepted week as zero. The
-weekly digest does not yet record showings, so this is a harness with fixture
-coverage, not evidence that the `v0.4` criterion is met. See
+weekly digest now records one `resurface.shown` event per returned item for its
+ISO week; the write side is `latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]`
+(#764), which records one human decision through the existing writer. This is still
+a harness with fixture coverage, not evidence that the `v0.4` criterion is met
+until real weekly usage contributes both. See
 [docs/eval/resurfacing.md](docs/eval/resurfacing.md).
 
 ### The `v0.3` exit criterion is not met

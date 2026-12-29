@@ -21,7 +21,7 @@ export type RuntimeFetch = (
 
 const CALLBACK_TOLERANCE_SECONDS = 300;
 const MAX_FUTURE_SKEW_MS = 5_000;
-const MIN_ROOT_SECRET_LENGTH = 16;
+export const MIN_ROOT_SECRET_LENGTH = 16;
 const MAX_PAYLOAD_BYTES = 64 * 1024;
 const DEFAULT_KEY_ID = "v1";
 const PAYLOAD_FIELDS = new Set(["seed", "budget", "since"]);

@@ -33,6 +33,13 @@ function run(args: string[], env: Record<string, string> = {}) {
   });
 }
 
+interface CollisionPopulation {
+  cases: number;
+  available_cases: number;
+  mean_precision: number | null;
+  mean_recall: number | null;
+}
+
 interface Report {
   generated_at: string;
   suite: string;
@@ -45,9 +52,29 @@ interface Report {
       expected: string;
       actual: string;
     }>;
+    gate: {
+      available: boolean;
+      agreement: number | null;
+      compared: number;
+    };
+    collision: {
+      available: boolean;
+      precision: number | null;
+      recall: number | null;
+    };
   }>;
   misses: Array<{ case_id: string; axis: string; expected: string; actual: string }>;
   totals: { cases: number; passed: number; failed: number };
+  gate: {
+    available_cases: number;
+    compared_cases: number;
+    compared: number;
+    mean_agreement: number | null;
+  };
+  collision: CollisionPopulation & {
+    illustrative: CollisionPopulation;
+    registry: CollisionPopulation;
+  };
 }
 
 test.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -70,7 +97,7 @@ test("one command replays the shipped suite and writes the aggregate report", ()
     "--out",
     out,
   ]);
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 1, result.stderr);
   const firstLine = result.stdout.split("\n")[0];
   assert.equal(firstLine, "cases: 20");
 
@@ -80,6 +107,26 @@ test("one command replays the shipped suite and writes the aggregate report", ()
   assert.equal(
     report.totals.passed + report.totals.failed,
     report.totals.cases,
+  );
+  assert.equal(report.totals.passed, 18);
+  assert.equal(report.totals.failed, 2);
+  assert.deepEqual(report.gate, {
+    available_cases: 20,
+    compared_cases: 20,
+    compared: 56,
+    mean_agreement: 0.95,
+  });
+  assert.equal(report.collision.cases, 20);
+  assert.equal(report.collision.available_cases, 20);
+  assert.equal(report.collision.mean_precision, 1);
+  assert.equal(report.collision.mean_recall, 0);
+  assert.equal(report.collision.illustrative.cases, 4);
+  assert.equal(report.collision.illustrative.available_cases, 4);
+  assert.equal(report.collision.registry.cases, 16);
+  assert.equal(report.collision.registry.available_cases, 16);
+  assert.deepEqual(
+    report.cases.filter((item) => !item.passed).map((item) => item.case_id),
+    ["replay_igem-illustrative-003", "replay_igem-illustrative-004"],
   );
   assert.equal(typeof report.generated_at, "string");
   for (const item of report.cases) {
@@ -95,6 +142,12 @@ test("one command replays the shipped suite and writes the aggregate report", ()
       "passed must be exactly 'no named miss'",
     );
     assert.equal("average" in item, false, "no average may stand in for a miss");
+    assert.equal(item.gate.available, true);
+    assert.ok(item.gate.compared > 0);
+    assert.equal("average" in item.gate, false);
+    assert.equal(item.collision.available, true);
+    assert.equal(item.collision.precision, 1);
+    assert.equal(item.collision.recall, 0);
   }
   for (const miss of report.misses) {
     assert.equal(typeof miss.case_id, "string");
@@ -148,15 +201,16 @@ test("a case that misses names its axis and fails the whole run", () => {
   const outPath = join(dir, "missed-report.json");
   const result = run(["eval", "replay", "--cases", missed, "--out", outPath]);
   assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stdout, /^failed: 1$/m);
+  assert.match(result.stdout, /^failed: 3$/m);
 
   const report = JSON.parse(readFileSync(outPath, "utf8")) as Report;
-  assert.equal(report.totals.failed, 1);
-  assert.equal(report.misses.length, 1);
-  const [onlyMiss] = report.misses;
-  assert.ok(onlyMiss, "the report names the one miss");
-  assert.equal(onlyMiss.case_id, "replay_igem-illustrative-002");
-  assert.equal(onlyMiss.axis, "candidate");
+  assert.equal(report.totals.failed, 3);
+  assert.equal(report.misses.length, 3);
+  const victimMiss = report.misses.find(
+    (miss) => miss.case_id === "replay_igem-illustrative-002",
+  );
+  assert.ok(victimMiss, "the report names the new miss");
+  assert.equal(victimMiss.axis, "candidate");
   assert.equal(
     report.cases.find((item) => item.case_id === "replay_igem-illustrative-002")
       ?.misses.length,
@@ -205,7 +259,7 @@ test("the Markdown section has exactly one line per JSON miss", () => {
     "--out",
     out,
   ]);
-  assert.equal(jsonRun.status, 0, jsonRun.stderr);
+  assert.equal(jsonRun.status, 1, jsonRun.stderr);
   const report = JSON.parse(readFileSync(out, "utf8")) as Report;
 
   const md = run([
@@ -218,7 +272,7 @@ test("the Markdown section has exactly one line per JSON miss", () => {
     "--format",
     "md",
   ]);
-  assert.equal(md.status, 0, md.stderr);
+  assert.equal(md.status, 1, md.stderr);
   const lines = md.stdout.split("\n");
   const at = lines.indexOf("## Misses");
   assert.ok(at >= 0, "the Markdown report has a ## Misses section");
@@ -226,6 +280,39 @@ test("the Markdown section has exactly one line per JSON miss", () => {
     .slice(at + 1)
     .filter((line) => line.startsWith("- "));
   assert.equal(missLines.length, report.misses.length);
+});
+
+test("the directory form accepts --format json and keeps the same report", () => {
+  const jsonOut = join(dir, "json-format-report.json");
+  const result = run([
+    "eval",
+    "replay",
+    "--cases",
+    "data/replay/fixtures/valid",
+    "--out",
+    jsonOut,
+    "--format",
+    "json",
+  ]);
+  assert.equal(result.status, 1, result.stderr);
+  const envelope = JSON.parse(result.stdout) as {
+    ok: boolean;
+    command: string;
+    data: Report;
+  };
+  assert.equal(envelope.ok, true);
+  assert.equal(envelope.command, "eval replay");
+  assert.equal(envelope.data.totals.failed, 2);
+  assert.deepEqual(envelope.data.gate, {
+    available_cases: 20,
+    compared_cases: 20,
+    compared: 56,
+    mean_agreement: 0.95,
+  });
+  assert.deepEqual(
+    JSON.parse(readFileSync(jsonOut, "utf8")) as Report,
+    envelope.data,
+  );
 });
 
 test("an empty directory is a refusal, not a zero-case pass", () => {

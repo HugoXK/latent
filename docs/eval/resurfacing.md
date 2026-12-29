@@ -20,12 +20,14 @@ Each event carries `owner_id`, `idea_id`, `digest_window`, a stable
 The stable id includes the owner, so one owner's showing cannot pair with
 another owner's decision.
 
-`latent digest` remains a read-only ranking; it does not record showings. The
+`latent digest` is still a ranking with no idea edits, but it now records one
+`resurface.shown` event per returned item for the digest's ISO week. The
 weekly-digest acceptance harness in
 [`apps/cli/test/resurfacing-eval.test.ts`](../../apps/cli/test/resurfacing-eval.test.ts)
-drives the real `latent digest`, records the returned items through the `#714`
-API, records some accepts and ignores, and then runs this report. The eval
-command itself consumes the events that writer produced.
+drives the real `latent digest`, which writes those showings, records some
+accepts and ignores through the `#714` API, and then runs this report. Accept and
+ignore decisions remain explicit human actions; the digest never writes them.
+The eval command itself consumes the events those writers produced.
 
 ## Window and clock
 
@@ -42,6 +44,28 @@ CLI. The core function `resurfacingEvalReport(events, {now})` groups a synthetic
 or real log by each event's `owner_id`, so the same report shape can be produced
 for several owners. The per-owner rows are the evidence the criterion is stated
 over.
+
+## Recording a decision
+
+`latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]` (#764)
+is the CLI surface of `recordResurfacingDecision`. It writes no showing and adds
+no second decision rule: the application owns the owner scope, the human-principal
+check and the one-event-per-`(window, idea)` constraint. A repeated same decision
+returns the existing event; a conflicting second decision is
+`RESURFACE_ALREADY_DECIDED`, exit `1`, with no extra event.
+
+The window defaults to the same UTC ISO week as the report, from `LATENT_NOW` when
+set or from the system clock read once; `--window` overrides it. An unknown idea
+is `NOT_FOUND` and uses the CLI's global exit `2` mapping. An empty or
+whitespace-only window is `INVALID_DIGEST_WINDOW`, exit `1`; an unparseable
+`LATENT_NOW` is `USAGE`, exit `1`, even when `--window` is supplied. The command
+never auto-accepts.
+
+With `--json` the normal envelope's `data` is
+`{event_id, type, stable_id, idea_id, digest_window}`; without it the command
+prints one line naming the decision and window. The CLI only parses the verb and
+prints the result; the application remains the single writer and the single
+enforcer of the human-decision rule.
 
 ## Report
 
@@ -105,7 +129,7 @@ quiet side effect of a digest.
 The report has no network client, no model and no system-clock read when
 `LATENT_NOW` is set. The same event log and instant produce byte-for-byte the
 same JSON. The sample is local and small by design: it covers only owners whose
-`resurface.shown` events are in this store, and `latent digest` does not yet
-write those events itself. This harness measures the log; it does not claim the
-`v0.4` criterion is met until real weekly digests contribute showings and
-acceptances.
+`resurface.shown` events are in this store. `latent digest` now writes those
+events, but local weekly usage must still contribute the accept and ignore
+decisions. This report measures the log; it does not claim the `v0.4` criterion
+is met until real weekly usage contributes both.

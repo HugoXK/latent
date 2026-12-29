@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import {
   ApplicationNotFoundError,
   ApplicationValidationError,
@@ -42,6 +42,7 @@ import type {
 } from "@latent/core";
 import {
   BudgetExceededError,
+  MIN_ROOT_SECRET_LENGTH,
   TemplateReconstructor,
   reconstructorFromEnv,
   runtimeFromEnv,
@@ -147,6 +148,13 @@ export interface ServerOptions {
    * refused rather than quietly derived. Rotation adds ids here.
    */
   callbackKeyIds?: readonly string[];
+  /**
+   * `#781`: the previous root secret and its key id, accepted during a rotation
+   * window. Empty or absent means no previous key, never an empty secret.
+   */
+  callbackPreviousSecret?: string;
+  /** Key id of the previous root secret; defaults to `v0` (env `LATENT_CALLBACK_PREVIOUS_KID`). */
+  callbackPreviousKeyId?: string;
   /**
    * `#183`: the callback route is reachable without credentials, so it is also
    * the cheapest place to make the server do HMAC work. CodeQL flagged the first
@@ -621,7 +629,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     requestTimeout: options.timeouts?.requestTimeout ?? 10_000,
     connectionTimeout: options.timeouts?.connectionTimeout ?? 5_000,
     maxRequestsPerSocket: options.timeouts?.maxRequestsPerSocket ?? 1_000,
-    requestIdHeader: "x-request-id",
+    requestIdHeader: "x-request-id", frameworkErrors: frameworkErrorHandler,
   });
   const { store } = options;
   // Node's `requestTimeout` bounds how long a client may take to *send* a request;
@@ -1774,11 +1782,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         "payload must be an object",
       );
     }
+    // #775: a suggestion is a child of an idea. Validate the idea under the
+    // deployment owner before the state machine opens a proposal, so a missing
+    // or foreign parent writes no suggestion and emits no audit event.
+    const proposer = principalFor(req, body.principal, principalFrom);
+    requireIdea(store, id, principal.ownerId);
     const suggestion = suggestions.propose({
       idea_id: id,
       kind: body.kind,
       payload: body.payload as Record<string, unknown>,
-      principal: principalFor(req, body.principal, principalFrom),
+      principal: proposer,
     });
     persistSuggestion(suggestion);
     return reply.code(201).send({ suggestion });
@@ -1786,6 +1799,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/v1/ideas/:id/suggestions", async (req) => {
     const { id } = req.params as { id: string };
+    // #775: the list is owner-scoped through the parent idea, never by the
+    // unowned child rows alone.
+    requireIdea(store, id, principal.ownerId);
     return { suggestions: suggestions.list(id) };
   });
 
@@ -1810,7 +1826,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         "decision must be accepted, rejected or withdrawn",
       );
     }
-    const suggestion = suggestions.decide(id, decision, principalFor(req, body?.principal, principalFrom));
+    // #775: resolve the actor once, then check the suggestion's parent idea
+    // before the state machine can write or append an audit event. An unknown
+    // suggestion falls through to the book's existing 404.
+    const decider = principalFor(req, body?.principal, principalFrom);
+    const row = store.getSuggestion(id);
+    if (row !== null && store.getIdea(row.idea_id, principal.ownerId) === null) {
+      throw new ApplicationNotFoundError("idea", row.idea_id);
+    }
+    const suggestion = suggestions.decide(id, decision, decider);
     persistSuggestion(suggestion);
     return { suggestion };
   });
@@ -1835,10 +1859,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         "payload must be an object",
       );
     }
+    // #775: same parent-idea fence as decide; the book is never called for a
+    // suggestion whose idea is missing or belongs to another owner.
+    const editor = principalFor(req, body?.principal, principalFrom);
+    const row = store.getSuggestion(id);
+    if (row !== null && store.getIdea(row.idea_id, principal.ownerId) === null) {
+      throw new ApplicationNotFoundError("idea", row.idea_id);
+    }
     const suggestion = suggestions.edit(
       id,
       body.payload as Record<string, unknown>,
-      principalFor(req, body?.principal, principalFrom),
+      editor,
     );
     persistSuggestion(suggestion);
     return { suggestion };
@@ -2310,6 +2341,36 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // `parseAs: "buffer"` is what makes the exact bytes available, and the limit is
   // the same 64 KiB ceiling the signer enforces (`MAX_PAYLOAD_BYTES`, adapters).
   const callbackSecret = options.callbackSecret ?? process.env.LATENT_CALLBACK_SECRET;
+  // `#781`: build the closed root-key map once at boot. The route selects exactly
+  // one root by `x-latent-kid`; it never tries every secret.
+  const currentKeyIds = options.callbackKeyIds ?? ["v1"];
+  const previousSecret = options.callbackPreviousSecret ?? process.env.LATENT_CALLBACK_SECRET_PREVIOUS;
+  const previousKeyId =
+    options.callbackPreviousKeyId ?? process.env.LATENT_CALLBACK_PREVIOUS_KID ?? "v0";
+  if (new Set(currentKeyIds).size !== currentKeyIds.length) {
+    throw new Error("duplicate callback key id in callbackKeyIds");
+  }
+  if (callbackSecret && callbackSecret.length < MIN_ROOT_SECRET_LENGTH) {
+    throw new Error(
+      `a callback root secret of at least ${MIN_ROOT_SECRET_LENGTH} characters is required`,
+    );
+  }
+  if (previousSecret && previousSecret.length < MIN_ROOT_SECRET_LENGTH) {
+    throw new Error(
+      `a previous callback root secret of at least ${MIN_ROOT_SECRET_LENGTH} characters is required`,
+    );
+  }
+  const callbackRoots = new Map<string, string>();
+  if (callbackSecret) {
+    for (const id of currentKeyIds) callbackRoots.set(id, callbackSecret);
+  }
+  const hasPrevious = Boolean(previousSecret);
+  if (hasPrevious && currentKeyIds.includes(previousKeyId)) {
+    throw new Error(
+      `callback key id ${JSON.stringify(previousKeyId)} cannot be both current and previous`,
+    );
+  }
+  if (hasPrevious && previousSecret) callbackRoots.set(previousKeyId, previousSecret);
   void app.register(rateLimit, { global: false });
   void app.register(async (scope) => {
     // `#183`: the route is reachable without credentials and compares an HMAC per
@@ -2370,12 +2431,12 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           },
         });
       }
-      const keyIds = options.callbackKeyIds ?? ["v1"];
-      if (!keyIds.includes(kid)) {
+      const rootSecret = callbackRoots.get(kid);
+      if (!rootSecret) {
         return reply.code(401).send({
           error: {
             code: "CALLBACK_KID_UNKNOWN",
-            message: `key id ${JSON.stringify(kid)} is not configured; this server accepts ${keyIds.join(", ")}`,
+            message: `key id ${JSON.stringify(kid)} is not configured; this server accepts ${[...callbackRoots.keys()].join(", ")}`,
           },
         });
       }
@@ -2408,7 +2469,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       // below. A process-local Set would accept the second delivery after a
       // restart, and two instances would each accept the same nonce.
       const accepted = verifyJobCallback({
-        secret: callbackSecret,
+        secret: rootSecret,
         jobId,
         timestamp,
         nonce,
@@ -2462,7 +2523,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
-  return app;
+  return withNotFoundHandler(app);
 }
 
 /**
@@ -2780,4 +2841,48 @@ export function registerConsole(app: FastifyInstance): void {
   app.get("/assets/favicon.svg", async (_req, reply) =>
     serveStatic(reply, "assets/favicon.svg"),
   );
+}
+
+/**
+ * `#771`: an unknown path or an undeclared method never reaches a route, so the
+ * handler cannot produce the envelope there. Registering the fallback after every
+ * route leaves the auth hook's unmatched-path rule intact and answers in the same
+ * shape as every other refusal.
+ */
+function withNotFoundHandler(app: FastifyInstance): FastifyInstance {
+  app.setNotFoundHandler((req, reply) => {
+    reply.code(404).send({
+      error: {
+        code: "ROUTE_NOT_FOUND",
+        message: `no route for ${req.method} ${req.url}`,
+      },
+    });
+  });
+  return app;
+}
+
+/**
+ * `#771`: a malformed URL is refused by the router before any route or error
+ * handler exists. `frameworkErrors` is the hook that reaches it. Classified
+ * framework errors get the envelope; the rest fall through to Fastify's own error
+ * serialization, so an unrequested path like an over-long parameter keeps its
+ * existing status and code here.
+ */
+function frameworkErrorHandler(
+  error: FastifyError,
+  _request: FastifyRequest,
+  reply: FastifyReply,
+): void {
+  const classified = classifyError(error);
+  if (classified === null) {
+    reply.send(error);
+    return;
+  }
+  reply.code(classified.status).send({
+    error: {
+      code: classified.code,
+      message: classified.message,
+      ...(classified.details === undefined ? {} : { details: classified.details }),
+    },
+  });
 }

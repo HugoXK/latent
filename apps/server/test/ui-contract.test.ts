@@ -68,10 +68,12 @@ test("UI: every served asset keeps its content type and an unknown one is a 404"
     }
     const missing = await app.inject({ method: "GET", url: "/assets/nope.js" });
     assert.equal(missing.statusCode, 404);
-    assert.equal(
-      (missing.json() as { statusCode: number }).statusCode,
-      404,
-    );
+    assert.deepEqual(missing.json(), {
+      error: {
+        code: "ROUTE_NOT_FOUND",
+        message: "no route for GET /assets/nope.js",
+      },
+    });
   } finally {
     app.close();
   }
