@@ -21,6 +21,46 @@ import {
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 
+/** The four labels #760 reconciled: the prior states a different mechanism. */
+const distinctAmbitiousLabels = [
+  {
+    caseId: "replay_igem-illustrative-001",
+    candidate: "cand_ambitious",
+    priorId: "pa_paper-strip",
+    candidateMechanism: "arsenic-responsive repressor",
+    priorMechanism: "colorimetric paper strip",
+    candidateInterface: "soil bacterium, field colorimetric readout",
+    priorInterface: "water sample, naked eye",
+  },
+  {
+    caseId: "replay_igem-illustrative-002",
+    candidate: "cand_002-ambitious",
+    priorId: "pa_002-prior-2",
+    candidateMechanism: "RNA thermosensor",
+    priorMechanism: "cell-free paper strip",
+    candidateInterface: "paper strip",
+    priorInterface: "colorimetric water sample",
+  },
+  {
+    caseId: "replay_igem-illustrative-003",
+    candidate: "cand_003-ambitious",
+    priorId: "pa_003-prior-2",
+    candidateMechanism: "modular plasmid toolkit",
+    priorMechanism: "selection marker",
+    candidateInterface: "antibiotic-free maintenance",
+    priorInterface: "plasmid maintenance",
+  },
+  {
+    caseId: "replay_igem-illustrative-004",
+    candidate: "cand_004-ambitious",
+    priorId: "pa_004-prior-2",
+    candidateMechanism: "microbial consortium",
+    priorMechanism: "methane oxidation",
+    candidateInterface: "landfill cover soil",
+    priorInterface: "landfill cover soil",
+  },
+] as const;
+
 function labelled(
   caseId: string,
   candidate: string,
@@ -196,6 +236,38 @@ test("the labelled set is traceable to the replay cases", () => {
     "an interface label is needed to measure interface-only misses",
   );
 });
+
+for (const pair of distinctAmbitiousLabels) {
+  test(`${pair.candidate}/${pair.priorId} is distinct under #177`, () => {
+    const labels = JSON.parse(
+      readFileSync(join(root, "data/eval/collision-labels.json"), "utf8"),
+    ) as LabelledCollisions;
+    const entry = labels.labels.find(
+      (candidate) =>
+        candidate.case === pair.caseId &&
+        candidate.candidate === pair.candidate &&
+        candidate.prior_id === pair.priorId,
+    );
+    assert.ok(entry, `${pair.candidate}/${pair.priorId} is labelled`);
+    assert.equal(
+      entry.label,
+      "distinct",
+      `${pair.caseId}: prior mechanism ${pair.priorMechanism} differs from candidate mechanism ${pair.candidateMechanism}`,
+    );
+    assert.equal(entry.kind, "interface", "the pair keeps the axis it was judged on");
+    for (const value of [
+      pair.candidateMechanism,
+      pair.priorMechanism,
+      pair.candidateInterface,
+      pair.priorInterface,
+    ]) {
+      assert.ok(
+        entry.evidence.includes(value),
+        `${pair.candidate}/${pair.priorId} evidence names ${JSON.stringify(value)}`,
+      );
+    }
+  });
+}
 
 test("a non-array labels field is an issue, not a TypeError", () => {
   const malformed = { version: 1, labels: 7 } as unknown as LabelledCollisions;

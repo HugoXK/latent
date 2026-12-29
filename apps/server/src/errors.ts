@@ -83,6 +83,13 @@ export function classifyError(
           : `the request did not finish within ${String(requestTimeoutMs)} ms`,
     };
   }
+  if (code === "FST_ERR_BAD_URL") {
+    return {
+      status: 400,
+      code: "INVALID_URL",
+      message: "the request URL is malformed",
+    };
+  }
   if (candidate.validation !== undefined) {
     const details = validationDetails(candidate.validation);
     return {

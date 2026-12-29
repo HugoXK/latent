@@ -35,9 +35,11 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   | 400 | `INVALID_INPUT` | a field has the wrong type, with `details` naming each path |
   | 400 | `INVALID_QUERY` | a query parameter is outside its documented set |
   | 400 | `INVALID_IDEMPOTENCY_KEY` | more than one `Idempotency-Key` header was sent |
+  | 400 | `INVALID_URL` | the request URL is malformed |
   | 401 | `AUTH_REQUIRED` | no bearer token, or one the store does not recognise; the reply carries `WWW-Authenticate: Bearer realm="latent"` |
   | 403 | `SCOPE_DENIED` | the principal does not hold the route's required scope |
   | 404 | `NOT_FOUND` | the fragment or idea does not exist |
+  | 404 | `ROUTE_NOT_FOUND` | the method and path match no route |
   | 408 | `REQUEST_TIMEOUT` | the handler did not finish within its deadline |
   | 413 | `PAYLOAD_TOO_LARGE` | the body exceeds the limit |
   | 415 | `UNSUPPORTED_MEDIA_TYPE` | the `Content-Type` is not JSON |
@@ -66,11 +68,11 @@ CLI does, the API can do. The OpenAPI 3.1 document ships in `v0.2`.
   socket serves at most 1000 requests. `SIGTERM` and `SIGINT` close the listener,
   let the in-flight request finish, close the store and exit 0.
 
-  Three refusals still leave through Fastify's own body, before any handler sees
-  them: an unknown route (`GET /nope`) and a method the route does not declare
-  (`DELETE /v1/fragments`) are Fastify's default `404`, and a malformed URL
-  (`GET /%`) is `400` with `{"error":"Bad Request","code":"FST_ERR_BAD_URL"}`.
-  Mapping them is a follow-up; the envelope does not claim to cover them.
+  An unknown route (`GET /nope`) and an undeclared method (`DELETE /v1/fragments`)
+  answer `404` with `ROUTE_NOT_FOUND`; a malformed URL (`GET /%`) answers `400`
+  with `INVALID_URL`. Each uses the envelope above, so no Fastify body escapes for
+  those refusals. A `405` with `Allow` remains a follow-up because the router does
+  not expose the method list here.
 
 ## Idempotency
 
