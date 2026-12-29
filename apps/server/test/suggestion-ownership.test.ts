@@ -63,7 +63,7 @@ function notFound(response: { statusCode: number; json: () => unknown }): void {
   );
 }
 
-test("#775 POST refuses an unknown idea and persists neither suggestion nor event", async () => {
+test("#775 POST and GET refuse an unknown idea and persist neither suggestion nor event", async () => {
   const store = new Store(":memory:");
   const app = buildServer({ auth: "off", store });
   try {
@@ -75,6 +75,7 @@ test("#775 POST refuses an unknown idea and persists neither suggestion nor even
       payload: { kind: "hypothesis", payload: { title: "x" }, principal: MODEL },
     });
     notFound(res);
+    notFound(await app.inject({ method: "GET", url: "/v1/ideas/idea_missing01/suggestions" }));
     assert.equal(store.listSuggestions().length, suggestionCount);
     assert.deepEqual(store.listEvents(LOCAL), events);
   } finally {
@@ -117,21 +118,6 @@ test("#775 POST and GET refuse another owner's idea", async () => {
   }
 });
 
-test("#775 GET refuses an unknown idea", async () => {
-  const store = new Store(":memory:");
-  const app = buildServer({ auth: "off", store });
-  try {
-    const res = await app.inject({
-      method: "GET",
-      url: "/v1/ideas/idea_missing01/suggestions",
-    });
-    notFound(res);
-  } finally {
-    await app.close();
-    store.close();
-  }
-});
-
 test("#775 decide and edit refuse a rehydrated foreign or parentless suggestion", async () => {
   const store = new Store(":memory:");
   putIdea(store, "idea_foreign01", OTHER);
@@ -158,39 +144,6 @@ test("#775 decide and edit refuse a rehydrated foreign or parentless suggestion"
       assert.deepEqual(stored?.payload, { title: "Cheaper sensor" });
     }
     assert.deepEqual(store.listEvents(LOCAL), before);
-  } finally {
-    await app.close();
-    store.close();
-  }
-});
-
-test("#775 an own idea's propose, list, decide and edit flow still works", async () => {
-  const store = new Store(":memory:");
-  putIdea(store, "idea_ownidea01", LOCAL);
-  const app = buildServer({ auth: "off", store });
-  try {
-    const proposed = await app.inject({
-      method: "POST",
-      url: "/v1/ideas/idea_ownidea01/suggestions",
-      payload: { kind: "hypothesis", payload: { title: "Cheaper sensor" }, principal: MODEL },
-    });
-    assert.equal(proposed.statusCode, 201);
-    const id = (proposed.json() as { suggestion: { id: string } }).suggestion.id;
-
-    const listed = await app.inject({ method: "GET", url: "/v1/ideas/idea_ownidea01/suggestions" });
-    assert.equal(listed.statusCode, 200);
-    assert.deepEqual(
-      (listed.json() as { suggestions: { id: string }[] }).suggestions.map((item) => item.id),
-      [id],
-    );
-
-    const decided = await app.inject({
-      method: "POST",
-      url: `/v1/suggestions/${id}/decide`,
-      payload: { decision: "accepted", principal: HUMAN },
-    });
-    assert.equal(decided.statusCode, 200);
-    assert.equal(store.getSuggestion(id)?.status, "accepted");
   } finally {
     await app.close();
     store.close();

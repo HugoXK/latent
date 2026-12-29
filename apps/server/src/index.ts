@@ -1774,11 +1774,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         "payload must be an object",
       );
     }
+    // #775: a suggestion is a child of an idea. Validate the idea under the
+    // deployment owner before the state machine opens a proposal, so a missing
+    // or foreign parent writes no suggestion and emits no audit event.
+    const proposer = principalFor(req, body.principal, principalFrom);
+    requireIdea(store, id, principal.ownerId);
     const suggestion = suggestions.propose({
       idea_id: id,
       kind: body.kind,
       payload: body.payload as Record<string, unknown>,
-      principal: principalFor(req, body.principal, principalFrom),
+      principal: proposer,
     });
     persistSuggestion(suggestion);
     return reply.code(201).send({ suggestion });
@@ -1786,6 +1791,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
 
   app.get("/v1/ideas/:id/suggestions", async (req) => {
     const { id } = req.params as { id: string };
+    // #775: the list is owner-scoped through the parent idea, never by the
+    // unowned child rows alone.
+    requireIdea(store, id, principal.ownerId);
     return { suggestions: suggestions.list(id) };
   });
 
@@ -1810,7 +1818,15 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         "decision must be accepted, rejected or withdrawn",
       );
     }
-    const suggestion = suggestions.decide(id, decision, principalFor(req, body?.principal, principalFrom));
+    // #775: resolve the actor once, then check the suggestion's parent idea
+    // before the state machine can write or append an audit event. An unknown
+    // suggestion falls through to the book's existing 404.
+    const decider = principalFor(req, body?.principal, principalFrom);
+    const row = store.getSuggestion(id);
+    if (row !== null && store.getIdea(row.idea_id, principal.ownerId) === null) {
+      throw new ApplicationNotFoundError("idea", row.idea_id);
+    }
+    const suggestion = suggestions.decide(id, decision, decider);
     persistSuggestion(suggestion);
     return { suggestion };
   });
@@ -1835,10 +1851,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         "payload must be an object",
       );
     }
+    // #775: same parent-idea fence as decide; the book is never called for a
+    // suggestion whose idea is missing or belongs to another owner.
+    const editor = principalFor(req, body?.principal, principalFrom);
+    const row = store.getSuggestion(id);
+    if (row !== null && store.getIdea(row.idea_id, principal.ownerId) === null) {
+      throw new ApplicationNotFoundError("idea", row.idea_id);
+    }
     const suggestion = suggestions.edit(
       id,
       body.payload as Record<string, unknown>,
-      principalFor(req, body?.principal, principalFrom),
+      editor,
     );
     persistSuggestion(suggestion);
     return { suggestion };

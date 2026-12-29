@@ -18,6 +18,33 @@ import { Store } from "@latent/store";
 const AT = "2026-12-09T00:00:00.000Z";
 const HUMAN = { id: "prn_human", kind: "human" as const };
 const AGENT = { id: "prn_agent", kind: "agent" as const };
+const IDEA = "idea_arsenic01";
+
+/** #775: the suggestion routes now require an idea the deployment owns. */
+function seedIdea(store: Store): void {
+  store.putIdea(
+    {
+      id: IDEA,
+      version: 1,
+      title: "soil arsenic reporter",
+      one_liner: "A whole-cell reporter for arsenic in soil.",
+      status: "developed",
+      hypotheses: [
+        {
+          id: "hyp_00000001",
+          variant: "conservative",
+          statement: "A whole-cell arsenic reporter with a low-copy plasmid.",
+          confidence: 0.4,
+          confidence_basis: "C",
+        },
+      ],
+      assumptions: [],
+      claims: [],
+      schema_version: "1.0.0",
+    },
+    "local",
+  );
+}
 
 function token(): string {
   return randomBytes(32).toString("base64url");
@@ -50,6 +77,7 @@ function secured(): {
   });
   store.putToken({ principalId: HUMAN.id, token: humanToken, at: AT });
   store.putToken({ principalId: AGENT.id, token: agentToken, at: AT });
+  seedIdea(store);
   return {
     app: buildServer({
       store,
@@ -70,7 +98,7 @@ async function propose(
 ): Promise<{ id: string }> {
   const res = await app.inject({
     method: "POST",
-    url: "/v1/ideas/idea_arsenic/suggestions",
+    url: `/v1/ideas/${IDEA}/suggestions`,
     headers: bearer(token),
     payload: { kind: "hypothesis", payload: { title: "Cheaper sensor" }, principal },
   });
@@ -111,7 +139,7 @@ test("#581 an agent token cannot propose as a human principal", async () => {
   try {
     const res = await app.inject({
       method: "POST",
-      url: "/v1/ideas/idea_arsenic/suggestions",
+      url: `/v1/ideas/${IDEA}/suggestions`,
       headers: bearer(agentToken),
       payload: { kind: "hypothesis", payload: { title: "x" }, principal: HUMAN },
     });
@@ -120,7 +148,7 @@ test("#581 an agent token cannot propose as a human principal", async () => {
       (res.json() as { error: { code: string } }).error.code,
       "PRINCIPAL_MISMATCH",
     );
-    assert.equal(store.listSuggestions("idea_arsenic").length, 0);
+    assert.equal(store.listSuggestions(IDEA).length, 0);
   } finally {
     await app.close();
     store.close();
@@ -173,7 +201,7 @@ test("#581 a malformed body principal is still a 400, not a mismatch", async () 
   try {
     const res = await app.inject({
       method: "POST",
-      url: "/v1/ideas/idea_arsenic/suggestions",
+      url: `/v1/ideas/${IDEA}/suggestions`,
       headers: bearer(humanToken),
       payload: { kind: "hypothesis", payload: { title: "x" }, principal: { kind: "robot" } },
     });
