@@ -207,7 +207,9 @@ pnpm latent memory import memory.json        # 从导出恢复边；节点只校
 pnpm latent novelty check <candidate.json>   # 碰撞报告；需要你自己写的 candidate 文件
 ```
 
-CLI 契约见 [docs/api.md](docs/api.md)。默认复原器是确定性模板，目的是让管道在没有模型提供方时也能测试。
+CLI 契约见 [docs/api.md](docs/api.md)。本地 job 队列可用
+`latent job list [--status <status>] [--limit N] [--json]` 读取，最新的在前。
+默认复原器是确定性模板，目的是让管道在没有模型提供方时也能测试。
 
 ### 使用模型
 
@@ -395,7 +397,8 @@ token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AU
 `latent eval resurfacing` 是每周重现退出条件的验收报告：它按 owner 回放
 `resurface.shown` / `accepted` / `ignored` 事件日志，披露样本量，并把一个没有接受项的
 周如实报成零。每周 digest 现在会为返回的每一项记录一条对应 ISO 周的
-`resurface.shown` 事件；accept/ignore 仍由人显式决定。这仍是一个有 fixture 覆盖的
+`resurface.shown` 事件；写入侧是 `latent resurface <accept|ignore> <idea-id> [--window YYYY-Www] [--json]`
+（#764），它通过现有 writer 记录一次人工决定。这仍是一个有 fixture 覆盖的
 harness，在真实每周使用同时产生曝光与决策之前，不是 `v0.4` 条件已经达成的证据。见
 [docs/eval/resurfacing.md](docs/eval/resurfacing.md)。
 
