@@ -265,7 +265,9 @@ pnpm latent novelty check <candidate.json>   # collision report; needs a candida
 
 The CLI contract is specified in [docs/api.md](docs/api.md). The default
 reconstructor is a deterministic template so the pipeline is testable without a
-provider.
+provider. `latent export <idea-id> --out <dir>` writes a portable package
+(`manifest.json`, `idea.json`, `claims.json`, `gates.json`, and `brief.md`/
+`spec.json` when they compile) into an empty existing directory.
 
 ### Using a model
 
