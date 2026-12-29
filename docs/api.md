@@ -707,7 +707,7 @@ latent digest [--json]              # unresolved ideas, most urgent first
 latent list [fragments|ideas] [--limit N] [--json]   # newest first, default 20
 latent job list [--status <status>] [--limit N] [--json]   # local job queue, newest first, default 20
 latent status <idea-id> [--json]    # status, open assumptions, blocking gates, spend
-latent export <idea-id> [--format md|json|html] [-o file]   # the brief/spec package
+latent export <idea-id> [--format md|json|html] [-o file] [--out <dir>]   # the brief/spec package, or a directory package
 latent verify <idea-id> [--json]    # re-check the ledger; unsupported or contradicted exits 3
 latent redteam <idea-id> [--json]   # propose risks, falsifiers and counterexamples; it cannot accept them
 latent suggestions <idea-id> [--json]          # proposals for an idea
@@ -798,7 +798,7 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown job status (`INVALID_STATUS`), an invalid resurfacing window (`INVALID_DIGEST_WINDOW`), a conflicting resurfacing decision (`RESURFACE_ALREADY_DECIDED`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`), an `ops encrypt-media` run without a store key (`ENC_KEY_MISSING`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `INVALID_STATUS`, `INVALID_DIGEST_WINDOW`, `RESURFACE_ALREADY_DECIDED`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `ENC_KEY_MISSING`, `INVALID_PRIVACY`, `INVALID_MEMORY_EXPORT`, `MEMORY_IMPORT_OWNER_MISMATCH` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, a missing or non-empty export directory, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown job status (`INVALID_STATUS`), an invalid resurfacing window (`INVALID_DIGEST_WINDOW`), a conflicting resurfacing decision (`RESURFACE_ALREADY_DECIDED`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`), an `ops encrypt-media` run without a store key (`ENC_KEY_MISSING`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `INVALID_STATUS`, `INVALID_DIGEST_WINDOW`, `RESURFACE_ALREADY_DECIDED`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `ENC_KEY_MISSING`, `INVALID_PRIVACY`, `INVALID_MEMORY_EXPORT`, `MEMORY_IMPORT_OWNER_MISMATCH`, `OUT_DIR_MISSING`, `OUT_DIR_NOT_EMPTY` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, a biosafety refusal (#167), or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `DIVERSITY_BLOCKED` |
 | `4` | Auth error — not produced today; a CLI auth failure surfaces as `1` | — |
@@ -895,7 +895,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent job list [--status <status>] [--limit N] --json` | `data: {items}` of complete `Job` rows (`id, kind, key, status, attempts, checkpoint, created_at, updated_at, error, not_before`), newest first (default 20, `--limit` 1..200) | without `--json` one line per job, `id  kind  status  key  attempts  updated_at`, with `error=<first line>` when set; an empty store prints `no jobs` and exits `0`; `--status` is one of `queued`, `running`, `paused`, `done`, `failed`, `cancelled`, and an unknown value is `INVALID_STATUS`, exit `1` |
 | `latent status <idea-id> [--json]` | `data: {id, status, title, open_assumptions, assumptions, blocking_gates, blocking_questions, gates, spend: {cost_cny, calls}}` | without `--json` one line: status, open assumptions, blocking gates, spend; `spend` is the recorded model spend for the whole database, because usage rows carry a job id and not an idea id; an unknown id is `NOT_FOUND`, exit `2` |
 | `latent verify <idea-id> [--json]` | `data: {idea_id, total, counts: {verified, inferred, unsupported, contradicted, unknown}, changed, verifications}` | re-checks the ledger without compiling a brief; an unsupported or contradicted claim exits `3`, the same refusal `brief` gives; an unknown id is `NOT_FOUND`, exit `2` |
-| `latent export <idea-id> [--format md\|json\|html] [--json] [-o file]` | JSON: `{idea, claims, gates, brief, brief_error, spec, spec_error}`; `--json` alone puts that package in the envelope, `--format json` prints it as the document; `md`/`html` print the brief | `-o -` (or no `-o`) writes to stdout and `-o file` writes the file with the confirmation on stderr; `md`/`html` without a compilable brief is `NO_BRIEF`, exit `2`, and says to run `latent brief`; a bad format lists the three it accepts |
+| `latent export <idea-id> [--format md\|json\|html] [--json] [-o file] [--out <dir>]` | JSON: `{idea, claims, gates, brief, brief_error, spec, spec_error}`; `--json` alone puts that package in the envelope, `--format json` prints it as the document; `md`/`html` print the brief; with `--out <dir>`, `--json` reports `{out, files}` | `-o -` (or no `-o`) writes to stdout and `-o file` writes the file with the confirmation on stderr; `md`/`html` without a compilable brief is `NO_BRIEF`, exit `2`, and says to run `latent brief`; a bad format lists the three it accepts; `--out <dir>` names a directory when it exists as one or ends in `/`, must be empty, and writes `manifest.json`, `idea.json`, `claims.json`, `gates.json`, plus `brief.md`/`spec.json` when they compile; a missing or non-empty target is `OUT_DIR_MISSING`/`OUT_DIR_NOT_EMPTY`, exit `1`, writes nothing, and in human mode prints `wrote <dir>` to stderr |
 | `latent show <id> --json` | `data` is the fragment, the brief, or `{idea, claims, gates, brief}` | — |
 | `latent eval validate <file> --json` | `data: {id, illustrative, temporal_cutoff}` | an unreadable case is `INVALID_JSON`/`NOT_FOUND` |
 | `latent eval replay <file> --json` | `data` is the replay result | `--format md` prints the report |
@@ -987,7 +987,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | owner scoping on every read and write | implemented | `packages/store/test/owner-scoping.test.ts` |
 | idempotency keys on the HTTP API | implemented | `apps/server/test/idempotency.test.ts` |
 | pagination on the HTTP API | implemented | `apps/server/test/pagination.test.ts` |
-| `latent export <idea-id> --out <dir>` | planned #187 | — |
+| `latent export <idea-id> --out <dir>` | implemented | `apps/cli/test/export-dir.test.ts` |
 | `latent job list [--status <status>] [--limit N]` reads the local job queue newest first (default 20) with the six statuses and a `USAGE` refusal for a bad `--limit` | implemented | `apps/cli/test/job-list.test.ts` |
 | `latent list`, `latent status`, `latent verify` | implemented | `apps/cli/test/loop.test.ts` |
 
@@ -1001,7 +1001,6 @@ reader can tell a missing feature from an undocumented one.
 
 | Command | What it adds | Issue |
 |---|---|---|
-| `latent export <idea-id> --out <dir>` | write an idea as a portable directory (the file form ships today; the directory form is still planned) | #187 |
 | `latent` with an auth token | a `--token` flag that forwards the server's bearer token; the server side landed in `#164` | #187 |
 
 ## Jobs and callbacks
