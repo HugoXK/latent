@@ -12,14 +12,16 @@ const FROZEN_PATHS = [
   "packages/core/src/claim-sources.ts",
 ] as const;
 
-/** Collapse `.`/`..` and Windows separators so spelling cannot bypass the guard. */
-function normalizeRepoPath(path: string): string {
-  const segments = path.replaceAll("\\", "/").split("/");
+/** Collapse `.`/`..` and Windows separators; null means absolute/root-escaping (rejected). */
+function normalizeRepoPath(path: string): string | null {
+  const posix = path.replaceAll("\\", "/");
+  if (posix.startsWith("/") || /^[A-Za-z]:\//.test(posix)) return null;
+  const segments = posix.split("/");
   const normalized: string[] = [];
   for (const segment of segments) {
     if (segment === "" || segment === ".") continue;
     if (segment === "..") {
-      if (normalized.length === 0) return path.replaceAll("\\", "/");
+      if (normalized.length === 0) return null;
       normalized.pop();
       continue;
     }
@@ -30,6 +32,7 @@ function normalizeRepoPath(path: string): string {
 
 function isFrozenPath(path: string): boolean {
   const normalized = normalizeRepoPath(path);
+  if (normalized === null) return true;
   return FROZEN_PATHS.some(
     (frozen) => normalized === frozen || normalized.startsWith(`${frozen}/`),
   );

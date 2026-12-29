@@ -4,11 +4,7 @@ import { FrozenPathError } from "@latent/core";
 import type { Artifact, Candidate, Dataset, Evaluation, Evolver } from "@latent/core";
 import { NoopEvolver } from "../src/noop-evolver.js";
 
-/**
- * #783: the no-op evolver is the offline fixture for the port. It proposes
- * nothing, returns a typed held-out evaluation, and refuses a frozen-path
- * candidate before the evaluation body sees it.
- */
+/** #783: the no-op evolver is offline and refuses a frozen candidate before evaluation. */
 
 const artifact: Artifact = {
   id: "artifact-1",

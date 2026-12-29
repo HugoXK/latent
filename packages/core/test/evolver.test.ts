@@ -7,12 +7,9 @@ import {
 } from "../src/index.js";
 import type { Candidate, Dataset } from "../src/index.js";
 
-/**
- * #783: the Evolver port has a frozen-path guard. The table pins each file the
- * guard must refuse; the evaluator must never receive a candidate touching one.
- */
+/** #783: the guard refuses every frozen file and absolute/root-escaping spelling. */
 
-const FROZEN = [
+const REFUSED = [
   "packages/core/src/ledger.ts",
   "packages/core/src/verifier.ts",
   "packages/core/src/verifier-quantities.ts",
@@ -20,6 +17,10 @@ const FROZEN = [
   "packages/core/src/gates.ts",
   "packages/core/src/state.ts",
   "packages/core/src/claim-sources.ts",
+  "../head/packages/core/src/ledger.ts",
+  "..\\head\\packages\\core\\src\\ledger.ts",
+  "/packages/core/src/ledger.ts",
+  "C:\\packages\\core\\src\\ledger.ts",
 ] as const;
 
 const dataset: Dataset = {
@@ -35,7 +36,7 @@ function candidate(paths: string[]): Candidate {
   };
 }
 
-for (const path of FROZEN) {
+for (const path of REFUSED) {
   test(`refuses ${path}`, () => {
     assert.deepEqual(frozenPathViolations([path]), [path]);
   });

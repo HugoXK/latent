@@ -26,8 +26,8 @@ and the held-out dataset. `Evaluation.passed` is true only after positive
 held-out evidence, and `score` is null when none was produced.
 
 Add the pure `frozenPathViolations(paths)` guard in
-`packages/core/src/evolver.ts`. It normalizes separators, `.` and `..`, and
-refuses the initial frozen files and paths below them:
+`packages/core/src/evolver.ts`. It rejects absolute or root-escaping paths and
+normalizes separators, `.` and `..`, refusing frozen files and paths below them:
 
 - `packages/core/src/ledger.ts`
 - `packages/core/src/verifier.ts`
