@@ -207,7 +207,9 @@ pnpm latent memory import memory.json        # 从导出恢复边；节点只校
 pnpm latent novelty check <candidate.json>   # 碰撞报告；需要你自己写的 candidate 文件
 ```
 
-CLI 契约见 [docs/api.md](docs/api.md)。默认复原器是确定性模板，目的是让管道在没有模型提供方时也能测试。
+CLI 契约见 [docs/api.md](docs/api.md)。本地 job 队列可用
+`latent job list [--status <status>] [--limit N] [--json]` 读取，最新的在前。
+默认复原器是确定性模板，目的是让管道在没有模型提供方时也能测试。
 
 ### 使用模型
 
