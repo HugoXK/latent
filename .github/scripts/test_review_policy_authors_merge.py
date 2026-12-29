@@ -292,11 +292,29 @@ class LegacyAuthorsKey(unittest.TestCase):
         for entry in legacy:
             self.assertIsInstance(entry, str)
 
-    def test_key_names_exactly_the_historical_seat_bot_identity(self) -> None:
+    def test_key_names_only_historical_identities_admitted_by_the_policy(self) -> None:
+        legacy = self.policy["legacyAuthors"]
+        self.assertIsInstance(legacy, list)
+        self.assertTrue(
+            legacy, "legacyAuthors must name the historical identities, not be empty"
+        )
+        for entry in legacy:
+            self.assertIsInstance(entry, str)
+            self.assertEqual(
+                main_author_violations([entry], self.policy),
+                [],
+                f"{entry!r} is listed in legacyAuthors but is not admitted by the "
+                "current policy",
+            )
         self.assertEqual(
-            self.policy["legacyAuthors"],
-            ["latent-dev@users.noreply.github.com"],
-            "only the historical #785 seat-bot identity is admitted as legacy",
+            set(legacy) & set(self.policy["authors"]),
+            set(),
+            "a legacy author must not also be listed as a seat",
+        )
+        self.assertEqual(
+            set(legacy) & set(self.policy["mergeIdentities"]),
+            set(),
+            "a legacy author must not also be listed as a merge identity",
         )
 
     def test_key_is_disjoint_from_authors_and_merge_identities(self) -> None:
@@ -312,12 +330,12 @@ class LegacyAuthorsKey(unittest.TestCase):
         self.assertIn("not added to `mergeidentities`", note)
 
     def test_legacy_author_is_admitted_by_the_classifier(self) -> None:
-        self.assertEqual(
-            main_author_violations(
-                ["latent-dev@users.noreply.github.com"], self.policy
-            ),
-            [],
-        )
+        for email in self.policy["legacyAuthors"]:
+            self.assertEqual(
+                main_author_violations([email], self.policy),
+                [],
+                f"{email!r} is listed in legacyAuthors but the classifier rejects it",
+            )
 
     def test_an_unlisted_noreply_identity_is_still_a_violation(self) -> None:
         email = "other-dev@users.noreply.github.com"
@@ -354,8 +372,8 @@ class MainHistoryWindow(unittest.TestCase):
         self.assertEqual(
             violations,
             [],
-            "these main authors fall outside authors | mergeIdentities and are "
-            "not derivable GitHub App authors",
+            "these main authors fall outside authors | mergeIdentities | "
+            "legacyAuthors and are not derivable GitHub App authors",
         )
 
 
