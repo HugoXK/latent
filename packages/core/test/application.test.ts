@@ -9,6 +9,7 @@ import {
   ApplicationNotFoundError,
   ApplicationValidationError,
   BriefValidationError,
+  FixtureExistenceProvider,
   SnapshotIntegrityError,
   SnapshotNotFoundError,
   createApplication,
@@ -20,6 +21,7 @@ import type {
   Brief,
   Claim,
   ConstraintState,
+  ExistenceProvider,
   Fragment,
   Gate,
   Idea,
@@ -170,15 +172,42 @@ function reconstructor(): Reconstructor {
 
 const at = "2026-12-01T00:00:00Z";
 
-function service() {
+function service(existence?: ExistenceProvider) {
   const store = memoryStore();
   const app = createApplication({
     store,
     reconstructor: reconstructor(),
     vertical: pack,
     clock: () => at,
+    ...(existence ? { existence } : {}),
   });
   return { store, app };
+}
+
+const existenceUrl = "https://example.org/paper";
+const existenceClaimId = "clm_existence0001";
+
+function existenceClaim(status: Claim["status"] = "verified"): Claim {
+  return {
+    id: existenceClaimId, text: "The limit of detection is 10 ng/mL.",
+    status, confidence: 0.8, confidence_basis: "A",
+    sources: [
+      { kind: "paper", url: existenceUrl, span: "the limit of detection was 10 ng/mL", accessed_at: at },
+    ],
+    verified_at: at, verifier: "deterministic-span-v1",
+  };
+}
+
+async function existenceBrief(
+  provider: ExistenceProvider | undefined,
+  status?: Claim["status"],
+) {
+  const { store, app } = service(provider);
+  const { idea } = await app.develop(app.capture("arsenic in soil").id);
+  app.answerConstraint(idea.id, "lab.bsl", "BSL-1");
+  app.decideGates(idea.id, "pass");
+  if (status) store.putClaims(idea.id, [existenceClaim(status)], "local");
+  return { store, app, idea };
 }
 
 test("capture records the kind it is given instead of a constant (#190)", () => {
@@ -447,6 +476,104 @@ test("compileBrief verifies the evidence, whether or not the caller asks", async
     verified.map((c) => c.status),
   );
   assert.equal(again.idea_id, idea.id);
+});
+
+test("compileBrief with an existence provider reports pass and never promotes a claim", async () => {
+  const { store, app, idea } = await existenceBrief(
+    new FixtureExistenceProvider({ exists: { paper: [existenceUrl] }, now: () => at }),
+  );
+
+  // With a provider but no claim carrying an external query, the validator is
+  // skipped rather than passing a check that never ran (`#782`).
+  const empty = await app.compileBrief(idea.id);
+  assert.deepEqual(
+    empty.validators.find((validator) => validator.name === "existence"),
+    {
+      name: "existence",
+      status: "skipped",
+      detail: "no claim carried an existence query",
+    },
+  );
+
+  store.putClaims(idea.id, [existenceClaim("inferred")], "local");
+  const brief = await app.compileBrief(idea.id);
+  assert.deepEqual(
+    brief.validators.find((validator) => validator.name === "existence"),
+    { name: "existence", status: "pass", detail: null },
+  );
+  assert.equal(store.listClaims(idea.id, "local")[0]?.status, "inferred");
+});
+
+test("compileBrief demotes a verified claim to unknown when the existence provider is offline", async () => {
+  const { store, app, idea } = await existenceBrief(
+    new FixtureExistenceProvider({ offline: true, now: () => at }), "verified",
+  );
+
+  const brief = await app.compileBrief(idea.id);
+  assert.deepEqual(
+    brief.validators.find((validator) => validator.name === "existence"),
+    {
+      name: "existence",
+      status: "fail",
+      detail: `${existenceClaimId}: EXISTENCE_UNKNOWN (paper example.org)`,
+    },
+  );
+  assert.equal(
+    brief.validators.find((validator) => validator.name === "existence")?.detail?.includes(existenceUrl),
+    false,
+  );
+  assert.equal(store.listClaims(idea.id, "local")[0]?.status, "unknown");
+});
+
+test("compileBrief refuses a verified claim the existence provider marks missing", async () => {
+  const { store, app, idea } = await existenceBrief(
+    new FixtureExistenceProvider({ missing: { paper: [existenceUrl] }, now: () => at }), "verified",
+  );
+
+  // A missing object demotes a verified claim to `unsupported`; the compiler's
+  // existing safety rule refuses the brief before a brief exists. This is why
+  // the `existence: fail` validator can only be observed when the guarded claim
+  // was not verified in the first place (next test).
+  await assert.rejects(
+    () => app.compileBrief(idea.id),
+    (error: unknown) =>
+      error instanceof BriefValidationError &&
+      error.issues.some(
+        (issue) =>
+          issue.startsWith("UNSUPPORTED_CLAIMS:") &&
+          issue.includes(existenceClaimId),
+      ),
+  );
+  assert.equal(store.listClaims(idea.id, "local")[0]?.status, "unsupported");
+  assert.equal(app.getBriefView(idea.id), null);
+});
+
+test("compileBrief reports existence fail for a missing source on an already-unverified claim", async () => {
+  const { store, app, idea } = await existenceBrief(
+    new FixtureExistenceProvider({ missing: { paper: [existenceUrl] }, now: () => at }), "inferred",
+  );
+
+  const brief = await app.compileBrief(idea.id);
+  assert.deepEqual(
+    brief.validators.find((validator) => validator.name === "existence"),
+    {
+      name: "existence",
+      status: "fail",
+      detail: `${existenceClaimId}: MISSING_OBJECT (paper example.org)`,
+    },
+  );
+  assert.equal(store.listClaims(idea.id, "local")[0]?.status, "inferred");
+});
+
+test("compileBrief keeps the existence validator skipped when no provider is configured", async () => {
+  const { store, app, idea } = await existenceBrief(undefined, "verified");
+
+  const brief = await app.compileBrief(idea.id);
+  assert.deepEqual(
+    brief.validators.find((validator) => validator.name === "existence"),
+    { name: "existence", status: "skipped", detail: "not implemented in v0.2" },
+  );
+  assert.equal(store.listClaims(idea.id, "local")[0]?.status, "verified");
 });
 
 test("undoBrief refuses --to the current version with a named code", async () => {

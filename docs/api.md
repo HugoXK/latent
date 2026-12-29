@@ -508,9 +508,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1329`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1362`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1526`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1332`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1365`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1529`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -584,6 +584,8 @@ The compiler refuses to write if any of the four validators fails:
   }
 }
 ```
+
+With an existence provider supplied to `buildServer` (or the CLI's test-only `--existence-fixture`), the `existence` validator reports `pass` or `fail` instead of `skipped`; no provider is supplied by default (#782).
 
 ### Read the audit view
 
@@ -684,7 +686,7 @@ latent constraints <idea-id> [--json]       # state, blocking set, next question
 latent confirm <idea-id> <assumption-id> | --all [--refute]
 latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."] [--approval-id <id>]
                                             # a waive needs both --reason and --approval-id (#166)
-latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
+latent brief <idea-id> [--format md|json|html] [--existence-fixture offline|JSON]   # always verifies; the fixture flag is test-only
 latent brief undo <idea-id> [--to <version>]     # appends an earlier version; --to <current> is refused
 latent spec <idea-id> [--format md|json]
 latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due; a bare --due date is UTC midnight
