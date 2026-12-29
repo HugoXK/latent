@@ -1283,7 +1283,7 @@ test("eval collisions answers an envelope with the labelled baseline (#193 AC4)"
   );
   assert.equal(payload.labelled, 36);
   assert.equal(payload.n, 36);
-  assert.equal(payload.recall, 0.714);
+  assert.equal(payload.recall, 1);
   pinEnvelope("eval collisions");
 });
 

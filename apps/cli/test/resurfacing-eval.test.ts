@@ -29,6 +29,8 @@ const root = fileURLToPath(new URL("../../..", import.meta.url));
 const cli = join(root, "apps/cli/src/index.ts");
 const NOW = "2026-12-22T07:00:00.000Z";
 const WINDOW = "2026-W52";
+const NEXT_NOW = "2027-01-05T07:00:00.000Z";
+const NEXT_WINDOW = "2027-W01";
 const EIGHT_DAYS_AGO = "2026-12-14T00:00:00.000Z";
 
 const dir = mkdtempSync(join(tmpdir(), "latent-resurfacing-eval-"));
@@ -201,6 +203,12 @@ test("real digest + real #714 events report known per-owner counts and sample", 
   const db = dbPath();
   seed(db, ["idea_digestalpha", "idea_digestbeta"]);
 
+  const beforeStore = new Store(db);
+  const before = beforeStore
+    .listIdeas("local")
+    .map(resurfacingIdeaState);
+  beforeStore.close();
+
   const digest = run(["digest", "--json"], { LATENT_NOW: NOW }, db);
   assert.equal(digest.status, 0, digest.stderr);
   const shownIds = digestIds(digest.stdout);
@@ -221,10 +229,29 @@ test("real digest + real #714 events report known per-owner counts and sample", 
     assert.ok(
       store.listEvents("local").some((event) => event.type === "fragment.captured"),
     );
-    const before = store
-      .listIdeas("local")
-      .map(resurfacingIdeaState);
-    for (const id of shownIds) app.recordResurfacingShown(id, WINDOW);
+
+    // The real digest, not this test, is the writer for these shown events.
+    const shownEvents = store
+      .listEvents("local")
+      .filter((event) => event.type === "resurface.shown");
+    assert.equal(shownEvents.length, shownIds.length);
+    assert.deepEqual(
+      shownEvents.map((event) => event.subject).sort(),
+      [...shownIds].sort(),
+    );
+    for (const event of shownEvents) {
+      const data = event.data as Record<string, unknown>;
+      assert.equal(data["owner_id"], "local");
+      assert.equal(data["idea_id"], event.subject);
+      assert.equal(data["digest_window"], WINDOW);
+      assert.equal(
+        data["stable_id"],
+        resurfacingStableId("local", WINDOW, event.subject),
+      );
+      assert.equal(data["principal_id"], "local");
+      assert.equal(data["principal_kind"], "human");
+    }
+
     app.recordResurfacingDecision(shownIds[0]!, "accepted", WINDOW);
     app.recordResurfacingDecision(shownIds[1]!, "ignored", WINDOW);
     const after = store
@@ -266,15 +293,8 @@ test("the human report discloses the sample and prints zero acceptance", () => {
   const db = dbPath();
   seed(db, ["idea_digestzero"]);
   const digest = run(["digest", "--json"], { LATENT_NOW: NOW }, db);
-  const shownIds = digestIds(digest.stdout);
-  assert.deepEqual(shownIds, ["idea_digestzero"]);
-
-  const store = new Store(db);
-  try {
-    makeApp(store).recordResurfacingShown(shownIds[0]!, WINDOW);
-  } finally {
-    store.close();
-  }
+  assert.equal(digest.status, 0, digest.stderr);
+  assert.deepEqual(digestIds(digest.stdout), ["idea_digestzero"]);
 
   const json = run(["eval", "resurfacing", "--json"], { LATENT_NOW: NOW }, db);
   assert.equal(json.status, 0, json.stderr);
@@ -290,6 +310,95 @@ test("the human report discloses the sample and prints zero acceptance", () => {
   assert.match(text.stdout, /resurfacing for 2026-W52/);
   assert.match(text.stdout, /local: shown 1, accepted 0, ignored 0, sample 1/);
   assert.match(text.stdout, /0\.0% of shown/);
+});
+
+test("human digest records the same showings as --json", () => {
+  const db = dbPath();
+  seed(db, ["idea_digesthuman"]);
+  const digest = run(["digest"], { LATENT_NOW: NOW }, db);
+  assert.equal(digest.status, 0, digest.stderr);
+  assert.match(digest.stdout, /idea_digesthuman/);
+
+  const result = run(["eval", "resurfacing", "--json"], { LATENT_NOW: NOW }, db);
+  assert.equal(result.status, 0, result.stderr);
+  const report = evalData(result.stdout);
+  assert.equal(report.shown, 1);
+  assert.equal(report.active_users, 1);
+});
+
+test("rerunning digest in one week is idempotent and a new week records a new showing", () => {
+  const db = dbPath();
+  seed(db, ["idea_digestweekly"]);
+  for (let runIndex = 0; runIndex < 2; runIndex += 1) {
+    const digest = run(["digest", "--json"], { LATENT_NOW: NOW }, db);
+    assert.equal(digest.status, 0, digest.stderr);
+  }
+  const sameWeek = run(["eval", "resurfacing", "--json"], {
+    LATENT_NOW: NOW,
+  }, db);
+  assert.equal(sameWeek.status, 0, sameWeek.stderr);
+  assert.equal(evalData(sameWeek.stdout).shown, 1);
+
+  const nextDigest = run(["digest", "--json"], { LATENT_NOW: NEXT_NOW }, db);
+  assert.equal(nextDigest.status, 0, nextDigest.stderr);
+  const nextWeek = run(["eval", "resurfacing", "--json"], {
+    LATENT_NOW: NEXT_NOW,
+  }, db);
+  assert.equal(nextWeek.status, 0, nextWeek.stderr);
+  const report = evalData(nextWeek.stdout);
+  assert.equal(report.digest_window, NEXT_WINDOW);
+  assert.equal(report.shown, 1);
+
+  const store = new Store(db);
+  try {
+    const shown = store
+      .listEvents("local")
+      .filter((event) => event.type === "resurface.shown");
+    assert.equal(shown.length, 2, "one showing per ISO week");
+    assert.deepEqual(
+      [
+        ...new Set(
+          shown.map(
+            (event) => (event.data as { digest_window: string }).digest_window,
+          ),
+        ),
+      ].sort(),
+      [NEXT_WINDOW, WINDOW].sort(),
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("digest writes no showing when frequency is off or the pool is empty", () => {
+  const offDb = dbPath();
+  seed(offDb, ["idea_digestoff"]);
+  const off = run(
+    ["digest", "--json"],
+    { LATENT_NOW: NOW, LATENT_DIGEST_FREQUENCY: "off" },
+    offDb,
+  );
+  assert.equal(off.status, 0, off.stderr);
+  assert.deepEqual(digestIds(off.stdout), []);
+
+  const emptyDb = dbPath();
+  const empty = run(["digest", "--json"], { LATENT_NOW: NOW }, emptyDb);
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.deepEqual(digestIds(empty.stdout), []);
+
+  for (const db of [offDb, emptyDb]) {
+    const store = new Store(db);
+    try {
+      assert.equal(
+        store
+          .listEvents("local")
+          .filter((event) => event.type === "resurface.shown").length,
+        0,
+      );
+    } finally {
+      store.close();
+    }
+  }
 });
 
 test("the no-silent-edit guard throws when a digest mutates an idea", () => {
