@@ -705,6 +705,7 @@ latent ops restore-drill --db <path> --backup <path> [--json]   # proves a backu
 latent search <query...> [--min-score 0..1] [--json]   # floor is a plain decimal; `no evidence` is an answer
 latent digest [--json]              # unresolved ideas, most urgent first
 latent list [fragments|ideas] [--limit N] [--json]   # newest first, default 20
+latent job list [--status <status>] [--limit N] [--json]   # local job queue, newest first, default 20
 latent status <idea-id> [--json]    # status, open assumptions, blocking gates, spend
 latent export <idea-id> [--format md|json|html] [-o file]   # the brief/spec package
 latent verify <idea-id> [--json]    # re-check the ledger; unsupported or contradicted exits 3
@@ -797,7 +798,7 @@ Exit codes:
 | Code | Meaning | Codes that produce it |
 |---|---|---|
 | `0` | Success | — |
-| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an invalid resurfacing window (`INVALID_DIGEST_WINDOW`), a conflicting resurfacing decision (`RESURFACE_ALREADY_DECIDED`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`), an `ops encrypt-media` run without a store key (`ENC_KEY_MISSING`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `INVALID_DIGEST_WINDOW`, `RESURFACE_ALREADY_DECIDED`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `ENC_KEY_MISSING`, `INVALID_PRIVACY`, `INVALID_MEMORY_EXPORT`, `MEMORY_IMPORT_OWNER_MISMATCH` |
+| `1` | Validation error: a bad invocation, an unreadable case, an invalid candidate or prior file, a refused direction, an unknown digest frequency (`INVALID_FREQUENCY`), an unknown job status (`INVALID_STATUS`), an invalid resurfacing window (`INVALID_DIGEST_WINDOW`), a conflicting resurfacing decision (`RESURFACE_ALREADY_DECIDED`), an unknown vertical (`UNKNOWN_VERTICAL`), an `ops slo` metrics endpoint that did not answer (`UNREACHABLE`), an `ops encrypt-media` run without a store key (`ENC_KEY_MISSING`) — or an unexpected fault (`INTERNAL`) | `USAGE`, `UNKNOWN_FLAG`, `UNKNOWN_COMMAND`, `UNKNOWN_VERTICAL`, `INVALID_JSON`, `INVALID_ANSWER`, `INVALID_REPLAY_CASE`, `INVALID_LABELS`, `INVALID_FREQUENCY`, `INVALID_STATUS`, `INVALID_DIGEST_WINDOW`, `RESURFACE_ALREADY_DECIDED`, `NEEDS_TTY`, `INVALID_CANDIDATE`, `INVALID_PRIOR`, `FRAGMENT_IN_USE`, `UNREACHABLE`, `INTERNAL`, `TRANSCRIBER_UNAVAILABLE`, `MEDIA_UNREADABLE`, `ENC_KEY_MISSING`, `INVALID_PRIVACY`, `INVALID_MEMORY_EXPORT`, `MEMORY_IMPORT_OWNER_MISMATCH` |
 | `2` | Not found | `NOT_FOUND` |
 | `3` | Blocked: a hard gate is `fail` or `unknown`, a non-human gate decision, a waiver missing its evidence, a blocking constraint, a brief/spec that does not compile, a biosafety refusal (#167), or an idea whose variants collapse | `GATE_BLOCKED`, `CONSTRAINT_BLOCKED`, `BRIEF_BLOCKED`, `SPEC_BLOCKED`, `BIOSAFETY_BLOCKED`, `HUMAN_REQUIRED`, `APPROVAL_REQUIRED`, `DIVERSITY_BLOCKED` |
 | `4` | Auth error — not produced today; a CLI auth failure surfaces as `1` | — |
@@ -827,7 +828,9 @@ resurface unknown-idea probe pins the global `NOT_FOUND` map at exit `2`.
 `MEMORY_IMPORT_OWNER_MISMATCH` at exit `1`; its `memory import` probe also
 pins `INVALID_JSON`, and
 `apps/cli/test/diversity-brief.test.ts` pins `DIVERSITY_BLOCKED` at exit `3` with
-`details.diversity_code`, `details.score` and `details.floor`. `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
+`details.diversity_code`, `details.score` and `details.floor`.
+`apps/cli/test/job-list.test.ts` pins `INVALID_STATUS` at exit `1` and names all
+six legal job statuses. `INVALID_ANSWER`, `INTERNAL`, `GATE_BLOCKED` and `BRIEF_BLOCKED`
 are not driven by any test, so those rows rest on a read of `failureOf` and
 `EXIT_BY_CODE` rather than on a check: an edit that flipped one would keep
 `pnpm check` green. `2` is produced by
@@ -889,6 +892,7 @@ the `orphanedIdeas` of a refused fragment delete).
 | `latent source fetch <idea-id> <claim-id> --query <text> --json` | `data: {claim_id, status, outcome, reason, source, snapshot_hash, candidates}` | searches the named adapter (`fixture` by default, `crossref` only when named), stores the content-addressed snapshot, then attaches the supporting span through `attachClaimSource`; `--mailto <email>` (or `LATENT_CROSSREF_MAILTO`) is the polite-pool contact the `crossref` adapter sends; `--cutoff <iso>` refuses a source published after it with `SOURCE_AFTER_CUTOFF`, exit `1`, and writes nothing; a source with no supporting span is attached without promoting the claim, and a claim made only of short tokens is first matched verbatim against the sentence — when no sentence carries it the `reason` is `SOURCE_SPAN_UNSUPPORTED`, not `no source span` (#624) |
 | `latent search <query...> --json` | `data: {query, hits, weak, no_match, evidence_sufficiency, corpus_truncated}` | without `--json` a `none` answer prints one line, `No evidence found for this query`, exit `0`; a capped index prints `Corpus truncated to the newest 200 fragments; older fragments were not searched.` before the result |
 | `latent list <ideas\|fragments> [--limit N] [--json]` | `data: {items}`, newest first (default 20, `--limit` 1..200) | without `--json` one line per item; an empty database prints `no ideas` / `no fragments` and exits `0` |
+| `latent job list [--status <status>] [--limit N] --json` | `data: {items}` of complete `Job` rows (`id, kind, key, status, attempts, checkpoint, created_at, updated_at, error, not_before`), newest first (default 20, `--limit` 1..200) | without `--json` one line per job, `id  kind  status  key  attempts  updated_at`, with `error=<first line>` when set; an empty store prints `no jobs` and exits `0`; `--status` is one of `queued`, `running`, `paused`, `done`, `failed`, `cancelled`, and an unknown value is `INVALID_STATUS`, exit `1` |
 | `latent status <idea-id> [--json]` | `data: {id, status, title, open_assumptions, assumptions, blocking_gates, blocking_questions, gates, spend: {cost_cny, calls}}` | without `--json` one line: status, open assumptions, blocking gates, spend; `spend` is the recorded model spend for the whole database, because usage rows carry a job id and not an idea id; an unknown id is `NOT_FOUND`, exit `2` |
 | `latent verify <idea-id> [--json]` | `data: {idea_id, total, counts: {verified, inferred, unsupported, contradicted, unknown}, changed, verifications}` | re-checks the ledger without compiling a brief; an unsupported or contradicted claim exits `3`, the same refusal `brief` gives; an unknown id is `NOT_FOUND`, exit `2` |
 | `latent export <idea-id> [--format md\|json\|html] [--json] [-o file]` | JSON: `{idea, claims, gates, brief, brief_error, spec, spec_error}`; `--json` alone puts that package in the envelope, `--format json` prints it as the document; `md`/`html` print the brief | `-o -` (or no `-o`) writes to stdout and `-o file` writes the file with the confirmation on stderr; `md`/`html` without a compilable brief is `NO_BRIEF`, exit `2`, and says to run `latent brief`; a bad format lists the three it accepts |
@@ -958,18 +962,18 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | `latent capture` persists a fragment of any schema kind and prints its id; the test reads the stored row back (`row.kind`) | implemented | `apps/cli/test/capture-kinds.test.ts:56-79` |
 | `latent capture --kind voice/--kind image --media <path>` transcribes locally and records the media hash and provenance | implemented | `apps/cli/test/capture-kinds.test.ts` |
 | `latent develop` reconstructs hypotheses, assumptions, questions and gates | implemented | `apps/cli/test/cli.test.ts:168-248` (`develop`, `ask`, `confirm`, `decide`) |
-| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2412-2414` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
+| `latent constraints` prints state, blocking set and next question | implemented | `apps/cli/test/cli.test.ts:2422-2424` (`next_question`); `packages/core/test/constraints.test.ts:69-81` (`blocking_unknowns`) |
 | `latent interview` asks every remaining question and persists each answer as it is given | implemented | `apps/cli/test/interview.test.ts:351-392` (`runInterview`, `prompts`) |
-| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:876` (`CONSTRAINT_BLOCKED`) |
+| `latent brief` refuses to compile while a blocking constraint is unanswered (exit `3`) | implemented | `apps/cli/test/cli.test.ts:887` (`CONSTRAINT_BLOCKED`) |
 | `latent brief` on an idea stored before the diversity gate exits `3` with `DIVERSITY_BLOCKED` and `details.diversity_code` | implemented | `apps/cli/test/diversity-brief.test.ts:57` |
-| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:881` (`SPEC_BLOCKED`) |
+| `latent spec` refuses while a gate or assumption blocks (exit `3`) | implemented | `apps/cli/test/cli.test.ts:892` (`SPEC_BLOCKED`) |
 | `latent ledger export` emits the claim ledger as JSON Lines | implemented | `apps/cli/test/cli.test.ts:180-185` (`clm_`) |
 | `latent source fetch` fetches through one `SourceAdapter`, stores the snapshot and attaches the supporting span | implemented | `packages/core/test/source-acquisition.test.ts`, `packages/adapters/test/crossref-source.test.ts` |
 | a source published after `--cutoff` is refused with `SOURCE_AFTER_CUTOFF` and nothing is written | implemented | `packages/core/test/source-acquisition.test.ts` |
 | `latent memory search` searches the local memory graph, unscoped by default | implemented | `apps/cli/test/cli.test.ts:373-392` (`LATENT_OWNER_ID`, `hits`) |
 | `latent eval validate` validates a replay fixture | implemented | `apps/cli/test/cli.test.ts:114-140` (`INVALID_REPLAY_CASE`) |
 | a biosafety refusal is machine-readable with `--json` and `code: "BIOSAFETY_BLOCKED"` | implemented | `apps/cli/test/cli.test.ts:327-342` (`envelope.error.code`) |
-| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1563-1569` (`idea_nope`, `frg_nope`) |
+| a missing idea or fragment exits `2`, not `1` | implemented | `apps/cli/test/cli.test.ts:1574-1580` (`idea_nope`, `frg_nope`) |
 | the local HTTP API serves exactly the routes in the OpenAPI document | implemented | `apps/server/test/openapi.test.ts` |
 | the read-only jobs view pages newest-first with a stable cursor and typed refusals | implemented | `apps/server/test/jobs.test.ts` |
 | every job read route requires `jobs:read` | implemented | `apps/server/test/jobs.test.ts` |
@@ -984,7 +988,7 @@ with the issue that will do it, or `removed` if this repository will not do it.
 | idempotency keys on the HTTP API | implemented | `apps/server/test/idempotency.test.ts` |
 | pagination on the HTTP API | implemented | `apps/server/test/pagination.test.ts` |
 | `latent export <idea-id> --out <dir>` | planned #187 | — |
-| `latent job list [--status running]` | planned #187 | — |
+| `latent job list [--status <status>] [--limit N]` reads the local job queue newest first (default 20) with the six statuses and a `USAGE` refusal for a bad `--limit` | implemented | `apps/cli/test/job-list.test.ts` |
 | `latent list`, `latent status`, `latent verify` | implemented | `apps/cli/test/loop.test.ts` |
 
 `docs/security.md` keeps its own control-status column under #156; this table
@@ -998,7 +1002,6 @@ reader can tell a missing feature from an undocumented one.
 | Command | What it adds | Issue |
 |---|---|---|
 | `latent export <idea-id> --out <dir>` | write an idea as a portable directory (the file form ships today; the directory form is still planned) | #187 |
-| `latent job list [--status running]` | list incubation and research jobs | #187 |
 | `latent` with an auth token | a `--token` flag that forwards the server's bearer token; the server side landed in `#164` | #187 |
 
 ## Jobs and callbacks
