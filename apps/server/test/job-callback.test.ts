@@ -236,3 +236,58 @@ test("a client that floods the route is refused and the window reopens", async (
     store.close();
   }
 });
+
+test("#781 rotation accepts both old and new root keys by kid", async () => {
+  const store = new Store(":memory:");
+  const PREVIOUS = "previous-callback-secret-for-rotation-tests";
+  const previousKid = "v0";
+  const app = buildServer({
+    auth: { token: TOKEN },
+    store,
+    callbackSecret: SECRET,
+    callbackKeyIds: ["v1"],
+    callbackPreviousSecret: PREVIOUS,
+    callbackPreviousKeyId: previousKid,
+  });
+  try {
+    const oldJob = makeJob(store);
+    const oldBody = JSON.stringify({ job_id: oldJob.id, status: "done" });
+    const oldTs = new Date().toISOString();
+    const oldSig = signJobCallback({
+      secret: PREVIOUS,
+      jobId: oldJob.id,
+      timestamp: oldTs,
+      nonce: "rot-old-1",
+      body: oldBody,
+      keyId: previousKid,
+    });
+    const oldRes = await app.inject({
+      method: "POST",
+      url: "/v1/jobs/callback",
+      headers: {
+        "content-type": "application/json",
+        "x-latent-signature": oldSig,
+        "x-latent-kid": previousKid,
+        "x-latent-nonce": "rot-old-1",
+        "x-latent-timestamp": oldTs,
+      },
+      payload: oldBody,
+    });
+    assert.equal(oldRes.statusCode, 200, oldRes.body);
+    assert.equal(store.getJob(oldJob.id)?.status, "done");
+
+    const newJob = makeJob(store);
+    const newBody = JSON.stringify({ job_id: newJob.id, status: "done" });
+    const newRes = await app.inject({
+      method: "POST",
+      url: "/v1/jobs/callback",
+      headers: signedHeaders({ jobId: newJob.id, nonce: "rot-new-1", body: newBody }),
+      payload: newBody,
+    });
+    assert.equal(newRes.statusCode, 200, newRes.body);
+    assert.equal(store.getJob(newJob.id)?.status, "done");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});

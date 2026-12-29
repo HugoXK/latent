@@ -1013,7 +1013,7 @@ callback below. The outbound contract an adapter implements is
 `docs/runtime.md`.
 
 A runtime adapter calls back after a job reaches a terminal state (#183,
-implemented except two-root-key rotation):
+including two-root-key rotation):
 
 ```http
 POST /v1/jobs/callback
