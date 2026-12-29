@@ -614,6 +614,23 @@ hash is derived from the stored `span` at read time; it is not persisted.
 
 An unknown idea answers `404 NOT_FOUND`.
 
+### Suggestions
+
+`POST /v1/ideas/{id}/suggestions` and its `GET` list take the parent idea;
+`POST /v1/suggestions/{id}/decide` and `/edit` take a suggestion. A suggestion is
+a child of an idea, so all four routes resolve the parent idea under the
+deployment owner's `principal.ownerId` before touching the suggestion state
+machine. An unknown idea, or an idea owned by another workspace, answers
+`404 {"error":{"code":"NOT_FOUND",...}}` and writes no suggestion, decision, edit
+or audit event. `decide` and `edit` also load the suggestion's `idea_id` and
+require that parent idea to be owned; a missing or foreign parent gets the same
+`404 NOT_FOUND`, with no `SuggestionBook` call and no persistence. An unknown
+suggestion id keeps the existing `404 SUGGESTION_NOT_FOUND`. The decide/edit body
+may restate the bearer token's principal; a well-formed body naming another
+principal is `403 PRINCIPAL_MISMATCH` (#581). The CLI `latent suggestions decide`
+applies the same parent-idea ownership check, exits `2` with `NOT_FOUND` (the
+documented `NOT_FOUND` exit), and writes nothing.
+
 ### Search retrieval evidence
 
 ```http
