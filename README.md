@@ -542,8 +542,10 @@ Read those numbers with three caveats, because each one is easy to over-trust:
 `latent eval resurfacing` is the acceptance report for the weekly-resurfacing
 criterion: it replays the `resurface.shown` / `accepted` / `ignored` event log
 per owner, discloses the sample, and reports a zero-accepted week as zero. The
-weekly digest does not yet record showings, so this is a harness with fixture
-coverage, not evidence that the `v0.4` criterion is met. See
+weekly digest now records one `resurface.shown` event per returned item for its
+ISO week; accepts and ignores remain explicit human actions. This is still a
+harness with fixture coverage, not evidence that the `v0.4` criterion is met
+until real weekly usage contributes both. See
 [docs/eval/resurfacing.md](docs/eval/resurfacing.md).
 
 ### The `v0.3` exit criterion is not met
