@@ -384,18 +384,19 @@ token 必须**至少 43 个字符、且估计熵至少 128 bit**，否则以 `AU
 |---|---|
 | `pnpm latent eval replay --cases data/replay/fixtures/valid` | 18 通过，2 失败；gate 均值 95.0%（56 次比较）；collision 20 个中 20 个可用（JSON/Markdown） |
 | `pnpm latent eval report --suite data/replay/fixtures/valid` | agreement 90.0%（95% CI 69.9%–97.2%），20 个中 4 个为 illustrative；gate 均值 95.0%（56 次比较）；collision 20 个中 20 个可用（4 个 illustrative，16 个 registry），平均 precision 100.0%，平均 recall 0.0% |
-| `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 0.714（95% CI 0.454–0.883），误报率 0.000，36 对已标注 |
+| `pnpm latent eval collisions --labels data/eval/collision-labels.json --cases data/replay/fixtures/valid` | recall 1.000（95% CI 0.722–1.000），误报率 0.000，36 对已标注 |
 
 读这三个数字要带上三条限制，因为每一个都很容易被高估：
 
 - **`agreement` 是样例通过率，不是专家小组一致率。** `summarizeReplaySuite` 把「没有具名 miss」记为一致，判定规则是：种子候选被复原、没有 claim 阻塞简报、闸门一致率达到阈值。suite runner 现在使用确定性的 pre-cutoff gate predictor，闸门这一维已经被测量：20 个可用样例、20 个参与比较的样例、56 个参与比较的判定，逐样例一致率均值为 95.0%。suite 共有 120 个带标签判定，但只有 56 个参与比较；另外 64 个（`sequence`、`documentation`、`usage`、`chassis`，各 16 个）指向 `vertical.gates` 中没有的 key，永远不参与比较。完整标签分布是 72 个 `pass`、48 个 `unknown`、0 个 `fail`；每个样例至少有一个 `unknown`，16 个 registry 样例没有经过专家小组评分。`unknown` 不是测得的否定结果，均值是逐样例一致率的未加权均值。这些数字不是 `v0.3` 的 panel 测量证据。
-- **collision 可用性已测量，但 precision 和 recall 要谨慎读。** 检测器在全部 20 个样例上运行（4 个 illustrative、16 个 registry）：可用 20/20，平均 precision 100.0%，平均 recall 0.0%。precision 为 1 来自空预测约定——目前没有 hypothesis 命中 prior-art mechanism，因此分母为空。recall 0.0% 是对 24 个预期 collision 标签的真实漏检（4 个 illustrative 样例各 2 个，16 个 registry 样例各 1 个）。`data/eval/collision-labels.json` 中单独的 36 对标注基线仍只覆盖 illustrative，用不同分母测得 recall 0.714；不要把两者当成同一个数字。
+- **collision 可用性已测量，但 precision 和 recall 要谨慎读。** 检测器在全部 20 个样例上运行（4 个 illustrative、16 个 registry）：可用 20/20，平均 precision 100.0%，平均 recall 0.0%。precision 为 1 来自空预测约定——目前没有 hypothesis 命中 prior-art mechanism，因此分母为空。recall 0.0% 是对 24 个预期 collision 标签的真实漏检（4 个 illustrative 样例各 2 个，16 个 registry 样例各 1 个）。`data/eval/collision-labels.json` 中单独的 36 对标注基线仍只覆盖 illustrative，用不同分母测得 recall 1.000（10/10）；#760 修正了四条 prior mechanism 不同的标签，不要把两者当成同一个数字。
 - **没有任何专家小组评过一次运行。** `latent eval panel export` 能导出脱敏卡片，`latent eval panel score` 能把回收的评分表归约成带区间的一致率，但本仓库里没有任何一次 panel 运行记录。协议、工具包，以及 illustrative 样例为什么被排除在 panel 之外，见 [docs/eval/expert-panel.md](docs/eval/expert-panel.md)。
 
 `latent eval resurfacing` 是每周重现退出条件的验收报告：它按 owner 回放
 `resurface.shown` / `accepted` / `ignored` 事件日志，披露样本量，并把一个没有接受项的
-周如实报成零。每周 digest 目前还不会记录 shown，所以这是一个有 fixture 覆盖的
-harness，不是 `v0.4` 条件已经达成的证据。见
+周如实报成零。每周 digest 现在会为返回的每一项记录一条对应 ISO 周的
+`resurface.shown` 事件；accept/ignore 仍由人显式决定。这仍是一个有 fixture 覆盖的
+harness，在真实每周使用同时产生曝光与决策之前，不是 `v0.4` 条件已经达成的证据。见
 [docs/eval/resurfacing.md](docs/eval/resurfacing.md)。
 
 ### `v0.3` 的退出条件尚未达成

@@ -76,6 +76,7 @@ import { LOCAL_PRINCIPAL } from "./principal.js";
 import type { Principal } from "./principal.js";
 import { DeterministicClaimVerifier } from "./verifier.js";
 import type { ClaimVerification } from "./verifier.js";
+import type { ContentSnapshot } from "./snapshots.js";
 
 /**
  * The subset of `@latent/store` the use cases need. It is declared here so
@@ -89,6 +90,8 @@ export interface ApplicationStore {
   getIdea(id: string, ownerId: string): Idea | null;
   putClaims(ideaId: string, claims: Claim[], ownerId: string): void;
   listClaims(ideaId: string, ownerId: string): Claim[];
+  /** Resolve a stored snapshot; throws when stored content no longer hashes (#762). */
+  getSnapshot(hash: string): ContentSnapshot | null;
   putGates(ideaId: string, gates: Gate[], ownerId: string): void;
   listGates(ideaId: string, ownerId: string): Gate[];
   putBrief(brief: Brief, ownerId: string): void;
@@ -1659,6 +1662,7 @@ export function createApplication(options: ApplicationOptions): Application {
             : unanswered,
           sections,
           now: at,
+          resolveSnapshot: (hash) => store.getSnapshot(hash),
         });
         const saved: Idea = { ...next, brief_ref: brief.id };
         // #191: the current row is what every reader sees; the version row is
