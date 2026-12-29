@@ -58,3 +58,17 @@ identity's narrow purpose visible and lets a later change delete it once the
 
 The #785 commits fall outside the history window or another legacy identity is
 discovered; both reopen this ADR rather than widening `authors`.
+
+## Amendment 2026-12-29 — second pre-policy identity (#793)
+
+`gate-tests` on #545 also rejects pre-policy merge commit `533c3c7f` on the
+promotion branch, authored by `xuke127@huawei.com` on 2026-12-09 before the
+policy existed; that commit never landed on `main`. Add
+`xuke127@huawei.com` to `legacyAuthors` alongside
+`latent-dev@users.noreply.github.com`. The history tests must compare observed
+authors against the identities admitted by the current policy (including
+`legacyAuthors`) rather than pinning the legacy list to a single historical
+address. `authors` stays exactly the eight `@latent.invalid` seats and
+`mergeIdentities` is unchanged. The correction registration in
+`.github/agent/test-corrections.txt` continues to cover
+`.github/scripts/test_review_policy_authors_merge.py`.
