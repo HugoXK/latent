@@ -52,6 +52,32 @@ function signedHeaders(input: {
   };
 }
 
+const CALLBACK_ENV_KEYS = [
+  "LATENT_CALLBACK_SECRET",
+  "LATENT_CALLBACK_SECRET_PREVIOUS",
+  "LATENT_CALLBACK_PREVIOUS_KID",
+] as const;
+
+function withCallbackEnv<T>(
+  env: Partial<Record<(typeof CALLBACK_ENV_KEYS)[number], string>>,
+  run: () => T,
+): T {
+  const saved = CALLBACK_ENV_KEYS.map((key) => [key, process.env[key]] as const);
+  for (const key of CALLBACK_ENV_KEYS) delete process.env[key];
+  for (const key of CALLBACK_ENV_KEYS) {
+    const value = env[key];
+    if (value !== undefined) process.env[key] = value;
+  }
+  try {
+    return run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
 test("a signed callback finishes the job exactly once", async () => {
   const store = new Store(":memory:");
   const app = buildServer({ auth: { token: TOKEN }, store, callbackSecret: SECRET });
@@ -389,4 +415,77 @@ test("#781 empty previous secret is ignored and invalid config is refused", asyn
       }),
     /at least 16 characters/,
   );
+});
+
+test("#790 boot refuses blank callback key ids and a previous-only root", async () => {
+  const store = new Store(":memory:");
+  const PREVIOUS = "previous-callback-secret-for-rotation-tests";
+  const base = { auth: { token: TOKEN }, store };
+  try {
+    withCallbackEnv({}, () => {
+      assert.throws(
+        () => buildServer({ ...base, callbackSecret: SECRET, callbackKeyIds: ["v1", ""] }),
+        /callbackKeyIds/,
+      );
+      assert.throws(
+        () => buildServer({ ...base, callbackSecret: SECRET, callbackKeyIds: ["v1", "   "] }),
+        /callbackKeyIds/,
+      );
+      assert.throws(
+        () =>
+          buildServer({
+            ...base,
+            callbackSecret: SECRET,
+            callbackPreviousSecret: PREVIOUS,
+            callbackPreviousKeyId: "",
+          }),
+        /callbackPreviousKeyId/,
+      );
+      assert.throws(
+        () =>
+          buildServer({
+            ...base,
+            callbackSecret: SECRET,
+            callbackPreviousSecret: PREVIOUS,
+            callbackPreviousKeyId: " \t ",
+          }),
+        /callbackPreviousKeyId/,
+      );
+      assert.throws(
+        () => buildServer({ ...base, callbackPreviousSecret: PREVIOUS }),
+        /callbackPreviousSecret.*callbackSecret/,
+      );
+    });
+    withCallbackEnv({ LATENT_CALLBACK_SECRET_PREVIOUS: PREVIOUS }, () => {
+      assert.throws(
+        () => buildServer(base),
+        /LATENT_CALLBACK_SECRET_PREVIOUS.*LATENT_CALLBACK_SECRET/,
+      );
+    });
+    withCallbackEnv(
+      { LATENT_CALLBACK_SECRET_PREVIOUS: PREVIOUS, LATENT_CALLBACK_PREVIOUS_KID: " " },
+      () => {
+        assert.throws(
+          () => buildServer({ ...base, callbackSecret: SECRET }),
+          /callbackPreviousKeyId/,
+        );
+      },
+    );
+
+    // The existing #781 rotation test verifies v1/v0 routing; this control proves
+    // the valid pair still boots after the new validation.
+    const control = withCallbackEnv({}, () =>
+      buildServer({
+        ...base,
+        callbackSecret: SECRET,
+        callbackKeyIds: ["v1"],
+        callbackPreviousSecret: PREVIOUS,
+        callbackPreviousKeyId: "v0",
+      }),
+    );
+    await control.ready();
+    await control.close();
+  } finally {
+    store.close();
+  }
 });
