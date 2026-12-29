@@ -2347,8 +2347,25 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const previousSecret = options.callbackPreviousSecret ?? process.env.LATENT_CALLBACK_SECRET_PREVIOUS;
   const previousKeyId =
     options.callbackPreviousKeyId ?? process.env.LATENT_CALLBACK_PREVIOUS_KID ?? "v0";
+  // `#790`: a blank key id has no header spelling, and a previous root without
+  // a current root is a rotation the route can never verify. Refuse both at
+  // boot, naming the configured inputs, before building the key map.
+  const blankKeyIdIndex = currentKeyIds.findIndex((id) => id.trim() === "");
+  if (blankKeyIdIndex !== -1) {
+    throw new Error(
+      `callbackKeyIds must not contain a blank key id (index ${blankKeyIdIndex})`,
+    );
+  }
+  if (previousKeyId.trim() === "") {
+    throw new Error("callbackPreviousKeyId must not be blank");
+  }
   if (new Set(currentKeyIds).size !== currentKeyIds.length) {
     throw new Error("duplicate callback key id in callbackKeyIds");
+  }
+  if (previousSecret && !callbackSecret) {
+    throw new Error(
+      "callbackPreviousSecret (LATENT_CALLBACK_SECRET_PREVIOUS) requires callbackSecret (LATENT_CALLBACK_SECRET)",
+    );
   }
   if (callbackSecret && callbackSecret.length < MIN_ROOT_SECRET_LENGTH) {
     throw new Error(
