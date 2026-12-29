@@ -109,6 +109,7 @@
     "docs/decisions/0107-durable-calibration-ledger.md",
     "docs/decisions/0108-github-workspaces.md",
     "docs/decisions/0109-reconcile-collision-labels.md",
+    "docs/decisions/0110-callback-root-rotation.md",
     "docs/decisions/README.md",
     "docs/eval/collision.md",
     "docs/eval/expert-panel.md",
