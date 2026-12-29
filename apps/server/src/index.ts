@@ -42,6 +42,7 @@ import type {
 } from "@latent/core";
 import {
   BudgetExceededError,
+  MIN_ROOT_SECRET_LENGTH,
   TemplateReconstructor,
   reconstructorFromEnv,
   runtimeFromEnv,
@@ -147,6 +148,13 @@ export interface ServerOptions {
    * refused rather than quietly derived. Rotation adds ids here.
    */
   callbackKeyIds?: readonly string[];
+  /**
+   * `#781`: the previous root secret and its key id, accepted during a rotation
+   * window. Empty or absent means no previous key, never an empty secret.
+   */
+  callbackPreviousSecret?: string;
+  /** Key id of the previous root secret; defaults to `v0` (env `LATENT_CALLBACK_PREVIOUS_KID`). */
+  callbackPreviousKeyId?: string;
   /**
    * `#183`: the callback route is reachable without credentials, so it is also
    * the cheapest place to make the server do HMAC work. CodeQL flagged the first
@@ -2333,6 +2341,36 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // `parseAs: "buffer"` is what makes the exact bytes available, and the limit is
   // the same 64 KiB ceiling the signer enforces (`MAX_PAYLOAD_BYTES`, adapters).
   const callbackSecret = options.callbackSecret ?? process.env.LATENT_CALLBACK_SECRET;
+  // `#781`: build the closed root-key map once at boot. The route selects exactly
+  // one root by `x-latent-kid`; it never tries every secret.
+  const currentKeyIds = options.callbackKeyIds ?? ["v1"];
+  const previousSecret = options.callbackPreviousSecret ?? process.env.LATENT_CALLBACK_SECRET_PREVIOUS;
+  const previousKeyId =
+    options.callbackPreviousKeyId ?? process.env.LATENT_CALLBACK_PREVIOUS_KID ?? "v0";
+  if (new Set(currentKeyIds).size !== currentKeyIds.length) {
+    throw new Error("duplicate callback key id in callbackKeyIds");
+  }
+  if (callbackSecret && callbackSecret.length < MIN_ROOT_SECRET_LENGTH) {
+    throw new Error(
+      `a callback root secret of at least ${MIN_ROOT_SECRET_LENGTH} characters is required`,
+    );
+  }
+  if (previousSecret && previousSecret.length < MIN_ROOT_SECRET_LENGTH) {
+    throw new Error(
+      `a previous callback root secret of at least ${MIN_ROOT_SECRET_LENGTH} characters is required`,
+    );
+  }
+  const callbackRoots = new Map<string, string>();
+  if (callbackSecret) {
+    for (const id of currentKeyIds) callbackRoots.set(id, callbackSecret);
+  }
+  const hasPrevious = Boolean(previousSecret);
+  if (hasPrevious && currentKeyIds.includes(previousKeyId)) {
+    throw new Error(
+      `callback key id ${JSON.stringify(previousKeyId)} cannot be both current and previous`,
+    );
+  }
+  if (hasPrevious && previousSecret) callbackRoots.set(previousKeyId, previousSecret);
   void app.register(rateLimit, { global: false });
   void app.register(async (scope) => {
     // `#183`: the route is reachable without credentials and compares an HMAC per
@@ -2393,12 +2431,12 @@ export function buildServer(options: ServerOptions): FastifyInstance {
           },
         });
       }
-      const keyIds = options.callbackKeyIds ?? ["v1"];
-      if (!keyIds.includes(kid)) {
+      const rootSecret = callbackRoots.get(kid);
+      if (!rootSecret) {
         return reply.code(401).send({
           error: {
             code: "CALLBACK_KID_UNKNOWN",
-            message: `key id ${JSON.stringify(kid)} is not configured; this server accepts ${keyIds.join(", ")}`,
+            message: `key id ${JSON.stringify(kid)} is not configured; this server accepts ${[...callbackRoots.keys()].join(", ")}`,
           },
         });
       }
@@ -2431,7 +2469,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       // below. A process-local Set would accept the second delivery after a
       // restart, and two instances would each accept the same nonce.
       const accepted = verifyJobCallback({
-        secret: callbackSecret,
+        secret: rootSecret,
         jobId,
         timestamp,
         nonce,

@@ -508,9 +508,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1321`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1354`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1518`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1329`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1362`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1526`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -1016,7 +1016,7 @@ callback below. The outbound contract an adapter implements is
 `docs/runtime.md`.
 
 A runtime adapter calls back after a job reaches a terminal state (#183,
-implemented except two-root-key rotation):
+including two-root-key rotation):
 
 ```http
 POST /v1/jobs/callback

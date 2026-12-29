@@ -2801,18 +2801,18 @@ export class Store {
     }
     let deleted = 0;
     if (!dryRun && rows.length > 0) {
-      const ids = rows.map((row) => row.id);
-      const placeholders = ids.map(() => "?").join(", ");
+      const placeholders = purgeable.map(() => "?").join(", ");
       this.transaction(() => {
-        // The payload first, then the row it describes. Both are inside the
-        // transaction, so a crash between them cannot leave one without the
-        // other, and a rolled-back purge leaves neither gone.
+        // The payload first, then the row it describes; both stay in this transaction.
+        // `listPurgeable`'s predicate binds one variable per type, never per row (#777).
         this.#db
-          .prepare(`DELETE FROM outbox WHERE event_id IN (${placeholders})`)
-          .run(...ids);
+          .prepare(`DELETE FROM outbox WHERE event_id IN (SELECT id FROM events
+            WHERE owner_id = ? AND julianday(at) < julianday(?) AND type IN (${placeholders}))`)
+          .run(owner, cutoff, ...purgeable);
         const result = this.#db
-          .prepare(`DELETE FROM events WHERE id IN (${placeholders})`)
-          .run(...ids);
+          .prepare(`DELETE FROM events
+            WHERE owner_id = ? AND julianday(at) < julianday(?) AND type IN (${placeholders})`)
+          .run(owner, cutoff, ...purgeable);
         deleted = Number(result.changes ?? 0);
       });
     }
