@@ -2,10 +2,11 @@ import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeExportDirectory } from "../src/index.js";
 
 // #770: `latent export <idea-id> --out <dir>` writes a portable package. A
 // target is a directory only when it exists as one or ends in `/`; file,
@@ -198,4 +199,66 @@ test("legacy file, document and envelope exports are unchanged", () => {
   assert.equal(overwritten.stdout, "");
   assert.equal(overwritten.stderr, `wrote ${file}\n`);
   assert.equal((JSON.parse(readFileSync(file, "utf8")) as { idea: { id: string } }).idea.id, ideaId);
+});
+
+test("a failed directory export removes only the files it created (#792)", () => {
+  const out = join(workspace, "failed-package");
+  mkdirSync(out);
+  const input = {
+    idea: compilable.idea,
+    claims: compilable.claims,
+    gates: compilable.gates,
+    brief: compilable.brief,
+    briefError: null,
+    spec: compilable.spec,
+    specError: null,
+  };
+  const boom = new Error("simulated ENOSPC");
+  let writes = 0;
+  assert.throws(
+    () =>
+      writeExportDirectory(out, ideaId, input, (path, data) => {
+        writeFileSync(path, data);
+        writes += 1;
+        if (writes === 2) throw boom;
+      }),
+    (error) => error === boom,
+  );
+  // The first payload file was created, and the failing write left the second;
+  // both belong to this call, so both are removed and the target directory stays.
+  assert.equal(existsSync(out), true);
+  assert.deepEqual(readdirSync(out), []);
+
+  // A second export into the same target succeeds, so no manual cleanup is needed.
+  const retryDb = join(workspace, "failed-package.sqlite");
+  copyFileSync(db, retryDb);
+  const retry = run(["export", ideaId, "--out", out], retryDb);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(retry.stderr, `wrote ${out}\n`);
+  assert.deepEqual(readdirSync(out).sort(), [...ORDER, "manifest.json"].sort());
+});
+
+test("a failed manifest write leaves no manifest and no payload files (#792)", () => {
+  const out = join(workspace, "failed-manifest");
+  mkdirSync(out);
+  const input = {
+    idea: compilable.idea,
+    claims: compilable.claims,
+    gates: compilable.gates,
+    brief: compilable.brief,
+    briefError: null,
+    spec: compilable.spec,
+    specError: null,
+  };
+  const boom = new Error("simulated EIO");
+  assert.throws(
+    () =>
+      writeExportDirectory(out, ideaId, input, (path, data) => {
+        writeFileSync(path, data);
+        if (String(path).endsWith("manifest.json")) throw boom;
+      }),
+    (error) => error === boom,
+  );
+  assert.equal(existsSync(out), true);
+  assert.deepEqual(readdirSync(out), []);
 });

@@ -11,6 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { computeSlo } from "./slo.js";
 import { createReplayCollisionDetector } from "./replay-collision.js";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -699,6 +700,9 @@ interface ExportedFile {
   bytes: number;
 }
 
+/** `#792`: the directory writer seam; tests inject a failing write. */
+export type ExportDirectoryWriter = (path: string, data: string | Buffer) => void;
+
 /** `#770`: a target is a directory when it exists as one or ends in `/`. */
 function isDirectoryTarget(target: string): boolean {
   return (
@@ -728,7 +732,8 @@ function assertEmptyExportDirectory(target: string): void {
  * except itself — a file cannot carry its own final SHA-256 — and last, so the
  * manifest is the package's completion record.
  */
-function writeExportDirectory(
+/** `#792`: a failed directory export removes only the files this call created. */
+export function writeExportDirectory(
   target: string,
   ideaId: string,
   input: {
@@ -740,6 +745,7 @@ function writeExportDirectory(
     spec: unknown;
     specError: string | null;
   },
+  write: ExportDirectoryWriter = writeFileSync,
 ): ExportedFile[] {
   const entries: Array<{ name: string; content: string }> = [
     { name: "idea.json", content: JSON.stringify(input.idea, null, 2) },
@@ -760,32 +766,48 @@ function writeExportDirectory(
       content: JSON.stringify(input.spec, null, 2),
     });
   }
-  const files = entries.map(({ name, content }) => {
-    const bytes = Buffer.from(
-      content.endsWith("\n") ? content : `${content}\n`,
-      "utf8",
-    );
-    writeFileSync(join(target, name), bytes);
-    return {
-      name,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-      bytes: bytes.length,
-    };
-  });
-  const manifest = {
-    schema: EXPORT_SCHEMA,
-    idea_id: ideaId,
-    exported_at: new Date().toISOString(),
-    files,
-    brief_error: input.briefError,
-    spec_error: input.specError,
+  const created: string[] = [];
+  const cleanup = (): void => {
+    for (const path of created.reverse()) {
+      try {
+        rmSync(path, { force: true });
+      } catch {
+        // Best effort: the original write failure is what the caller sees.
+      }
+    }
   };
-  writeFileSync(
-    join(target, "manifest.json"),
-    `${JSON.stringify(manifest, null, 2)}\n`,
-    "utf8",
-  );
-  return files;
+  try {
+    const files: ExportedFile[] = [];
+    for (const { name, content } of entries) {
+      const bytes = Buffer.from(
+        content.endsWith("\n") ? content : `${content}\n`,
+        "utf8",
+      );
+      const path = join(target, name);
+      created.push(path);
+      write(path, bytes);
+      files.push({
+        name,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        bytes: bytes.length,
+      });
+    }
+    const manifest = {
+      schema: EXPORT_SCHEMA,
+      idea_id: ideaId,
+      exported_at: new Date().toISOString(),
+      files,
+      brief_error: input.briefError,
+      spec_error: input.specError,
+    };
+    const manifestPath = join(target, "manifest.json");
+    created.push(manifestPath);
+    write(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    return files;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
 /**
@@ -4059,8 +4081,13 @@ function failureOf(error: unknown): Failure {
   };
 }
 
-main()
-  .then((code) => process.exit(code))
+const isCliEntry =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isCliEntry) {
+  main()
+    .then((code) => process.exit(code))
   .catch((error: unknown) => {
     const failure = failureOf(error);
     if (jsonOutput) {
@@ -4096,6 +4123,7 @@ main()
     }
     process.exit(EXIT_BY_CODE[failure.code]);
   });
+}
 
 /**
  * `#582`/`#686`: the read side of the media envelope. Only a shape-valid envelope

@@ -72,3 +72,39 @@ address. `authors` stays exactly the eight `@latent.invalid` seats and
 `mergeIdentities` is unchanged. The correction registration in
 `.github/agent/test-corrections.txt` continues to cover
 `.github/scripts/test_review_policy_authors_merge.py`.
+
+## Amendment 2026-12-29 — read the policy at the PR base (#791)
+
+`test_review_policy_authors_merge.py` and `test_review_policy_authors_pr_head.py`
+shared a `load_policy()` that opened `.github/agent/review-policy.json` in the
+working tree. At a PR head that file is the PR's own edit, so a pull request
+could widen `authors` or `legacyAuthors` and its author checks would admit the
+widened identity. Both tests now import `load_policy()` from
+`.github/scripts/review_policy.py`, which reads the blob with
+`git show <ref>:.github/agent/review-policy.json`. The ref is
+`REVIEW_POLICY_REF` when set, otherwise `BASE_SHA` (exported by
+`gate-tests.sh`); with neither set the loader raises and does not fall back to
+the worktree.
+
+The AC2 regression is a new file,
+`.github/scripts/test_review_policy_base_ref.py`: it builds a fixture repository
+whose base policy does not admit an identity and whose head/worktree policy
+does, then checks that loading at the base still rejects that identity and that
+a seat the base policy admits passes. It must be a separate file because
+`gate-tests.sh` runs base copies of existing test files and only the PR's new
+test files; edits inside the two named files do not execute at this PR head.
+The existing correction registration for
+`test_review_policy_authors_merge.py` (#786) continues to cover that file;
+`test_review_policy_authors_pr_head.py` is registered as a correction for
+#791 because the guard rejects any head diff in a base test. This change
+replaces the working-tree loader with the base-ref loader and keeps every
+test method and assertion count; it does not weaken an expected value.
+
+A local direct run must set `BASE_SHA` to the PR base (or set
+`REVIEW_POLICY_REF` to a commit/ref whose policy should be used). Without one,
+`python3 -m unittest discover -s .github/scripts -p "test_*.py"` fails loudly by
+design. `review_gate.py` and `.github/agent/review-policy.json` are unchanged.
+
+Rollback: revert `.github/scripts/review_policy.py`, the two test-file imports
+and `.github/scripts/test_review_policy_base_ref.py` in one commit; the policy
+file and the gate engine stay as they are.

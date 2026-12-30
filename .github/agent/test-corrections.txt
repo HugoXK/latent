@@ -28,3 +28,4 @@
 .github/scripts/test_review_gate_dismissal.py docs/decisions/0085-review-gate-post-visibility.md 215
 .github/scripts/test_review_gate.py docs/decisions/0090-comment-changes-requested-is-not-a-block.md 479
 .github/scripts/test_review_policy_authors_merge.py docs/decisions/0111-gate-tests-legacy-author-and-pr-head-authors.md 786
+.github/scripts/test_review_policy_authors_pr_head.py docs/decisions/0111-gate-tests-legacy-author-and-pr-head-authors.md 791
