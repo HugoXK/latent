@@ -25,13 +25,17 @@ import {
   BriefValidationError,
   DeterministicClaimVerifier,
   GateError,
+  PromotionError,
   SchemaValidationError,
   SpecValidationError,
+  canTransition,
   compileBrief,
   compileSpec,
   createApplication,
   decideGate,
   isValid,
+  promote,
+  transition,
   verifyEvidence,
 } from "../../src/index.js";
 import type { Claim, Fragment, Gate, Idea, Source } from "../../src/index.js";
@@ -403,6 +407,152 @@ export const REJECTIONS: Readonly<
           assert.equal(decided?.decided_by, "human");
         } finally {
           reopened.close();
+        }
+      } finally {
+        place.cleanup();
+      }
+    },
+  },
+
+  // #158: one promotion rule, four surfaces. Each driver shows the refusal, then
+  // a control that the same input promotes when the gates pass.
+  promotion: {
+    core: async () => {
+      const failing = [gate({ status: "fail", decided_by: "human" })];
+      const passing = [gate({ status: "pass", decided_by: "human" })];
+      const verifying = idea({ status: "verifying", version: 3 });
+      assert.equal(canTransition("verifying", "viable"), true);
+      assert.throws(
+        () => transition(verifying, "viable", AT),
+        (error: unknown) =>
+          error instanceof PromotionError && error.code === "PROMOTION_REQUIRED",
+      );
+      assert.throws(
+        () => promote(verifying, failing, { kind: "human" }, { now: AT }),
+        (error: unknown) =>
+          error instanceof PromotionError &&
+          error.code === "NOT_PROMOTABLE" &&
+          error.message.includes("gate_invariant1"),
+      );
+      const promoted = promote(verifying, passing, { kind: "human" }, { now: AT });
+      assert.equal(promoted.status, "viable");
+      assert.equal(promoted.promotion?.mode, "gates");
+      assert.deepEqual(promoted.promotion?.gate_ids, ["gate_invariant1"]);
+    },
+
+    store: async () => {
+      const store = new Store(":memory:");
+      try {
+        const seeded = await seedDecidedIdea(store);
+        const stored = store.getIdea(seeded.ideaId, "local");
+        assert.ok(stored);
+        const verifying = transition(stored, "verifying", AT);
+        assert.throws(
+          () =>
+            store.putIdea(
+              { ...verifying, status: "viable", version: verifying.version + 1 },
+              "local",
+            ),
+          (error: unknown) => error instanceof SchemaValidationError,
+        );
+        assert.equal(store.getIdea(seeded.ideaId, "local")?.status, "developed");
+        store.putIdea(
+          promote(
+            verifying,
+            store.listGates(seeded.ideaId, "local"),
+            { kind: "human" },
+            { now: AT },
+          ),
+          "local",
+        );
+        const written = store.getIdea(seeded.ideaId, "local");
+        assert.equal(written?.status, "viable");
+        assert.deepEqual(
+          [...(written?.promotion?.gate_ids ?? [])].sort(),
+          [...seeded.gateIds].sort(),
+        );
+      } finally {
+        store.close();
+      }
+    },
+
+    server: async () => {
+      const store = new Store(":memory:");
+      const app = buildServer({ auth: "off", store });
+      try {
+        const seeded = await seedDecidedIdea(store);
+        const gates = store.listGates(seeded.ideaId, "local");
+        store.putGates(
+          seeded.ideaId,
+          gates.map((item) => ({ ...item, status: "fail" as const })),
+          "local",
+        );
+        const blocked = await app.inject({
+          method: "POST",
+          url: `/v1/ideas/${seeded.ideaId}/promote`,
+          payload: { mode: "gates" },
+        });
+        assert.equal(blocked.statusCode, 422, blocked.body);
+        assert.equal(
+          (blocked.json() as { error?: { code?: string } }).error?.code,
+          "NOT_PROMOTABLE",
+        );
+        store.putGates(
+          seeded.ideaId,
+          gates.map((item) => ({ ...item, status: "pass" as const })),
+          "local",
+        );
+        const allowed = await app.inject({
+          method: "POST",
+          url: `/v1/ideas/${seeded.ideaId}/promote`,
+          payload: { mode: "gates" },
+        });
+        assert.equal(allowed.statusCode, 200, allowed.body);
+        assert.equal((allowed.json() as Idea).status, "viable");
+        assert.equal(store.getIdea(seeded.ideaId, "local")?.status, "viable");
+      } finally {
+        await app.close();
+        store.close();
+      }
+    },
+
+    cli: async () => {
+      const place = scratch();
+      const store = new Store(place.dbPath);
+      try {
+        const seeded = await seedDecidedIdea(store);
+        const gates = store.listGates(seeded.ideaId, "local");
+        store.putGates(
+          seeded.ideaId,
+          gates.map((item) => ({ ...item, status: "fail" as const })),
+          "local",
+        );
+        store.close();
+        const blocked = runCliSync(["promote", seeded.ideaId], place.dbPath);
+        assert.equal(blocked.status, 3, blocked.stdout);
+        assert.match(blocked.stderr, /NOT_PROMOTABLE/);
+        const reopened = new Store(place.dbPath);
+        try {
+          assert.equal(reopened.getIdea(seeded.ideaId, "local")?.status, "developed");
+          reopened.putGates(
+            seeded.ideaId,
+            reopened
+              .listGates(seeded.ideaId, "local")
+              .map((item) => ({ ...item, status: "pass" as const })),
+            "local",
+          );
+        } finally {
+          reopened.close();
+        }
+        const allowed = runCliSync(["promote", seeded.ideaId], place.dbPath);
+        assert.equal(allowed.status, 0, allowed.stderr);
+        const promoted = new Store(place.dbPath);
+        try {
+          const written = promoted.getIdea(seeded.ideaId, "local");
+          assert.equal(written?.status, "viable");
+          assert.equal(written?.promotion?.mode, "gates");
+        } finally {
+          promoted.close();
         }
       } finally {
         place.cleanup();
@@ -783,36 +933,10 @@ export const REJECTIONS: Readonly<
 /**
  * One pin per pending invariant. These pass *today* because the bypass exists;
  * when the issue lands the pin turns red, which forces the row to `enforced` and
- * the rejection tests to be written.
+ * the rejection tests to be written. After `#158-c` every row is enforced, so
+ * this map is empty; the ledger proof uses a synthetic pending row.
  */
-export const FEATURE_TESTS: Readonly<Record<string, Rejection>> = {
-  // pending:#158 (W1-01) closes this: only a gate-backed promote() may reach viable.
-  promotion: async () => {
-    const store = new Store(":memory:");
-    try {
-      const seeded = await seedDecidedIdea(store);
-      // A failed hard gate does not stop a direct write to `viable`.
-      const failed = store
-        .listGates(seeded.ideaId, "local")
-        .map((item) => ({ ...item, status: "fail" as const }));
-      store.putGates(seeded.ideaId, failed, "local");
-      const stored = store.getIdea(seeded.ideaId, "local");
-      assert.ok(stored);
-      store.putIdea({ ...stored, status: "viable", version: stored.version + 1 }, "local");
-      assert.equal(store.getIdea(seeded.ideaId, "local")?.status, "viable");
-      // And the transition table itself accepts the edge without a gate.
-      assert.equal(
-        (await import("../../src/index.js")).canTransition("verifying", "viable"),
-        true,
-      );
-    } finally {
-      store.close();
-    }
-  },
-
-  // pending:#161 (W1-04) closed this: the row is enforced above, and its
-  // rejection drivers live in REJECTIONS.contradiction.
-};
+export const FEATURE_TESTS: Readonly<Record<string, Rejection>> = {};
 
 // --- fuzz drivers ----------------------------------------------------------
 

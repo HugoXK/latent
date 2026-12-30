@@ -105,11 +105,11 @@ export const INVARIANTS: readonly Invariant[] = [
       guard: "packages/core/src/gates.ts",
       guardNeedle: "gatesPromote",
       caller: "packages/core/src/state.ts",
-      callerNeedle: 'verifying: ["viable"',
+      callerNeedle: "!gatesPromote(gates)",
     },
     // #158 (W1-01) makes promote() the only gate-backed path to viable.
-    status: "pending:#158",
-    entries: ["core", "store"],
+    status: "enforced",
+    entries: ["core", "store", "server", "cli"],
   },
   {
     id: "contradiction",

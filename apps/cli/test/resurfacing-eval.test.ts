@@ -71,6 +71,14 @@ function idea(id: string, title: string): Idea {
     ],
     created_at: EIGHT_DAYS_AGO,
     updated_at: EIGHT_DAYS_AGO,
+    // `#158`: a viable row carries the record that promoted it. The digest
+    // reads the status, not the record, so one fixed record is enough here.
+    promotion: {
+      actor: { kind: "human", id: "fixture" },
+      at: EIGHT_DAYS_AGO,
+      gate_ids: ["gate_resurfacing_fixture"],
+      mode: "gates",
+    },
   };
 }
 
@@ -410,8 +418,10 @@ test("the no-silent-edit guard throws when a digest mutates an idea", () => {
     const target = store.getIdea("idea_digestalpha", "local");
     assert.ok(target);
 
-    // A buggy digest that changes the idea's status while surfacing it.
-    store.putIdea({ ...target, status: "killed" }, "local");
+    // A buggy digest that changes the idea's status while surfacing it. A
+    // non-viable row may not carry a promotion, so the status move clears it.
+    const { promotion: _promotion, ...unpromoted } = target;
+    store.putIdea({ ...unpromoted, status: "killed" }, "local");
     const after = store.listIdeas("local").map(resurfacingIdeaState);
 
     assert.throws(

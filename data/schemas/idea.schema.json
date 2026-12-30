@@ -180,5 +180,12 @@
       "additionalProperties": false
     }
   },
+  "allOf": [
+    {
+      "if": { "required": ["status"], "properties": { "status": { "enum": ["viable", "briefed"] } } },
+      "then": { "required": ["promotion"] },
+      "else": { "properties": { "promotion": false } }
+    }
+  ],
   "additionalProperties": false
 }

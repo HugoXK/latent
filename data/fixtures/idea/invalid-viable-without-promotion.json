@@ -1,0 +1,44 @@
+{
+  "id": "idea_fixture0001",
+  "version": 3,
+  "fragment_ids": [
+    "frg_fixture0001"
+  ],
+  "vertical": "igem",
+  "title": "A fixture idea",
+  "one_liner": "A fixture one-liner.",
+  "status": "viable",
+  "hypotheses": [
+    {
+      "id": "hyp_1",
+      "variant": "conservative",
+      "statement": "A conservative reading.",
+      "confidence": 0.4,
+      "confidence_basis": "C",
+      "assumption_ids": [
+        "asm_1"
+      ],
+      "claim_ids": [
+        "clm_fixture0001"
+      ]
+    }
+  ],
+  "assumptions": [
+    {
+      "id": "asm_1",
+      "statement": "The readout is quantitative.",
+      "status": "unconfirmed",
+      "risk": "high"
+    }
+  ],
+  "claims": [
+    "clm_fixture0001"
+  ],
+  "gate_ids": [
+    "gate_fixture0001"
+  ],
+  "brief_ref": null,
+  "created_at": "2026-11-25T00:00:00Z",
+  "updated_at": "2026-11-25T00:00:00Z",
+  "schema_version": "1.0.0"
+}
