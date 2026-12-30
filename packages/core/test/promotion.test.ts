@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Store } from "../../store/src/index.js";
 import { TemplateReconstructor } from "../../adapters/src/index.js";
 import { igem } from "../../vertical-igem/src/index.js";
@@ -129,15 +133,34 @@ test("compileBrief promotes through promote() and briefed keeps the record", asy
   }
 });
 test("compileBrief refuses a legacy viable row with PROMOTION_REQUIRED", async () => {
-  const store = new Store(":memory:");
+  const dir = mkdtempSync(join(tmpdir(), "latent-158c-legacy-"));
+  const path = join(dir, "latent.sqlite");
+  const store = new Store(path);
   try {
-    store.putIdea(idea({ id: "idea_legacy001", status: "viable" }), "local");
+    // A legacy row predates the schema rule: seed it without `putIdea`, which
+    // now refuses the same shape. It stays readable, but compiling it must name
+    // the promotion rule instead of surfacing as a schema error.
+    const legacy = idea({ id: "idea_legacy001", status: "viable" });
+    const raw = new DatabaseSync(path);
+    try {
+      raw
+        .prepare(
+          "INSERT INTO ideas (id, status, version, data, owner_id) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(legacy.id, legacy.status, legacy.version, JSON.stringify(legacy), "local");
+      raw
+        .prepare("INSERT INTO idea_versions (idea_id, version, data) VALUES (?, ?, ?)")
+        .run(legacy.id, legacy.version, JSON.stringify(legacy));
+    } finally {
+      raw.close();
+    }
     await assert.rejects(
       () => appWithStore(store).compileBrief("idea_legacy001"),
       (error: unknown) => error instanceof PromotionError && error.code === "PROMOTION_REQUIRED",
     );
   } finally {
     store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
