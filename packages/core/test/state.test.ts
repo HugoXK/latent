@@ -67,3 +67,16 @@ test("viable -> briefed is allowed", () => {
   const next = transition(idea({ status: "viable" }), "briefed");
   assert.equal(next.status, "briefed");
 });
+
+test("transition refuses viable: promote() is the only entry (#158)", () => {
+  // The edge stays in ALLOWED because `promote()` walks it; `transition()` is
+  // what refuses, before the lookup, so the message names the rule.
+  assert.equal(canTransition("verifying", "viable"), true);
+  assert.throws(
+    () => transition(idea({ status: "verifying" }), "viable"),
+    (e: unknown) =>
+      e instanceof TransitionError &&
+      e.code === "PROMOTION_REQUIRED" &&
+      /promote\(\)/.test(e.message),
+  );
+});

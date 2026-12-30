@@ -82,6 +82,12 @@ export interface Idea {
   open_questions?: OpenQuestion[];
   gate_ids?: string[];
   brief_ref?: string | null;
+  /**
+   * `#158`: the gate evidence and the actor that made `viable` reachable. The
+   * schema requires it exactly while the idea is viable or briefed, and
+   * `promote()` is the only writer.
+   */
+  promotion?: Promotion;
   created_at?: string;
   updated_at?: string;
   schema_version?: "1.0.0";
@@ -95,6 +101,14 @@ export type GateFallback =
   | "compute_only"
   | "none";
 export type GateDecider = "rule" | "model" | "human";
+
+/**
+ * `#158`: the promotion record. Both halves are generated, so the schema enum
+ * for `mode` and for the actor `kind` cannot drift from these names.
+ */
+export type Promotion = GeneratedSchemas.IdeaPromotion;
+export type PromotionActor = GeneratedSchemas.IdeaActor;
+export type PromotionMode = GeneratedSchemas.IdeaPromotion["mode"];
 
 // The three unions above are hand-written, so the generated `Gate` interface
 // cannot vouch for them by aliasing (ADR 0021 keeps `Gate` hand-written for its

@@ -49,6 +49,18 @@ function idea(status: IdeaStatus): Idea {
     ],
     assumptions: [],
     claims: [],
+    // `#158`: parking drops the record from the head and revive restores it from
+    // the history, so a parked `viable` row must have been promotable first.
+    ...(status === "viable" || status === "briefed"
+      ? {
+          promotion: {
+            actor: { kind: "human" as const, id: "fixture" },
+            at: NOW,
+            gate_ids: ["gate_outcome_fixture"],
+            mode: "gates" as const,
+          },
+        }
+      : {}),
     schema_version: "1.0.0",
   };
 }
