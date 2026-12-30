@@ -102,7 +102,7 @@ const legacyIdea: Idea = {
   assumptions: [],
   claims: [],
   open_questions: [],
-  schema_version: "1.0.0",
+  schema_version: "1.0.0", promotion: { actor: { kind: "human", id: "legacy" }, at: "2026-11-01T00:00:00.000Z", gate_ids: ["gate_legacy_diversity"], mode: "gates" },
 };
 
 test("compiling the brief of a row stored before the gate answers 422 (#444 F2)", async () => {
