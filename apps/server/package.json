@@ -12,7 +12,7 @@
     }
   },
   "dependencies": {
-    "@fastify/rate-limit": "11.3.0",
+    "@fastify/rate-limit": "11.3.1",
     "@latent/adapters": "workspace:*",
     "@latent/core": "workspace:*",
     "@latent/retrieval": "workspace:*",
@@ -24,7 +24,7 @@
     "fastify": "^5.12.10"
   },
   "devDependencies": {
-    "ajv": "^8.17.1"
+    "ajv": "^8.21.0"
   },
   "types": "./dist/index.d.ts"
 }
