@@ -51,3 +51,6 @@ venv/
 
 # Local TMPDIR used by `pnpm check` when the suite must not write to /tmp.
 .tmpdir/
+
+# Local agent scratch and test-run TMPDIR; `pnpm check` writes here every run.
+.tmp/

@@ -47,7 +47,7 @@ typed `Evaluation` with `passed: false`, `score: null` and the fixed reason
 not re-exported from `packages/adapters/src/index.ts`, so server and CLI startup
 do not load it. It is not wired into a request path.
 
-Update `docs/architecture.md:444` (`NoopEvolver`) to name the no-op as the default
+Update `docs/architecture.md:448` (`NoopEvolver`) to name the no-op as the default
 `Evolver`, and add `changelog.d/783.added.md`. No schema, ledger or other frozen
 file is edited.
 

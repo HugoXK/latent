@@ -12,6 +12,7 @@ import {
   FixtureExistenceProvider,
   SnapshotIntegrityError,
   SnapshotNotFoundError,
+  TransitionError,
   createApplication,
   createSnapshot,
 } from "../src/index.js";
@@ -801,6 +802,25 @@ test("diff_size on a decision that is not an edit is refused, not ignored (#194)
   assert.equal(store.events.length, before);
 });
 
+test("compileBrief refuses an idea with no gates instead of writing a bare viable row (#158)", async () => {
+  const { store, app } = service();
+  const fragment = app.capture("a soil biosensor for arsenic");
+  const { idea } = await app.develop(fragment.id);
+  app.answerConstraint(idea.id, "lab.bsl", 1);
+  app.decideAssumptions(idea.id, { all: true });
+  // A developed idea whose gates were never recorded: the old chain wrote
+  // `viable` with no evidence, the promotion rule refuses it by name.
+  store.putGates(idea.id, [], "local");
+  await assert.rejects(
+    () => app.compileBrief(idea.id),
+    (error: unknown) =>
+      error instanceof TransitionError &&
+      error.code === "NOT_PROMOTABLE" &&
+      /at least one gate/.test(error.message),
+  );
+  assert.equal(store.getIdea(idea.id, "local")?.status, "developed");
+});
+
 const durableAt = "2026-12-28T00:00:00.000Z";
 
 function durableClaim(snapshotHash: string): Claim {
@@ -861,6 +881,26 @@ function durableFixture(options: { snapshot?: boolean; tamper?: boolean } = {}) 
   if (options.snapshot) seed.putSnapshot(snapshot);
   seed.putIdea(idea, "local");
   seed.putClaims(idea.id, [claim], "local");
+  // `#158`: compiling a brief may only promote a developed idea through
+  // `promote()`, which needs at least one gate. The durable-store tests in #762
+  // compile a developed idea, so they record a passing gate like any other.
+  seed.putGates(
+    idea.id,
+    [
+      {
+        id: "gate_durable0001",
+        name: "measurable readout",
+        status: "pass",
+        criteria: "dose response",
+        falsifier: "no response",
+        evidence: [],
+        fallback: "change_readout",
+        hard: true,
+        decided_by: "human",
+      },
+    ],
+    "local",
+  );
   seed.close();
   if (options.tamper) {
     const raw = new DatabaseSync(path);

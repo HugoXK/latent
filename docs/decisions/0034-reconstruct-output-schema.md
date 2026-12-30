@@ -8,7 +8,7 @@
 
 ## Context
 
-`docs/architecture.md:188-198` (`exactly three hypotheses`) claimed that the model adapter "enforces a strict
+`docs/architecture.md:196` (`exactly three hypotheses`) claimed that the model adapter "enforces a strict
 JSON contract: exactly three variants, non-empty assumptions and claims, claims
 only `inferred`/`unknown`, and `confidence_basis: "C"`". The code enforced only
 presence: `parseOutput` (`packages/adapters/src/model-reconstructor.ts`) checked
