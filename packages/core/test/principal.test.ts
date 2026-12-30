@@ -73,6 +73,16 @@ test("a read-only resource refuses a write scope instead of minting a no-op gran
   );
 });
 
+test("memory is read-only in the scope grammar", () => {
+  assert.equal(parseScope("memory:read"), "memory:read");
+  assert.equal(parseScope("memory:*"), "memory:*");
+  assert.throws(
+    () => parseScope("memory:write"),
+    (error: unknown) =>
+      error instanceof PrincipalError && error.code === "PRINCIPAL_SCOPE_INVALID",
+  );
+});
+
 test("normaliseScopes deduplicates, and refuses an empty or unknown list", () => {
   assert.deepEqual(normaliseScopes(["fragments:*", "fragments:read", "fragments:*"]), [
     "fragments:*",

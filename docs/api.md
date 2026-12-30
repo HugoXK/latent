@@ -160,10 +160,11 @@ in `x-latent-scope` in the OpenAPI document and in `ROUTE_SCOPES`
   (`AUTH_NOT_CONFIGURED`).
 - **Scopes**: `*`, `resource:*`, `resource:action`, where a resource is one of
   `fragments`, `ideas`, `gates`, `briefs`, `audit`, `priors`, `calibration`,
-  `outcomes`, `retrieval`, `claims`, `jobs` and an action is `read` or `write`.
-  `jobs` has no write route, so `jobs:read` and `jobs:*` are accepted and
-  `jobs:write` is refused (`READ_ONLY_RESOURCES`); matching is exact-segment and
-  there is no implicit prefix match.
+  `outcomes`, `retrieval`, `claims`, `memory`, `jobs` and an action is `read` or
+  `write`. `memory` and `jobs` have no write route, so `memory:read`, `memory:*`,
+  `jobs:read` and `jobs:*` are accepted while `memory:write` and `jobs:write` are
+  refused (`READ_ONLY_RESOURCES`); matching is exact-segment and there is no
+  implicit prefix match.
 
 Public routes are unchanged: `/healthz`, `/readyz`, `/metrics` and the UI assets
 answer without a token. The pack catalogue, the iGEM component assessment and the
@@ -186,6 +187,7 @@ plan projection need `ideas:read`.
 | Calibration | `/v1/calibration` | Read `GET`: Brier score, bins and Wilson intervals; `?bins=2..20` |
 | Idea outcome | `/v1/ideas/{id}/park`, `/kill`, `/revive` | `POST` with a human `principal`; `/park` and `/kill` also require a `reason`. `403 HUMAN_REQUIRED` for a model, `409 IDEA_INVALID_TRANSITION` for an illegal edge; the body is `{id, status}` |
 | Retrieval | `/v1/retrieval/search` | Read-only `POST`: does the corpus support a query? |
+| Memory | `/v1/memory/search` | Read-only `GET`: the authenticated principal's own memory hits; `?q=<query>&limit=1..100` |
 | Jobs | `/v1/jobs` | Read-only `GET`, newest first, `?status=&limit=&before=`. One job at `/v1/jobs/{id}`. Jobs are not owner-scoped in this revision (#580); there is no create, start or cancel route (#577) |
 | Verticals | `/v1/verticals` | Read-only `GET`: the packs this server can develop against |
 | Runtime | `/v1/runtime` | Read-only `GET`: the active engine (`template`, `model` or `custom`), the configured model name, whether it is replaying recorded responses and whether the output is scaffolding; never a key or a base URL |
@@ -193,8 +195,10 @@ plan projection need `ideas:read`.
 | Components | `/v1/verticals/igem/components` | Read-only `POST`: assess a caller-supplied component table (reuse / re-characterise / build) |
 | Health | `/healthz`, `/readyz` | Liveness, readiness: `/readyz` reports counts (cached one second) and answers `503 NOT_READY` when the store cannot be read |
 
-Memory is CLI-only today (`latent memory search|connect|import|export|delete`, see
-`## CLI`); there is no HTTP memory route.
+The memory graph is readable over HTTP at `GET /v1/memory/search` (see
+`### Search memory`) and remains writable through the CLI
+(`latent memory connect|import|export|delete`, see `## CLI`). There is no HTTP
+memory write route.
 
 ### Capture a fragment
 
@@ -669,6 +673,35 @@ Refusals are `400` with a stable code:
 |---|---|
 | `INVALID_QUERY` | `query` is missing, not a string, or blank |
 | `INVALID_MIN_SCORE` | `minScore` is not a number in `[0, 1]`; it is refused, never clamped |
+
+### Search memory
+
+```http
+GET /v1/memory/search?q=arsenic&limit=20
+```
+
+`q` is required and is trimmed; a missing or blank `q` is a `400 INVALID_QUERY`
+with `details.parameter: "q"`. `limit` is optional, must be an integer from 1 to
+100, and defaults to 20; any other value is `400 INVALID_QUERY` with
+`details.parameter: "limit"`.
+
+The route answers with the store's own hits, in its order:
+
+```json
+{
+  "owner_id": "local",
+  "hits": [
+    { "type": "fragment", "id": "frg_…", "label": "…" },
+    { "type": "idea", "id": "idea_…", "label": "…" }
+  ]
+}
+```
+
+The read uses the authenticated token's owner, never a query or body field; with
+`LATENT_AUTH=off` it uses the deployment owner. A second owner's rows are never
+returned. The route needs `memory:read`; it is read-only and performs no write.
+Memory connect, import, export and delete remain CLI-only, and the scope grammar
+refuses `memory:write`.
 
 ## CLI
 

@@ -36,6 +36,9 @@
       "name": "retrieval"
     },
     {
+      "name": "memory"
+    },
+    {
       "name": "verticals"
     }
   ],
@@ -2077,6 +2080,99 @@
           }
         },
         "x-latent-scope": "retrieval:read"
+      }
+    },
+    "/v1/memory/search": {
+      "get": {
+        "tags": [
+          "memory"
+        ],
+        "operationId": "searchMemory",
+        "summary": "Search the caller's memory graph",
+        "description": "Searches only the authenticated principal's own fragments and ideas. Matching and ordering are the store's memory search; the response is `{ owner_id, hits }` with each hit shaped as the store returns it.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Search text; surrounding whitespace is removed and an empty result is refused."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's matching memory hits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "owner_id",
+                    "hits"
+                  ],
+                  "properties": {
+                    "owner_id": {
+                      "type": "string"
+                    },
+                    "hits": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "type",
+                          "id",
+                          "label"
+                        ],
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "fragment",
+                              "idea"
+                            ]
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitedAuth"
+          }
+        },
+        "x-latent-scope": "memory:read"
       }
     },
     "/metrics": {

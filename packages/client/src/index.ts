@@ -346,6 +346,8 @@ export const CLIENT_OPERATIONS: readonly ClientOperation[] = [
   { operationId: "killIdea", method: "post", path: "/v1/ideas/{id}/kill" },
   { operationId: "reviveIdea", method: "post", path: "/v1/ideas/{id}/revive" },
   { operationId: "searchRetrieval", method: "post", path: "/v1/retrieval/search" },
+  // #799: read-only memory search; the parity test keeps this aligned.
+  { operationId: "searchMemory", method: "get", path: "/v1/memory/search" },
   // #201: a model proposes, a human decides; these are listed so the parity test
   // fails if the routes and the client manifest drift apart.
   { operationId: "listSuggestions", method: "get", path: "/v1/ideas/{id}/suggestions" },

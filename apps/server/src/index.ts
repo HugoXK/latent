@@ -253,15 +253,15 @@ function serveStatic(reply: FastifyReply, route: keyof typeof STATIC_ROUTES) {
 }
 
 /**
- * A list-query parameter that is present and outside the domain the published
- * contract declares (`openapi/latent.openapi.json`: `limit` is an integer from
- * 1 to 200, `status` is one of the nine idea statuses). Absence is a default,
- * never a rewrite: a caller's mistake must not become a plausible-looking page.
+ * A query parameter that is present and outside the domain the published
+ * contract declares (`openapi/latent.openapi.json`: list `limit` is an integer
+ * from 1 to 200, `status` is one of the nine idea statuses, and memory search's
+ * `limit` is 1 to 100 with a required `q`). Absence is a default, never a
+ * rewrite: a caller's mistake must not become a plausible-looking page.
  */
 class InvalidQuery extends Error {
   constructor(
-    readonly parameter: "limit" | "status" | "cursor",
-    
+    readonly parameter: "limit" | "status" | "cursor" | "q",
     message: string,
   ) {
     super(message);
@@ -2543,7 +2543,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   });
 
-  return withNotFoundHandler(app);
+  return withNotFoundHandler(registerMemorySearch(app, store, principal));
 }
 
 /**
@@ -2905,4 +2905,44 @@ function frameworkErrorHandler(
       ...(classified.details === undefined ? {} : { details: classified.details }),
     },
   });
+}
+
+/** `#799`: read-only memory search over the caller's own graph. */
+function registerMemorySearch(app: FastifyInstance, store: Store, principal: Principal): FastifyInstance {
+  app.get("/v1/memory/search", async (req, reply) => {
+    try {
+      const query = req.query as { q?: unknown; limit?: unknown };
+      const q = typeof query.q === "string" ? query.q.trim() : "";
+      if (q === "") {
+        throw new InvalidQuery("q", "q is required and must be non-empty after trim");
+      }
+      let limit: number | undefined;
+      if (query.limit !== undefined) {
+        const raw = query.limit;
+        if (typeof raw !== "string" || !/^\d+$/.test(raw)) {
+          throw new InvalidQuery("limit", "limit must be an integer from 1 to 100");
+        }
+        limit = Number(raw);
+        if (limit < 1 || limit > 100) {
+          throw new InvalidQuery("limit", "limit must be an integer from 1 to 100");
+        }
+      }
+      // The token's principal owns the read; auth-off keeps the deployment
+      // owner. A query/body field never overrides it.
+      const ownerId =
+        (req as { principal?: Principal }).principal?.ownerId ?? principal.ownerId;
+      const hits = store.searchMemory(
+        q,
+        ownerId,
+        limit === undefined ? {} : { limit },
+      );
+      return { owner_id: ownerId, hits };
+    } catch (error) {
+      if (error instanceof InvalidQuery) {
+        return reply.code(400).send(invalidQueryBody(error));
+      }
+      throw error;
+    }
+  });
+  return app;
 }

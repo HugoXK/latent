@@ -35,6 +35,7 @@ export const PRINCIPAL_RESOURCES = [
   "calibration",
   "outcomes",
   "retrieval",
+  "memory",
   "jobs",
 ] as const;
 
@@ -43,10 +44,12 @@ export const PRINCIPAL_ACTIONS = ["read", "write"] as const;
 
 /**
  * Resources that have no write route today. `jobs` is the read-only queue view
- * (`#575`); a `jobs:write` grant would authorize nothing while looking like a
- * capability, so the grammar refuses it until a write route exists.
+ * (`#575`); `memory` exposes only `GET /v1/memory/search` (`#799`) and its write
+ * operations stay in the CLI. A `memory:write` grant would authorize nothing
+ * while looking like a capability, so the grammar refuses it until a write route
+ * exists.
  */
-const READ_ONLY_RESOURCES: ReadonlySet<string> = new Set(["jobs"]);
+const READ_ONLY_RESOURCES: ReadonlySet<string> = new Set(["jobs", "memory"]);
 
 export type PrincipalResource = (typeof PRINCIPAL_RESOURCES)[number];
 export type PrincipalAction = (typeof PRINCIPAL_ACTIONS)[number];
