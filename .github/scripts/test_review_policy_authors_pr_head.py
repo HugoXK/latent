@@ -17,27 +17,22 @@ loudly instead of passing silently.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
 import unittest
 from pathlib import Path
 
+from review_policy import load_policy
+
 # `gate-tests.sh` runs the tests from a flat temp directory, so the repository
 # root cannot be derived from __file__ alone; REPO_ROOT is set there and in CI.
 ROOT = Path(os.environ.get("REPO_ROOT") or Path(__file__).resolve().parents[2])
-POLICY = ROOT / ".github" / "agent" / "review-policy.json"
 
 #: The GitHub-derived form of a GitHub App author. Matched, never listed.
 APP_AUTHOR_PATTERN = re.compile(
     r"^\d+\+[A-Za-z0-9-]+\[bot\]@users\.noreply\.github\.com$"
 )
-
-
-def load_policy() -> dict:
-    with POLICY.open(encoding="utf-8") as handle:
-        return json.load(handle)
 
 
 def admitted_identities(policy: dict) -> set[str]:
