@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { buildServer } from "../src/index.js";
+import { ROUTE_SCOPES } from "../src/auth.js";
+
+const errorOf = (res: { json(): unknown }) =>
+  (res.json() as { error: { code: string; message?: string } }).error;
 import { FixtureExistenceProvider, type Claim } from "@latent/core";
 import { Store } from "@latent/store";
 import { seedDecidedIdea } from "../../../packages/core/test/support/entries.js";
@@ -394,6 +399,169 @@ test("API: POST /v1/ideas/:id/brief uses an injected existence provider (#782)",
       },
     );
     assert.equal(store.listClaims(ideaId, "local")[0]?.status, "unknown");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("API: POST /promote is the only way to viable, and a blocking gate answers 422 (#158)", async () => {
+  const store = new Store(":memory:");
+  const app = buildServer({ auth: "off", store });
+  const post = (url: string, payload: Record<string, unknown>) =>
+    app.inject({ method: "POST", url, payload });
+  try {
+    const fragment = (
+      await post("/v1/fragments", { content: "a soil biosensor for arsenic" })
+    ).json() as { id: string };
+    const created = (
+      await post("/v1/ideas", { fragment_id: fragment.id, vertical: "igem" })
+    ).json() as {
+      idea: { id: string; assumptions: Array<{ id: string }> };
+      gates: Array<{ id: string }>;
+    };
+    const ideaUrl = `/v1/ideas/${created.idea.id}`;
+
+    const badMode = await post(`${ideaUrl}/promote`, { mode: "whatever" });
+    assert.equal(badMode.statusCode, 400, badMode.payload);
+    assert.equal(errorOf(badMode).code, "INVALID_PROMOTION_MODE");
+
+    for (const assumption of created.idea.assumptions) {
+      const res = await post(`${ideaUrl}/assumptions/${assumption.id}/decide`, {
+        status: "confirmed",
+      });
+      assert.equal(res.statusCode, 200, res.payload);
+    }
+
+    // The actor is the authenticated principal, never a request field: a body
+    // that claims another kind is refused before any state moves.
+    const spoofed = await post(`${ideaUrl}/promote`, {
+      mode: "waiver", reason: "x", actor: { kind: "model" },
+    });
+    assert.equal(spoofed.statusCode, 400, spoofed.payload);
+    assert.equal(errorOf(spoofed).code, "ACTOR_KIND_MISMATCH");
+    assert.equal(store.getIdea(created.idea.id, "local")?.status, "developed");
+
+    const badReason = await post(`${ideaUrl}/promote`, { mode: "waiver", reason: 123 });
+    assert.equal(badReason.statusCode, 422, badReason.payload);
+    assert.equal(errorOf(badReason).code, "REASON_REQUIRED");
+
+    const blocked = await post(`${ideaUrl}/promote`, { mode: "gates" });
+    assert.equal(blocked.statusCode, 422, blocked.payload);
+    const refusal = errorOf(blocked);
+    assert.equal(refusal.code, "NOT_PROMOTABLE");
+    assert.ok(refusal.message?.includes(created.gates[0]!.id), refusal.message);
+
+    for (const gate of created.gates) {
+      const res = await post(`${ideaUrl}/gates/${gate.id}/decide`, {
+        status: "pass", reason: "pilot data",
+      });
+      assert.equal(res.statusCode, 200, res.payload);
+    }
+
+    const promoted = await post(`${ideaUrl}/promote`, { mode: "gates" });
+    assert.equal(promoted.statusCode, 200, promoted.payload);
+    const row = promoted.json() as {
+      id: string;
+      status: string;
+      promotion: { gate_ids: string[]; mode: string; actor: { kind: string; id: string } };
+    };
+    assert.equal(row.status, "viable");
+    assert.equal(row.promotion.mode, "gates");
+    assert.deepEqual(row.promotion.actor, { kind: "human", id: "local" });
+    assert.deepEqual(row.promotion.gate_ids.sort(), created.gates.map((g) => g.id).sort());
+
+    const stored = store.getIdea(row.id, "local");
+    assert.equal(stored?.status, "viable");
+    assert.deepEqual(stored?.promotion, row.promotion);
+    const events = store.listEvents("local", row.id).filter((e) => e.type === "idea.promoted");
+    assert.equal(events.length, 1);
+    assert.equal((events[0]?.data as { actor_kind: string }).actor_kind, "human");
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("API: promote takes its actor from the token; a model token cannot waive and needs ideas:write (#158)", async () => {
+  const store = new Store(":memory:");
+  const at = "2026-12-17T00:00:00.000Z";
+  const humanToken = randomBytes(32).toString("base64url");
+  const modelToken = randomBytes(32).toString("base64url");
+  const readerToken = randomBytes(32).toString("base64url");
+  const scopes = ["fragments:write", "ideas:write", "gates:write"] as const;
+  store.putPrincipal({ id: "prn_human", kind: "human", ownerId: "local", scopes, createdAt: at });
+  store.putPrincipal({ id: "prn_model", kind: "agent", ownerId: "local", scopes, createdAt: at });
+  store.putPrincipal({ id: "prn_reader", kind: "human", ownerId: "local", scopes: ["ideas:read"], createdAt: at });
+  store.putToken({ principalId: "prn_human", token: humanToken, at });
+  store.putToken({ principalId: "prn_model", token: modelToken, at });
+  store.putToken({ principalId: "prn_reader", token: readerToken, at });
+  const app = buildServer({
+    store, auth: { token: humanToken }, host: "127.0.0.1", port: 4399,
+  });
+  const post = (url: string, payload: Record<string, unknown>, token: string) =>
+    app.inject({ method: "POST", url, payload, headers: { authorization: `Bearer ${token}` } });
+  try {
+    assert.equal(ROUTE_SCOPES["POST /v1/ideas/:id/promote"], "ideas:write");
+
+    const fragment = (
+      await post("/v1/fragments", { content: "a soil biosensor for arsenic" }, humanToken)
+    ).json() as { id: string };
+    const created = (
+      await post("/v1/ideas", { fragment_id: fragment.id, vertical: "igem" }, humanToken)
+    ).json() as {
+      idea: { id: string; assumptions: Array<{ id: string }> };
+      gates: Array<{ id: string }>;
+    };
+    const ideaUrl = `/v1/ideas/${created.idea.id}`;
+
+    for (const assumption of created.idea.assumptions) {
+      const res = await post(`${ideaUrl}/assumptions/${assumption.id}/decide`, {
+        status: "confirmed",
+      }, humanToken);
+      assert.equal(res.statusCode, 200, res.payload);
+    }
+
+    // A model token asking for a waiver is a rule refusal (422), not a 400 and
+    // not a write: the actor comes from the token's principal.
+    const waiver = await post(`${ideaUrl}/promote`, {
+      mode: "waiver", reason: "the model says so",
+    }, modelToken);
+    assert.equal(waiver.statusCode, 422, waiver.payload);
+    assert.equal(errorOf(waiver).code, "HUMAN_REQUIRED");
+
+    const forged = await post(`${ideaUrl}/promote`, {
+      mode: "waiver", reason: "trust me", actor: { kind: "human" },
+    }, modelToken);
+    assert.equal(forged.statusCode, 400, forged.payload);
+    assert.equal(errorOf(forged).code, "ACTOR_KIND_MISMATCH");
+
+    const denied = await post(`${ideaUrl}/promote`, { mode: "gates" }, readerToken);
+    assert.equal(denied.statusCode, 403, denied.payload);
+    assert.equal(errorOf(denied).code, "SCOPE_DENIED");
+    assert.equal(store.getIdea(created.idea.id, "local")?.status, "developed");
+    assert.equal(
+      store.listEvents("local", created.idea.id).filter((e) => e.type === "idea.promoted").length,
+      0,
+    );
+
+    for (const gate of created.gates) {
+      const res = await post(`${ideaUrl}/gates/${gate.id}/decide`, {
+        status: "pass", reason: "pilot data",
+      }, humanToken);
+      assert.equal(res.statusCode, 200, res.payload);
+    }
+
+    // `{mode: "gates"}` with no actor records the token principal's kind/id.
+    const promoted = await post(`${ideaUrl}/promote`, { mode: "gates" }, modelToken);
+    assert.equal(promoted.statusCode, 200, promoted.payload);
+    const row = promoted.json() as {
+      status: string;
+      promotion: { actor: { kind: string; id: string } };
+    };
+    assert.equal(row.status, "viable");
+    assert.deepEqual(row.promotion.actor, { kind: "model", id: "prn_model" });
+    assert.deepEqual(store.getIdea(created.idea.id, "local")?.promotion, row.promotion);
   } finally {
     await app.close();
     store.close();
