@@ -509,9 +509,9 @@ than guessed. Both read the store and change nothing.
 ### Where gates come from
 
 Gates are not a route of their own: `POST /v1/ideas` answers `claims: result.claims`
-and `gates: result.gates` in one body (`apps/server/src/index.ts:1336`).
-The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1369`).
-A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1533`).
+and `gates: result.gates` in one body (`apps/server/src/index.ts:1339`).
+The idea view `"/v1/ideas/:id"` returns both beside the idea (`apps/server/src/index.ts:1372`).
+A gate is decided at `"/v1/ideas/:id/gates/:gateId/decide"` (`apps/server/src/index.ts:1536`).
 There is no gate re-run route: a re-run is a new `POST /v1/ideas`.
 
 ### Decide a gate
@@ -638,6 +638,8 @@ The compiler refuses to write if any of the four validators fails:
 }
 ```
 
+With an existence provider supplied to `buildServer` (or the CLI's test-only `--existence-fixture`), the `existence` validator reports `pass` or `fail` instead of `skipped`; no provider is supplied by default (#782).
+
 ### Read the audit view
 
 ```http
@@ -738,7 +740,7 @@ latent confirm <idea-id> <assumption-id> | --all [--refute]
 latent decide <idea-id> <gate-id>|--all <pass|fail|unknown|waive> [--reason "..."] [--approval-id <id>]
                                             # a waive needs both --reason and --approval-id (#166)
 latent promote <idea-id> [--mode gates|waiver] [--reason "..."]   # the only path to viable; refuses a blocking gate
-latent brief <idea-id> [--format md|json|html]   # always verifies the evidence
+latent brief <idea-id> [--format md|json|html] [--existence-fixture offline|JSON]   # always verifies; the fixture flag is test-only
 latent brief undo <idea-id> [--to <version>]     # appends an earlier version; --to <current> is refused
 latent spec <idea-id> [--format md|json]
 latent followup add <idea-id> --due <iso> --note <text> [--json]   # a note that surfaces when due; the current principal's idea only; a bare --due date is UTC midnight

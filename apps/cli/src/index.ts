@@ -68,6 +68,7 @@ import {
   calibrationFromPairs,
   blocksBrief,
   rankResurfacing,
+  FixtureExistenceProvider,
   TasteError,
   TasteModel,
   proposeRedTeam,
@@ -284,7 +285,7 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   ask: [],
   answer: [],
   constraints: [],
-  brief: ["format", "verify", "to"],
+  brief: ["format", "verify", "to", "existence-fixture"],
   verify: [],
   spec: ["format"],
   ledger: [],
@@ -413,6 +414,8 @@ const VALUE_FLAGS = new Set([
   // `brief undo --to <version>` (#191): a version number is a value, so a bare
   // `--to` without one is a usage error rather than a boolean.
   "to",
+  // `#782`: a test-only existence fixture value (offline or JSON), never a normal brief switch.
+  "existence-fixture",
   "reason",
   // `#158`: `latent promote --mode gates|waiver`; a bare `--mode` is a usage
   // error, not a boolean the command would read as its default.
@@ -1160,6 +1163,7 @@ Usage:
   latent incubate <idea-id> [--yes]            schedule an incubation job (needs a runtime)
   latent brief <idea-id> [--format md|json|html]  compile a brief (verifies evidence; fails if blocked);
                                                   'brief undo <idea-id> [--to <version>]' appends a stored version
+                                                  --existence-fixture offline|JSON  test-only external-object check
   latent spec <idea-id> [--format md|json]            compile an implementation spec
   latent ledger export <idea-id> [--format jsonl|md]   export the claim ledger
   latent claim add-source <idea-id> <claim-id> --kind <kind> --url <url> --span <text>
@@ -1327,13 +1331,14 @@ async function main(): Promise<number> {
     ownerId: PRINCIPAL.ownerId,
     env: process.env,
   });
+  const existence = existenceFixture(flags["existence-fixture"]);
   const app = createApplication({
     store,
     reconstructor,
     vertical: igem,
     verticals: [igem, research, startup, grant],
     principal: PRINCIPAL,
-    taste,
+    taste, ...(existence ? { existence } : {}),
   });
 
   try {
@@ -4242,3 +4247,32 @@ function opsEncryptMedia(store: Store, dryRun: boolean): number {
   return failed === 0 ? 0 : 1;
 }
 
+/** `#782`: test-only fixture; absent keeps the skipped stub, no network default. */
+function existenceFixture(value: string | boolean | undefined) {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") {
+    throw new ApplicationValidationError(
+      "INVALID_EXISTENCE_FIXTURE",
+      "--existence-fixture needs 'offline' or a JSON object",
+    );
+  }
+  if (value === "offline") return new FixtureExistenceProvider({ offline: true });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new ApplicationValidationError(
+      "INVALID_EXISTENCE_FIXTURE",
+      "--existence-fixture must be 'offline' or a JSON object",
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ApplicationValidationError(
+      "INVALID_EXISTENCE_FIXTURE",
+      "--existence-fixture JSON must be an object",
+    );
+  }
+  return new FixtureExistenceProvider(
+    parsed as ConstructorParameters<typeof FixtureExistenceProvider>[0],
+  );
+}

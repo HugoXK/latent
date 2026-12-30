@@ -166,3 +166,7 @@ needs a new issue rather than a quiet revert.
   store and needs its own schema and retention decision.
 - A source kind is added without an external object; add it to the table with a
   comment, do not let the default swallow it.
+
+## Follow-up — #782
+
+`#782` wires `ApplicationOptions.existence` through `verifyEvidence` and forwards `existenceValidator` to the compiler; a compiled brief reports `pass` or `fail` when a provider is injected, absent stays `skipped`, and no frozen file changes.

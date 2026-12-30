@@ -269,7 +269,8 @@ newest first. The default reconstructor is a deterministic template so the
 pipeline is testable without a provider. `latent export <idea-id> --out <dir>`
 writes a portable package (`manifest.json`, `idea.json`, `claims.json`,
 `gates.json`, and `brief.md`/`spec.json` when they compile) into an empty
-existing directory.
+existing directory. The brief's `existence` validator stays `skipped` without an
+existence provider; the CLI's `--existence-fixture` is test-only.
 
 ### Using a model
 

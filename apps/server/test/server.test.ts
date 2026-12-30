@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildServer } from "../src/index.js";
+import { FixtureExistenceProvider, type Claim } from "@latent/core";
 import { Store } from "@latent/store";
+import { seedDecidedIdea } from "../../../packages/core/test/support/entries.js";
 
 test("API: fragment -> idea -> decide -> brief", async () => {
   const store = new Store(":memory:");
@@ -550,6 +552,48 @@ test("API: a non-human deployment principal cannot waive or label itself human (
       (forged.json() as { error: { code: string } }).error.code,
       "ACTOR_KIND_MISMATCH",
     );
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+
+test("API: POST /v1/ideas/:id/brief uses an injected existence provider (#782)", async () => {
+  const at = "2026-12-01T00:00:00Z";
+  const store = new Store(":memory:");
+  const { ideaId } = await seedDecidedIdea(store);
+  const claim: Claim = {
+    id: "clm_server0001", text: "The limit of detection is 10 ng/mL.",
+    status: "verified", confidence: 0.8, confidence_basis: "A",
+    sources: [
+      { kind: "paper", url: "https://example.org/paper", span: "the limit of detection was 10 ng/mL", accessed_at: at },
+    ],
+    verified_at: at, verifier: "deterministic-span-v1",
+  };
+  store.putClaims(ideaId, [claim], "local");
+  const app = buildServer({
+    auth: "off",
+    store,
+    existence: new FixtureExistenceProvider({ offline: true, now: () => at }),
+  });
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: `/v1/ideas/${ideaId}/brief`,
+    });
+    assert.equal(response.statusCode, 201);
+    const brief = response.json() as {
+      validators: Array<{ name: string; status: string; detail: string | null }>;
+    };
+    assert.deepEqual(
+      brief.validators.find((validator) => validator.name === "existence"),
+      {
+        name: "existence",
+        status: "fail",
+        detail: "clm_server0001: EXISTENCE_UNKNOWN (paper example.org)",
+      },
+    );
+    assert.equal(store.listClaims(ideaId, "local")[0]?.status, "unknown");
   } finally {
     await app.close();
     store.close();

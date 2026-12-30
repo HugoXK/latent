@@ -38,6 +38,7 @@ import {
 import type {
   AdmissionResult,
   ConstraintState,
+  ExistenceProvider,
   FragmentKind,
   IdeaStatus,
   Outcome,
@@ -126,6 +127,8 @@ export interface ServerOptions {
    * model badge over canned readings.
    */
   modelReplay?: boolean;
+  /** `#782`: optional external-object check; tests inject, shipped default absent. */
+  existence?: ExistenceProvider;
   /** Every selectable vertical pack. The iGEM pack is the default. */
   verticals?: VerticalPack[];
   /**
@@ -695,7 +698,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     reconstructor,
     vertical: igem,
     principal,
-    verticals: verticalPacks,
+    verticals: verticalPacks, ...(options.existence ? { existence: options.existence } : {}),
   });
 
   // #201: the state machine lives in core; the server only translates HTTP into
