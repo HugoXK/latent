@@ -48,6 +48,62 @@ Fragments for the next release live in [`changelog.d/`](changelog.d/).
 - Ten real fragments through the full loop.
 - Generated types and a schema-drift check.
 
+## [0.3.2] - 2027-01-01
+
+### Added
+
+- **#758** — Add a deterministic pre-cutoff replay gate predictor and expose gate agreement counts in `eval replay --cases` and `eval report --suite`.
+
+- **#759** — The replay suite now runs the real collision engine and reports collision availability, precision and recall for the illustrative and registry populations separately.
+
+- **#762** — Resolve every verified claim's source snapshot from the durable store during brief compilation, refusing a missing snapshot with `SNAPSHOT_NOT_FOUND` and preserving `SNAPSHOT_HASH_MISMATCH` for tampered rows.
+
+- **#763** — Record one `resurface.shown` event per item returned by `latent digest` for the digest's ISO week, using the existing stable-id writer so reruns and both output forms stay idempotent.
+
+- **#764** — Add `latent resurface accept|ignore <idea-id>` to record a human weekly resurfacing decision through the existing writer, with an optional `--window` and a `--json` envelope.
+
+- **#769** — Add `latent job list [--status <status>] [--limit N] [--json]` to read the local job queue newest first with the six job statuses.
+
+- **#770** — cli: export an idea as a portable directory package
+
+  `latent export <idea-id> --out <dir>` writes a SHA-256 `manifest.json` with
+  `idea.json`, `claims.json`, `gates.json`, and the compiled `brief.md`/`spec.json`
+  into an empty directory. A missing or non-empty target is refused before anything
+  is written, and `--json` reports the written files.
+
+- **#781** — Server callback endpoint accepts both the current and previous root key during rotation, selected by `x-latent-kid` (#781).
+
+- **#782** — Compile briefs report the existence validator as `pass` or `fail` when an existence provider is injected; the default stays `skipped` and no provider is implied (#782).
+
+- **#783** — Add the Evolver port, its frozen-path guard, and the offline default `NoopEvolver` adapter.
+
+### Changed
+
+- **#158** — Make `promote()` the single core writer of `viable`: `transition()` now refuses a bare move to `viable` unless a revive restores the historical record, and `compileBrief` promotes through the same entry while recording the gate evidence and actor.
+  The schema adds only the `promotion` record shape in this slice; the root conditional that makes a bare viable row invalid lands in #158-c.
+
+- **#158** — Expose `promote()` over the API and CLI: `POST /v1/ideas/{id}/promote` and `latent promote <idea-id> [--mode gates|waiver] [--reason "..."]`, plus the client method and OpenAPI path.
+  The route takes its actor from the authenticated principal (never a request field), requires the `ideas:write` scope, and maps promotion rule refusals to 422 before the 409 state conflict.
+  The root schema condition that makes a bare viable row invalid is still deliberately absent here; it lands in #158-c.
+
+- **#760** — Correct four collision labels whose priors state a different mechanism under #177, so the 36-pair labelled baseline reports 10/10 recall and 0/26 false positives.
+
+### Fixed
+
+- **#771** — Return the documented error envelope for unknown routes, undeclared methods and malformed URLs, naming them `ROUTE_NOT_FOUND` and `INVALID_URL`.
+
+- **#775** — Reject suggestion proposals, lists and decisions whose parent idea is unknown or belongs to another owner, writing no suggestion or audit event.
+
+- **#776** — Scope follow-up writes and due lists to the owning idea: a foreign or missing parent is refused, and `latent followup list` shows only the current principal's due rows.
+
+- **#777** — Delete audit events and their outbox copies by the same selection predicate as `listPurgeable` instead of binding one SQL variable per row, so a backlog above SQLite's variable ceiling completes in one transaction.
+
+- **#790** — Reject blank callback key ids and a previous-only callback root at server boot, naming the invalid inputs, rather than storing an unselectable key or returning 503 from every callback.
+
+- **#791** — Read the author gate tests' review policy from the PR base ref instead of the checked-out head, so a pull request cannot widen its own admitted identities.
+
+- **#792** — Remove every file created by a failed `latent export --out <dir>` before rethrowing the original error, leaving the empty target directory ready for a retry.
+
 ## [0.3.1] - 2026-12-25
 
 ### Added
